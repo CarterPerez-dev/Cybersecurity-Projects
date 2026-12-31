@@ -3,7 +3,6 @@
 test_justfile.py
 """
 
-import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +13,7 @@ import pytest
 
 
 PROJECT_ROOT = Path(__file__).parents[1]
+COULD_NOT_START = (126, 127)
 
 
 @pytest.fixture
@@ -32,7 +32,8 @@ def handed_to_uv(
     uv = tmp_path / "uv"
     uv.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\n')
     uv.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    (tmp_path / "sh").symlink_to(shutil.which("sh") or "sh")
+    monkeypatch.setenv("PATH", str(tmp_path))
 
     def run(*arguments: str) -> list[str]:
         done = subprocess.run(
@@ -46,6 +47,17 @@ def handed_to_uv(
         return done.stdout.split("\0")[:-1]
 
     return run
+
+
+def test_a_recipe_is_never_handed_to_the_real_uv(
+    handed_to_uv: Callable[...,
+                           list[str]],
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "uv").chmod(0o644)
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        handed_to_uv("run", "--version")
+    assert failed.value.returncode in COULD_NOT_START
 
 
 def test_arguments_reach_the_scanner_as_they_were_typed(

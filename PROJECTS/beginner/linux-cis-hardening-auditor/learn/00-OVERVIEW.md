@@ -68,7 +68,7 @@ cd PROJECTS/beginner/linux-cis-hardening-auditor
 sudo cisaudit
 ```
 
-If `sudo` says `command not found`, it does not search `/usr/local/bin`. That is so on openSUSE. `sudo "$(command -v cisaudit)"` works everywhere.
+If `sudo` says `command not found`, it does not search `/usr/local/bin`. That is so on openSUSE, Kali, Debian testing, Rocky Linux, and others. `sudo "$(command -v cisaudit)"` works everywhere.
 
 Expected output: a terminal report showing the CIS ASCII banner, an overall compliance score, a section breakdown table with pass/fail/warn/skip counts and progress bars, and detailed results for each of the 109 controls. Every result other than PASS comes with evidence explaining what was found, and failed controls also with a remediation command.
 

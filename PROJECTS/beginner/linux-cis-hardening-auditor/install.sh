@@ -3,6 +3,8 @@
 # install.sh
 
 set -euo pipefail
+# With CDPATH set, cd prints where it went, which would end up in a path below
+unset CDPATH
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -18,11 +20,22 @@ fail()    { echo -e "${RED}[FAIL]${NC} $1"; exit 1; }
 
 PROJECT="cisaudit"
 MIN_BASH_VERSION="4.2"
+[[ -n "${HOME:-}" ]] || { unset HOME; export HOME=~; }
 PREFIX="${PREFIX:-/usr/local}"
-[[ "$PREFIX" == /* ]] || PREFIX="${PWD}/${PREFIX}"
+case "$PREFIX" in
+    /*)      ;;
+    \~|\~/*) PREFIX="${HOME}${PREFIX#\~}" ;; # no shell expands it in quotes
+    *)       PREFIX="${PWD}/${PREFIX}" ;;
+esac
 INSTALL_DIR="${PREFIX}/bin"
 LIB_DIR="${PREFIX}/lib/${PROJECT}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+SUDO=""
+if (( EUID != 0 )); then
+    if   command -v sudo > /dev/null; then SUDO="sudo"
+    elif command -v doas > /dev/null; then SUDO="doas"; fi
+fi
 
 usage() {
     cat << USAGE
@@ -31,7 +44,8 @@ install.sh: install ${PROJECT}
   ./install.sh [options]
 
 Copies the tool to ${LIB_DIR} and links
-${INSTALL_DIR}/${PROJECT} to it. Uses sudo only when ${PREFIX} is not writable.
+${INSTALL_DIR}/${PROJECT} to it. Uses sudo, or doas where there is no sudo,
+only when ${PREFIX} is not writable.
 For another place: PREFIX="\$HOME/.local" ./install.sh
 
 options:
@@ -45,6 +59,33 @@ while [[ $# -gt 0 ]]; do
         *) fail "unknown option: $1 (try --help)" ;;
     esac
 done
+
+is_ours() {
+    local folder="$1"
+    until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+    [ -O "$folder" ]
+}
+
+owner_of() {
+    local folder="$1" owner
+    until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+    owner="$(stat -Lc %U "$folder" 2>/dev/null || stat -Lf %Su "$folder")"
+    if id "$owner" >/dev/null 2>&1; then printf '%s\n' "$owner"; fi
+}
+
+leave_the_folders_of_others() {
+    local caller="${SUDO_USER:-}" tool="sudo" owner
+    if [[ -z "$caller" ]]; then caller="${DOAS_USER:-}" tool="doas"; fi
+    if (( EUID != 0 )) || [[ -z "$caller" ]] || is_ours "$PREFIX"; then return; fi
+
+    owner=$(owner_of "$PREFIX")
+    [[ "$owner" != "$caller" ]] \
+        || fail "run this as ${caller}, without ${tool}; it asks for the rights of root where it needs them"
+    [[ -n "$owner" ]] \
+        || fail "${PREFIX} belongs to somebody without a name on this system; set PREFIX to another directory"
+    fail "${PREFIX} belongs to ${owner}; run this with ${tool} -u ${owner} or set PREFIX to another directory"
+}
+leave_the_folders_of_others
 
 echo -e "${BOLD}${CYAN}"
 cat << 'BANNER'
@@ -65,26 +106,18 @@ check_bash_version() {
     success "Bash ${BASH_VERSION}"
 }
 
-as_root() {
-    if (( EUID == 0 )); then
-        "$@"
-    else
-        sudo "$@"
-    fi
-}
-
 install_packages() {
     if command -v apt-get &> /dev/null; then
-        as_root apt-get update -qq || warn "apt-get update had errors, going on"
-        as_root apt-get install -y "$@"
+        $SUDO apt-get update -qq || warn "apt-get update had errors, going on"
+        $SUDO apt-get install -y "$@"
     elif command -v dnf &> /dev/null; then
-        as_root dnf install -y "$@"
+        $SUDO dnf install -y "$@"
     elif command -v pacman &> /dev/null; then
-        as_root pacman -S --needed --noconfirm "$@"
+        $SUDO pacman -S --needed --noconfirm "$@"
     elif command -v zypper &> /dev/null; then
-        as_root zypper --non-interactive install "$@"
+        $SUDO zypper --non-interactive install "$@"
     elif command -v apk &> /dev/null; then
-        as_root apk add "$@"
+        $SUDO apk add "$@"
     elif command -v brew &> /dev/null; then
         brew install "$@"
     else
@@ -94,7 +127,7 @@ install_packages() {
 
 missing_tools() {
     local tool
-    for tool in grep awk sed stat date uname; do
+    for tool in grep awk sed find stat date uname; do
         command -v "$tool" &> /dev/null || echo "$tool"
     done
 }
@@ -106,6 +139,7 @@ need_dependencies() {
     for tool in $(missing_tools); do
         case "$tool" in
             awk)      packages+=(gawk) ;;
+            find)     packages+=(findutils) ;;
             grep|sed) packages+=("$tool") ;;
             *)        packages+=(coreutils) ;;
         esac
@@ -157,7 +191,7 @@ prefix_is_writable() {
 
 in_prefix() {
     if [[ "$USE_SUDO" == "true" ]]; then
-        sudo "$@"
+        "$SUDO" "$@"
     else
         "$@"
     fi
@@ -165,11 +199,13 @@ in_prefix() {
 
 install_files() {
     USE_SUDO="false"
+    if (( EUID == 0 )); then umask 022; fi
     if ! prefix_is_writable; then
-        command -v sudo > /dev/null \
+        [[ -n "$SUDO" ]] \
             || fail "${PREFIX} is not writable: run as root or set PREFIX to another directory"
-        info "${PREFIX} is not writable, using sudo"
+        info "${PREFIX} is not writable, using ${SUDO}"
         USE_SUDO="true"
+        umask 022
     fi
 
     in_prefix mkdir -p "${INSTALL_DIR}" "${LIB_DIR%/*}"
@@ -188,10 +224,13 @@ verify_install() {
         || fail "${INSTALL_DIR}/${PROJECT} does not start: ${output}"
     success "Verification passed: ${output}"
 
+    COMMAND=$(printf '%q' "${INSTALL_DIR}/${PROJECT}")
     found=$(command -v "${PROJECT}") || true
     if [[ -z "$found" ]]; then
         warn "${INSTALL_DIR} is not in your PATH"
-    elif [[ "$found" != "${INSTALL_DIR}/${PROJECT}" ]]; then
+    elif [[ "$found" -ef "${INSTALL_DIR}/${PROJECT}" ]]; then
+        COMMAND="$PROJECT"
+    else
         warn "${found} comes first in your PATH"
     fi
 }
@@ -200,11 +239,14 @@ verify_install() {
 # directory and on openSUSE not even /usr/local/bin
 as_root_command() {
     if (( EUID == 0 )); then
-        echo "${PROJECT}"
-    elif [[ "$USE_SUDO" == "true" ]] && sudo sh -c "command -v ${PROJECT}" > /dev/null; then
-        echo "sudo ${PROJECT}"
+        if   [[ "${SUDO_USER:-root}" != root ]]; then echo "sudo ${COMMAND}"
+        elif [[ "${DOAS_USER:-root}" != root ]]; then echo "doas ${COMMAND}"
+        else echo "$COMMAND"; fi
+    elif [[ "$USE_SUDO" == "true"
+        && "$("$SUDO" sh -c "command -v ${PROJECT}")" -ef "${INSTALL_DIR}/${PROJECT}" ]]; then
+        echo "${SUDO} ${PROJECT}"
     else
-        echo "sudo \"\$(command -v ${PROJECT})\""
+        echo "${SUDO:+$SUDO }$(printf '%q' "${INSTALL_DIR}/${PROJECT}")"
     fi
 }
 
@@ -215,19 +257,28 @@ verify_install
 install_shellcheck
 
 AUDIT=$(as_root_command)
-TESTS="bash tests/test_runner.sh"
-if command -v just > /dev/null; then TESTS="just test"; fi
+CLONE=$(printf '%q' "$SCRIPT_DIR")
 
 echo ""
 echo -e "${GREEN}${BOLD}Installation complete!${NC}"
 echo ""
+if (( EUID != 0 )) && [[ -z "$SUDO" ]]; then
+    warn "Neither sudo nor doas is here. Run the first three commands in a root shell"
+fi
 echo -e "${BOLD}Usage:${NC}"
 echo "  ${AUDIT}"
 echo "  ${AUDIT} -l 1 -f json -o report.json"
 echo "  ${AUDIT} -f html -o report.html"
-echo "  cisaudit -t testdata/fixtures -f terminal"
-echo "  cisaudit --list-controls"
+echo "  ${COMMAND} -t ${CLONE}/testdata/fixtures -f terminal"
+echo "  ${COMMAND} --list-controls"
 echo ""
-echo -e "${BOLD}Run tests:${NC}"
-echo "  ${TESTS}"
-echo ""
+
+# The tests read reports back with python3 and need the GNU tools. An old just,
+# such as the one of Ubuntu 24.04, cannot read the groups in the Justfile.
+if command -v python3 > /dev/null && stat --version &> /dev/null; then
+    TESTS="bash tests/test_runner.sh"
+    if (cd "$SCRIPT_DIR" && just --summary) &> /dev/null; then TESTS="just test"; fi
+    echo -e "${BOLD}Run tests:${NC}"
+    echo "  cd ${CLONE} && ${TESTS}"
+    echo ""
+fi

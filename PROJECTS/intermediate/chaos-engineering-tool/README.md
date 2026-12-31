@@ -44,7 +44,7 @@
 curl -fsSL https://angelamos.com/khaos/install.sh | bash
 ```
 
-The installer verifies the release checksum, installs `khaos` onto PATH, and sets up Docker Engine and Compose when needed. If a release is unavailable, it builds a static binary from source and downloads a verified Go toolchain when necessary. Run it again to update.
+The installer verifies the release checksum, installs `khaos` onto PATH, and sets up Docker Engine and Compose when needed. If a release is unavailable, it builds a static binary from source. When your Go is missing, too old or cannot build it, the installer downloads one for this build only, checks it, and deletes it afterwards. Run it again to update.
 
 Linux AMD64 and ARM64 are supported. The bundled range requires a local Docker Engine with host access to its bridge network. Use a Linux VM on macOS or Windows. Docker setup may require sudo.
 

@@ -72,7 +72,7 @@ crypha hide -i photo.png -o secret.png --format image -m "coordinates inside" --
 crypha reveal secret.png                                  # prompts for the passphrase, then decrypts
 ```
 
-Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest` works too, and `just build` builds from a checkout. Both give you a static binary like the prebuilt ones; without `CGO_ENABLED=0`, Go links it to the C library if you have a C compiler. Building from source needs Go 1.26+, fetched automatically if you are on an older Go.
+Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest` works too, and `just build` builds from a checkout. Both give you a static binary like the prebuilt ones; without `CGO_ENABLED=0`, Go links it to the C library if you have a C compiler. Building from source needs Go 1.26 or newer. From version 1.21 on, an older Go fetches it by itself. Alpine and the official `golang` Docker images switch that off, and `go env GOTOOLCHAIN` says `local` there. In that case, build with `GOTOOLCHAIN=auto just build`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe.

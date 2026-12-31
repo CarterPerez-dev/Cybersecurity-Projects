@@ -99,7 +99,7 @@ A password manager fixes this by giving you exactly one password to remember (th
 
 **Software you need installed:**
 
-- `curl`. The install script downloads with it. If you don't have it, the script stops and shows you the command that installs it.
+- `curl`, `tar`, and `gzip`. The install script downloads and unpacks `uv` and `just` with them. Almost every computer has all three. If one is missing, the script stops and shows you the command that installs it.
 - Python 3.13 or newer (3.14 recommended). If you don't have it, `uv` downloads a copy during the install. It is fine if your system's `python3` is older.
 - The `uv` tool (the install script will get this for you if you don't have it).
 - The `just` tool (also handled by the install script).

@@ -147,6 +147,7 @@ just run -- <url>  # scan a URL
 
 - [`uv`](https://github.com/astral-sh/uv), modern Python package manager (auto-installed by `./install.sh`).
 - [`just`](https://github.com/casey/just), command runner (auto-installed by `./install.sh`).
+- `curl`, `tar`, and `gzip`. `./install.sh` downloads and unpacks `uv` and `just` with them, and tells you how to install one that is missing.
 - **Python 3.13+**, which uv finds on your computer or downloads for you. An older Python next to it does no harm.
 - A working internet connection to install, to scan, and to run `just format` (the scanner makes one real HTTPS request per scan, but the test suite mocks the network with `respx` and runs fully offline).
 

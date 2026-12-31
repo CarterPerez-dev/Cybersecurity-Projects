@@ -68,7 +68,9 @@ curl -fsSL https://angelamos.com/rveng/install.sh | bash
 # then open http://localhost:8790
 ```
 
-One command takes a fresh machine to the app built and running: it installs Docker if it is missing, builds the engine image and the React app, brings the stack up, and waits until it answers. If it never does, the installer says so and exits with an error. If your user may not use Docker yet, it runs Docker through `sudo` and says so. The first thing you do is open the browser.
+One command takes a fresh machine to the app built and running: it installs Docker if it is missing, builds the engine image and the React app, brings the stack up, and waits until it answers. If it never does, the installer says so and exits with an error. If your user may not use Docker yet, it runs Docker through `sudo`, or `doas` where there is no `sudo`, and says so. The first thing you do is open the browser. Amazon Linux is the exception: it packages Docker without Compose and with an old buildx, so the installer stops there and says where to get both.
+
+Docker from snap can only open folders in your home whose names do not start with a dot. With it, the installer keeps its clone in `~/rveng-cache` instead of `~/.cache`, and a clone of your own has to be in such a folder too.
 
 Already have the repo cloned? Run it straight from the project directory:
 
@@ -91,7 +93,11 @@ To remove rveng again, run `uninstall.sh`. The one-line install keeps its clone 
 ~/.cache/rveng-src/PROJECTS/advanced/rveng/uninstall.sh
 ```
 
-It deletes the containers, the images it built, the volumes with your progress, and that clone. If Docker cannot be reached, it stops and deletes nothing. If you have already uninstalled Docker, delete `~/.cache/rveng-src` by hand.
+With Docker from snap it is `~/rveng-cache/rveng-src/PROJECTS/advanced/rveng/uninstall.sh`.
+
+If you ran the installer with `sudo`, the clone is in the home folder of root, and so is the uninstaller: `sudo ~root/.cache/rveng-src/PROJECTS/advanced/rveng/uninstall.sh`.
+
+The uninstaller deletes the containers, the images it built, the volumes with your progress, and that clone. If Docker cannot be reached, it stops and deletes nothing. If you have already uninstalled Docker, delete the clone by hand. When the installer finds a clone that no longer looks like rveng, it renames it to `~/.cache/rveng-src.<date>` and makes a new one. Such a folder is named and stays, because your own work may be in it.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe grouped by area: `dev` (dockerized Vite hot-reload), `prod` (the self-host stack), `verify` (tests and type check), and `cleanup`.

@@ -75,8 +75,8 @@ This starts PostgreSQL, Redis, the backend and the dashboard. The dashboard load
 # Build hive and put it on your PATH, also without Go on your machine
 ./install.sh
 
-# Start only PostgreSQL and Redis with Docker
-just dev-start postgres redis
+# Start only PostgreSQL and Redis with Docker, and wait until they answer
+just dev-start --wait postgres redis
 
 # Run the backend
 hive serve
@@ -84,6 +84,8 @@ hive serve
 # In a second terminal, run the dashboard
 cd frontend && pnpm install && pnpm dev
 ```
+
+The terminal you installed from may not find `hive` yet. Open a new one in the project directory, or run the `export PATH=...` line that the installer prints, before `hive serve`.
 
 Now nothing remaps the ports. The SSH honeypot is on port 2222, the API on port 8000, and the dashboard at http://localhost:5173. Recordings, the SSH host keys, and the GeoIP databases go to `data/` in the project directory.
 

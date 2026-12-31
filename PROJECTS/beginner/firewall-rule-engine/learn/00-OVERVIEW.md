@@ -52,7 +52,7 @@ Three concrete scenarios where this tool applies:
 
 ### Tools
 
-- **V 0.5.1 or newer** (the install script handles this automatically if you do not have it)
+- **V 0.5.1 or newer** (the install script brings it if you do not have it, except on older systems, see [Common Issues](#common-issues))
 - **just** command runner (optional but makes everything easier)
 
 ### Helpful But Not Required
@@ -155,6 +155,32 @@ firewall-rule-engine/
 **`v: command not found` after cloning**
 
 Run `./install.sh`. It downloads the V 0.5.1 release for Linux or macOS, compares it with the checksum in the script, unpacks it into `~/.local/share/vlang-0.5.1`, and links `v` into `~/.local/bin`. If `unzip` or a C compiler is missing, it installs that through your package manager. If you already ran it and still get the error, open a new terminal.
+
+**`the V 0.5.1 release does not run here` on an older system**
+
+The release needs glibc 2.34 or newer. Debian 12 and Ubuntu 22.04 have that, the versions before them do not. Build V from source, which takes a few minutes and about 3 GB of memory:
+```bash
+sudo apt-get install git make gcc libc6-dev
+git clone --depth 1 https://github.com/vlang/v ~/v
+make -C ~/v
+sudo ~/v/v symlink
+```
+The last command puts `v` on your PATH. Then run `./install.sh` again.
+
+**`undefined symbol` from V on Alpine**
+
+The releases of V are made for glibc, and Alpine uses musl instead. `install.sh` adds the small package `gcompat` there, which lets V start. Without `-prod`, V also links a garbage collector that comes with the release and needs glibc. The recipes in the Justfile leave it out. Do the same when you call `v` yourself:
+```bash
+v -gc none -o bin/fwrule src/
+```
+
+**`could not install gcompat` on Alpine**
+
+`install.sh` could not become root, or it could not reach the package server. Run `apk add gcompat` as root, then `./install.sh` again.
+
+**`V has no release for systems without glibc`**
+
+You have a system with musl other than Alpine. Build V from source with the commands above. They need git, make, a C compiler with the C headers, and the library gc.
 
 **Tests fail with import errors**
 

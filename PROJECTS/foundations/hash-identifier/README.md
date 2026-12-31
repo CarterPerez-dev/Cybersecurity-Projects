@@ -82,7 +82,7 @@ just run -- <h> # identify a hash
 
 ## Requirements
 
-- **curl** — `./install.sh` downloads with it, and tells you how to install it if it is missing.
+- **curl**, **tar**, and **gzip** — `./install.sh` downloads and unpacks `uv` and `just` with them, and tells you how to install one that is missing.
 - **Python 3.13+** — you do not have to install it. `uv` uses the one on your machine if there is one, and downloads its own copy if not.
 - [`uv`](https://github.com/astral-sh/uv) — modern Python package manager (auto-installed by `./install.sh`).
 - [`just`](https://github.com/casey/just) — command runner (auto-installed by `./install.sh`).

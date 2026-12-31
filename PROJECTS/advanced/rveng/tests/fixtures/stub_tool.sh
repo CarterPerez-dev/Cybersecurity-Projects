@@ -12,15 +12,34 @@ tool="${0##*/}"
 bin="${0%/*}"
 user="${STUB_USER:-learner}"
 
-if [ "$tool" = sudo ]; then
-    exec env -i PATH="$PATH" STUB_DIR="$STUB_DIR" STUB_USER=root "$@"
+if [ "$tool" = sudo ] || [ "$tool" = doas ]; then
+    path="${PATH%:/usr/sbin:/sbin}"
+    if [ "$tool" = sudo ] || [ "$path" != "$PATH" ]; then path+=":$STUB_DIR/sbin"; fi
+    kept="$(cat "$STUB_DIR/kept-by-sudo")"
+    exec env -i ${kept:+"$kept=${!kept}"} PATH="$path" STUB_DIR="$STUB_DIR" STUB_USER=root "$@"
 fi
 
 settings=""
-for variable in NGINX_HOST_PORT "${!COMPOSE_@}"; do
+for variable in NGINX_HOST_PORT DOCKER_CONFIG BUILDX_CONFIG "${!COMPOSE_@}"; do
     if [ -n "${!variable:-}" ]; then settings+="$variable=${!variable} "; fi
 done
-printf '%s|%s|%s%s %s\n' "$user" "$PWD" "$settings" "$tool" "$*" >> "$STUB_DIR/log"
+read_from=""
+if [[ "$*" == *" -f - "* ]]; then read_from=" < $(grep -m 1 '^name: ' | tr -d '\r')"; fi
+printf '%s|%s|%s%s %s%s\n' "$user" "$PWD" "$settings" "$tool" "$*" "$read_from" >> "$STUB_DIR/log"
+
+read_a_file_in() {
+    if [[ "$bin" == */snap/bin && "$1" != "${STUB_DIR%/*}"/home/[!.]* \
+        && "$1" != "$(cat "$STUB_DIR/snap-opens")" ]]; then
+        echo "open $1/compose.yml: permission denied" >&2
+        exit 1
+    fi
+}
+
+keep_the_state_of_the_build() {
+    if [ -z "${HOME:-}" ]; then return; fi
+    mkdir -p "$HOME/.docker/buildx"
+    echo "$user" > "$HOME/.docker/buildx/activity"
+}
 
 ask_daemon() {
     local state
@@ -39,9 +58,16 @@ ask_daemon() {
 }
 
 install_package() {
+    local packages
     case "$1" in
-        git) cp -P "$0" "$bin/git" ;;
-        docker)
+        git) if [ "$(cat "$STUB_DIR/network")" = up ]; then cp -P "$0" "$bin/git"; fi ;;
+        docker|docker.io|docker-cli|moby-engine)
+            packages="$(cat "$STUB_DIR/docker-packages")"
+            if [[ " $packages " != *" $1 "* ]]; then
+                echo "there is no package called $1" >&2
+                exit 1
+            fi
+            if [ "$1" != "${packages##* }" ]; then return; fi
             cp -P "$0" "$bin/docker"
             echo stopped > "$STUB_DIR/daemon" ;;
         docker-buildx) ;;
@@ -54,24 +80,88 @@ install_package() {
     esac
 }
 
+clone() {
+    local options="$*" folder="${!#}/PROJECTS/advanced/rveng"
+    if [ ! -d "$PWD" ] || [ -e "${!#}" ]; then exit 128; fi
+    if [[ "$options" == *" --sparse "* ]]; then
+        if [ "$(cat "$STUB_DIR/sparse-clones")" = refused ]; then exit 129; fi
+    else
+        mkdir -p "${!#}/PROJECTS/beginner"
+    fi
+    mkdir -p "${!#}/.git"
+    if [ "$(cat "$STUB_DIR/repository")" = renamed ]; then return; fi
+    mkdir -p "$folder"
+    cp "$STUB_DIR/rveng/compose.yml" "$folder"
+    if [ "$(cat "$STUB_DIR/network")" = down ]; then exit 128; fi
+    cp -R "$STUB_DIR/rveng" "${!#}/PROJECTS/advanced"
+    if [[ "$(cat "$STUB_DIR/line-ends")" == converted && "$options" != *" core.autocrlf=false "* ]]; then
+        printf 'name: rveng\r\n' > "$folder/compose.yml"
+    fi
+}
+
+take_the_ctrl_c() {
+    if [ "$(cat "$STUB_DIR/ctrl-c")" = pressed ]; then
+        trap '' INT
+        kill -INT 0
+    fi
+}
+
+print_docker_script() {
+    cat "$STUB_DIR/docker-script"
+    printf 'cp -P "%s" "%s"\necho root-only > "%s"\n' "$0" "$bin/docker" "$STUB_DIR/daemon"
+}
+
+show_candidates() {
+    local name version word=Installationskandidat
+    if ! grep -q '|apt-get update' "$STUB_DIR/log"; then return; fi
+    if [ "${LC_ALL:-}" = C ]; then word=Candidate; fi
+    while read -r name version || [ -n "$name" ]; do
+        if [[ " $* " == *" $name "* ]]; then
+            printf '%s:\n  Installed: (none)\n  %s: %s\n' "$name" "$word" "$version"
+        fi
+    done < "$STUB_DIR/compose-candidates"
+}
+
 case "$tool $*" in
-    "docker --version") echo "Docker version 28.5.1, build e180ab8" ;;
+    "docker --version") cat "$STUB_DIR/engine" ;;
     "docker compose version") [ "$(cat "$STUB_DIR/compose")" = installed ] ;;
-    "docker "*" up "*) ask_daemon; exit "$(cat "$STUB_DIR/up-status")" ;;
-    "docker "*" down "*) ask_daemon; exit "$(cat "$STUB_DIR/down-status")" ;;
+    "docker compose config -q") read_a_file_in "$PWD" ;;
+    "docker compose up "*)
+        read_a_file_in "$PWD"
+        ask_daemon
+        keep_the_state_of_the_build
+        exit "$(cat "$STUB_DIR/up-status")" ;;
+    "docker compose -f - down "*) ask_daemon; exit "$(cat "$STUB_DIR/down-status")" ;;
+    "docker compose -f "*) read_a_file_in "${3%/*}"; ask_daemon ;;
     "docker "*) ask_daemon ;;
-    "id -u") echo 1000 ;;
-    "id "*) echo learner ;;
+    "just "*) [ "$(cat "$STUB_DIR/just")" = new ] ;;
+    "id -u") if [ "$user" = root ]; then echo 0; else cat "$STUB_DIR/uid"; fi ;;
+    "id -un") echo "$user"; [[ "$user" != [0-9]* ]] ;;
+    "id UNKNOWN") exit 1 ;;
+    "stat -Lc %U "*) cat "$STUB_DIR/owner" ;;
+    "uname -s") cat "$STUB_DIR/system" ;;
+    "usermod "*) [ "$(cat "$STUB_DIR/usermod")" = there ] ;;
     "systemctl start docker") echo root-only > "$STUB_DIR/daemon" ;;
-    "rc-service docker start") echo starting > "$STUB_DIR/daemon" ;;
-    "git clone "*)
-        mkdir -p "${!#}/.git" "${!#}/PROJECTS/advanced"
-        cp -R "$STUB_DIR/rveng" "${!#}/PROJECTS/advanced/rveng" ;;
-    "apt-get "*|"dnf "*|"pacman "*|"zypper "*|"apk "*)
+    "rc-service docker start"|"snap start docker") echo starting > "$STUB_DIR/daemon" ;;
+    "git clone "*) clone "$@" ;;
+    "git -C "*" sparse-checkout set "*)
+        [ "$(cat "$STUB_DIR/sparse-clones")" != unfinished ] ;;
+    "git -C "*" pull --ff-only "*)
+        [ "$(cat "$STUB_DIR/network")" = up ]
+        touch "$2/PROJECTS/advanced/rveng/newer" ;;
+    "apt-cache policy "*) show_candidates "$@" ;;
+    "dnf -q list docker") [ "$(cat "$STUB_DIR/docker-packages")" = docker ] ;;
+    "apt-get "*|"dnf "*|"pacman "*|"zypper "*|"apk "*|"brew "*)
         echo "Reading package lists..."
-        for word in "$@"; do install_package "$word"; done ;;
-    "curl "*" https://get.docker.com -o "*)
-        printf 'cp -P "%s" "%s"\necho root-only > "%s"\n' "$0" "$bin/docker" "$STUB_DIR/daemon" > "${!#}" ;;
-    "curl "*/api/challenges)
+        for word in "$@"; do install_package "$word"; done
+        take_the_ctrl_c
+        exit "$(cat "$STUB_DIR/package-status")" ;;
+    "curl -fsSL -w  https://get.docker.com") print_docker_script ;;
+    "wget -qO "*" https://get.docker.com") print_docker_script > "$2" ;;
+    "curl "*/api/challenges|"wget -q -O /dev/null "*/api/challenges)
         [[ "$*" == *" http://127.0.0.1:"* && "$(cat "$STUB_DIR/app")" == answering ]] ;;
+    "rm "*)
+        kill $$
+        PATH=/usr/bin:/bin
+        exec rm "$@" ;;
 esac

@@ -143,6 +143,7 @@ disallow_untyped_defs = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+tmp_path_retention_policy = "failed"
 addopts = [
     "--strict-markers",
     "--tb=short",

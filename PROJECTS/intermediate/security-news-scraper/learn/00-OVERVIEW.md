@@ -58,7 +58,7 @@ You do not need prior threat intelligence experience. You do need some comfort w
 - **What a CVE is.** That CVE-2021-44228 names one vulnerability, that CVSS scores its severity, and that a patch usually exists. The rest is explained in [01-CONCEPTS.md](./01-CONCEPTS.md).
 
 **Tools you'll need:**
-- **A Go toolchain**, 1.26 or newer, if you build the code yourself. When `install.sh` has to build from source and finds no usable Go, it downloads one for that build, verifies its checksum, and deletes it afterwards.
+- **A Go toolchain**, 1.26 or newer, if you build the code yourself. When `install.sh` has to build from source and finds no Go, one older than 1.21, or one whose build fails, it downloads one for that build, verifies its checksum, and deletes it afterwards. A Go from 1.21 to 1.25 downloads 1.26 by itself and keeps it in its module cache.
 - **Nothing else to run the core.** No API keys, no database server, no Docker.
 
 **Helpful but not required:**
@@ -82,6 +82,8 @@ nadezhda tui
 # Render a Markdown digest of the top stories:
 nadezhda digest --top 20
 ```
+
+The terminal you installed from may not find `nadezhda` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `nadezhda scrape`.
 
 Expected output: `scrape` prints a per source table (parsed, new, duplicate, CVE counts), then a line like `191 clusters (13 multi-source, largest 8)`, then the path of the database it wrote to, then an enrichment summary like `enriched 126/126 CVEs (51 KEV, 0 not found)`. `tui` opens a colored, scrollable list where each story shows its rank, its outlets, and its worst CVE. Enter opens the full dossier for the selected cluster, and `?` lists the keys.
 

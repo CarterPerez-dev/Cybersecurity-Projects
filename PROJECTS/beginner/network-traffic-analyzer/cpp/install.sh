@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ -z "${HOME:-}" ]; then
+    unset HOME
+    export HOME=~
+fi
+
 BIN_DIR="$HOME/.local/bin"
+SYSTEM_PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 
 usage() {
     cat <<'USAGE'
@@ -60,19 +66,32 @@ install_deps() {
         echo "Unsupported package manager. Install manually: git, just, boost, libpcap, cmake 3.20+, ninja, g++ 13+, clang-tidy, clang-format"
         echo "Then run 'just build'."
         exit 1
-    fi
-    echo "==> Dependencies ready."
+    fi || echo "==> The package manager reported a problem. Continuing with what is there."
+}
+
+check_tools() {
+    local tool
+    for tool in cmake ninja; do
+        if ! command -v "$tool" &>/dev/null; then
+            echo "$tool is missing and could not be installed. The lines above say why."
+            exit 1
+        fi
+    done
+}
+
+has_just() {
+    just --version &>/dev/null
 }
 
 install_just() {
-    if command -v just &>/dev/null; then
+    if has_just; then
         echo "==> just already installed, skipping."
         return
     fi
 
     echo "==> Installing just..."
     if command -v apt &>/dev/null; then
-        as_root apt install -y just || download_just
+        as_root apt install -y just || has_just || download_just
     elif command -v dnf &>/dev/null; then
         as_root dnf install -y just
     elif command -v pacman &>/dev/null; then
@@ -81,10 +100,11 @@ install_just() {
         as_root zypper --non-interactive install just
     elif command -v apk &>/dev/null; then
         as_root apk add just
-    fi
+    fi || echo "==> The lines above say what went wrong with just. The build does not need it."
 }
 
 download_just() {
+    command -v curl &>/dev/null || as_root apt install -y curl
     mkdir -p "$BIN_DIR"
     curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to "$BIN_DIR" --tag 1.60.0
 }
@@ -99,21 +119,36 @@ check_compiler() {
     fi
 }
 
+configure_and_compile() {
+    cmake --preset release && cmake --build build/release --target network-traffic-analyzer
+}
+
 build() {
-    echo "==> Configuring..."
-    cmake --preset release
     echo "==> Building..."
-    cmake --build build/release --target network-traffic-analyzer
+    if ! configure_and_compile; then
+        echo "==> That failed. Trying again with the tools from your package manager only..."
+        rm -rf build/release
+        if ! PATH="$SYSTEM_PATH" configure_and_compile; then
+            echo "The build failed. The lines above say why."
+            exit 1
+        fi
+        echo "==> That worked, so a build tool that comes first in your PATH does not, and 'just build' would use that one."
+    fi
+
     echo ""
-    echo "Setup complete! Run 'just' to see available commands."
-    if ! command -v just &>/dev/null; then
+    echo "Setup complete! The program is build/release/network-traffic-analyzer."
+    if has_just; then
+        echo "Run 'just' to see available commands."
+    elif [ -x "$BIN_DIR/just" ]; then
         echo "just was installed to $BIN_DIR, which is not in your PATH. Add it with:"
         echo "  export PATH=\"$BIN_DIR:\$PATH\""
+        echo "Then run 'just' to see available commands."
     fi
 }
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 install_deps
+check_tools
 install_just
 check_compiler
 build

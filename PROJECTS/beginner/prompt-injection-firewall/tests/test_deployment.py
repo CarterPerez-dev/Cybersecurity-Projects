@@ -24,6 +24,8 @@ PROJECT: Final = Path(__file__).parents[1]
 NGINX_ADDRESS: Final = ("172.20.0.3", 40_000)
 COMPOSE_FILES: Final = ("compose.yml", "dev.compose.yml")
 EXAMPLES: Final = (".env.example", ".env.development.example")
+REAL_PROGRAMS: Final = ("bash", "cp", "just", "touch")
+COULD_NOT_START: Final = (126, 127)
 STUB_DOCKER: Final = """#!/bin/sh
 echo "$@" >> "$CALLS"
 while [ $# -gt 0 ]; do
@@ -109,31 +111,55 @@ def test_a_visitor_cannot_escape_the_meter_by_forging_the_header(
     assert statuses[-1] == 429
 
 
-def _run_in_a_fresh_clone(tmp_path: Path, *recipe: str) -> list[str]:
-    clone, tools, calls = tmp_path / "clone", tmp_path / "bin", tmp_path / "calls"
+def _fresh_clone(tmp_path: Path) -> dict[str, str]:
+    """
+    Make a clone and return an environment whose docker and uv are stand-ins
+    """
+    clone, tools = tmp_path / "clone", tmp_path / "bin"
     clone.mkdir()
     tools.mkdir()
     for name in ("justfile", *EXAMPLES):
         shutil.copy(PROJECT / name, clone)
+    for name in REAL_PROGRAMS:
+        (tools / name).symlink_to(shutil.which(name) or name)
     for name, script in (("docker", STUB_DOCKER), ("uv", STUB_UV)):
         (tools / name).write_text(script)
         (tools / name).chmod(0o755)
+    return os.environ | {"PATH": str(tools), "CALLS": str(tmp_path / "calls")}
 
-    finished = subprocess.run(
+
+def _just(
+    tmp_path: Path,
+    environment: dict[str,
+                      str],
+    *recipe: str,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         ["just",
          *recipe],
-        cwd = clone,
-        env = os.environ | {
-            "PATH": f"{tools}:{os.environ['PATH']}",
-            "CALLS": str(calls),
-        },
+        cwd = tmp_path / "clone",
+        env = environment,
         capture_output = True,
         text = True,
         check = False,
     )
 
+
+def _run_in_a_fresh_clone(tmp_path: Path, *recipe: str) -> list[str]:
+    finished = _just(tmp_path, _fresh_clone(tmp_path), *recipe)
+
     assert finished.returncode == 0, finished.stderr
-    return calls.read_text().splitlines()
+    return (tmp_path / "calls").read_text().splitlines()
+
+
+@pytest.mark.skipif(shutil.which("just") is None, reason = "just is not installed")
+def test_a_recipe_is_never_handed_to_the_real_program(tmp_path: Path) -> None:
+    environment = _fresh_clone(tmp_path)
+    (tmp_path / "bin" / "uv").chmod(0o644)
+
+    finished = _just(tmp_path, environment, "harvest")
+
+    assert finished.returncode in COULD_NOT_START, finished.stderr
 
 
 @pytest.mark.skipif(shutil.which("just") is None, reason = "just is not installed")

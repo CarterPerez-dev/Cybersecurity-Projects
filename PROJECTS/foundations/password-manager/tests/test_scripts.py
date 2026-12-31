@@ -107,10 +107,12 @@ SYSTEM_COMMANDS = (
     "chmod",
     "dirname",
     "grep",
+    "gzip",
     "mkdir",
     "mktemp",
     "rm",
     "sh",
+    "tar",
 )
 
 # A stand-in command that repeats what it was told to do
@@ -146,6 +148,10 @@ fi
 echo 'error: Unknown attribute `group`' >&2
 exit 1
 """
+
+# A stand-in for the uv that a version manager puts on your PATH, before
+# you have picked a version. It is there, and it does not work
+UV_WITHOUT_A_VERSION = "#!/bin/sh\necho 'No version is set for uv' >&2\nexit 126\n"
 
 # Plenty of startup files mention our folder in a comment, which does
 # nothing. The installer must not mistake that for the real thing
@@ -248,6 +254,17 @@ def test_installer_runs_the_tests_before_it_says_complete(computer: Path) -> Non
 
 
 @needs_unix
+def test_next_steps_can_be_pasted_into_every_shell(computer: Path) -> None:
+    """
+    In zsh, a # behind a command is an argument and not a comment
+    """
+    output = run_on(computer, "bash", "install.sh").stdout
+    next_steps = output.split("Next steps:")[1]
+    assert "\n    just run -- " in next_steps
+    assert "#" not in next_steps
+
+
+@needs_unix
 def test_installer_keeps_out_of_tmp(computer: Path) -> None:
     """
     The tests get a folder in your home for their temporary files
@@ -280,27 +297,63 @@ def test_installer_reports_failing_tests(computer: Path) -> None:
     assert_found_both(new_terminal, computer)
 
 
+# What it takes to download something and unpack it
+DOWNLOAD_TOOLS = ["curl", "tar", "gzip"]
+
+
 @needs_unix
-def test_installer_says_how_to_get_curl(computer: Path) -> None:
+@pytest.mark.parametrize("tool", DOWNLOAD_TOOLS)
+def test_installer_says_how_to_get_a_missing_tool(computer: Path, tool: str) -> None:
     """
-    A missing curl stops the installer before it changes anything
+    A missing curl, tar or gzip stops it before it changes anything
     """
-    (computer / "bin" / "curl").unlink()
+    (computer / "bin" / tool).unlink()
     result = run_on(computer, "bash", "install.sh")
     assert result.returncode == 1
-    assert "apt install curl" in result.stderr
+    assert f"apt install {tool}" in result.stderr
     assert not (computer / "home" / ".local").exists()
 
 
 @needs_unix
-def test_installer_needs_curl_only_to_download(computer: Path) -> None:
+def test_installer_needs_those_tools_only_to_download(computer: Path) -> None:
     """
     With uv and just in place there is nothing to download
     """
     add_command(computer, "uv")
     add_command(computer, "just")
-    (computer / "bin" / "curl").unlink()
+    for tool in DOWNLOAD_TOOLS:
+        (computer / "bin" / tool).unlink()
     assert run_on(computer, "bash", "install.sh").returncode == 0
+
+
+@needs_unix
+def test_installer_starts_without_a_home_variable(computer: Path) -> None:
+    """
+    A computer that runs the script by itself may not say where home is
+
+    This only asks for the help page. Without HOME the script finds your
+    REAL home folder, and a test has no business in there
+    """
+    # `env -u HOME` starts a command with everything but HOME
+    command = ["/usr/bin/env", "-u", "HOME", "bash", "install.sh", "--help"]
+    result = run_on(computer, *command)
+    assert result.returncode == 0
+    assert "Usage: ./install.sh" in result.stdout
+
+
+@needs_unix
+def test_installer_replaces_a_uv_that_does_not_work(computer: Path) -> None:
+    """
+    A uv that is there but gives no answer is as good as none
+    """
+    add_command(computer, "uv", UV_WITHOUT_A_VERSION)
+    # A stand-in for just whose setup needs a uv that works, like the real one
+    add_command(computer, "just", '#!/bin/sh\n[ "$1" != setup ] || uv --version\n')
+    assert run_on(computer, "bash", "install.sh").returncode == 0
+
+    new_terminal = run_on(computer, "bash", "-ic", "command -v uv")
+    working_uv = computer / "home" / ".local" / "bin" / "uv"
+    assert new_terminal.stdout.splitlines()[-1] == str(working_uv)
 
 
 @needs_unix

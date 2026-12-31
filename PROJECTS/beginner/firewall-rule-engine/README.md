@@ -34,7 +34,16 @@ fwrule analyze testdata/iptables_conflicts.rules
 
 The terminal you installed from may not find `fwrule` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
 
-`install.sh` needs nothing in advance. It brings the V compiler if you have none or an older one, and installs a C compiler and `unzip` if they are missing.
+On Fedora, Arch, openSUSE, Debian from 12 on and Ubuntu from 22.04 on, `install.sh` needs nothing in advance. On Alpine it needs bash, so run `apk add bash` as root there first. The script brings the V compiler if you have none or an older one, or if the build with yours fails. It installs a C compiler and `unzip` if they are missing.
+
+On an older Debian or Ubuntu, the release of V does not start. Build V from source there before you run `install.sh`. That takes a few minutes and about 3 GB of memory:
+
+```bash
+sudo apt-get install git make gcc libc6-dev
+git clone --depth 1 https://github.com/vlang/v ~/v
+make -C ~/v
+sudo ~/v/v symlink
+```
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.

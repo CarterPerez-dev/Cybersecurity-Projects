@@ -32,9 +32,9 @@
 sudo cisaudit
 ```
 
-`install.sh` copies the tool to `/usr/local/lib/cisaudit` and links `/usr/local/bin/cisaudit` to it. It uses sudo only when `/usr/local` is not writable. The installed copy does not follow changes in the clone, so run `install.sh` again after an update.
+`install.sh` copies the tool to `/usr/local/lib/cisaudit` and links `/usr/local/bin/cisaudit` to it. It uses sudo, or doas where there is no sudo, only when `/usr/local` is not writable. The installed copy does not follow changes in the clone, so run `install.sh` again after an update.
 
-On openSUSE, `sudo` does not search `/usr/local/bin`. Write `sudo "$(command -v cisaudit)"` there instead of `sudo cisaudit`.
+If `sudo` answers `command not found`, it does not search `/usr/local/bin`. That is so on openSUSE, Kali, Debian testing, Rocky Linux, and others. Write `sudo "$(command -v cisaudit)"` there instead of `sudo cisaudit`.
 
 Set `PREFIX` to install somewhere else:
 

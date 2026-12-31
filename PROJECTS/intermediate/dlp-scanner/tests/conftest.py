@@ -4,6 +4,7 @@ conftest.py
 """
 
 import logging
+import os
 import tempfile
 from pathlib import Path
 from collections.abc import Generator, Iterator
@@ -12,6 +13,16 @@ import pytest
 
 from dlp_scanner.config import ScanConfig
 from dlp_scanner.models import Finding, Location
+
+
+def pytest_configure() -> None:
+    """
+    Keep the files of the tests where programs may run, which /tmp may forbid
+    """
+    if "PYTEST_DEBUG_TEMPROOT" not in os.environ:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        cache.mkdir(parents = True, exist_ok = True)
+        os.environ["PYTEST_DEBUG_TEMPROOT"] = str(cache)
 
 
 @pytest.fixture(autouse = True)

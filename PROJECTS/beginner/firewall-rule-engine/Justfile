@@ -9,6 +9,9 @@ version := "1.0.0"
 src     := "src/"
 bin     := "bin/" + project
 
+flags_for_alpine := if path_exists("/etc/alpine-release") == "true" { "-gc none" } else { "" }
+export VFLAGS    := env("VFLAGS", flags_for_alpine)
+
 default:
     @just --list --unsorted
 

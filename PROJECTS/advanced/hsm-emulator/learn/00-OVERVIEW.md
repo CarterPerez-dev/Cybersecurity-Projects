@@ -57,8 +57,8 @@ You do not need prior HSM experience. You do need some comfort with the followin
 
 **Tools you'll need** (`install.sh` brings what is missing):
 - **Zig 0.17.1** to build the module. The exact version matters: Zig changes its language and build API between releases, and older compilers reject this code.
-- **OpenSC** for `pkcs11-tool` and `pkcs11-spy`. On Debian or Ubuntu: `apt install opensc`.
-- **OpenSSL development headers** (`libssl-dev`) so the module can link `libcrypto` for RSA.
+- **OpenSC** for `pkcs11-tool` and `pkcs11-spy`. On Debian or Ubuntu: `apt install opensc`. Alpine has it in the community repository, which `setup-apkrepos -o` switches on.
+- **OpenSSL 3 or newer with its development headers** (`libssl-dev`) so the module can link `libcrypto` for RSA.
 
 **Helpful but not required:**
 - A reading of the [PKCS#11 v2.40 base specification](https://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/os/pkcs11-base-v2.40-os.html). You can also just read [`01-CONCEPTS.md`](./01-CONCEPTS.md) and pick up the spec when something is unclear.

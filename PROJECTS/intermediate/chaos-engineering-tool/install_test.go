@@ -13,16 +13,36 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 )
 
 const (
-	keepsHome      = "readonly HOME\n"
-	ofSomebodyElse = "/usr"
+	keepsHome           = "readonly HOME\n"
+	ofSomebodyElse      = "/usr"
+	thatFailsForAnother = "100"
+
+	severalOwners = keepsHome + `[() {
+    case "$1:${KHAOS_TEST_THEIRS:-}:" in
+        !:*) shift; ! [ "$@"; return ;;
+        -[Ow]*":$2:"*) return 1 ;;
+    esac
+    case "$1:${KHAOS_TEST_SHARED:-}:" in -O*":$2:"*) return 1 ;; esac
+    builtin [ "$@"
+}
+`
+	statOfSeveralOwners = `
+case ":${KHAOS_TEST_THEIRS:-}:${KHAOS_TEST_SHARED:-}:" in
+    *":${!#}:"*) echo "$KHAOS_TEST_OWNER"; exit ;;
+esac
+PATH=/usr/bin:/bin
+exec stat "$@"
+`
 )
 
 type installerFixture struct {
@@ -44,9 +64,9 @@ func newInstallerFixture(t *testing.T) installerFixture {
 		}
 	}
 	for _, name := range []string{
-		"awk", "basename", "bash", "cat", "chmod", "cp", "date", "dirname",
-		"env", "grep", "head", "install", "ln", "mkdir", "mktemp", "mv", "rm",
-		"sha256sum", "sort", "tar", "gzip",
+		"basename", "bash", "cat", "chmod", "cp", "cut", "date", "dirname",
+		"du", "env", "grep", "gzip", "head", "install", "ln", "mkdir",
+		"mktemp", "mv", "rm", "sed", "sha256sum", "sort", "stat", "tar",
 	} {
 		path, err := exec.LookPath(name)
 		if err != nil {
@@ -66,13 +86,16 @@ func newInstallerFixture(t *testing.T) installerFixture {
 		env: []string{
 			"PATH=" + bin, "HOME=" + home, "SHELL=/bin/bash", "NO_COLOR=1",
 			"XDG_CACHE_HOME=" + filepath.Join(root, "cache"),
-			"KHAOS_TEST_ROOT=" + root,
+			"KHAOS_TEST_ROOT=" + root, `KHAOS_TEST_WRITE_OUT=\n`,
 			"BASH_ENV=" + filepath.Join(root, "keeps-home"),
 		},
 	}
 	writeFile(t, filepath.Join(root, "keeps-home"), keepsHome)
-	fixture.command(t, "id", `if [ "$1" = -un ]; then echo owner; exit; fi
-echo "${KHAOS_TEST_UID:-1000}"
+	fixture.command(t, "id", `case "$1" in
+    -un) echo owner ;;
+    -u) echo "${KHAOS_TEST_UID:-1000}" ;;
+    UNKNOWN) exit 1 ;;
+esac
 `)
 	fixture.command(t, "uname", `case "$1" in
 -s) printf '%s\n' "${KHAOS_TEST_SYSTEM:-Linux}" ;;
@@ -80,24 +103,33 @@ echo "${KHAOS_TEST_UID:-1000}"
 esac
 `)
 	fixture.command(t, "curl", `cat >/dev/null
-destination=
-url=
-while [ "$#" -gt 0 ]; do
+ends_with="$KHAOS_TEST_WRITE_OUT"
+while [ "$#" -gt 1 ]; do
     case "$1" in
-        --output) destination="$2"; shift 2 ;;
-        http*) url="$1"; shift ;;
-        *) shift ;;
+        -o|--output) exit 23 ;;
+        -w) ends_with="$2"; shift ;;
     esac
+    shift
 done
-case "$url" in
-    */checksums.txt) cp "$KHAOS_TEST_ROOT/checksums.txt" "$destination" ;;
+from_go() { [ "${KHAOS_TEST_GO:-0}" = 1 ] || exit 6; cat "$KHAOS_TEST_ROOT/$1"; }
+case "$1" in
+    */checksums.txt) cat "$KHAOS_TEST_ROOT/checksums.txt" ;;
     */khaos_linux_amd64.tar.gz)
         [ "${KHAOS_TEST_MISSING_RELEASE:-0}" = 0 ] || exit 22
-        cp "$KHAOS_TEST_ROOT/release.tar.gz" "$destination"
+        cat "$KHAOS_TEST_ROOT/release.tar.gz"
         ;;
+    "https://go.dev/VERSION?m=text") from_go go-version ;;
+    https://dl.google.com/go/go1.99.0.linux-amd64.tar.gz.sha256) from_go go.sha256 ;;
+    https://dl.google.com/go/go1.99.0.linux-amd64.tar.gz) from_go go.tar.gz ;;
     *) exit 22 ;;
 esac
+printf '%s' "$ends_with"
 `)
+	fixture.command(
+		t, "getent", `[ "$*" = "passwd newcomer" ] || exit 2
+echo "newcomer:x:1001:1001::$KHAOS_TEST_ROOT/newcomer:/bin/bash"
+`,
+	)
 	fixture.command(
 		t,
 		"docker",
@@ -124,7 +156,18 @@ func (f installerFixture) command(t *testing.T, name, body string) {
 
 func (f installerFixture) archive(t *testing.T, body string) {
 	t.Helper()
-	path := filepath.Join(f.root, "release.tar.gz")
+	checksum := f.pack(t, "release.tar.gz", "khaos", body)
+	writeFile(
+		t, filepath.Join(f.root, "checksums.txt"),
+		checksum+"  khaos_linux_amd64.tar.gz\n",
+	)
+}
+
+func (f installerFixture) pack(
+	t *testing.T, name, program, body string,
+) (checksum string) {
+	t.Helper()
+	path := filepath.Join(f.root, name)
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +175,7 @@ func (f installerFixture) archive(t *testing.T, body string) {
 	compressed := gzip.NewWriter(file)
 	archive := tar.NewWriter(compressed)
 	if err := archive.WriteHeader(&tar.Header{
-		Name: "khaos", Mode: 0o755, Size: int64(len(body)),
+		Name: program, Mode: 0o755, Size: int64(len(body)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,12 +193,7 @@ func (f installerFixture) archive(t *testing.T, body string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checksum := fmt.Sprintf("%x  khaos_linux_amd64.tar.gz\n",
-		sha256.Sum256(contents))
-	if err := os.WriteFile(filepath.Join(f.root, "checksums.txt"),
-		[]byte(checksum), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	return fmt.Sprintf("%x", sha256.Sum256(contents))
 }
 
 func (f installerFixture) run(t *testing.T, args ...string) (string, error) {
@@ -164,6 +202,18 @@ func (f installerFixture) run(t *testing.T, args ...string) (string, error) {
 		append([]string{f.script}, args...)...)
 	cmd.Dir = f.root
 	cmd.Env = f.env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (f installerFixture) typed(
+	t *testing.T, commands string,
+) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(
+		t.Context(), "/bin/bash", "-c", commands, "test", f.script,
+	)
+	cmd.Dir, cmd.Env = f.root, f.env
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -243,21 +293,30 @@ func (f installerFixture) files(t *testing.T) []string {
 }
 
 func TestInstallerHelpAndInvalidArgumentsHaveNoSideEffects(t *testing.T) {
-	for _, args := range [][]string{
-		{"--help"},
-		{"--unknown"},
-		{"--prefix"},
-		{"--version"},
-		{"--prefix="},
-		{"--prefix", ""},
-		{"--prefix", "one:two"},
-		{"--version=not-a-tag"},
+	const (
+		needsDirectory = "x --prefix needs a directory\n"
+		needsRelease   = "x --version needs a release, such as v0.1.0\n"
+	)
+
+	for _, each := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--help"}, "--prefix DIR"},
+		{[]string{"--unknown"}, "x unknown option: --unknown (try --help)\n"},
+		{[]string{"--prefix"}, needsDirectory},
+		{[]string{"--prefix="}, needsDirectory},
+		{[]string{"--prefix", ""}, needsDirectory},
+		{[]string{"--prefix", "one:two"}, "cannot be on the PATH\n"},
+		{[]string{"--version"}, needsRelease},
+		{[]string{"--version=not-a-tag"}, needsRelease},
 	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+		t.Run(strings.Join(each.args, " "), func(t *testing.T) {
 			fixture := newInstallerFixture(t)
-			output, err := fixture.run(t, args...)
-			if (err == nil) != (args[0] == "--help") {
-				t.Fatalf("exit = %v: %s", err, output)
+			output, err := fixture.run(t, each.args...)
+			if (err == nil) != (each.args[0] == "--help") ||
+				!strings.Contains(output, each.want) {
+				t.Fatalf("exit = %v, want %q: %s", err, each.want, output)
 			}
 			if _, err := os.Stat(fixture.prefix); !os.IsNotExist(err) {
 				t.Fatal("argument handling changed the install directory")
@@ -351,10 +410,11 @@ func TestInstallerAddsToTheFilesThatBashReads(t *testing.T) {
 	}
 }
 
-// bash, sh and zsh leave the tilde in --prefix=~/bin as it is, and a relative
-// directory on PATH is another one after every cd.
-func TestInstallerRefusesADirectoryThatIsNotAbsolute(t *testing.T) {
-	for _, directory := range []string{"~/bin", "bin", "./bin", "../bin"} {
+func TestInstallerTakesADirectoryHoweverItIsNamed(t *testing.T) {
+	for directory, folder := range map[string]string{
+		"~/tools": "home/tools", "~": "home", "tools": "tools",
+		"my tools": "my tools",
+	} {
 		for name, given := range map[string]struct{ args, env []string }{
 			"beside its flag":    {args: []string{"--prefix", directory}},
 			"joined to its flag": {args: []string{"--prefix=" + directory}},
@@ -365,17 +425,23 @@ func TestInstallerRefusesADirectoryThatIsNotAbsolute(t *testing.T) {
 			t.Run(directory+" "+name, func(t *testing.T) {
 				fixture := newInstallerFixture(t)
 				fixture.env = append(fixture.env, given.env...)
-				before := fixture.files(t)
 
 				output, err := fixture.run(
 					t, append([]string{"--no-docker"}, given.args...)...,
 				)
-				if err == nil ||
-					!strings.Contains(output, "must be an absolute directory") {
+				if err != nil {
 					t.Fatalf("%v\n%s", err, output)
 				}
-				if after := fixture.files(t); !slices.Equal(after, before) {
-					t.Fatalf("a refused directory left %v", after)
+				wanted := filepath.Join(fixture.root, folder)
+				if _, err := os.Stat(
+					filepath.Join(wanted, "khaos"),
+				); err != nil {
+					t.Error(err)
+				}
+				profile := filepath.Join(fixture.root, "home", ".profile")
+				line := `export PATH="` + wanted + `:$PATH"`
+				if text := readFile(t, profile); !strings.Contains(text, line) {
+					t.Errorf("a login reads %q", text)
 				}
 			})
 		}
@@ -456,23 +522,16 @@ if [ "$1" = install ]; then ln -s "`+real+`" "`+tar+`"; fi
 }
 
 func TestInstallerThatStopsSaysSoAndLeavesNothing(t *testing.T) {
-	const cause = "wget: unable to resolve host address 'go.dev'"
+	const cause = "x cannot reach go.dev to download Go"
 
 	fixture := newInstallerFixture(t)
 	source, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture.env = append(fixture.env, "KHAOS_SOURCE_DIR="+source)
-	if err := os.Remove(filepath.Join(fixture.bin, "curl")); err != nil {
-		t.Fatal(err)
-	}
-	fixture.command(t, "wget", `for option in "$@"; do
-    case "$option" in -q|--quiet) exit 4 ;; esac
-done
-echo "`+cause+`" >&2
-exit 4
-`)
+	fixture.env = append(
+		fixture.env, "KHAOS_SOURCE_DIR="+source, "KHAOS_TEST_MISSING_RELEASE=1",
+	)
 
 	output, err := fixture.run(t, "--no-docker", "--prefix", fixture.prefix)
 	if err == nil {
@@ -514,7 +573,9 @@ func TestInstallerRejectsBadChecksumBeforeReplacingExistingBinary(
 		t.Fatal(err)
 	}
 	output, err := fixture.run(t, "--prefix", fixture.prefix)
-	if err == nil || !strings.Contains(output, "Checksum mismatch") {
+	if err == nil || !strings.Contains(
+		output, "khaos_linux_amd64.tar.gz does not match its checksum",
+	) {
 		t.Fatalf("corrupt release accepted: %v\n%s", err, output)
 	}
 	contents, err := os.ReadFile(installed)
@@ -551,6 +612,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "$destination" in "$XDG_CACHE_HOME"/*) ;; *) echo "builds in $destination" >&2; exit 82 ;; esac
+case "$TMPDIR" in "$XDG_CACHE_HOME"/*) ;; *) echo "TMPDIR is $TMPDIR" >&2; exit 84 ;; esac
 printf '#!/bin/bash\nprintf "khaos source-fixture\\n"\n' > "$destination"
 chmod 0755 "$destination"
 `,
@@ -585,13 +647,12 @@ while [ "$1" != -o ]; do shift; done
 printf '#!/bin/bash\necho khaos from the clone\n' > "$2"
 chmod 0755 "$2"
 `)
-	clone := filepath.Join(
-		fixture.root, "cache", "khaos", "install", "source", "main",
-	)
-	return fixture, clone
+	return fixture, filepath.Join(fixture.root, "cache", "khaos-src")
 }
 
-func (f installerFixture) pipe(t *testing.T) (string, error) {
+func (f installerFixture) pipe(
+	t *testing.T, args ...string,
+) (string, error) {
 	t.Helper()
 	script, err := os.Open(f.script)
 	if err != nil {
@@ -599,9 +660,11 @@ func (f installerFixture) pipe(t *testing.T) (string, error) {
 	}
 	defer script.Close()
 	install := exec.CommandContext(
-		t.Context(), "/bin/bash", "-s", "--", "--no-docker",
-		"--prefix", f.prefix,
+		t.Context(), "/bin/bash", append([]string{
+			"-s", "--", "--no-docker", "--prefix", f.prefix,
+		}, args...)...,
 	)
+	install.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	install.Dir, install.Env, install.Stdin = f.root, f.env, script
 	output, err := install.CombinedOutput()
 	return string(output), err
@@ -630,13 +693,64 @@ func readFile(t *testing.T, path string) string {
 // a file in it.
 func TestInstallerReplacesACloneThatWasInterrupted(t *testing.T) {
 	fixture, clone := newFixtureThatClones(t)
-	if err := os.MkdirAll(filepath.Join(clone, ".git"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, left := range []string{clone, clone + ".part"} {
+		if err := os.MkdirAll(filepath.Join(left, ".git"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	output, err := fixture.pipe(t)
 	if err != nil || !strings.Contains(output, "khaos from the clone") {
 		t.Fatalf("%v\n%s", err, output)
+	}
+}
+
+func TestInstallerUpdatesTheCloneItHas(t *testing.T) {
+	const logsAndPulls = `echo "$*" >> "$KHAOS_TEST_ROOT/git-calls"
+[ "${3:-}" != pull ] || exit "$KHAOS_TEST_PULL"
+`
+
+	for pull, isUpdated := range map[string]bool{"0": true, "1": false} {
+		t.Run("exit "+pull, func(t *testing.T) {
+			fixture, clone := newFixtureThatClones(t)
+			fixture.command(t, "git", logsAndPulls+gitThatClones)
+			fixture.env = append(fixture.env, "KHAOS_TEST_PULL="+pull)
+
+			if output, err := fixture.pipe(t); err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			output, err := fixture.pipe(t)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+
+			calls := readFile(t, filepath.Join(fixture.root, "git-calls"))
+			update := "-C " + clone + " pull --ff-only --quiet\n"
+			if strings.Count(calls, "clone ") != 1 ||
+				strings.Count(calls, update) != 1 {
+				t.Errorf("git got %q", calls)
+			}
+			const old = "! pull failed; using existing clone\n"
+			if strings.Contains(output, old) == isUpdated {
+				t.Errorf("the clone is up to date: %v\n%s", isUpdated, output)
+			}
+		})
+	}
+}
+
+func TestInstallerRefusesARepositoryWithoutKhaos(t *testing.T) {
+	fixture, clone := newFixtureThatClones(t)
+	fixture.command(t, "git", "mkdir -p \"${!#}/.git\"\n")
+
+	output, err := fixture.pipe(t)
+
+	want := "  x https://github.com/CarterPerez-dev/khaos.git has no module " +
+		"github.com/CarterPerez-dev/khaos\nx install failed\n"
+	if err == nil || !strings.HasSuffix(output, want) {
+		t.Errorf("%v, want %q:\n%s", err, want, output)
+	}
+	if _, err := os.Stat(clone); err == nil {
+		t.Error("the repository is kept")
 	}
 }
 
@@ -666,8 +780,12 @@ func TestInstallerLeavesACloneInItsPlaceWithoutANewOne(t *testing.T) {
 	writeFile(t, filepath.Join(clone, "notes"), "mine")
 	fixture.command(t, "git", "exit 128\n")
 
-	if output, err := fixture.pipe(t); err == nil {
-		t.Fatalf("an installation without a clone succeeded:\n%s", output)
+	output, err := fixture.pipe(t)
+
+	want := "  x clone failed from https://github.com/CarterPerez-dev/" +
+		"khaos.git\nx install failed\n"
+	if err == nil || !strings.HasSuffix(output, want) {
+		t.Fatalf("%v, want %q:\n%s", err, want, output)
 	}
 	if text := readFile(t, filepath.Join(clone, "notes")); text != "mine" {
 		t.Errorf("the notes say %q", text)
@@ -686,18 +804,879 @@ func TestInstallerClonesTheLineEndsOfTheRepository(t *testing.T) {
 	}
 
 	writeFile(t, module, "module github.com/CarterPerez-dev/khaos\r\n")
-	fixture.command(t, "git", `case "$*" in
-    *"get-url origin") echo https://github.com/CarterPerez-dev/khaos.git ;;
-    *--show-current) echo main ;;
-    *" clone "*|"clone "*) exit 1 ;;
-esac
-`)
+	fixture.command(t, "git", "[ \"$1\" != clone ]\n")
 	if output, err := fixture.pipe(t); err != nil {
 		t.Errorf(
 			"a clone of an earlier installer is not used: %v\n%s",
 			err,
 			output,
 		)
+	}
+}
+
+func goStub(version string) string {
+	return "version=" + version + `
+case "${GOROOT:-}${GOTOOLCHAIN:-}${GO111MODULE:-}${GOWORK:-}" in *broken*) exit 2 ;; esac
+case "${GOEXPERIMENT:-}${GOTMPDIR:-}${GOAMD64:-}${GOARM64:-}" in *broken*) exit 2 ;; esac
+case "$1 $2" in
+    "env GOVERSION") echo "go$version"; exit ;;
+    "env "*) echo "$2"; exit ;;
+esac
+echo "go$version in $PWD: $*" >> "$KHAOS_TEST_ROOT/go-calls"
+case " ${KHAOS_TEST_CANNOT_BUILD:-} " in *" $version "*) exit 1 ;; esac
+module="${GOMODCACHE:-${GOPATH:-$HOME/go}/pkg/mod}/dependency"
+mkdir -p "$module" "${XDG_CONFIG_HOME:-$HOME/.config}/go"
+: > "$module/code.go"
+[ -z "${GOPATH:-}" ] || [ "${GOFLAGS:-}" = -modcacherw ] || chmod 500 "$module"
+while [ "$1" != -o ]; do shift; done
+printf '#!/bin/bash\necho "khaos built by go%s"\n' "$version" > "$2"
+chmod 0755 "$2"
+`
+}
+
+func (f installerFixture) offersGo(t *testing.T) {
+	t.Helper()
+	checksum := f.pack(
+		t, "go.tar.gz", "go/bin/go",
+		"#!/bin/bash\nset -eu\n"+goStub("1.99.0"),
+	)
+	writeFile(t, filepath.Join(f.root, "go.sha256"), checksum)
+	writeFile(t, filepath.Join(f.root, "go-version"), "go1.99.0\ntime 2026\n")
+}
+
+func TestInstallerBringsGoForTheBuildOnly(t *testing.T) {
+	for name, each := range map[string]struct {
+		installed   string
+		cannotBuild string
+	}{
+		"when it is missing":     {"", ""},
+		"when it is too old":     {"1.20.14", ""},
+		"when it cannot build":   {"1.26.5", "1.26.5"},
+		"when it does not start": {"broken", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, clone := newFixtureThatClones(t)
+			fixture.offersGo(t)
+			if err := os.Remove(filepath.Join(fixture.bin, "go")); err != nil {
+				t.Fatal(err)
+			}
+			home := filepath.Join(fixture.root, "home")
+			fixture.env = append(
+				fixture.env, "KHAOS_TEST_GO=1",
+				"KHAOS_TEST_CANNOT_BUILD="+each.cannotBuild,
+				"GOMODCACHE="+filepath.Join(home, "modules"),
+			)
+			switch each.installed {
+			case "":
+			case "broken":
+				fixture.command(t, "go", "exit 126\n")
+			default:
+				fixture.command(t, "go", goStub(each.installed))
+			}
+
+			output, err := fixture.pipe(t)
+			if err != nil ||
+				!strings.Contains(output, "khaos built by go1.99.0") {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			if strings.Contains(output, "dev commands") {
+				t.Error("the recipes need the Go that is deleted")
+			}
+			if left, err := os.ReadDir(filepath.Dir(clone)); err != nil ||
+				len(left) != 1 {
+				t.Errorf("%v is left in the cache (%v)", left, err)
+			}
+			for _, name := range []string{"go", "modules", ".config"} {
+				if _, err := os.Stat(
+					filepath.Join(home, name),
+				); err == nil {
+					t.Errorf("there is a %s in the home", name)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallerGivesUpWhenNoGoCanBuild(t *testing.T) {
+	fixture, _ := newFixtureThatClones(t)
+	fixture.offersGo(t)
+	fixture.command(t, "go", goStub("1.26.5"))
+	fixture.env = append(
+		fixture.env, "KHAOS_TEST_GO=1",
+		"KHAOS_TEST_CANNOT_BUILD=1.26.5 1.99.0",
+	)
+
+	output, err := fixture.pipe(t)
+
+	for _, want := range []string{
+		"! the build with your Go failed; trying again with one for this build only\n",
+		"  x the build failed\nx install failed\n",
+	} {
+		if err == nil || !strings.Contains(output, want) {
+			t.Errorf("%v, the output does not say %q:\n%s", err, want, output)
+		}
+	}
+	if _, err := os.Stat(fixture.prefix); err == nil {
+		t.Error("there is a folder for a khaos that was not built")
+	}
+}
+
+func TestInstallerRefusesAGoThatWasDamagedOnTheWay(t *testing.T) {
+	fixture, _ := newFixtureThatClones(t)
+	fixture.offersGo(t)
+	writeFile(
+		t, filepath.Join(fixture.root, "go.sha256"), strings.Repeat("0", 64),
+	)
+	if err := os.Remove(filepath.Join(fixture.bin, "go")); err != nil {
+		t.Fatal(err)
+	}
+	fixture.env = append(fixture.env, "KHAOS_TEST_GO=1")
+
+	output, err := fixture.pipe(t)
+
+	want := "go1.99.0.linux-amd64.tar.gz does not match its checksum"
+	if err == nil || !strings.Contains(output, want) {
+		t.Errorf("%v\n%s", err, output)
+	}
+	if _, err := os.Stat(
+		filepath.Join(fixture.root, "go-calls"),
+	); err == nil {
+		t.Error("the damaged Go was started")
+	}
+}
+
+func TestInstallerBuildsDespiteTheGoSettingsOfTheUser(t *testing.T) {
+	for _, setting := range []string{
+		"GOROOT", "GOTOOLCHAIN", "GO111MODULE", "GOWORK", "GOEXPERIMENT",
+		"GOTMPDIR", "GOAMD64", "GOARM64",
+	} {
+		t.Run(setting, func(t *testing.T) {
+			fixture, _ := newFixtureThatClones(t)
+			fixture.command(t, "go", goStub("1.26.5"))
+			fixture.env = append(fixture.env, setting+"=broken")
+
+			output, err := fixture.pipe(t)
+			if err != nil ||
+				!strings.Contains(output, "khaos built by go1.26.5") {
+				t.Errorf("%v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestInstallerRecordsTheCommitWhereGitAnswers(t *testing.T) {
+	const answers = "case \"$1\" in rev-parse) exit \"$KHAOS_TEST_GIT\" ;; esac\n"
+
+	for git, want := range map[string]string{
+		"0":   " build -buildvcs=auto ",
+		"128": " build -buildvcs=false ",
+	} {
+		t.Run("exit "+git, func(t *testing.T) {
+			fixture, _ := newFixtureThatClones(t)
+			fixture.command(t, "git", answers+gitThatClones)
+			fixture.command(t, "go", goStub("1.26.5"))
+			fixture.env = append(fixture.env, "KHAOS_TEST_GIT="+git)
+
+			if output, err := fixture.pipe(t); err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			calls := readFile(t, filepath.Join(fixture.root, "go-calls"))
+			if !strings.Contains(calls, want) {
+				t.Errorf("go got %q", calls)
+			}
+		})
+	}
+}
+
+func TestInstallerClonesTheVersionThatWasAskedFor(t *testing.T) {
+	const fork = "https://example.org/fork.git"
+
+	for name, each := range map[string]struct {
+		env, args []string
+		want      string
+	}{
+		"a release": {
+			nil,
+			[]string{"--version", "v1.2.3"},
+			" --branch v1.2.3 --quiet https://github.com/CarterPerez-dev/khaos.git ",
+		},
+		"a branch": {
+			[]string{"KHAOS_REF=feature/next"},
+			nil,
+			" --branch feature/next --quiet https://github.com/CarterPerez-dev/khaos.git ",
+		},
+		"a fork": {
+			[]string{"KHAOS_REPO_URL=" + fork},
+			nil,
+			" --branch main --quiet " + fork + " ",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, clone := newFixtureThatClones(t)
+			fixture.command(
+				t, "git",
+				`echo "$*" >> "$KHAOS_TEST_ROOT/git-calls"`+"\n"+gitThatClones,
+			)
+			fixture.env = append(fixture.env, each.env...)
+			writeFile(
+				t, filepath.Join(clone, "go.mod"),
+				"module github.com/CarterPerez-dev/khaos\n",
+			)
+
+			output, err := fixture.run(
+				t, append(
+					[]string{"--no-docker", "--source"}, each.args...,
+				)...,
+			)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			calls := readFile(t, filepath.Join(fixture.root, "git-calls"))
+			if !strings.Contains(calls, each.want) {
+				t.Errorf("git got %q", calls)
+			}
+			if left, err := os.ReadDir(filepath.Dir(clone)); err != nil ||
+				len(left) != 1 {
+				t.Errorf("%v is left in the cache (%v)", left, err)
+			}
+		})
+	}
+}
+
+func (f installerFixture) movesIntoAPackage(t *testing.T, tool string) {
+	t.Helper()
+	f.command(t, "sudo", "exec \"$@\"\n")
+	f.command(t, "apt-get", `[ "$1" = install ] || exit 0
+for name; do
+    if [ -e "$KHAOS_TEST_ROOT/packages/$name" ]; then
+        cp -P "$KHAOS_TEST_ROOT/packages/$name" "$KHAOS_TEST_ROOT/bin/$name"
+    fi
+done
+if [ "${KHAOS_TEST_CTRL_C:-0}" = 1 ]; then trap '' INT; kill -INT 0; fi
+exit "${KHAOS_TEST_APT:-0}"
+`)
+	packages := filepath.Join(f.root, "packages")
+	if err := os.Mkdir(packages, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(
+		filepath.Join(f.bin, tool), filepath.Join(packages, tool),
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallerTakesAReleaseWithToolsFromAPackage(t *testing.T) {
+	for _, tool := range []string{"curl", "tar", "gzip"} {
+		t.Run(tool, func(t *testing.T) {
+			fixture := newInstallerFixture(t)
+			fixture.movesIntoAPackage(t, tool)
+			fixture.env = append(
+				fixture.env, "KHAOS_TEST_APT="+thatFailsForAnother,
+			)
+
+			output, err := fixture.pipe(t)
+
+			if err != nil || !strings.Contains(output, "khaos fixture") ||
+				strings.Contains(output, "will build from source") {
+				t.Errorf("%v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestInstallerGetsWhatItLacksFromAPackage(t *testing.T) {
+	for _, tool := range []string{"git", "curl", "tar", "gzip"} {
+		for _, status := range []string{"0", thatFailsForAnother} {
+			for _, option := range []string{"--no-docker", "--source"} {
+				t.Run(tool+" "+status+" "+option, func(t *testing.T) {
+					fixture, _ := newFixtureThatClones(t)
+					fixture.offersGo(t)
+					fixture.movesIntoAPackage(t, tool)
+					if err := os.Remove(
+						filepath.Join(fixture.bin, "go"),
+					); err != nil {
+						t.Fatal(err)
+					}
+					fixture.env = append(
+						fixture.env, "KHAOS_TEST_GO=1",
+						"KHAOS_TEST_APT="+status,
+					)
+
+					output, err := fixture.pipe(t, option)
+					if err != nil ||
+						!strings.Contains(output, "khaos built by go1.99.0") {
+						t.Errorf("%v\n%s", err, output)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestInstallerSaysThatItCannotGetGit(t *testing.T) {
+	fixture, _ := newFixtureThatClones(t)
+	fixture.movesIntoAPackage(t, "git")
+	if err := os.Remove(
+		filepath.Join(fixture.root, "packages", "git"),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := fixture.pipe(t)
+
+	want := "  x could not install git; install it then re-run\n" +
+		"x install failed\n"
+	if err == nil || !strings.HasSuffix(output, want) {
+		t.Errorf("%v, want %q:\n%s", err, want, output)
+	}
+}
+
+func TestInstallerStopsWhenThePackageManagerTakesTheCtrlC(t *testing.T) {
+	const interrupted = 130
+	letProgramsReceiveSignals(t)
+
+	for name, each := range map[string]struct{ tool, setting, next string }{
+		"before the usual clone": {"git", "KHAOS_REF=", "cloning"},
+		"before one of a branch": {"git", "KHAOS_REF=next", "cloning"},
+		"before it brings a go":  {"tar", "KHAOS_TEST_GO=1", "downloading go"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, clone := newFixtureThatClones(t)
+			fixture.offersGo(t)
+			fixture.command(t, "go", goStub("1.20.14"))
+			fixture.movesIntoAPackage(t, each.tool)
+			fixture.env = append(
+				fixture.env, "KHAOS_TEST_CTRL_C=1", each.setting,
+			)
+
+			output, err := fixture.pipe(t)
+
+			var stopped *exec.ExitError
+			if !errors.As(err, &stopped) || stopped.ExitCode() != interrupted {
+				t.Errorf("%v\n%s", err, output)
+			}
+			if strings.Contains(output, each.next) {
+				t.Errorf("it went on:\n%s", output)
+			}
+			unfinished := filepath.Join(filepath.Dir(clone), "khaos-*.*")
+			if left, err := filepath.Glob(unfinished); err != nil ||
+				len(left) != 0 {
+				t.Errorf("%v is left behind (%v)", left, err)
+			}
+		})
+	}
+}
+
+func TestInstallerUnpacksAReleaseOnlyWithTheToolsForIt(t *testing.T) {
+	fixture, _ := newFixtureThatClones(t)
+	fixture.env = append(fixture.env, "KHAOS_TEST_MISSING_RELEASE=0")
+	fixture.command(t, "go", goStub("1.26.5"))
+	if err := os.Remove(filepath.Join(fixture.bin, "tar")); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := fixture.pipe(t)
+
+	want := "no tar or gzip to unpack the release; will build from source"
+	if err != nil || !strings.Contains(output, want) ||
+		!strings.Contains(output, "khaos built by go1.26.5") {
+		t.Errorf("%v\n%s", err, output)
+	}
+}
+
+func homeOfWhoeverRunsThis(t *testing.T) string {
+	t.Helper()
+	answer, err := exec.CommandContext(
+		t.Context(), "/bin/bash", "-c", "unset HOME; echo ~",
+	).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(answer))
+}
+
+func TestInstallerFindsTheHomeWhereNothingNamesIt(t *testing.T) {
+	const showFolders = `
+echo "$CACHE_DIR"
+echo "$INSTALL_DIR"
+env | grep ^HOME=
+`
+	home := homeOfWhoeverRunsThis(t)
+
+	for name, isHome := range map[string]func(string) bool{
+		"not set": func(setting string) bool {
+			return strings.HasPrefix(setting, "HOME=")
+		},
+		"empty": func(string) bool { return false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newInstallerFixture(t)
+			fixture.env = slices.DeleteFunc(
+				append(fixture.env, "HOME=", "XDG_CACHE_HOME="), isHome,
+			)
+
+			output := fixture.runInsteadOfInstalling(t, showFolders)
+
+			want := home + "/.cache\n" + home + "/.local/bin\nHOME=" + home +
+				"\n"
+			if output != want {
+				t.Errorf("%q, want %q", output, want)
+			}
+		})
+	}
+}
+
+func (f installerFixture) leaveToSomebodyElse(
+	t *testing.T, owner string, folders ...string,
+) {
+	t.Helper()
+	for _, folder := range folders {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(f.bin, "stat")); err != nil {
+		t.Fatal(err)
+	}
+	f.command(t, "stat", statOfSeveralOwners)
+	writeFile(t, filepath.Join(f.root, "keeps-home"), fmt.Sprintf(
+		"export KHAOS_TEST_OWNER='%s' KHAOS_TEST_THEIRS='%s'\n%s",
+		owner, strings.Join(folders, ":"), severalOwners,
+	))
+}
+
+func TestInstallerSaysWhichFoldersOfTheHomeItNeedsBack(t *testing.T) {
+	for name, each := range map[string]struct {
+		owner, whose, asRoot string
+		theirs, needed       []string
+	}{
+		"one for khaos": {
+			"root", "root", "sudo",
+			[]string{".local/my tools"},
+			[]string{".local/my tools"},
+		},
+		"one for the build": {
+			"root", "root", "sudo", []string{".cache"}, []string{".cache"},
+		},
+		"one that khaos uses itself": {
+			"root", "root", "sudo",
+			[]string{".cache/khaos"},
+			[]string{".cache/khaos"},
+		},
+		"two in one line": {
+			"root", "root", "doas",
+			[]string{".cache/khaos-src", ".local"},
+			[]string{".local", ".cache/khaos-src"},
+		},
+		"one with others in it": {
+			"root", "root", "sudo",
+			[]string{".local", ".local/my tools", ".cache", ".cache/khaos"},
+			[]string{".local", ".cache"},
+		},
+		"one inside of the clone, where git writes": {
+			"root", "somebody else", "sudo",
+			[]string{".cache/khaos-src/.git/objects/.theirs"},
+			[]string{".cache/khaos-src"},
+		},
+		"one of somebody without a name": {
+			"UNKNOWN", "somebody else", "sudo",
+			[]string{".local"},
+			[]string{".local"},
+		},
+		"one that nobody here can give back": {
+			"root", "root", "as root:", []string{".local"}, []string{".local"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, _ := newFixtureThatClones(t)
+			fixture.env = append(fixture.env, "XDG_CACHE_HOME=")
+			home := filepath.Join(fixture.root, "home")
+			fixture.prefix = filepath.Join(home, ".local/my tools/bin")
+			fixture.command(t, "chown", "printf '%s\\n' \"$@\"\n")
+			if each.asRoot != "as root:" {
+				fixture.command(t, each.asRoot, "exec \"$@\"\n")
+			}
+			var theirs []string
+			for _, folder := range each.theirs {
+				theirs = append(theirs, filepath.Join(home, folder))
+			}
+			fixture.leaveToSomebodyElse(t, each.owner, theirs...)
+
+			output, err := fixture.pipe(t)
+
+			said := "  x parts of your home belong to " + each.whose +
+				". Run this installer again after:  " + each.asRoot + " "
+			_, command, isSaid := strings.Cut(output, said)
+			if err == nil || !isSaid ||
+				strings.Contains(output, "looking for a release") {
+				t.Fatalf("%v, want %q:\n%s", err, said, output)
+			}
+			command, _, _ = strings.Cut(command, "\n")
+			given, err := fixture.typed(t, command)
+			want := "-R\nowner\n"
+			for _, folder := range each.needed {
+				want += filepath.Join(home, folder) + "\n"
+			}
+			if err != nil || given != want {
+				t.Errorf("%s gives back %q (%v)", command, given, err)
+			}
+		})
+	}
+}
+
+func TestInstallerGivesFoldersBackToAUserWithoutAName(t *testing.T) {
+	fixture, _ := newFixtureThatClones(t)
+	theirs := filepath.Join(fixture.root, "home/.local")
+	fixture.prefix = filepath.Join(theirs, "bin")
+	fixture.leaveToSomebodyElse(t, "root", theirs)
+	fixture.command(t, "id", "echo 4321; [ \"$1\" != -un ]\n")
+
+	output, err := fixture.pipe(t)
+
+	want := " chown -R 4321 " + theirs + "\nx install failed\n"
+	if err == nil || !strings.HasSuffix(output, want) {
+		t.Errorf("%v, want %q:\n%s", err, want, output)
+	}
+}
+
+func TestInstallerIsNotStoppedByFoldersThatItCanDoWithout(t *testing.T) {
+	const (
+		fromACheckout = `bash "$1"`
+		fromAPipe     = `bash < "$1"`
+	)
+
+	for name, each := range map[string]struct {
+		folder, command string
+		isShared        bool
+	}{
+		"its own clone, started in a checkout": {
+			".cache/khaos-src", fromACheckout, false,
+		},
+		"its own clone, for a branch that was asked for": {
+			".cache/khaos-src", "KHAOS_REF=next " + fromAPipe, false,
+		},
+		"what the containers of root leave in the clone": {
+			".cache/khaos-src/range/tmp", fromAPipe, false,
+		},
+		"a neighbor in the cache": {".cache/other", fromAPipe, false},
+		"one that others share":   {".cache", fromAPipe, true},
+		"a link, which chown would not follow": {
+			".local", fromAPipe, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, _ := newFixtureThatClones(t)
+			fixture.env = append(fixture.env, "XDG_CACHE_HOME=")
+			home := filepath.Join(fixture.root, "home")
+			clone := filepath.Join(home, ".cache/khaos-src")
+			writeFile(
+				t, filepath.Join(clone, "go.mod"),
+				"module github.com/CarterPerez-dev/khaos\n",
+			)
+			writeFile(t, filepath.Join(clone, "cmd/khaos/main.go"), "")
+			readOnly := filepath.Join(clone, ".git/read-only")
+			writeFile(t, readOnly, "")
+			if err := os.Chmod(readOnly, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			for link, folder := range map[string]string{
+				filepath.Join(clone, ".git/link"): ofSomebodyElse,
+				filepath.Join(home, ".local"):     t.TempDir(),
+			} {
+				if err := os.Symlink(folder, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			folder := filepath.Join(home, each.folder)
+			if each.isShared {
+				fixture.leaveToSomebodyElse(t, "root")
+				fixture.env = append(fixture.env, "KHAOS_TEST_SHARED="+folder)
+			} else {
+				fixture.leaveToSomebodyElse(t, "root", folder)
+			}
+
+			output, err := fixture.typed(t, each.command)
+
+			if err != nil || !strings.Contains(output, "khaos is ready.") {
+				t.Errorf("%v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestInstallerBuildsTheCheckoutItIsIn(t *testing.T) {
+	for name, command := range map[string]string{
+		"started from outside": "bash checkout/install.sh",
+		"piped into bash":      "cd checkout; bash < install.sh",
+		"started as a copy": "cp checkout/install.sh .; cd checkout\n" +
+			`bash "$OLDPWD/install.sh"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, clone := newFixtureThatClones(t)
+			fixture.command(t, "go", goStub("1.26.5"))
+			fixture.env = append(fixture.env, "CDPATH=.")
+			checkout := filepath.Join(fixture.root, "checkout")
+			if err := os.Symlink(
+				filepath.Dir(fixture.script), checkout,
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			output, err := fixture.typed(t, command)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+
+			calls := readFile(t, filepath.Join(fixture.root, "go-calls"))
+			if !strings.Contains(calls, "in "+checkout+": build ") {
+				t.Errorf("go got %q", calls)
+			}
+			if _, err := os.Stat(clone); err == nil {
+				t.Error("there is a clone that nobody needs")
+			}
+		})
+	}
+}
+
+func TestInstallerClonesWhereItCannotOpenTheCheckoutItIsIn(t *testing.T) {
+	skipAsRoot(t)
+	fixture, clone := newFixtureThatClones(t)
+	fixture.command(t, "git", "[ -d \"$PWD\" ] || exit 128\n"+gitThatClones)
+	fixture.command(t, "go", goStub("1.26.5"))
+
+	output, err := fixture.typed(t, `mkdir -p private/checkout
+cd private/checkout
+cp "$1" "${1%/*}/go.mod" .
+chmod 0 ..; bash ./install.sh; status=$?
+chmod 700 ..; exit $status`)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	calls := readFile(t, filepath.Join(fixture.root, "go-calls"))
+	if !strings.Contains(calls, "in "+clone+": build ") {
+		t.Errorf("go got %q", calls)
+	}
+}
+
+func TestInstallerNamesACopyThatTheCallerKeepsAfterSudo(t *testing.T) {
+	const sudo = "SUDO_USER=newcomer"
+
+	for name, each := range map[string]struct {
+		env, prefix string
+		isNamed     bool
+	}{
+		"for everybody":         {sudo + " KHAOS_TEST_UID=0", "tools", true},
+		"for root only":         {sudo + " KHAOS_TEST_UID=0", "home/tools", false},
+		"by another user":       {sudo, "tools", false},
+		"by root, without sudo": {"KHAOS_TEST_UID=0", "tools", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newInstallerFixture(t)
+			fixture.env = append(fixture.env, strings.Fields(each.env)...)
+			older := filepath.Join(fixture.root, "newcomer/.local/bin/khaos")
+			writeFile(t, older, "")
+			if err := os.Chmod(older, 0o700); err != nil { //nolint:gosec
+				t.Fatal(err)
+			}
+
+			output, err := fixture.run(
+				t, "--no-docker", "--prefix",
+				filepath.Join(fixture.root, each.prefix),
+			)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			hint := "if your terminal still runs " + older + ", delete that file"
+			if named := strings.Contains(output, hint); named != each.isNamed {
+				t.Errorf("the copy is named: %v\n%s", named, output)
+			}
+		})
+	}
+}
+
+func TestInstallerAsRootKeepsAFolderOfSomebodyElseOffItsPath(t *testing.T) {
+	skipAsRoot(t)
+	fixture := newInstallerFixture(t)
+	fixture.env = append(fixture.env, "KHAOS_TEST_UID=0")
+	tools := filepath.Join(fixture.root, "tools")
+
+	output, err := fixture.run(t, "--no-docker", "--prefix", tools)
+
+	want := "add " + tools + " to the PATH of whoever uses it, or run:"
+	if err != nil || !strings.Contains(output, want) {
+		t.Errorf("%v\n%s", err, output)
+	}
+	if _, err := os.Lstat(filepath.Join(fixture.bin, "khaos")); err == nil {
+		t.Error("there is a link on the PATH of root")
+	}
+	if left, err := os.ReadDir(
+		filepath.Join(fixture.root, "home"),
+	); err != nil || len(left) != 0 {
+		t.Errorf("the home holds %v (%v)", left, err)
+	}
+}
+
+func newFixtureWithoutDocker(
+	t *testing.T, manager, script, checksum string,
+) installerFixture {
+	t.Helper()
+	const (
+		plugin  = "#!/bin/bash\n"
+		install = `cp "$KHAOS_TEST_ROOT/docker" "$KHAOS_TEST_ROOT/bin/docker"
+`
+	)
+	fixture := newInstallerFixture(t)
+	fixture.command(
+		t,
+		"docker",
+		`if [ "$1" = compose ]; then "$HOME/.docker/cli-plugins/docker-compose"; fi
+`,
+	)
+	for from, to := range map[string]string{
+		filepath.Join(fixture.bin, "docker"): filepath.Join(
+			fixture.root, "docker",
+		),
+		filepath.Join(fixture.bin, "curl"): filepath.Join(
+			fixture.bin, "curl-of-the-release",
+		),
+	} {
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(
+		"/bin/sh", filepath.Join(fixture.bin, "sh"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	fixture.command(
+		t,
+		"curl",
+		`compose=https://github.com/docker/compose/releases/download
+case "${!#}" in
+    https://get.docker.com) cat "$KHAOS_TEST_ROOT/docker-script" ;;
+    "$compose"/v*/docker-compose-linux-x86_64) cat "$KHAOS_TEST_ROOT/plugin" ;;
+    "$compose"/v*/docker-compose-linux-x86_64.sha256) cat "$KHAOS_TEST_ROOT/plugin.sha256" ;;
+    *) exec curl-of-the-release "$@" ;;
+esac
+`,
+	)
+	fixture.command(t, "sudo", `"$@"
+`)
+	fixture.command(t, manager, `echo "$*" >> "$KHAOS_TEST_ROOT/asked"
+case "$*" in *docker*|*moby*) `+strings.TrimSpace(install)+` ;; esac
+`)
+	if script == "installs" {
+		script = install
+	}
+	writeFile(t, filepath.Join(fixture.root, "docker-script"), script)
+	writeFile(t, filepath.Join(fixture.root, "plugin"), plugin)
+	if checksum == "" {
+		checksum = fmt.Sprintf("%x", sha256.Sum256([]byte(plugin)))
+	}
+	writeFile(
+		t, filepath.Join(fixture.root, "plugin.sha256"),
+		checksum+" *docker-compose-linux-x86_64\n",
+	)
+	return fixture
+}
+
+func TestInstallerBringsDockerAndCompose(t *testing.T) {
+	const thatRefuses = "exit 1\n"
+	for name, each := range map[string]struct{ manager, script, packages string }{
+		"with the script of Docker": {"apt-get", "installs", ""},
+		"where that script refuses": {
+			"apt-get", thatRefuses, " docker.io docker-cli\n",
+		},
+		"dnf where it refuses": {"dnf", thatRefuses, " moby-engine\n"},
+		"apk":                  {"apk", "", " docker docker-cli-compose\n"},
+		"pacman": {
+			"pacman", "", " docker docker-buildx docker-compose\n",
+		},
+		"zypper": {
+			"zypper", "", " docker docker-buildx docker-compose\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newFixtureWithoutDocker(
+				t, each.manager, each.script, "",
+			)
+
+			output, err := fixture.run(t, "--prefix", fixture.prefix)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(
+				fixture.root, "home/.docker/cli-plugins/docker-compose",
+			)); err != nil {
+				t.Error(err)
+			}
+			asked, err := os.ReadFile(filepath.Join(fixture.root, "asked"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(string(asked), each.packages) ||
+				each.packages == "" && len(asked) > 0 {
+				t.Errorf("the package manager got %q", asked)
+			}
+		})
+	}
+}
+
+func TestInstallerRefusesAComposeThatWasDamagedOnTheWay(t *testing.T) {
+	fixture := newFixtureWithoutDocker(
+		t, "apt-get", "installs", strings.Repeat("0", sha256.Size*2),
+	)
+
+	output, err := fixture.run(t, "--prefix", fixture.prefix)
+
+	want := "docker-compose-linux-x86_64 does not match its checksum"
+	if err == nil || !strings.Contains(output, want) {
+		t.Errorf("%v, want %q:\n%s", err, want, output)
+	}
+	if _, err := os.Stat(
+		filepath.Join(fixture.root, "home/.docker"),
+	); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("something of it was installed: %v", err)
+	}
+}
+
+func TestInstallerGivesTheUserAccessToDocker(t *testing.T) {
+	const (
+		docker = `case "$1" in
+    info) [ -e "$KHAOS_TEST_ROOT/allowed" ] || [ "${BY_ROOT:-}" = yes ] ;;
+    context) echo unix:///var/run/docker.sock ;;
+esac
+`
+		sudo = `echo "$*" >> "$KHAOS_TEST_ROOT/by-root"
+if [ "$1" = env ]; then shift 2; fi
+if [ "$1" = usermod ] && [ "$KHAOS_TEST_USERMOD" != yes ]; then exit 127; fi
+case "$1" in usermod|addgroup) exit ;; esac
+BY_ROOT=yes "$@"
+`
+	)
+
+	for usermod, want := range map[string]string{
+		"yes": "usermod -aG docker owner\nsetfacl ",
+		"no":  "addgroup owner docker\nsetfacl ",
+	} {
+		t.Run("usermod "+usermod, func(t *testing.T) {
+			fixture := newInstallerFixture(t)
+			fixture.env = append(fixture.env, "KHAOS_TEST_USERMOD="+usermod)
+			fixture.command(t, "docker", docker)
+			fixture.command(t, "sudo", sudo)
+			fixture.command(t, "setfacl", ": > \"$KHAOS_TEST_ROOT/allowed\"\n")
+
+			output, err := fixture.run(t, "--prefix", fixture.prefix)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			calls := readFile(t, filepath.Join(fixture.root, "by-root"))
+			if !strings.Contains(calls, want) {
+				t.Errorf("root ran %q", calls)
+			}
+		})
 	}
 }
 
@@ -711,13 +1690,7 @@ env | grep -E "^(HOME|XDG_|ZDOTDIR|GOPATH|GO.*CACHE|DOCKER_CONFIG)" | sort
 `
 	)
 	skipAsRoot(t)
-	answer, err := exec.CommandContext(
-		t.Context(), "/bin/bash", "-c", "unset HOME; echo ~",
-	).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	realHome, mine := strings.TrimSpace(string(answer)), t.TempDir()
+	realHome, mine := homeOfWhoeverRunsThis(t), t.TempDir()
 
 	for name, each := range map[string]struct {
 		env, home, folder, wantHome string
@@ -734,6 +1707,9 @@ env | grep -E "^(HOME|XDG_|ZDOTDIR|GOPATH|GO.*CACHE|DOCKER_CONFIG)" | sort
 		},
 		"sudo kept folders that are not there yet": {
 			sudo, mine, ofSomebodyElse + "/new", mine, false,
+		},
+		"sudo kept a folder that everybody may write to": {
+			sudo, mine, "/var/tmp", mine, false,
 		},
 		"su kept the other folders": {
 			"KHAOS_TEST_UID=0", mine, ofSomebodyElse, mine, false,
@@ -782,19 +1758,49 @@ env | grep -E "^(HOME|XDG_|ZDOTDIR|GOPATH|GO.*CACHE|DOCKER_CONFIG)" | sort
 	}
 }
 
-func TestInstallerAsksToBeRunWithoutSudo(t *testing.T) {
-	const keptHome = "HOME=" + ofSomebodyElse
+func ownerOf(t *testing.T, path string) string {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, isFile := info.Sys().(*syscall.Stat_t)
+	if !isFile {
+		t.Fatal("nothing says whose " + path + " is")
+	}
+	owner, err := user.LookupId(strconv.FormatUint(uint64(file.Uid), 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owner.Username
+}
+
+func TestInstallerAsksToBeRunByTheOwnerOfTheFolder(t *testing.T) {
+	const (
+		keptHome = "HOME=" + ofSomebodyElse
+		root     = "KHAOS_TEST_UID=0"
+	)
 	skipAsRoot(t)
+	owner := ownerOf(t, ofSomebodyElse)
+	without := func(name, tool string) string {
+		return "run this as " + name + ", without " + tool + ";"
+	}
 
 	for name, each := range map[string]struct {
-		caller, env, tool string
-		options           []string
+		env, prefix, want string
 	}{
-		"a home that sudo kept": {"SUDO_USER", keptHome, "sudo", nil},
-		"a home that doas kept": {"DOAS_USER", keptHome, "doas", nil},
-		"a folder of somebody else": {
-			"SUDO_USER", "KHAOS_TEST_UID=0", "sudo",
-			[]string{"--prefix", ofSomebodyElse + "/new"},
+		"a home that sudo kept": {
+			"SUDO_USER=newcomer " + keptHome, "", without("newcomer", "sudo"),
+		},
+		"a home that doas kept": {
+			"DOAS_USER=newcomer " + keptHome, "", without("newcomer", "doas"),
+		},
+		"a folder of the caller": {
+			"SUDO_USER=" + owner + " " + root, ofSomebodyElse + "/new",
+			without(owner, "sudo"),
+		},
+		"a link to one of a third user": {
+			"SUDO_USER=newcomer " + root, "link", " belongs to " + owner + ";",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -804,19 +1810,60 @@ func TestInstallerAsksToBeRunWithoutSudo(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
-			fixture.env = append(
-				fixture.env, each.env, each.caller+"=newcomer",
-			)
+			if err := os.Symlink(
+				ofSomebodyElse, filepath.Join(fixture.root, "link"),
+			); err != nil {
+				t.Fatal(err)
+			}
+			fixture.env = append(fixture.env, strings.Fields(each.env)...)
+			options := []string{"--no-docker"}
+			if each.prefix != "" {
+				options = append(options, "--prefix", each.prefix)
+			}
 			before := fixture.files(t)
 
-			output, err := fixture.run(
-				t, append([]string{"--no-docker"}, each.options...)...,
-			)
+			output, err := fixture.run(t, options...)
 
-			if err == nil || !strings.Contains(
-				output, "run this as newcomer, without "+each.tool+";",
-			) || !strings.Contains(output, "install failed") {
+			if err == nil || !strings.Contains(output, each.want) ||
+				!strings.Contains(output, "install failed") {
 				t.Errorf("%v\n%s", err, output)
+			}
+			if after := fixture.files(t); !slices.Equal(after, before) {
+				t.Errorf("it left %v", after)
+			}
+		})
+	}
+}
+
+func TestInstallerSaysAfterSudoWhoCanWriteToADirectory(t *testing.T) {
+	const (
+		advice = " belongs to deploy; run this with %s -u deploy " +
+			"or choose another directory with --prefix"
+		nobody = " belongs to somebody without a name on this system; " +
+			"choose another directory with --prefix"
+	)
+
+	for name, each := range map[string]struct{ caller, owner, want string }{
+		"another user, through sudo": {
+			"SUDO_USER=newcomer", "deploy", fmt.Sprintf(advice, "sudo"),
+		},
+		"another user, through doas": {
+			"DOAS_USER=newcomer", "deploy", fmt.Sprintf(advice, "doas"),
+		},
+		"somebody without a name": {"SUDO_USER=newcomer", "UNKNOWN", nobody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newInstallerFixture(t)
+			fixture.env = append(fixture.env, "KHAOS_TEST_UID=0", each.caller)
+			theirs := filepath.Join(fixture.root, "theirs")
+			fixture.leaveToSomebodyElse(t, each.owner, theirs)
+			before := fixture.files(t)
+
+			output, err := fixture.run(t, "--prefix", theirs+"/new")
+
+			want := "  x " + theirs + "/new" + each.want + "\nx install failed\n"
+			if err == nil || !strings.HasSuffix(output, want) {
+				t.Errorf("%v, want %q:\n%s", err, want, output)
 			}
 			if after := fixture.files(t); !slices.Equal(after, before) {
 				t.Errorf("it left %v", after)
@@ -828,6 +1875,7 @@ func TestInstallerAsksToBeRunWithoutSudo(t *testing.T) {
 func TestInstallerAsRootLinksOnlyIntoAFolderOfRoot(t *testing.T) {
 	const linkInto = `
 is_ours() { [ "$1" != "$KHAOS_TEST_ROOT/theirs" ]; }
+others_can_change() { return 1; }
 choose_link_dir
 echo "$LINK_DIR"
 `
@@ -904,6 +1952,7 @@ func TestInstallerPutsKhaosIntoAFolderOfRootWithSudo(t *testing.T) {
 	if err := os.Mkdir(ofRoot, 0o500); err != nil {
 		t.Fatal(err)
 	}
+	fixture.leaveToSomebodyElse(t, "root", ofRoot)
 	fixture.command(t, "sudo", `[ "$1" != true ] || exit 0
 chmod -R u+w "$KHAOS_TEST_ROOT/of root"
 "$@"
@@ -998,23 +2047,24 @@ kill -INT $PPID
 }
 
 func TestInstallerAsksZshWhereItKeepsItsFiles(t *testing.T) {
-	fixture := newInstallerFixture(t)
-	fixture.env = append(fixture.env, "SHELL=/bin/zsh")
+	fixture, _ := newFixtureThatClones(t)
+	fixture.offersGo(t)
+	fixture.command(t, "go", goStub("1.20.14"))
+	fixture.env = append(fixture.env, "KHAOS_TEST_GO=1", "SHELL=/bin/zsh")
 	fixture.command(t, "zsh", `echo "a greeting from .zshenv"
-ZDOTDIR="$HOME/of zsh"
+ZDOTDIR="${XDG_CONFIG_HOME:-$HOME/.config}/of zsh"
 eval "$2"
 `)
 	home := filepath.Join(fixture.root, "home")
-	writeFile(t, filepath.Join(home, "of zsh", ".zshrc"), "# mine\n")
+	settings := filepath.Join(home, ".config", "of zsh", ".zshrc")
+	writeFile(t, settings, "# mine\n")
 
-	output, err := fixture.run(t, "--no-docker", "--prefix", fixture.prefix)
+	output, err := fixture.pipe(t)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, output)
 	}
-	if text := readFile(
-		t, filepath.Join(home, "of zsh", ".zshrc"),
-	); !strings.Contains(text, "export PATH=") {
-		t.Errorf("the file that zsh reads says %q", text)
+	if text := readFile(t, settings); !strings.Contains(text, "export PATH=") {
+		t.Errorf("the file that zsh reads says %q\n%s", text, output)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".zshrc")); err == nil {
 		t.Error("there is a file that this zsh never reads")
@@ -1036,6 +2086,8 @@ func TestInstallerFinishesWithoutADirectoryItMayWriteTo(t *testing.T) {
 		t.Context(), "/bin/bash", "-ic", "khaos version",
 	)
 	terminal.Env = fixture.env
+	// Without a session of its own it takes the terminal of whoever runs this
+	terminal.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if found, err := terminal.Output(); err != nil ||
 		string(found) != "khaos fixture\n" {
 		t.Fatalf("a new terminal says %q (%v)", found, err)
@@ -1178,10 +2230,7 @@ func TestInstallerLeavesTheSettingsOfOtherShellsToTheirUser(t *testing.T) {
 }
 
 func TestInstallerNamesTheRecipesOnlyToWhoeverCanUseThem(t *testing.T) {
-	const (
-		recipes = "Recipes: just build"
-		reads   = "[ \"$1\" = --list ] && [ -f go.mod ]\n"
-	)
+	const reads = "[ \"$1\" = --list ] && [ -f go.mod ]\n"
 
 	for name, each := range map[string]struct {
 		just    string
@@ -1193,6 +2242,9 @@ func TestInstallerNamesTheRecipesOnlyToWhoeverCanUseThem(t *testing.T) {
 		"a just that reads them":  {reads, true, nil, true},
 		"a just too old for them": {"exit 1\n", true, nil, false},
 		"no go for them":          {reads, false, nil, false},
+		"a branch that was cloned for this build": {
+			reads, true, []string{"KHAOS_SOURCE_DIR=", "KHAOS_REF=next"}, false,
+		},
 		"the home of root, after sudo": {
 			reads, true,
 			[]string{"KHAOS_TEST_UID=0", "SUDO_USER=newcomer"},
@@ -1201,19 +2253,23 @@ func TestInstallerNamesTheRecipesOnlyToWhoeverCanUseThem(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newInstallerFixture(t)
-			checkout := filepath.Join(fixture.root, "home", "khaos")
+			fixture.offersGo(t)
+			fixture.command(t, "git", gitThatClones)
+			checkout := filepath.Join(fixture.root, "home", "my khaos")
 			writeFile(
 				t, filepath.Join(checkout, "go.mod"),
 				"module github.com/CarterPerez-dev/khaos\n",
 			)
-			writeFile(t, filepath.Join(checkout, "cmd/khaos/main.go"), "")
-			fixture.env = append(fixture.env, "KHAOS_SOURCE_DIR="+checkout)
+			fixture.env = append(
+				fixture.env, "KHAOS_SOURCE_DIR="+checkout,
+				"KHAOS_TEST_MISSING_RELEASE=1", "KHAOS_TEST_GO=1",
+			)
 			fixture.env = append(fixture.env, each.runs...)
 			if each.just != "" {
 				fixture.command(t, "just", each.just)
 			}
 			if each.hasGo {
-				fixture.command(t, "go", "exit 1\n")
+				fixture.command(t, "go", goStub("1.26.5"))
 			}
 
 			output, err := fixture.run(
@@ -1222,16 +2278,19 @@ func TestInstallerNamesTheRecipesOnlyToWhoeverCanUseThem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%v\n%s", err, output)
 			}
+			recipes := "cd " + strings.ReplaceAll(checkout, " ", `\ `) +
+				" && just\n"
 			if named := strings.Contains(
 				output, recipes,
-			); named != each.isNamed {
+			); named != each.isNamed ||
+				named != strings.Contains(output, "dev commands") {
 				t.Errorf("the recipes are named: %v\n%s", named, output)
 			}
 		})
 	}
 }
 
-func TestInstallerTellsWhoeverUsedSudoOrDoasWhoCanRunKhaos(t *testing.T) {
+func TestInstallerTellsWhoeverBecameRootWhoCanRunKhaos(t *testing.T) {
 	const told = "khaos is installed for owner only; to use it as newcomer, " +
 		"run the installer again without "
 
@@ -1246,6 +2305,9 @@ func TestInstallerTellsWhoeverUsedSudoOrDoasWhoCanRunKhaos(t *testing.T) {
 		},
 		"doas": {
 			"DOAS_USER=newcomer", false, false, []string{told + "doas"},
+		},
+		"su": {
+			"USER=newcomer", false, false, []string{told + "su"},
 		},
 		"the owner is the caller":   {"SUDO_USER=owner", false, false, nil},
 		"a folder outside the home": {"SUDO_USER=newcomer", true, false, nil},
@@ -1263,6 +2325,9 @@ func TestInstallerTellsWhoeverUsedSudoOrDoasWhoCanRunKhaos(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture := newInstallerFixture(t)
 			fixture.env = append(fixture.env, each.caller)
+			if strings.HasPrefix(each.caller, "USER=") {
+				fixture.env = append(fixture.env, "KHAOS_TEST_UID=0")
+			}
 			prefix := fixture.prefix
 			if each.outsideOfHome {
 				prefix = filepath.Join(fixture.root, "tools")
@@ -1313,34 +2378,103 @@ func TestInstallerTakesOverTheLinkOfAnEarlierPrefix(t *testing.T) {
 	}
 }
 
+func TestInstallerGoesNextToAKhaosForEverybody(t *testing.T) {
+	const another = "#!/bin/bash\necho another\n"
+	for _, folder := range []string{"earlier", "bin"} {
+		t.Run(folder, func(t *testing.T) {
+			fixture := newInstallerFixture(t)
+			other := filepath.Join(fixture.root, folder, "khaos")
+			if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(
+				other, []byte(another), 0o700, //nolint:gosec
+			); err != nil {
+				t.Fatal(err)
+			}
+			fixture.env = append(
+				fixture.env, "PATH="+filepath.Dir(other)+":"+fixture.bin,
+			)
+
+			output, err := fixture.run(
+				t, "--no-docker", "--prefix", fixture.prefix,
+			)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			want := "typing khaos in this terminal still runs " + other +
+				"; open a new one, and delete that file if it runs there too"
+			if !strings.Contains(output, want) {
+				t.Errorf("the output does not say %q:\n%s", want, output)
+			}
+			if text := readFile(t, other); text != another {
+				t.Errorf("the other one says %q", text)
+			}
+			if _, err := os.Lstat(
+				filepath.Join(fixture.bin, "khaos"),
+			); folder != "bin" &&
+				err == nil {
+				t.Error("there is a link that nobody finds")
+			}
+			line := `export PATH="` + fixture.prefix + `:$PATH"`
+			if rc := readFile(
+				t, filepath.Join(fixture.root, "home/.bashrc"),
+			); !strings.Contains(rc, line) {
+				t.Errorf("a new terminal does not find it either: %q", rc)
+			}
+		})
+	}
+}
+
 func TestInstallerNamesTheOtherKhaosThatComesFirstOnThePath(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root may write anywhere")
-	}
 	fixture := newInstallerFixture(t)
-	earlier := filepath.Join(fixture.root, "earlier")
-	other := filepath.Join(earlier, "khaos")
-	if err := os.Mkdir(earlier, 0o700); err != nil {
+	other := filepath.Join(fixture.root, "earlier", "khaos")
+	writeFile(t, other, "#!/bin/bash\necho another\n")
+	if err := os.Chmod(other, 0o700); err != nil { //nolint:gosec
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(
-		other, []byte("#!/bin/bash\necho another\n"), 0o700, //nolint:gosec
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(earlier, 0o500); err != nil { //nolint:gosec
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(earlier, 0o700) }) //nolint:gosec
-	fixture.env = append(fixture.env, "PATH="+earlier+":"+fixture.bin)
+	fixture.env = append(
+		fixture.env,
+		"PATH="+filepath.Dir(other)+":"+fixture.prefix+":"+fixture.bin,
+	)
 
 	output, err := fixture.run(t, "--no-docker", "--prefix", fixture.prefix)
-	if err == nil {
-		t.Fatalf("an installation that nobody would run succeeded:\n%s", output)
+
+	want := other +
+		" comes first on your PATH, so typing khaos still runs that one"
+	if err != nil || !strings.Contains(output, want) {
+		t.Errorf("%v, want %q:\n%s", err, want, output)
 	}
-	want := "Another khaos executable shadows the installation on PATH: " + other
-	if !strings.Contains(output, want) {
-		t.Errorf("the output does not say %q:\n%s", want, output)
+}
+
+func TestInstallerPutsNoLinkIntoAFolderWithTheNameOfTheProgram(
+	t *testing.T,
+) {
+	fixture := newInstallerFixture(t)
+	folder := filepath.Join(fixture.bin, "khaos")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := fixture.run(t, "--no-docker", "--prefix", fixture.prefix)
+	if err != nil || !strings.Contains(output, "khaos is ready.") {
+		t.Errorf("%v\n%s", err, output)
+	}
+	if entries, err := os.ReadDir(folder); err != nil || len(entries) > 0 {
+		t.Errorf("the folder holds %v (%v)", entries, err)
+	}
+}
+
+func TestInstallerDoesNotTakePodmanForDocker(t *testing.T) {
+	fixture := newInstallerFixture(t)
+	fixture.command(t, "docker", `echo "podman version 6.2.1"
+`)
+
+	output, err := fixture.run(t, "--prefix", fixture.prefix)
+
+	want := "docker is podman on this machine"
+	if err == nil || !strings.Contains(output, want) {
+		t.Errorf("%v, want %q:\n%s", err, want, output)
 	}
 }
 
@@ -1373,28 +2507,39 @@ func TestInstallerFallsBackToWget(t *testing.T) {
 	if err := os.Remove(filepath.Join(fixture.bin, "curl")); err != nil {
 		t.Fatal(err)
 	}
-	fixture.command(t, "wget", `destination=
-url=
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --output-document=*) destination="${1#*=}" ;;
-        http*) url="$1" ;;
-    esac
-    shift
-done
-case "$url" in
-    */checksums.txt) cp "$KHAOS_TEST_ROOT/checksums.txt" "$destination" ;;
-    *) cp "$KHAOS_TEST_ROOT/release.tar.gz" "$destination" ;;
+	fixture.command(t, "wget", `[ "$1" = -qO ] || exit 2
+case "$3" in
+    */checksums.txt) cp "$KHAOS_TEST_ROOT/checksums.txt" "$2" ;;
+    *) cp "$KHAOS_TEST_ROOT/release.tar.gz" "$2" ;;
 esac
 `)
 	output, err := fixture.run(t, "--no-docker", "--prefix", fixture.prefix)
-	if err != nil || !strings.Contains(output, "Installed khaos") {
+	if err != nil || !strings.Contains(output, "khaos is ready.") {
 		t.Fatalf("wget fallback failed: %v\n%s", err, output)
 	}
 }
 
+func TestInstallerLeavesAnotherFileAtThePlaceOfItsLink(t *testing.T) {
+	fixture := newInstallerFixture(t)
+	other := filepath.Join(fixture.bin, "khaos")
+	writeFile(t, other, "another")
+
+	output, err := fixture.run(t, "--no-docker", "--prefix", fixture.prefix)
+	if err != nil {
+		t.Errorf("%v\n%s", err, output)
+	}
+	if text := readFile(t, other); text != "another" {
+		t.Errorf("it says %q", text)
+	}
+}
+
 func TestInstallerRefusesBrokenReleaseAndUnsupportedPlatform(t *testing.T) {
-	for _, scenario := range []string{"broken executable", "macOS", "architecture", "remote Docker"} {
+	for scenario, want := range map[string]string{
+		"broken executable": "does not start, so it was not installed",
+		"macOS":             "Docker Engine on Linux. Run this in a Linux VM",
+		"architecture":      "unsupported arch: ppc64le",
+		"remote Docker":     "they stay as they are: tcp://example.invalid:2376",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newInstallerFixture(t)
 			switch scenario {
@@ -1412,8 +2557,9 @@ func TestInstallerRefusesBrokenReleaseAndUnsupportedPlatform(t *testing.T) {
 				)
 			}
 			output, err := fixture.run(t, "--prefix", fixture.prefix)
-			if err == nil {
-				t.Fatalf("invalid installation reported success: %s", output)
+			if err == nil ||
+				!strings.HasSuffix(output, want+"\nx install failed\n") {
+				t.Fatalf("%v, want %q: %s", err, want, output)
 			}
 			if _, err := os.Stat(fixture.prefix); !os.IsNotExist(err) {
 				t.Fatal("refused setup installed an executable")

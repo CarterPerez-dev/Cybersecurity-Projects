@@ -62,6 +62,8 @@ trap 'stopped 143' TERM
 # Not in /tmp, which some systems keep in memory, too small for a build, and
 # where others do not let a program run
 make_tmp_dir() {
+    # A run that was killed, or lost its power, could not remove its own
+    find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
     export TMPDIR="$TMP_DIR"
@@ -215,9 +217,9 @@ need_our_folders() {
 
 need_install_dir() {
     local folder="$INSTALL_DIR"
-    until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+    until [ -e "$folder" ] || [ -L "$folder" ]; do folder="$(dirname "$folder")"; done
     if [ -d "$folder" ] && [ -w "$folder" ]; then return; fi
-    [ -O "$folder" ] || send_to_the_owner "$SUDO"
+    case "$INSTALL_DIR/" in "$HOME"/*) ;; *) [ ! -e "$folder" ] || [ -O "$folder" ] || send_to_the_owner "$SUDO" ;; esac
     die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
 }
 
@@ -414,8 +416,10 @@ path_hint() {
             return ;;
     esac
     user="$(id -un 2>/dev/null || true)"
-    if [ -z "$caller" ]; then caller="${DOAS_USER:-$user}" tool=doas; fi
-    if [ "$caller" != "$user" ] && [ -O "$HOME" ]; then
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
+    # su leaves the name of whoever becomes root in USER
+    if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
+    if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
             "$HOME"/*) warn "$BINARY is installed for $user only; to use it as $caller, run the installer again without $tool"
                        terminal="a terminal of $user" ;;

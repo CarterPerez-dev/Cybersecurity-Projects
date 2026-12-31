@@ -57,7 +57,7 @@ You do not need prior steganography experience. You do need some comfort with th
 - **What encryption is, roughly.** That a key turns readable data into unreadable data and back. The envelope chapter in [01-CONCEPTS.md](./01-CONCEPTS.md) explains the rest.
 
 **Tools you'll need:**
-- **A Go toolchain**, 1.26 or newer, only if you build from source. The prebuilt binary needs nothing. Where there is no prebuilt binary, the `install.sh` script builds one and fetches a toolchain first if yours is missing.
+- **A Go toolchain**, 1.26 or newer, only if you build from source. The prebuilt binary needs nothing. Where there is no prebuilt binary, the `install.sh` script builds one. Without Go, with one older than 1.21, or when the build with yours fails, it fetches a toolchain for that build and deletes it afterwards. A Go from 1.21 to 1.25 downloads 1.26 by itself and keeps it in its module cache.
 - **Nothing else to run it.** No API keys, no network, no services. crypha is a one-shot offline file tool.
 
 **Helpful but not required:**
@@ -82,6 +82,8 @@ crypha capacity -i photo.png
 crypha hide -i photo.png -o secret.png --format image -m "meet at noon"
 crypha reveal secret.png
 ```
+
+The terminal you installed from may not find `crypha` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `crypha`.
 
 Expected output: `capacity` prints a per-carrier table with an exact envelope byte count for the cover you gave it. `hide` prints a short receipt (output file, format, payload bytes, envelope bytes, whether it was encrypted and compressed). `reveal` needs no `--format`; it detects the carrier itself, writes the recovered message to stdout, and prints a one-line status to stderr like `revealed 12 bytes via image -> (stdout)`.
 

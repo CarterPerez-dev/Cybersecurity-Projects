@@ -77,7 +77,7 @@ See [`learn/CONFORMANCE.md`](learn/CONFORMANCE.md) for the exact published vecto
 curl -fsSL https://angelamos.com/tlsfp/install.sh | bash
 ```
 
-The installer builds the release binary, puts `tlsfp` on your PATH, seeds the intelligence database, and adds FoxIO's list to it. It needs Rust 1.85 or newer and gets it through rustup if yours is older or missing. Two things in its last lines are worth reading. If it had to change your PATH, only new terminals pick that up, so there is an `export PATH=...` command that makes the current one find `tlsfp` too. And they say what came of FoxIO's list, which is a download that can fail without stopping the rest, with the command that imports it again. Pass `--live` to also grant the capability that live capture needs. Then point it at a capture:
+The installer builds the release binary, puts `tlsfp` on your PATH, seeds the intelligence database, and adds FoxIO's list to it. The build needs Rust 1.85 or newer; if yours is older, missing or cannot build it, the installer downloads one for this build only and deletes it afterwards. Two things in its last lines are worth reading. If it had to change your PATH, only new terminals pick that up, so there is an `export PATH=...` command that makes the current one find `tlsfp` too. And they say what came of FoxIO's list, which is a download that can fail without stopping the rest, with the command that imports it again. Pass `--live` to also grant the capability that live capture needs. Then point it at a capture:
 
 ```bash
 # Fingerprint every handshake in a capture, one line each
@@ -157,7 +157,7 @@ The binary links against `libpcap`, whether or not it ever captures live, so eve
 
 ```bash
 cargo build --release            # the shipped binary → target/release/tlsfp
-cargo test --workspace           # 710 unit + integration tests, and 2 that need the right to capture
+cargo test --workspace           # 716 unit + integration tests, and 2 that need the right to capture
 just test-frontend               # the dashboard, against messages a real server sent
 cargo bench -p tlsfp-core        # criterion throughput benchmarks
 just clippy                      # clippy::pedantic, warnings as errors

@@ -4,7 +4,6 @@ test_install.py
 """
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -59,6 +58,21 @@ TRACING_BY_MOUNT = {
     "tmpfs /srv/tracefs tmpfs rw,nosuid 0 0": "not mounted",
 }
 
+PLAIN_TOOLS = (
+    "bash",
+    "cat",
+    "cp",
+    "cut",
+    "dirname",
+    "grep",
+    "gzip",
+    "ln",
+    "mkdir",
+    "sed",
+    "sh",
+    "tar",
+    "tr",
+)
 PACKAGE_MANAGERS = ("apt-get", "dnf", "pacman", "zypper", "apk")
 PACKAGE_MANAGER = """#!/bin/sh
 call="${0##*/} $*"
@@ -67,6 +81,7 @@ case "$call" in
     *"$MISSING_PACKAGE"*) echo "Unable to locate package" >&2; exit 100 ;;
 esac
 """
+SHIM_WITHOUT_A_VERSION = "#!/bin/sh\necho 'No version is set for uv' >&2\nexit 126\n"
 SUDO = """#!/bin/sh
 exec "$@"
 """
@@ -102,11 +117,13 @@ class Machine:
     """
     def __init__(self, root: Path) -> None:
         """
-        Copy the installer and put the stand-ins first on the PATH
+        Copy the installer and fill the PATH with plain tools and stand-ins
         """
         self.root = root
         self.commands = root / "bin"
         self.commands.mkdir()
+        for tool in PLAIN_TOOLS:
+            (self.commands / tool).symlink_to(shutil.which(tool) or tool)
         self.bindings = root / "system-packages" / "bcc"
         self.bindings.parent.mkdir()
         shutil.copy(INSTALLER, root)
@@ -149,28 +166,34 @@ class Machine:
                        ...] = (),
         xdg_bin_home: str = "",
         uv_script_ends: str = "",
+        has_home: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         """
         Run the installer the way a user does
         """
         (self.root / "os-release").write_text(os_release)
         (self.root / "mounts").write_text(f"{mount}\n")
+        env = {
+            "PATH": str(self.commands),
+            "HOME": str(self.root),
+            "OS_RELEASE": "os-release",
+            "MOUNTS": "mounts",
+            "MODULES": "modules",
+            "SYSTEM_PYTHON": str(self.commands / "system-python"),
+            "MISSING_PACKAGE": missing_package,
+            "XDG_BIN_HOME": xdg_bin_home,
+            "UV_SCRIPT_ENDS": uv_script_ends,
+        }
+        if not has_home:
+            del env["HOME"]
         return subprocess.run(
             ["./install.sh",
              *options],
             cwd = self.root,
-            env = {
-                "PATH": f"{self.commands}:{os.defpath}",
-                "HOME": str(self.root),
-                "OS_RELEASE": "os-release",
-                "MOUNTS": "mounts",
-                "SYSTEM_PYTHON": str(self.commands / "system-python"),
-                "MISSING_PACKAGE": missing_package,
-                "XDG_BIN_HOME": xdg_bin_home,
-                "UV_SCRIPT_ENDS": uv_script_ends,
-            },
+            env = env,
             capture_output = True,
             text = True,
+            start_new_session = True,
         )
 
     def requested(self) -> list[str]:
@@ -249,7 +272,8 @@ class TestBindings:
         """
         result = machine.install()
 
-        assert result.returncode != 0
+        assert result.returncode == 1
+        assert "BCC is not usable. See why with:" in result.stdout
         assert "Installation complete" not in result.stdout
 
 
@@ -295,6 +319,45 @@ class TestUv:
         assert "uv could not be installed" in result.stdout
         assert "Installation complete" not in result.stdout
 
+    def test_what_the_download_takes_is_installed_first(self, machine):
+        """
+        Asks the package manager for the tools a small system lacks
+        """
+        machine.provide_bcc()
+        machine.offer_uv_for_download()
+        for tool in ("tar", "gzip"):
+            (machine.commands / tool).unlink()
+
+        result = machine.install()
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "apt-get install -y -qq tar gzip" in machine.requested()
+
+    def test_nothing_is_installed_for_a_uv_that_is_there(self, machine):
+        """
+        Leaves out the tools that only a download takes
+        """
+        machine.provide_bcc()
+        (machine.commands / "tar").unlink()
+
+        assert machine.install().returncode == 0
+        assert not any("tar" in call for call in machine.requested())
+
+    def test_uv_that_does_not_run_is_replaced(self, machine):
+        """
+        Does not stop at the stand-in of a version manager without a version
+        """
+        machine.provide_bcc()
+        machine.offer_uv_for_download()
+        shim = machine.commands / "uv"
+        shim.write_text(SHIM_WITHOUT_A_VERSION)
+        shim.chmod(0o755)
+
+        result = machine.install()
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert machine.environment_imports_bcc()
+
 
 class TestOptions:
     """
@@ -311,6 +374,18 @@ class TestOptions:
         assert result.returncode == 0
         assert "./install.sh [options]" in result.stdout
         assert machine.requested() == []
+
+    def test_home_is_found_where_nothing_names_it(self, machine):
+        """
+        Starts in a systemd unit, which sets no HOME
+        """
+        result = machine.install(
+            options = ("--help",
+                       ),
+            has_home = False
+        )
+
+        assert result.returncode == 0, result.stderr
 
     def test_unknown_option_is_an_error(self, machine):
         """
@@ -405,6 +480,20 @@ class TestSystemPackages:
         assert result.returncode == 0
         assert "Unable to locate package" in result.stderr
         assert f"headers for kernel {KERNEL}" in result.stdout
+
+    def test_problem_with_another_package_does_not_stop_it(self, machine):
+        """
+        Goes on when all packages are in place although the call failed
+        """
+        machine.provide_bcc()
+        (machine.root / "modules" / KERNEL / "build").mkdir(parents = True)
+
+        result = machine.install(missing_package = "apt-get install")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "reported a problem, but BCC is in place" in result.stdout
+        assert "Could not install the headers" not in result.stdout
+        assert machine.environment_imports_bcc()
 
     def test_missing_bindings_package_is_an_error(self, machine):
         """

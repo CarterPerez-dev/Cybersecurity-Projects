@@ -666,7 +666,7 @@ The `stack` in the assertion message is not decoration. When it fails you need t
 ## Build and run
 
 ```bash
-just check            # ruff, mypy strict, yang, 1911 pytest
+just check            # ruff, mypy strict, yang, 2120 pytest
 just ui-check         # biome, stylelint, tsc, vite build, vitest
 just bench            # detection, false positives, ablation
 just arena            # full stack, http://127.0.0.1:33572

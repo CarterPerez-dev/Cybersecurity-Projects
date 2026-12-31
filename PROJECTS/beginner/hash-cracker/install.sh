@@ -24,6 +24,9 @@ REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 DEFAULT_BRANCH="main"
 
 START_PATH="$PATH"
+SYSTEM_PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+TOOLS_OF_THE_USER_WORK=1
+[ -n "${HOME:-}" ] || { unset HOME; export HOME=~; }
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 INSTALL_DIR="${HASHCRACKER_INSTALL_DIR:-$HOME/.local/bin}"
@@ -66,6 +69,8 @@ trap 'stopped 143' TERM
 # Not in /tmp, which some systems keep in memory, too small for a build, and
 # where others do not let a program run
 make_tmp_dir() {
+    # A run that was killed, or lost its power, could not remove its own
+    find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
     export TMPDIR="$TMP_DIR"
@@ -94,9 +99,11 @@ if [ "$(id -u)" -ne 0 ]; then
     elif have doas; then SUDO="doas"; fi
 fi
 
+# Without the option, apt-get takes a name with + that it does not know for a
+# pattern, and installs every package that matches
 pkg_install() {
     if   have apt-get; then $SUDO apt-get update -y || warn "apt update had errors; continuing"
-                            $SUDO apt-get install -y --no-install-recommends "$@"
+                            $SUDO apt-get install -y --no-install-recommends -o APT::Cmd::Pattern-Only=true "$@"
     elif have dnf;     then $SUDO dnf install -y "$@"
     elif have pacman;  then pacman_install "$@"
     elif have zypper;  then $SUDO zypper install -y "$@"
@@ -155,12 +162,33 @@ is_ours() {
     [ -O "$folder" ]
 }
 
+owner_of() {
+    local folder="$1" owner
+    until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+    owner="$(stat -Lc %U "$folder" 2>/dev/null || stat -Lf %Su "$folder")"
+    if id "$owner" >/dev/null 2>&1; then printf '%s\n' "$owner"; fi
+}
+
+send_to_the_owner() {
+    local with="$1" owner
+    owner="$(owner_of "$INSTALL_DIR")"
+    [ -n "$owner" ] \
+        || die "$INSTALL_DIR belongs to somebody without a name on this system; choose another directory with --prefix"
+    if   [ -z "$with" ];      then with="as $owner"
+    elif [ "$owner" = root ]; then with="with $with"
+    else                           with="with $with -u $owner"; fi
+    die "$INSTALL_DIR belongs to $owner; run this $with or choose another directory with --prefix"
+}
+
 leave_the_home_that_sudo_kept() {
     local caller="${SUDO_USER:-}" tool=sudo refusal folder
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
     if [ -n "$caller" ]; then
         refusal="run this as $caller, without $tool; it asks for the rights of root where it needs them"
-        if [ "$(id -u)" -eq 0 ] && ! is_ours "$INSTALL_DIR"; then die "$refusal"; fi
+        if [ "$(id -u)" -eq 0 ] && ! is_ours "$INSTALL_DIR"; then
+            [ "$(owner_of "$INSTALL_DIR")" = "$caller" ] || send_to_the_owner "$tool"
+            die "$refusal"
+        fi
         if [ ! -O "$HOME" ]; then
             case "$INSTALL_DIR/" in "$HOME"/*) die "$refusal" ;; esac
             unset HOME
@@ -177,13 +205,43 @@ leave_the_home_that_sudo_kept() {
 }
 leave_the_home_that_sudo_kept XDG_DATA_HOME
 
-is_for_everybody() {
-    [ "$(id -u)" -eq 0 ] || return 1
-    case "$INSTALL_DIR/" in "$HOME"/*) return 1 ;; esac
+can_write_all_of() {
+    local entry
+    if [ -e "$1" ] && [ ! -O "$1" ] && [ ! -w "$1" ]; then return 1; fi
+    if [ ! -d "$1" ]; then return; fi
+    for entry in "$1"/* "$1"/.[!.]*; do
+        [ -L "$entry" ] || [ ! -e "$entry" ] || can_write_all_of "$entry" || return 1
+    done
 }
-WORDLIST_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hashcracker/wordlists"
-if is_for_everybody; then WORDLIST_DIR="$SHARED_WORDLIST_DIR"; fi
-DEMO_WORDLIST="$WORDLIST_DIR/10k-most-common.txt"
+
+need_our_folders() {
+    local folder lost owner="" user theirs=""
+    for folder in "$@"; do
+        until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+        lost=""
+        can_write_all_of "$folder/.git" || lost="$folder"
+        until [ -O "$folder" ] || [ -w "$folder" ] || [ "$folder" = / ]; do
+            lost="$folder"
+            folder="$(dirname "$folder")"
+        done
+        case "$lost" in "$HOME"/*) ;; *) continue ;; esac
+        if [ -L "$lost" ]; then continue; fi
+        [ -O "$lost" ] || owner="$(owner_of "$lost")"
+        lost="$(printf '%q' "$lost")"
+        case "$theirs " in *" $lost "*) ;; *) theirs="$theirs $lost" ;; esac
+    done
+    if [ -z "$theirs" ]; then return; fi
+    user="$(printf '%q' "$(id -un 2>/dev/null || true)")"
+    die "parts of your home belong to ${owner:-somebody else}. Run this installer again after:  ${SUDO:-as root:} chown -R $user$theirs"
+}
+
+need_install_dir() {
+    local folder="$INSTALL_DIR"
+    until [ -e "$folder" ] || [ -L "$folder" ]; do folder="$(dirname "$folder")"; done
+    if [ -d "$folder" ] && [ -w "$folder" ]; then return; fi
+    case "$INSTALL_DIR/" in "$HOME"/*) ;; *) [ ! -e "$folder" ] || [ -O "$folder" ] || send_to_the_owner "$SUDO" ;; esac
+    die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
+}
 
 case "$(uname -s)" in
     Linux) ;;
@@ -208,12 +266,18 @@ clone_repo() {
     git clone -c core.autocrlf=false --depth 1 --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1"
 }
 
+clone_at_hand() {
+    local folder
+    for folder in "$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)" "$PWD"; do
+        if is_project "$folder"; then printf '%s\n' "$folder"; return; fi
+    done
+    return 1
+}
+
 resolve_project() {
     trap 'exit 130' INT # $( ) starts without the traps of the script
-    local here
-    here="$(dirname "${BASH_SOURCE[0]:-.}")"
-    if is_project "$here"; then (cd "$here" && pwd); return; fi
-    if is_project .; then pwd; return; fi
+    if clone_at_hand; then return; fi
+    cd / # git fails in a folder whose path it cannot open
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
@@ -249,7 +313,7 @@ compiles_generators() {
 
 choose_compiler() {
     local compiler
-    for compiler in ${CXX:-c++ g++ g++-16 g++-15 g++-14}; do
+    for compiler in ${CXX:-} c++ g++ g++-16 g++-15 g++-14; do
         if compiles_generators "$compiler"; then export CXX="$compiler"; return; fi
     done
     return 1
@@ -271,24 +335,50 @@ need_toolchain() {
         elif have pacman;  then pkg_install gcc cmake ninja openssl boost boost-libs
         elif have zypper;  then pkg_install gcc-c++ cmake ninja libopenssl-devel libboost_program_options-devel
         elif have apk;     then pkg_install g++ cmake samurai openssl-dev boost-dev
-        else                    pkg_install gcc cmake ninja openssl boost; fi
+        else                    pkg_install gcc cmake ninja openssl boost; fi || true
     fi
-    if ! choose_compiler && have apt-get; then
+    if ! choose_compiler && have c++ && have apt-get; then
         info "installing GCC 14 next to the older $(c++ --version | head -n 1)"
         pkg_install g++-14 || true
     fi
     choose_compiler || die "the code needs GCC 14 or newer; install it, then re-run with CXX=<its name>"
+    { links_libraries && have cmake && have ninja; } \
+        || die "could not install CMake, Ninja, OpenSSL, and Boost's program_options; install them then re-run"
     ok "$("$CXX" --version | head -n 1)"
+}
+
+leave_the_settings_of_the_user() {
+    local setting
+    for setting in $(compgen -e); do
+        case "$setting" in
+            HOME|PATH|TERM|TMPDIR|ZDOTDIR|XDG_*|*_proxy|*_PROXY|SSL_CERT_*|CURL_CA_BUNDLE) ;;
+            *) export -n "${setting?}" ;;
+        esac
+    done
 }
 
 # In the temporary folder, because what root builds in a clone keeps its user
 # from building there again
 build_from_source() {
-    header "Build"
-    cmake --fresh --preset release -B "$TMP_DIR/build" >&2 || die "cannot configure the build"
-    cmake --build "$TMP_DIR/build" >&2 || die "the build failed"
-    install -m 0755 "$TMP_DIR/build/$BINARY" "$TMP_DIR/$BINARY"
-    strip -s "$TMP_DIR/$BINARY" 2>/dev/null || true
+    if cmake --fresh --preset release -B "$TMP_DIR/build" >&2 \
+        && cmake --build "$TMP_DIR/build" >&2; then
+        install -m 0755 "$TMP_DIR/build/$BINARY" "$TMP_DIR/$BINARY"
+        strip -s "$TMP_DIR/$BINARY" 2>/dev/null || true
+        return
+    fi
+    [ "$TOOLS_OF_THE_USER_WORK" -eq 1 ] || die "the build failed"
+    warn "the build with your tools and settings failed; trying again with the packages of your system only"
+    TOOLS_OF_THE_USER_WORK=0
+    leave_the_settings_of_the_user
+    unset CXX
+    export PATH="$SYSTEM_PATH"
+    need_toolchain
+    build_from_source
+}
+
+is_for_everybody() {
+    [ "$(id -u)" -eq 0 ] || return 1
+    case "$INSTALL_DIR/" in "$HOME"/*) return 1 ;; esac
 }
 
 install_binary() {
@@ -300,6 +390,10 @@ install_binary() {
     mv -f "$NEW_BINARY" "$INSTALL_DIR/$BINARY"
     ok "installed ${INSTALL_DIR}/${BINARY} ($(du -h "$INSTALL_DIR/$BINARY" | cut -f1))"
 }
+
+WORDLIST_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hashcracker/wordlists"
+if is_for_everybody; then WORDLIST_DIR="$SHARED_WORDLIST_DIR"; fi
+DEMO_WORDLIST="$WORDLIST_DIR/10k-most-common.txt"
 
 install_wordlists() {
     { mkdir -p "$WORDLIST_DIR" && install -m 0644 wordlists/*.txt "$WORDLIST_DIR/"; } \
@@ -341,8 +435,18 @@ folder_of_zshrc() {
     printf '%s\n' "${answer##*$'\n'}"
 }
 
+others_can_change() {
+    local folder="$1"
+    while [ -O "$folder" ] && [ ! "$folder" -ef / ]; do folder="$(dirname "$folder")"; done
+    [ ! -O "$folder" ]
+}
+
 wire_path() {
     case ":$START_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
+    if is_for_everybody && others_can_change "$INSTALL_DIR"; then
+        NEW_SHELL="add $INSTALL_DIR to the PATH of whoever uses it"
+        return
+    fi
     local login
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
@@ -366,8 +470,20 @@ wire_path() {
     export PATH="$INSTALL_DIR:$PATH"
 }
 
+older_copy_hint() {
+    local caller="${SUDO_USER:-${DOAS_USER:-}}" home older
+    if [ -z "$caller" ] || ! is_for_everybody; then return; fi
+    home="$(getent passwd "$caller" 2>/dev/null | cut -d: -f6)" || return 0
+    for older in "$home/.local/bin/$BINARY" "$home/.$BINARY/bin/$BINARY"; do
+        if [ -x "$older" ] && [ ! "$older" -ef "$INSTALL_DIR/$BINARY" ]; then
+            warn "if your terminal still runs $older, delete that file"
+        fi
+    done
+}
+
 path_hint() {
     local found user caller="${SUDO_USER:-}" tool=sudo terminal="your terminal"
+    older_copy_hint
     found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
     if [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then return; fi
     case ":$START_PATH:" in
@@ -376,8 +492,10 @@ path_hint() {
             return ;;
     esac
     user="$(id -un 2>/dev/null || true)"
-    if [ -z "$caller" ]; then caller="${DOAS_USER:-$user}" tool=doas; fi
-    if [ "$caller" != "$user" ] && [ -O "$HOME" ]; then
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
+    # su leaves the name of whoever becomes root in USER
+    if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
+    if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
             "$HOME"/*) warn "$BINARY is installed for $user only; to use it as $caller, run the installer again without $tool"
                        terminal="a terminal of $user" ;;
@@ -419,9 +537,14 @@ main() {
     fi
 
     local project wordlist
+    local -a folders=("$INSTALL_DIR" "$CACHE_DIR" "$WORDLIST_DIR")
+    clone_at_hand >/dev/null || folders+=("$CACHE_DIR/$BINARY-src")
+    need_our_folders "${folders[@]}"
+    need_install_dir
     make_tmp_dir
     project="$(resolve_project)"
     cd "$project"
+    header "Build"
     need_toolchain
     build_from_source
     install_binary
@@ -443,7 +566,7 @@ main() {
   ${DIM}every option:${RESET}    ${CYAN}${BINARY} --help${RESET}
 FOOTER
     # An old just, such as the 1.21 of Ubuntu 24.04, cannot read every justfile.
-    if caller_can_open "$project" && just --list >/dev/null 2>&1; then
+    if caller_can_open "$project" && [ "$TOOLS_OF_THE_USER_WORK" -eq 1 ] && just --list >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}    cd $(printf '%q' "$project") && just" >&2
     fi
     printf '\n%s\n' "  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${SUBDIR}${RESET}" >&2

@@ -69,7 +69,7 @@ But here's the thing: a cracking tool has to know which algorithm to try. hashca
 
 **Software you need installed:**
 
-- `curl`. The install script downloads with it. If you don't have it, the script stops and shows you the command that installs it.
+- `curl`, `tar`, and `gzip`. The install script downloads and unpacks `uv` and `just` with them. Almost every computer has all three. If one is missing, the script stops and shows you the command that installs it.
 - The `uv` tool (the install script will get this for you if you don't have it).
 - The `just` tool (also handled by the install script).
 - Python 3.13 or newer, but you don't have to do anything about it. `uv` uses the Python on your machine if it is new enough, and downloads its own copy if it isn't.

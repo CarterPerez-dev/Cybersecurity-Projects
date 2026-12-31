@@ -55,7 +55,7 @@ This project builds a DLP engine from scratch, teaching you the same detection t
 
 **Tools you'll need:**
 - Python 3.12+ (older versions have no `Path.walk`)
-- uv package manager (install: `curl -LsSf https://astral.sh/uv/install.sh | sh`)
+- uv package manager, 0.9.0 or newer (install: `curl -LsSf https://astral.sh/uv/install.sh | sh`). It brings the Python named in `.python-version`, the newest one that the pyarrow in `uv.lock` has a finished build for. uv before 0.9.0 has no finished release of that Python
 - A terminal with UTF-8 support (for Rich console output)
 
 **Helpful but not required:**

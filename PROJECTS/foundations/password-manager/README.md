@@ -152,7 +152,7 @@ just run -- <cmd> [args]
 - **Python 3.13+** — if you do not have it, `uv` downloads a copy during the install. An older default `python3` is not a problem.
 - [`uv`](https://github.com/astral-sh/uv) — modern Python package manager (auto-installed by `./install.sh`).
 - [`just`](https://github.com/casey/just) — command runner (auto-installed by `./install.sh`).
-- `curl` — `./install.sh` downloads with it, and tells you how to install it if it is missing.
+- `curl`, `tar`, and `gzip` — `./install.sh` downloads and unpacks `uv` and `just` with them, and tells you how to install one that is missing.
 - Linux, macOS, or WSL2 strongly recommended over native Windows — file locking and directory `fsync` paths are POSIX-flavored. NTFS gives atomic `os.replace` regardless, so native Windows works with reduced concurrency guarantees.
 
 No compilers or system libraries beyond what `argon2-cffi` and `cryptography` install through `uv`. No network access required at runtime.

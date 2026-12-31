@@ -22,6 +22,8 @@
 #   tests/test_*.sh         - individual test files discovered and run
 
 set -euo pipefail
+# With CDPATH set, cd prints where it went, which would end up in a path below
+unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -40,6 +42,11 @@ for f in "${PROJECT_DIR}/src/checks/"*.sh; do source "$f"; done
 source "${SCRIPT_DIR}/test_helpers.sh"
 
 trap cleanup_test EXIT
+
+# A hardened system does not run programs from /tmp. There, the stand-ins would
+# not start, and the tests would reach the real sudo.
+export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$TMPDIR"
 
 QUIET="true"
 
@@ -93,4 +100,4 @@ main() {
     print_results
 }
 
-main "$@"
+main "$@" < /dev/null

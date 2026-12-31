@@ -117,7 +117,7 @@ nadezhda ai                  # set up AI ideation: paste one key, or point at a 
 nadezhda watch --interval 1h # scrape on a timer; alerts need a webhook, see Configuration
 ```
 
-Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/nadezhda/cmd/nadezhda@latest` works too, and `just build` builds from a checkout. Building from source needs Go 1.26 or newer. An older Go fetches it by itself, from version 1.21 on. The official `golang` Docker images turn that off with `GOTOOLCHAIN=local`.
+Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/nadezhda/cmd/nadezhda@latest` works too, and `just build` builds from a checkout. Building from source needs Go 1.26 or newer. From version 1.21 on, an older Go fetches it by itself. Alpine and the official `golang` Docker images switch that off, and `go env GOTOOLCHAIN` says `local` there. In that case, build with `GOTOOLCHAIN=auto just build`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe.

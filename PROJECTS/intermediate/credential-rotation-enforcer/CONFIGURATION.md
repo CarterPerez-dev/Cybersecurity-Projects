@@ -156,9 +156,9 @@ shards build cre --release
 ./bin/cre policy list
 ```
 
-Without Crystal on your machine, run `./scripts/install.sh` instead of `shards build`. It compiles your policies into the `cre` on your PATH, so ask that one: `cre policy list`.
+Without Crystal on your machine, run `./scripts/install.sh` instead of `shards build`. It compiles your policies into the `cre` on your PATH, so ask that one: `cre policy list`. To install it for everybody on the machine, run `sudo ./scripts/install.sh --prefix /usr/local/bin` in the clone with your policies. If you have installed `cre` for yourself before, delete `~/.local/bin/cre`, because your terminal finds that one first.
 
-If you used `install.sh` without a clone of your own, the source is in `~/.cache/cre-src/PROJECTS/intermediate/credential-rotation-enforcer`. Add the file there and run the installer again.
+If you used `install.sh` without a clone of your own, the source is in `~/.cache/cre-src/PROJECTS/intermediate/credential-rotation-enforcer`. Add the file to `policies/` there and run the installer again. It updates the source and leaves your policies alone. Keep a copy of them elsewhere, because tools that free disk space may empty `~/.cache`.
 
 ### Example: `policies/production.cr`
 

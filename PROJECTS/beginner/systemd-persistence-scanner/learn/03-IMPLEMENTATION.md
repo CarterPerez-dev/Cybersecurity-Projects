@@ -932,7 +932,7 @@ func TestMain(m *testing.M) {
 go test -race ./...
 ```
 
-The `-race` flag enables the race detector, which is essential because scanners run concurrently. Any unsafe access to shared state during RunAll() will cause a test failure with a detailed goroutine trace. It needs a C compiler. Without one Go answers `-race requires cgo`, and `go test ./...` runs the same tests without the detector. `install.sh` leaves the flag out for that reason, because a machine that only runs sentinel often has no compiler.
+The `-race` flag enables the race detector, which is essential because scanners run concurrently. Any unsafe access to shared state during RunAll() will cause a test failure with a detailed goroutine trace. It needs a C compiler. Without one Go answers `-race requires cgo`, and `go test ./...` runs the same tests without the detector.
 
 ## Dependencies
 

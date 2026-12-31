@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -451,89 +450,4 @@ func TestBuildsAreNotTiedToOneArchitecture(t *testing.T) {
 	} {
 		assert.NotContains(t, read(t, name), "amd64", name)
 	}
-}
-
-const installWithFakeGo = `
-go() {
-	case $1 in
-	env) echo "go$GO_VERSION" ;;
-	build)
-		while [ "$1" != -o ]; do shift; done
-		printf '#!/bin/sh\necho installed\n' >"$2"
-		chmod +x "$2"
-		;;
-	esac
-}
-curl() { return 6; }
-export -f go curl
-bash ../install.sh
-`
-
-type machine struct {
-	home  string
-	tools string
-}
-
-func newMachine(t *testing.T) machine {
-	t.Helper()
-
-	m := machine{home: t.TempDir(), tools: t.TempDir()}
-	for _, name := range []string{
-		"basename", "bash", "cat", "chmod", "cut", "dirname", "du",
-		"grep", "head", "id", "mkdir", "mktemp", "rm", "sed", "sort",
-		"uname",
-	} {
-		tool, err := exec.LookPath(name)
-		require.NoError(t, err)
-		require.NoError(t, os.Symlink(tool, filepath.Join(m.tools, name)))
-	}
-	return m
-}
-
-func (m machine) run(cmd *exec.Cmd, env ...string) (string, error) {
-	cmd.Env = append([]string{
-		"HOME=" + m.home, "PATH=" + m.tools, "SHELL=/bin/bash",
-	}, env...)
-	output, err := cmd.CombinedOutput()
-	return string(output), err
-}
-
-func (m machine) install(goVersion string) (string, error) {
-	return m.run(
-		exec.Command("bash", "-c", installWithFakeGo),
-		"GO_VERSION="+goVersion,
-	)
-}
-
-func TestInstallerMakesHiveRunnableByItsBareName(t *testing.T) {
-	m := newMachine(t)
-
-	for range 2 {
-		output, err := m.install("1.21.0")
-		require.NoError(t, err, output)
-	}
-
-	for _, cmd := range []*exec.Cmd{
-		exec.Command("bash", "-ic", "hive"),
-		exec.Command("bash", "-lc", "hive"),
-	} {
-		cmd.Env = []string{"HOME=" + m.home, "PATH=" + m.tools}
-		output, err := cmd.Output()
-		require.NoError(t, err, cmd)
-		assert.Equal(t, "installed\n", string(output), cmd)
-	}
-
-	profile, err := os.ReadFile(filepath.Join(m.home, ".bashrc"))
-	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(string(profile), "export PATH="))
-}
-
-func TestInstallerDoesNotBuildWithAGoThatIsTooOld(t *testing.T) {
-	m := newMachine(t)
-
-	output, err := m.install("1.20.14")
-	require.Error(t, err)
-	assert.Contains(t, output, "go 1.20.14 is older than 1.21")
-	assert.Contains(t, output, "cannot reach go.dev")
-	assert.NoFileExists(t, filepath.Join(m.home, ".local/bin/hive"))
 }

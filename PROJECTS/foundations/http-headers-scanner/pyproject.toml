@@ -193,8 +193,10 @@ pretty = true
 # Match the project's Python version.
 py-version = "3.13"
 
-# Run lint checks in parallel across 4 cores for speed.
-jobs = 4
+# One process is enough for a project of this size. With more of them, pylint
+# 4.2 crashes on Python 3.15, because its helper `dill` does not know that
+# version yet.
+jobs = 1
 
 # Specific pylint warnings we deliberately turn off.
 [tool.pylint.messages_control]

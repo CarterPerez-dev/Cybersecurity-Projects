@@ -49,7 +49,7 @@ Or use the install script:
 curl -fsSL https://raw.githubusercontent.com/CarterPerez-dev/Cybersecurity-Projects/main/PROJECTS/intermediate/credential-rotation-enforcer/scripts/install.sh | bash
 ```
 
-The script needs no Crystal. If there is none, or only an old one, it downloads one for the build and deletes it afterwards. `shards build` and the `just` recipes below need [Crystal 1.20 or newer](https://crystal-lang.org/install/) on your machine.
+The script needs no Crystal. If there is none, or only an old one, or if the build with yours fails, it downloads one for the build and deletes it afterwards. `shards build` and the `just` recipes below need [Crystal 1.20 or newer](https://crystal-lang.org/install/) on your machine.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available recipes.

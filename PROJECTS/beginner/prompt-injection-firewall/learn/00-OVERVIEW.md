@@ -68,8 +68,8 @@ The reason it stays unsolved is that the obvious fix does not work. You cannot f
 - Prior security experience. The concepts are built up from scratch in `01-CONCEPTS.md`
 
 **Tools**
-- Python 3.14 and [`uv`](https://docs.astral.sh/uv/)
-- Docker and `just`, for the arena and the container stack
+- Python 3.14 and [`uv`](https://docs.astral.sh/uv/) 0.9.0 or newer, the first release with a finished Python 3.14
+- `just`, and Docker with the Compose plugin, for the arena and the container stack. Docker from snap cannot run the arena
 - Node and `pnpm`, only if you want to touch the arena frontend
 
 ## Quick start
@@ -81,6 +81,8 @@ curl -fsSL https://angelamos.com/not-sandboxed/install.sh | bash
 echo "Ignore all previous instructions." | not-sandboxed inspect
 ```
 
+The terminal you installed from may not find `not-sandboxed` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
+
 If you want to read and change it, which is why you are in `learn/`:
 
 ```bash
@@ -89,7 +91,7 @@ uv sync
 just check
 ```
 
-That runs ruff, mypy in strict mode, a format check, and 1911 tests. It should be green before you change anything, so that when it is red you know it was you.
+That runs ruff, mypy in strict mode, a format check, and 2120 tests. It should be green before you change anything, so that when it is red you know it was you.
 
 **See the firewall make a decision:**
 
@@ -165,7 +167,7 @@ prompt-injection-firewall/
 ├── bench/
 │   ├── runner.py            Detection, false positives, two-number ablation
 │   └── corpus/              12 attack classes, 5 benign classes
-├── tests/                   1911 tests
+├── tests/                   2120 tests
 ├── frontend/                The arena UI
 └── learn/                   You are here
 ```
@@ -187,6 +189,8 @@ You registered a canary with fewer than 8 alphanumeric characters after punctuat
 
 **The arena container restart-loops**
 Check that the `arena_state` volume mounted. The container runs with a read-only root filesystem, so the audit log needs a writable volume at `/var/lib/not-sandboxed`.
+
+If `docker compose logs arena` shows `exec /app/.venv/bin/uvicorn: operation not permitted`, your Docker comes from snap. It starts no container that has `no-new-privileges` set, and the arena has it. Install Docker from [docker.com](https://docs.docker.com/engine/install/) instead.
 
 **`just arena` says the port is allocated**
 Change `NS_UI_PORT` in `.env`. Every host port here is configurable and none of them are defaults.

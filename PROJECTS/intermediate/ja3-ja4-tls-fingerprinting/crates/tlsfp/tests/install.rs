@@ -16,7 +16,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use common::{installed, path_str, project_file};
 use tempfile::TempDir;
@@ -26,25 +26,66 @@ use tempfile::TempDir;
 /// can run a file that is open for writing.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-const TOOLS: [&str; 19] = [
-    "awk", "bash", "basename", "cat", "cp", "date", "dirname", "grep", "head", "ln", "mkdir",
-    "mktemp", "mv", "rm", "setsid", "sleep", "timeout", "uname", "wc",
+static BUILT_WITHOUT_DEBUG_INFO: LazyLock<PathBuf> = LazyLock::new(|| {
+    let whole = Path::new(env!("CARGO_BIN_EXE_tlsfp"));
+    let small = whole.with_extension("stripped");
+    let strip = Command::new("strip")
+        .arg("-o")
+        .arg(&small)
+        .arg(whole)
+        .status();
+    if strip.is_ok_and(|status| status.success()) {
+        small
+    } else {
+        whole.to_owned()
+    }
+});
+
+const TOOLS: [&str; 27] = [
+    "awk", "bash", "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "du", "env", "grep",
+    "head", "install", "ln", "mkdir", "mktemp", "mv", "rm", "sed", "setsid", "sleep", "sort",
+    "stat", "timeout", "uname", "wc",
 ];
+
+/// The folder of a test can be mounted with nosuid, and /proc always is.
+const DF: &str = "\necho header\necho '- 0 0 0 - /nowhere'\n";
+const DF_IN_A_HOME_WITH_NOSUID: &str = "\necho header\necho 'proc 0 0 0 - /proc'\n";
 
 /// The bash of a new terminal, and the one of a login over ssh. An interactive
 /// bash takes the terminal of whoever runs these tests away from them, unless it
 /// has a session of its own.
 const NEW_SHELLS: [&str; 2] = ["setsid -w bash -ic", "setsid -w bash -lic"];
 
-const LOGIN_SHELL_OF_A_JOB: &str = "bash -lc";
-
 /// Whoever runs the tests, the installer is run by an ordinary user.
 const ID: &str = r#"
-case "$1" in -un) echo owner ;; *) echo 1000 ;; esac
+case "$1" in -un) echo owner ;; UNKNOWN) exit 1 ;; *) echo 1000 ;; esac
 "#;
 
 const ID_OF_ROOT: &str = r#"
-case "$1" in -un) echo root ;; *) echo 0 ;; esac
+case "$1" in -un) echo root ;; UNKNOWN) exit 1 ;; *) echo 0 ;; esac
+"#;
+
+const ID_WITHOUT_A_NAME: &str = r#"
+echo 4321
+[ "$1" != -un ]
+"#;
+
+const SEVERAL_OWNERS: &str = r#"
+[() {
+    case "$1:${THEIRS-}:" in
+        !:*) shift; ! [ "$@"; return ;;
+        -[Ow]*":$2:"*) return 1 ;;
+    esac
+    case "$1:${SHARED-}:" in -O*":$2:"*) return 1 ;; esac
+    builtin [ "$@"
+}
+"#;
+
+const STAT_OF_SEVERAL_OWNERS: &str = r#"
+for last; do :; done
+case ":$THEIRS:$SHARED:" in *":$last:"*) echo "$OWNER"; exit ;; esac
+PATH=/usr/bin:/bin
+exec stat "$@"
 "#;
 
 const SH: &str = r#"
@@ -54,24 +95,37 @@ esac
 exec /bin/sh "$@"
 "#;
 
-/// Installs the binary under test instead of compiling one. A relative root
-/// would be a folder of this project, because the installer builds in there.
+/// Builds the binary under test instead of compiling one.
 const CARGO: &str = r#"
 if [ "$1" = --version ]; then echo "cargo 1.97.0 (2026-06-30)"; exit; fi
 echo "$*" >> "$MACHINE/builds"
-root="${CARGO_HOME:-$HOME/.cargo}"
 target="$MACHINE/target-in-the-project"
-force=no
 while [ $# -gt 0 ]; do
-    case "$1" in --root) root="$2" ;; --target-dir) target="$2" ;; --force) force=yes ;; esac
+    case "$1" in --manifest-path) manifest="$2" ;; --target-dir) target="$2" ;; esac
     shift
 done
-case "$root" in /*) ;; *) echo "error: relative root $root" >&2; exit 101 ;; esac
-if [ -e "$root/bin/tlsfp" ] && [ ! -e "$root/.crates.toml" ] && [ "$force" = no ]; then
-    echo "error: binary tlsfp already exists in destination" >&2
-    exit 101
-fi
-mkdir -p "$target" "$root/bin" && cp "$BUILT" "$root/bin/tlsfp" && : > "$root/.crates.toml"
+if [ ! -f "$manifest" ]; then echo "error: there is no $manifest" >&2; exit 101; fi
+mkdir -p "$target/release" "${CARGO_HOME:-$HOME/.cargo}/registry"
+cp "$BUILT" "$target/release/tlsfp"
+"#;
+
+const CARGO_THAT_CANNOT_BUILD: &str = r#"
+if [ "$1" = --version ]; then echo "cargo 1.97.0 (2026-06-30)"; exit; fi
+echo "error: linking failed" >&2
+exit 101
+"#;
+
+const OBEYS_WHAT_IT_FINDS: &str = r#"
+if [ -n "$RUSTFLAGS" ]; then echo "error: unknown flag $RUSTFLAGS" >&2; exit 101; fi
+folder="$PWD"
+until [ "$folder" = / ]; do
+    if [ -e "$folder/.cargo/config.toml" ]; then echo "error: no answer" >&2; exit 101; fi
+    folder="$(dirname "$folder")"
+done"#;
+
+const CARGO_OF_A_RUSTUP_WITHOUT_A_DEFAULT: &str = r#"
+echo "error: rustup could not choose a version of cargo to run" >&2
+exit 1
 "#;
 
 /// The cargo of an older distribution, which cannot read this workspace.
@@ -84,14 +138,16 @@ exit 101
 /// Stands in for curl and for wget, which write to the file behind an o or an O.
 /// It knows two addresses: the one of rustup's own installer, told not to touch
 /// PATH, and the one of FoxIO's list, which fails if there is no such file. Both
-/// can break off after what they have sent.
+/// can break off after what they have sent. Like the curl of snap, it may not write
+/// into hidden folders, and unless told otherwise it ends as a .curlrc wants it to.
 const DOWNLOAD: &str = r#"
 echo "$*" >> "$MACHINE/downloads"
-file=-
+file=- ending="200 OK"
 while [ $# -gt 1 ]; do
-    case "$1" in --*) ;; -*o|-*O) file="$2" ;; esac
+    case "$1" in -w) ending="$2" ;; --*) ;; -*o|-*O) file="$2" ;; esac
     shift
 done
+case "${0##*/}:$file" in curl:*/.*) echo "client returned ERROR on write" >&2; exit 23 ;; esac
 case "$1" in
     *sh.rustup.rs*) answer="$MACHINE/rustup.sh" ;;
     *) answer="$MACHINE/list" ;;
@@ -99,6 +155,7 @@ esac
 [ -f "$answer" ] || exit 22
 if [ "$file" = - ]; then cat "$answer"; else cp "$answer" "$file"; fi
 if [ -f "$MACHINE/breaks-off" ]; then exit 18; fi
+case "${0##*/}:$file" in curl:-) printf %s "$ending" ;; esac
 "#;
 
 /// Rows in the form of FoxIO's list, and one of them twice.
@@ -117,30 +174,8 @@ case " $* " in *" -y "*) ;; *) echo "1) Proceed with standard installation" >&2;
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 mkdir -p "$cargo_home/bin" && cp "$MACHINE/cargo" "$cargo_home/bin/cargo"
 mkdir -p "${RUSTUP_HOME:-$HOME/.rustup}/toolchains"
-cat > "$cargo_home/env" <<'ENV'
-case ":${PATH}:" in
-    *:"$HOME/.cargo/bin":*) ;;
-    *) export PATH="$HOME/.cargo/bin:$PATH" ;;
-esac
-ENV
 case " $* " in *" --no-modify-path "*) ;; *) echo ". $cargo_home/env" >> "$HOME/.profile" ;; esac
-"#;
-
-/// The cargo of a machine that has rustup: whichever toolchain is asked for,
-/// and an old one if none is.
-const CARGO_OF_RUSTUP: &str = r#"
-if [ "$RUSTUP_TOOLCHAIN" = stable ] && [ -f "$MACHINE/stable" ]; then
-    exec "$MACHINE/cargo" "$@"
-fi
-exec "$MACHINE/old-cargo" "$@"
-"#;
-
-const RUSTUP_COMMAND: &str = r#"
-[ "$1 $2 $3" = "toolchain install stable" ] && : > "$MACHINE/stable"
-case " $* " in *" --no-self-update "*) exit ;; esac
-[ -e "$HOME/.cargo/bin/rustup" ] && exit
-echo "error: rustup is not installed at '$HOME/.cargo'" >&2
-exit 1
+echo "To get started you need $cargo_home/bin in your PATH"
 "#;
 
 struct System {
@@ -214,8 +249,10 @@ const GIT: &str = r#"
 echo "$*" >> "$MACHINE/git-commands"
 if [ "$1" != clone ]; then exit; fi
 for last; do :; done
-mkdir -p "$last/PROJECTS/intermediate"
-ln -s "$PROJECT" "$last/PROJECTS/intermediate/ja3-ja4-tls-fingerprinting"
+if [ -e "$last" ]; then exit 128; fi
+project="$last/PROJECTS/intermediate/ja3-ja4-tls-fingerprinting"
+mkdir -p "$project/crates/tlsfp"
+cp "$PROJECT/Cargo.toml" "$PROJECT/justfile" "$project"
 "#;
 
 const SUDO: &str = r#"
@@ -252,6 +289,11 @@ const JUST: &str = r#"
 echo "Available recipes"
 "#;
 
+/// Finds the recipes of its user in every folder.
+const JUST_WITH_ITS_OWN_RECIPES: &str = r#"
+echo "Available recipes"
+"#;
+
 const JUST_OF_UBUNTU: &str = r#"
 echo "error: Unknown attribute group" >&2
 exit 1
@@ -259,13 +301,11 @@ exit 1
 
 const FISH: &str = r#"
 exec bash -c '
+contains() { case ":$PATH:" in *":$2:"*) ;; *) return 1 ;; esac; }
+or() { [ $? -eq 0 ] || "$@"; }
 set() { PATH="$3:$PATH"; }
 for settings in "$HOME"/.config/fish/conf.d/*.fish; do . "$settings"; done
 eval "$2"' fish "$@"
-"#;
-
-const RUSTUP_IN_FISH: &str = r#"
-case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac
 "#;
 
 fn uname(system: &str, architecture: &str) -> String {
@@ -289,6 +329,7 @@ impl Machine {
             let found = installed(tool).unwrap_or_else(|| panic!("this test needs {tool}"));
             symlink(found, machine.path("bin").join(tool)).unwrap();
         }
+        machine.script("bin/df", DF);
         machine.script("bin/id", ID);
         machine.script("bin/sh", SH);
         machine.script("bin/curl", DOWNLOAD);
@@ -321,7 +362,13 @@ impl Machine {
         if path.is_symlink() {
             fs::remove_file(&path).unwrap();
         }
-        fs::write(&path, format!("#!/bin/sh{body}")).unwrap();
+        let places = format!(
+            "MACHINE='{}' BUILT='{}' PROJECT='{}'",
+            path_str(self.root.path()),
+            path_str(&BUILT_WITHOUT_DEBUG_INFO),
+            path_str(&project_file("")),
+        );
+        fs::write(&path, format!("#!/bin/sh\n{places}{body}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -344,7 +391,7 @@ impl Machine {
             .env("SHELL", "/bin/bash")
             .env("PATH", path)
             .env("MACHINE", self.root.path())
-            .env("BUILT", env!("CARGO_BIN_EXE_tlsfp"))
+            .env("BUILT", &*BUILT_WITHOUT_DEBUG_INFO)
             .env("INSTALLER", project_file("install.sh"))
             .env("PROJECT", project_file(""))
             .spawn()
@@ -369,9 +416,25 @@ impl Machine {
         self.terminal(&self.default_path(), &command)
     }
 
+    fn leave_to(&self, owner: &str, folders: &[&str]) -> String {
+        for folder in folders {
+            fs::create_dir_all(self.path(folder)).unwrap();
+        }
+        fs::write(self.path("several-owners"), SEVERAL_OWNERS).unwrap();
+        self.script("bin/stat", STAT_OF_SEVERAL_OWNERS);
+        let theirs: Vec<String> = folders
+            .iter()
+            .map(|folder| format!("$MACHINE/{folder}"))
+            .collect();
+        format!(
+            r#"export BASH_ENV="$MACHINE/several-owners" OWNER={owner} THEIRS="{}""#,
+            theirs.join(":")
+        )
+    }
+
     /// Checks that every new bash finds this binary.
     fn is_found_in_new_shells(&self, binary: &Path) {
-        for new_shell in NEW_SHELLS.iter().chain([&LOGIN_SHELL_OF_A_JOB]) {
+        for new_shell in NEW_SHELLS {
             let shown = self.shell(new_shell, WHICH);
             assert_eq!(found_at(&shown), binary, "{new_shell}: {shown}");
         }
@@ -448,13 +511,12 @@ fn the_startup_files_the_user_has_stay_in_use() {
 }
 
 #[test]
-fn a_login_finds_the_command_when_bashrc_stops_for_all_but_terminals() {
-    const BASHRC: &str = "case $- in\n    *i*) ;;\n      *) return;;\nesac\n";
+fn a_login_file_that_reads_bashrc_stays_as_it_is() {
     const PROFILE: &str = "if [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n";
     let machine = Machine::new();
-    fs::write(machine.path("home/.bashrc"), BASHRC).unwrap();
     fs::write(machine.path("home/.profile"), PROFILE).unwrap();
     machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
+    assert_eq!(machine.read("home/.profile"), PROFILE);
     machine.is_found_in_new_shells(&machine.cargo_bin().join("tlsfp"));
 }
 
@@ -465,7 +527,7 @@ fn a_startup_file_that_cannot_be_written_does_not_stop_the_installation() {
     let managed = machine.path("home/.profile");
     symlink(machine.path("managed/profile"), &managed).unwrap();
     let shown = machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
-    assert!(shown.contains("tlsfp is installed"), "{shown}");
+    assert!(shown.contains("tlsfp is ready"), "{shown}");
     let warning = format!("cannot write to {}", path_str(&managed));
     assert!(shown.contains(&warning), "{shown}");
     assert!(shown.contains("add that line and open a new"), "{shown}");
@@ -491,8 +553,6 @@ fn startup_files_that_were_moved_are_found() {
     const IN_ANOTHER_FOLDER: &str = "mkdir dotfiles work; cd work";
     for (shell, moved, file) in [
         ("zsh", r#"ZDOTDIR="$HOME/dotfiles""#, ".zshrc"),
-        ("zsh", r#"ZDOTDIR="$HOME/dotfiles""#, ".zprofile"),
-        ("zsh", "ZDOTDIR=dotfiles", ".zshrc"),
         (
             "fish",
             r#"XDG_CONFIG_HOME="$HOME/dotfiles""#,
@@ -523,37 +583,10 @@ eval "$2"
     machine.script("bin/zsh", ZSH);
     let command = r#"mkdir dotfiles; SHELL=/bin/zsh bash "$INSTALLER""#;
     let shown = machine.terminal(&machine.default_path(), command);
+    let content = machine.read("home/dotfiles/.zshrc");
     let bin = machine.cargo_bin();
-    for file in [".zshrc", ".zprofile"] {
-        let content = machine.read(&format!("home/dotfiles/{file}"));
-        assert!(content.contains(path_str(&bin)), "{file}: {shown}");
-        assert!(!machine.path("home").join(file).exists(), "{file}: {shown}");
-    }
-}
-
-#[test]
-fn startup_files_that_were_moved_are_read_again() {
-    for (shell, moved, file) in [
-        ("zsh", r#"ZDOTDIR="$HOME/dotfiles""#, ".zshrc"),
-        ("zsh", r#"ZDOTDIR="$HOME/dotfiles""#, ".zprofile"),
-        (
-            "fish",
-            r#"XDG_CONFIG_HOME="$HOME/dotfiles""#,
-            "fish/conf.d/tlsfp.fish",
-        ),
-    ] {
-        let machine = Machine::new();
-        for option in ["--prefix tools", ""] {
-            let command = format!(
-                r#"mkdir -p dotfiles; SHELL=/bin/{shell} {moved} bash "$INSTALLER" {option}"#
-            );
-            machine.terminal(&machine.path_with_the_command(), &command);
-        }
-        let content = machine.read(&format!("home/dotfiles/{file}"));
-        let last = content.lines().last().unwrap_or_default();
-        let bin = machine.cargo_bin();
-        assert!(last.contains(path_str(&bin)), "{file}: {content}");
-    }
+    assert!(content.contains(path_str(&bin)), "{shown}");
+    assert!(!machine.path("home/.zshrc").exists(), "{shown}");
 }
 
 #[test]
@@ -564,7 +597,9 @@ fn a_fish_folder_that_cannot_be_written_does_not_stop_the_installation() {
     let shown = machine.terminal(&machine.default_path(), command);
     assert!(shown.ends_with("went well\n"), "{shown}");
     let folder = machine.cargo_bin();
-    let line = format!("yourself:  set -gx PATH \"{}\" $PATH\n", path_str(&folder));
+    let folder = path_str(&folder);
+    let line =
+        format!("yourself:  contains -- \"{folder}\" $PATH; or set -gx PATH \"{folder}\" $PATH\n");
     assert!(shown.contains(&line), "{shown}");
     assert!(
         shown.contains("; add that line and open a new one, or run:"),
@@ -592,7 +627,7 @@ fn the_settings_of_other_shells_are_left_to_their_user() {
     let command = r#"SHELL=/usr/bin/tcsh bash "$INSTALLER""#;
     let shown = machine.terminal(&machine.default_path(), command);
     let advice = format!(
-        "\n  tlsfp is installed. Add {} to the front of the PATH in the settings of tcsh yourself.\n\n",
+        "  ! add {} to the front of the PATH in the settings of tcsh yourself\n",
         path_str(&machine.cargo_bin())
     );
     assert!(shown.contains(&advice), "{shown}");
@@ -642,80 +677,13 @@ fn a_second_run_adds_nothing_to_the_startup_files() {
 }
 
 #[test]
-fn new_shells_find_the_copy_that_was_installed_last() {
-    let (default, elsewhere) = (("", ".cargo"), ("--prefix tools", "tools"));
-    for (terminal_has_the_default, runs) in [
-        (false, &[default, elsewhere, default, elsewhere][..]),
-        (true, &[elsewhere, default]),
-    ] {
-        let machine = Machine::new();
-        let path = if terminal_has_the_default {
-            machine.path_with_the_command()
-        } else {
-            machine.default_path()
-        };
-        for (option, root) in runs {
-            machine.terminal(&path, &format!(r#"bash "$INSTALLER" {option}"#));
-            let binary = machine.path("home").join(root).join("bin/tlsfp");
-            machine.is_found_in_new_shells(&binary);
-        }
-    }
-}
-
-#[test]
-fn the_line_in_one_startup_file_is_added_to_the_other() {
-    for (shell, has_it, gets_it) in [
-        ("bash", ".bashrc", ".profile"),
-        ("bash", ".bash_profile", ".bashrc"),
-        ("bash", ".bash_login", ".bashrc"),
-        ("bash", ".profile", ".bashrc"),
-        ("zsh", ".zshrc", ".zprofile"),
-        ("zsh", ".zprofile", ".zshrc"),
-    ] {
-        let machine = Machine::new();
-        let line = format!("export PATH=\"{}:$PATH\"\n", path_str(&machine.cargo_bin()));
-        let (has_it, gets_it) = (
-            machine.path("home").join(has_it),
-            machine.path("home").join(gets_it),
-        );
-        fs::write(&has_it, &line).unwrap();
-        let command = format!(r#"SHELL=/bin/{shell} bash "$INSTALLER""#);
-        let shown = machine.terminal(&machine.path_with_the_command(), &command);
-        assert_eq!(fs::read_to_string(has_it).unwrap(), line, "{shown}");
-        let added = fs::read_to_string(gets_it).unwrap_or_default();
-        assert!(added.ends_with(&line), "{shown}");
-    }
-}
-
-#[test]
-fn a_line_that_leads_to_the_same_copy_is_not_repeated() {
+fn new_shells_find_the_copy_in_another_prefix() {
     let machine = Machine::new();
-    let folder = machine.cargo_bin();
-    let with_a_slash = format!("export PATH=\"{}/:$PATH\"\n", path_str(&folder));
-    for line in [LINE_OF_THE_USER, &with_a_slash] {
-        fs::write(machine.path("home/.bashrc"), line).unwrap();
-        machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
-        assert_eq!(machine.read("home/.bashrc"), line);
-    }
-}
-
-#[test]
-fn a_line_the_user_added_below_does_not_keep_another_copy_first() {
-    let install = r#"bash "$INSTALLER""#;
-    for line in [
-        r#"export PATH="$HOME/tools/bin:$PATH""#,
-        "export PATH=$HOME/tools/bin:$PATH",
-    ] {
-        let machine = Machine::new();
-        machine.script("home/tools/bin/tlsfp", ANOTHER_COPY);
-        machine.terminal(&machine.default_path(), install);
-        let content = machine.read("home/.bashrc") + line + "\n";
-        fs::write(machine.path("home/.bashrc"), content).unwrap();
-        let before = machine.shell(NEW_SHELLS[0], WHICH);
-        assert_eq!(found_at(&before), machine.path("home/tools/bin/tlsfp"));
-
-        machine.terminal(&machine.path_with_the_command(), install);
-        machine.is_found_in_new_shells(&machine.cargo_bin().join("tlsfp"));
+    for (option, root) in [("", ".cargo"), ("--prefix tools", "tools")] {
+        let command = format!(r#"bash "$INSTALLER" {option}"#);
+        machine.terminal(&machine.default_path(), &command);
+        let binary = machine.path("home").join(root).join("bin/tlsfp");
+        machine.is_found_in_new_shells(&binary);
     }
 }
 
@@ -733,7 +701,7 @@ fn the_terminal_it_ran_in_is_told_how_to_find_the_command() {
     let path = machine.default_path();
     let shown = machine.terminal(&path, &format!(r#"bash "$INSTALLER"; {WHICH}"#));
     assert_eq!(found_at(&shown), Path::new("not found"));
-    assert!(!shown.contains("tlsfp is ready"), "{shown}");
+    assert!(shown.contains("does not find tlsfp yet"), "{shown}");
 
     let advice = advice_for_this_terminal(&shown);
     let shown = machine.terminal(&path, &format!("{advice}; {WHICH}"));
@@ -744,80 +712,36 @@ const ANOTHER_COPY: &str = "\necho tlsfp 0.0.1\n";
 
 const LINE_OF_THE_USER: &str = "export PATH=\"$HOME/.cargo/bin:$PATH\"\n";
 
-const LINES_OF_UV: &str = r#"
-case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac
-"#;
-
 const VERSION: &str = concat!("tlsfp ", env!("CARGO_PKG_VERSION"), "\n");
 
 fn names_the_copy_that_still_runs(shown: &str, copy: &Path) {
     let advice = "open a new one, and delete that file if it runs there too, or run:";
-    let said = format!("This terminal still runs {}; {advice}", path_str(copy));
+    let said = format!(
+        "typing tlsfp in this terminal still runs {}; {advice}",
+        path_str(copy)
+    );
     assert!(last_lines(shown).contains(&said), "{shown}");
 }
 
 #[test]
-fn a_copy_that_comes_first_on_the_path_is_named_with_two_ways_out() {
+fn a_copy_that_comes_first_on_the_path_is_named() {
     let machine = Machine::new();
     machine.script("tools/tlsfp", ANOTHER_COPY);
     let other = machine.path("tools/tlsfp");
-    let new = machine.cargo_bin().join("tlsfp");
     let tools = machine.path("tools");
     let path = format!("{}:{}", path_str(&tools), machine.path_with_the_command());
     let shown = machine.terminal(&path, &format!(r#"bash "$INSTALLER"; {WHICH}"#));
     assert_eq!(found_at(&shown), other);
     assert!(!shown.contains("updating"), "{shown}");
-    assert!(!shown.contains("tlsfp is ready"), "{shown}");
-    names_the_copy_that_still_runs(&shown, &other);
-
-    let advice = advice_for_this_terminal(&shown);
-    let after_it = machine.terminal(&path, &format!("{advice}; {WHICH}"));
-    assert_eq!(found_at(&after_it), new);
+    let said = format!(
+        "! {} comes first on your PATH, so typing tlsfp still runs that one\n",
+        path_str(&other)
+    );
+    assert!(last_lines(&shown).contains(&said), "{shown}");
 
     fs::remove_file(other).unwrap();
     let without_it = machine.terminal(&path, WHICH);
-    assert_eq!(found_at(&without_it), new);
-}
-
-#[test]
-fn a_copy_that_new_terminals_do_not_run_may_stay() {
-    let machine = Machine::new();
-    machine.terminal(
-        &machine.default_path(),
-        r#"bash "$INSTALLER" --prefix tools"#,
-    );
-    let tools = machine.path("home/tools/bin");
-    let path = format!("{}:{}", path_str(&tools), machine.path_with_the_command());
-    for _ in 0..2 {
-        let shown = machine.terminal(&path, r#"bash "$INSTALLER""#);
-        names_the_copy_that_still_runs(&shown, &tools.join("tlsfp"));
-        machine.is_found_in_new_shells(&machine.cargo_bin().join("tlsfp"));
-    }
-}
-
-#[test]
-fn a_copy_that_another_program_keeps_first_is_named() {
-    for (shell, new_shell) in [("bash", NEW_SHELLS[0]), ("fish", "fish -ic")] {
-        let machine = Machine::new();
-        machine.script("bin/fish", FISH);
-        let install = format!(r#"SHELL=/bin/{shell} bash "$INSTALLER""#);
-        machine.terminal(&machine.default_path(), &install);
-
-        machine.script("home/.local/bin/tlsfp", ANOTHER_COPY);
-        let bashrc = machine.read("home/.bashrc") + LINES_OF_UV;
-        fs::write(machine.path("home/.bashrc"), bashrc).unwrap();
-        machine.settings_of_fish("uv.env.fish", LINES_OF_UV);
-        let folder = machine.path("home/.local/bin");
-        let path = format!("{}:{}", path_str(&folder), machine.path_with_the_command());
-        let shown = machine.terminal(&path, &install);
-        let other = folder.join("tlsfp");
-        names_the_copy_that_still_runs(&shown, &other);
-        assert_eq!(found_at(&machine.shell(new_shell, WHICH)), other);
-
-        fs::remove_file(other).unwrap();
-        let without_it = machine.shell(new_shell, WHICH);
-        assert_eq!(found_at(&without_it), machine.cargo_bin().join("tlsfp"));
-    }
+    assert_eq!(found_at(&without_it), machine.cargo_bin().join("tlsfp"));
 }
 
 #[test]
@@ -828,20 +752,14 @@ bash "$INSTALLER" &> log
 eval "$(grep "export PATH=" log)"
 tlsfp --version
 "#;
-    for order in [
-        &["home/.cargo/bin", "bin", "tools"][..],
-        &["tools", "home/.cargo/bin", "bin"],
-        &["tools", "bin"],
-    ] {
-        let machine = Machine::new();
-        machine.script("tools/tlsfp", ANOTHER_COPY);
-        let path = std::env::join_paths(order.iter().map(|folder| machine.path(folder))).unwrap();
-        let versions = machine.terminal(path.to_str().unwrap(), TYPED);
-        let log = machine.read("home/log");
-        assert_eq!(versions, format!("tlsfp 0.0.1\n{VERSION}"), "{log}");
-        let other = machine.path("tools/tlsfp");
-        assert!(last_lines(&log).contains(path_str(&other)), "{log}");
-    }
+    let machine = Machine::new();
+    machine.script("tools/tlsfp", ANOTHER_COPY);
+    let tools = machine.path("tools");
+    let path = format!("{}:{}", path_str(&tools), machine.default_path());
+    let versions = machine.terminal(&path, TYPED);
+    let log = machine.read("home/log");
+    assert_eq!(versions, format!("tlsfp 0.0.1\n{VERSION}"), "{log}");
+    names_the_copy_that_still_runs(&log, &tools.join("tlsfp"));
 }
 
 #[test]
@@ -901,8 +819,9 @@ fn a_terminal_that_finds_the_command_gets_no_advice() {
     let path = machine.path_with_the_command();
     let shown = machine.terminal(&path, &format!(r#"bash "$INSTALLER"; {WHICH}"#));
     assert_eq!(found_at(&shown), machine.cargo_bin().join("tlsfp"));
-    assert!(shown.contains("on the PATH of this terminal"), "{shown}");
-    assert!(shown.contains("tlsfp is ready"), "{shown}");
+    assert!(shown.contains("already on PATH"), "{shown}");
+    let no_word_in_between = "tlsfp is ready.\n\n  fingerprint";
+    assert!(shown.contains(no_word_in_between), "{shown}");
     assert!(!shown.contains("export PATH"), "{shown}");
     assert_eq!(machine.read("home/.bashrc"), lines_of_the_user);
     assert!(!machine.path("home/.profile").exists(), "{shown}");
@@ -964,6 +883,32 @@ fn a_folder_with_the_name_of_the_program_is_left_alone() {
 }
 
 #[test]
+fn a_file_in_the_place_of_the_prefix_is_named_before_the_build() {
+    for file in ["home/file", "file"] {
+        let machine = Machine::new();
+        fs::write(machine.path(file), "").unwrap();
+        let reason = format!(
+            "cannot write to {}/bin; choose another directory with --prefix",
+            path_str(&machine.path(file))
+        );
+        is_refused(&machine, &format!("--prefix \"$MACHINE/{file}\""), &reason);
+    }
+}
+
+#[test]
+fn a_new_binary_that_does_not_start_replaces_nothing() {
+    let machine = Machine::new();
+    machine.script("broken", "\nexit 126\n");
+    machine.script("bin/cargo", &CARGO.replace("$BUILT", "$MACHINE/broken"));
+    machine.script("home/.cargo/bin/tlsfp", ANOTHER_COPY);
+    let command = r#"bash "$INSTALLER"; .cargo/bin/tlsfp; echo .cargo/bin/*"#;
+    let shown = machine.terminal(&machine.default_path(), command);
+    let refused = "  x the new tlsfp does not start, so it was not installed\nx install failed\n";
+    let as_before = "tlsfp 0.0.1\n.cargo/bin/tlsfp\n";
+    assert!(shown.ends_with(&format!("{refused}{as_before}")), "{shown}");
+}
+
+#[test]
 fn an_option_it_does_not_have_is_refused() {
     is_refused(&Machine::new(), "--perfix", "unknown option: --perfix");
 }
@@ -971,7 +916,7 @@ fn an_option_it_does_not_have_is_refused() {
 #[test]
 fn a_system_it_cannot_install_on_is_refused() {
     for (system, reason) in [
-        ("MINGW64_NT-10.0", "Use WSL2"),
+        ("MINGW64_NT-10.0", "Windows unsupported. Use WSL."),
         ("FreeBSD", "unsupported OS: FreeBSD"),
     ] {
         let machine = Machine::new();
@@ -1052,53 +997,21 @@ fn fish_gets_a_folder_with_a_space_in_one_piece() {
 fn every_new_fish_runs_the_copy_that_was_installed_last() {
     let machine = Machine::new();
     machine.script("bin/fish", FISH);
-    machine.settings_of_fish("rustup.fish", RUSTUP_IN_FISH);
     let (default, elsewhere) = (("", ".cargo"), ("--prefix tools", "tools"));
-    let path_with_one = machine.path_with_the_command();
-    let tools = machine.path("home/tools/bin");
-    let path_with_both = format!("{}:{path_with_one}", path_str(&tools));
     for (option, root) in [default, elsewhere, default, elsewhere] {
         let install = format!(r#"SHELL=/usr/bin/fish bash "$INSTALLER" {option}"#);
-        machine.terminal(&path_with_one, &install);
+        machine.terminal(&machine.default_path(), &install);
         let binary = machine.path("home").join(root).join("bin/tlsfp");
-        for path in [&machine.default_path(), &path_with_one, &path_with_both] {
-            machine.is_found_in_a_new_fish(path, &binary);
-        }
-
-        let again = machine.terminal(&path_with_one, &install);
-        assert!(!again.contains("to PATH in"), "{again}");
+        machine.is_found_in_a_new_fish(&machine.default_path(), &binary);
     }
 }
 
-/// Left to itself, cargo ignores Cargo.lock here and takes the newest version of
-/// everything, which nobody has tested.
 #[test]
 fn the_build_takes_the_versions_in_the_lockfile() {
-    for options in ["", "--prefix tools"] {
-        let machine = Machine::new();
-        let command = format!(r#"bash "$INSTALLER" {options}"#);
-        let shown = machine.terminal(&machine.default_path(), &command);
-        let build = fs::read_to_string(machine.path("builds")).unwrap_or(shown);
-        assert!(build.starts_with("install "), "{build}");
-        assert!(build.contains(" --locked"), "{build}");
-    }
-}
-
-#[test]
-fn a_build_that_fails_is_reported() {
     let machine = Machine::new();
-    machine.script(
-        "cargo",
-        r#"
-[ "$1" = --version ] && echo "cargo 1.97.0" && exit
-echo "error: linking failed" >&2
-exit 101
-"#,
-    );
-    let command = r#"bash "$INSTALLER"; echo "ended with $?""#;
-    let shown = machine.terminal(&machine.default_path(), command);
-    assert!(shown.contains("install failed"), "{shown}");
-    assert!(shown.ends_with("ended with 101\n"), "{shown}");
+    let shown = machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
+    let build = fs::read_to_string(machine.path("builds")).unwrap_or(shown);
+    assert!(build.starts_with("build --release --locked "), "{build}");
 }
 
 /// The installer of rustup downloads a program and starts it, which some systems do
@@ -1119,20 +1032,21 @@ case "$TMPDIR" in "$HOME"/.cache/*) ;; *) echo "TMPDIR is $TMPDIR" >&2; exit 1 ;
 
 #[test]
 fn a_cache_folder_that_cannot_be_written_is_named_with_two_ways_out() {
-    for (environment, folder, refuses) in [
-        ("", ".cache", "mkdir"),
-        ("", ".cache", "mktemp"),
-        (r#"XDG_CACHE_HOME="$HOME/caches""#, "caches", "mkdir"),
+    for (environment, folder) in [
+        ("", ".cache"),
+        (r#"XDG_CACHE_HOME="$HOME/caches""#, "caches"),
+        ("XDG_CACHE_HOME=caches", "caches"),
     ] {
         let machine = Machine::new();
-        machine.script(&format!("bin/{refuses}"), REFUSES);
+        let taken = machine.path("home").join(folder);
+        fs::write(&taken, "").unwrap();
         let command = format!(r#"{environment} bash "$INSTALLER"; echo "ended with $?""#);
         let shown = machine.terminal(&machine.default_path(), &command);
         let end = format!(
             "  x cannot write to {}; give the folder back to your user or set XDG_CACHE_HOME
 x install failed
 ended with 1\n",
-            path_str(&machine.path("home").join(folder))
+            path_str(&taken)
         );
         assert!(shown.ends_with(&end), "{shown}");
     }
@@ -1159,30 +1073,25 @@ echo left: work/* project/*
 #[test]
 fn relative_folders_for_rust_start_where_the_user_is() {
     let machine = Machine::new();
+    machine.script("bin/cargo", CARGO);
     let command = "CARGO_HOME=moved RUSTUP_HOME=toolchains bash ../project/install.sh";
-    let shown = leaves_only(&machine, "work/moved work/toolchains", command);
+    let shown = leaves_only(&machine, "work/moved", command);
     let binary = machine.path("home/work/moved/bin/tlsfp");
     assert!(binary.is_file(), "{shown}");
+    assert!(machine.path("home/work/moved/registry").is_dir(), "{shown}");
     machine.is_found_in_new_shells(&binary);
 }
 
 #[test]
-fn a_relative_folder_for_caches_settings_or_data_does_not_count() {
-    const LOOKS_FOR_ITS_TMPDIR: &str = r#"
-[ -d "$TMPDIR" ] || { echo "there is no $TMPDIR" >&2; exit 1; }"#;
+fn a_relative_folder_for_data_does_not_count() {
     let machine = Machine::new();
     machine.script("bin/setcap", REFUSES);
-    machine.script("rustup.sh", &format!("{LOOKS_FOR_ITS_TMPDIR}{RUSTUP}"));
-    let command = "export XDG_CACHE_HOME=cache XDG_CONFIG_HOME=config XDG_DATA_HOME=data
-SHELL=/usr/bin/fish bash ../project/install.sh --live";
+    let command = "XDG_DATA_HOME=data bash ../project/install.sh --live";
     let shown = leaves_only(&machine, "work/*", command);
-    machine.has_the_binary(&shown);
     let database = machine.path("home/.local/share/tlsfp/intel.db");
     assert!(database.is_file(), "{shown}");
     let named = format!(" --db {} ", path_str(&database));
     assert!(shown.contains(&named), "{shown}");
-    let of_fish = machine.path("home/.config/fish/conf.d/tlsfp.fish");
-    assert!(of_fish.is_file(), "{shown}");
 }
 
 #[test]
@@ -1219,43 +1128,29 @@ const INTERRUPTED: &str = "kill -INT 0\nexit 130\n";
 
 const FAILED: &str = "exit 1\n";
 
-const CTRL_C: &str = "kill -INT 0";
-
-const A_COMPILER_THAT_IS_STILL_ENDING: &str = r#"
-if [ ! -e "$MACHINE/ending" ]; then
-    for folder; do :; done
-    mkdir "$MACHINE/ending" "$folder/of-the-compiler"
-    exit 1
-fi"#;
-
 #[test]
 fn a_run_that_stops_early_leaves_nothing_behind() {
     let path_of_the_host = std::env::var("PATH").unwrap();
+    let ctrl_c_during_the_clean_up = format!(
+        "
+if [ -e \"$MACHINE/stopped\" ]; then kill -INT 0; fi
+export PATH='{path_of_the_host}'
+exec rm \"$@\"
+"
+    );
     for (program, until_then, run) in [
         ("bin/git", GIT, r#"bash < "$INSTALLER""#),
         ("bin/cargo", CARGO_BEFORE_IT_BUILDS, r#"bash "$INSTALLER""#),
     ] {
-        for (how, during_the_clean_up) in [
-            (INTERRUPTED, CTRL_C),
-            (INTERRUPTED, A_COMPILER_THAT_IS_STILL_ENDING),
-            (FAILED, CTRL_C),
-        ] {
+        for how in [INTERRUPTED, FAILED] {
             let machine = Machine::new();
             machine.script(program, &format!("{until_then}{STOPS}{how}"));
-            let rm = format!(
-                "
-if [ -e \"$MACHINE/stopped\" ]; then {during_the_clean_up}
-fi
-export PATH='{path_of_the_host}'
-exec rm \"$@\"
-"
-            );
-            machine.script("bin/rm", &rm);
-            let command = format!("setsid -w {run} &> log; echo .cache/*");
+            machine.script("bin/rm", &ctrl_c_during_the_clean_up);
+            let command = format!("setsid -w {run} &> log; echo .cache/tlsfp-build*");
             let shown = machine.terminal(&machine.default_path(), &command);
             assert!(machine.path("stopped").exists(), "{program}");
             let log = machine.read("home/log");
-            assert_eq!(shown, ".cache/*\n", "{program}, {how}: {log}");
+            assert_eq!(shown, ".cache/tlsfp-build*\n", "{program}, {how}: {log}");
         }
     }
 }
@@ -1342,10 +1237,10 @@ fn a_repository_without_the_project_is_not_kept() {
         "bin/git",
         "\nfor last; do :; done\nmkdir -p \"$last/.git\"\n",
     );
-    let command = r#"bash < "$INSTALLER"; echo .cache/*"#;
+    let command = r#"bash < "$INSTALLER"; echo .cache/tlsfp-src*/"#;
     let shown = machine.terminal(&machine.default_path(), command);
     assert!(shown.contains("has no PROJECTS/"), "{shown}");
-    assert!(shown.ends_with("\n.cache/*\n"), "{shown}");
+    assert!(shown.ends_with("\n.cache/tlsfp-src.part/\n"), "{shown}");
 }
 
 #[test]
@@ -1617,11 +1512,14 @@ fn every_system_gets_what_it_lacks_from_its_own_package_manager() {
             machine.script(&format!("bin/{becomes_root}"), SUDO);
             machine.script(&format!("bin/{}", system.package_manager), PACKAGE_MANAGER);
             machine.script("packages/git/bin/git", GIT);
+            let (_, compiler) = system.for_the_build.split_once(' ').unwrap();
+            let compiler = compiler.split(' ').nth(1).unwrap();
+            machine.script(&format!("packages/{compiler}/bin/cc"), "\n");
             let shown = machine.terminal(&machine.default_path(), r#"bash < "$INSTALLER""#);
             machine.has_the_binary(&shown);
             assert!(shown.contains("Reading package lists"), "{shown}");
             let as_root = machine.read("as-root");
-            for packages in ["git", system.for_the_build] {
+            for packages in ["git ca-certificates", system.for_the_build] {
                 assert!(system.installs(packages, &as_root), "{packages}: {as_root}");
             }
         }
@@ -1635,6 +1533,7 @@ fn root_installs_packages_without_sudo() {
     machine.script("bin/sudo", REFUSES);
     machine.script("bin/apt-get", PACKAGE_MANAGER);
     machine.script("packages/git/bin/git", GIT);
+    machine.script("packages/build-essential/bin/cc", "\n");
     let command = r#"IS_ROOT=yes bash < "$INSTALLER""#;
     let shown = machine.terminal(&machine.default_path(), command);
     machine.has_the_binary(&shown);
@@ -1644,13 +1543,13 @@ fn root_installs_packages_without_sudo() {
 fn whoever_called_sudo_or_doas_is_told_who_finds_the_command() {
     let for_root_only = |tool| {
         format!(
-            "! tlsfp is installed for root only; to use it as newcomer, \
-             run the installer again without {tool}\n  If a terminal of root does not find it, run:"
+            "tlsfp is installed for root only; to use it as newcomer, \
+             run the installer again without {tool}\n  \
+             ! if a terminal of root does not find tlsfp, run:"
         )
     };
-    let installed = |hint| format!("tlsfp is installed. {hint}");
-    let your_terminal = installed("If your terminal does not find it, run:");
-    let this_terminal = installed("This terminal does not find it yet; open a new one, or run:");
+    let your_terminal = "if your terminal does not find tlsfp, run:".to_owned();
+    let this_terminal = "this terminal does not find tlsfp yet; open a new one, or run:".to_owned();
     for (caller, prefix, said) in [
         ("SUDO_USER=newcomer", "home/tools", for_root_only("sudo")),
         ("DOAS_USER=newcomer", "home/tools", for_root_only("doas")),
@@ -1662,27 +1561,20 @@ fn whoever_called_sudo_or_doas_is_told_who_finds_the_command() {
         let option = format!(r#"--prefix "$MACHINE/{prefix}""#);
         let shown = machine.instead_of_installing(caller, &option, "path_hint");
         let bin = machine.path(prefix).join("bin");
-        let expected = format!(
-            "\n  {said}\n    export PATH=\"{}:$PATH\"\n\n",
-            path_str(&bin)
-        );
+        let bin = path_str(&bin);
+        let expected = format!("  ! {said}\n\n      export PATH=\"{bin}:$PATH\"\n\n");
         assert_eq!(shown, expected, "{caller}, {prefix}");
 
         machine.script("other/tlsfp", ANOTHER_COPY);
         let finds_another = format!(r#"{caller} PATH="$MACHINE/other:$PATH""#);
         let shown = machine.instead_of_installing(&finds_another, &option, "path_hint");
         let other = path_str(&machine.path("other/tlsfp")).to_owned();
-        let named = shown.contains(&format!("still runs {other}; "));
-        assert_eq!(
-            named,
-            !shown.contains("for root only"),
-            "{caller}, {prefix}: {shown}"
-        );
+        assert!(shown.contains(&format!("still runs {other}")), "{shown}");
 
         machine.script(&format!("{prefix}/bin/tlsfp"), ANOTHER_COPY);
         let finds_it = format!(r#"{caller} PATH="$MACHINE/{prefix}/bin:$PATH""#);
         let shown = machine.instead_of_installing(&finds_it, &option, "path_hint");
-        assert_eq!(shown, "\n  tlsfp is ready.\n\n", "{caller}, {prefix}");
+        assert_eq!(shown, "", "{caller}, {prefix}");
     }
 }
 
@@ -1698,7 +1590,7 @@ fn whoever_installs_for_everybody_is_told_that_the_database_is_not() {
         let machine = Machine::new();
         machine.script("bin/id", ID_OF_ROOT);
         let option = format!(r#"--prefix "$MACHINE/{prefix}""#);
-        let shown = machine.instead_of_installing(caller, &option, "next_steps");
+        let shown = machine.instead_of_installing(caller, &option, "next_steps /");
         assert_eq!(shown.contains(note), is_told, "{caller}, {prefix}: {shown}");
     }
 }
@@ -1769,16 +1661,79 @@ fn an_installation_by_root_into_a_folder_of_somebody_else_is_refused_after_sudo(
     }
     machine.script("bin/mkdir", REFUSES);
     machine.script("bin/id", ID_OF_ROOT);
-    for (environment, option) in [
-        ("", format!("--prefix {HOME_OF_SOMEBODY_ELSE}/new")),
-        (
-            &*format!("CARGO_HOME={HOME_OF_SOMEBODY_ELSE}/cargo"),
-            String::new(),
-        ),
-    ] {
-        let command = format!(r#"{environment} SUDO_USER=newcomer bash "$INSTALLER" {option}"#);
+    let link = machine.path("home/link");
+    symlink(HOME_OF_SOMEBODY_ELSE, &link).unwrap();
+    let new = format!("{}/new", path_str(&link));
+    let ask = format!("stat -c %U {HOME_OF_SOMEBODY_ELSE}");
+    let owner = machine.terminal(&machine.default_path(), &ask);
+    let owner = owner.trim_end();
+    let of_a_third_user = format!("  x {new}/bin belongs to {owner}; run this with sudo");
+    let of_the_caller = asks_to_go_without("sudo").replace("newcomer", owner);
+    for (caller, reason) in [("newcomer", of_a_third_user), (owner, of_the_caller)] {
+        let command = format!(r#"SUDO_USER={caller} CARGO_HOME={new} bash "$INSTALLER""#);
         let shown = machine.terminal(&machine.default_path(), &command);
-        assert!(shown.ends_with(&asks_to_go_without("sudo")), "{shown}");
+        assert!(shown.contains(&reason), "{shown}");
+        assert!(shown.ends_with("x install failed\n"), "{shown}");
+    }
+}
+
+#[test]
+fn whoever_can_write_to_a_directory_is_named_at_once() {
+    for (owner, becomes_root, caller, with) in [
+        ("root", "sudo", "", "with sudo"),
+        ("root", "doas", "", "with doas"),
+        ("root", "", "", "as root"),
+        ("deploy", "sudo", "", "with sudo -u deploy"),
+        ("deploy", "", "", "as deploy"),
+        ("deploy", "", "SUDO_USER=newcomer", "with sudo -u deploy"),
+        ("deploy", "", "DOAS_USER=newcomer", "with doas -u deploy"),
+        ("UNKNOWN", "sudo", "", ""),
+        ("UNKNOWN", "", "SUDO_USER=newcomer", ""),
+    ] {
+        let machine = Machine::new();
+        if !becomes_root.is_empty() {
+            machine.script(&format!("bin/{becomes_root}"), SUDO);
+        }
+        if !caller.is_empty() {
+            machine.script("bin/id", ID_OF_ROOT);
+        }
+        let settings = machine.leave_to(owner, &["theirs"]);
+        let command =
+            format!(r#"{settings}; {caller} bash "$INSTALLER" --prefix "$MACHINE/theirs/new""#);
+        let shown = machine.terminal(&machine.default_path(), &command);
+        let whose = match owner {
+            "UNKNOWN" => "somebody without a name on this system;".to_owned(),
+            name => format!("{name}; run this {with} or"),
+        };
+        let end = format!(
+            "  x {} belongs to {whose} choose another directory with --prefix\nx install failed\n",
+            path_str(&machine.path("theirs/new/bin"))
+        );
+        assert!(shown.ends_with(&end), "{shown}");
+        assert!(
+            machine.path("home").read_dir().unwrap().next().is_none(),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn nobody_is_sent_to_the_owner_of_a_folder_in_the_home() {
+    for (theirs, is_a_link) in [("home", false), ("home/.cargo", true)] {
+        let machine = Machine::new();
+        machine.script("bin/sudo", SUDO);
+        if is_a_link {
+            symlink(machine.path("packages"), machine.path(theirs)).unwrap();
+        }
+        let settings = machine.leave_to("root", &[theirs]);
+        let command = format!(r#"{settings}; bash "$INSTALLER""#);
+        let shown = machine.terminal(&machine.default_path(), &command);
+        let end = format!(
+            "  x cannot write to {}; choose another directory with --prefix\nx install failed\n",
+            path_str(&machine.cargo_bin())
+        );
+        assert!(shown.ends_with(&end), "{shown}");
+        assert!(!machine.path("home/.cache").exists(), "{shown}");
     }
 }
 
@@ -1795,7 +1750,7 @@ fn everybody_can_run_what_root_installs_for_them() {
             r#"umask 077; SUDO_USER=newcomer bash "$INSTALLER" --prefix "$MACHINE/{prefix}""#
         );
         let shown = machine.terminal(&machine.default_path(), &command);
-        for part in ["", "/bin", "/bin/tlsfp"] {
+        for (part, expected) in [("", expected), ("/bin", expected), ("/bin/tlsfp", 0o755)] {
             let path = machine.path(&format!("{prefix}{part}"));
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, expected, "{}: {shown}", path_str(&path));
@@ -1827,6 +1782,7 @@ echo "$HOME:$CACHE_DIR:$CONFIG_DIR:$DATA_DIR:$zsh_dir:${CARGO_HOME-}:${RUSTUP_HO
         (ID, "SUDO_USER=newcomer", theirs, theirs, uses_none(own)),
         (ID, "DOAS_USER=newcomer", theirs, theirs, uses_none(own)),
         (ID, "SUDO_USER=newcomer", mine, theirs, uses_none(mine)),
+        (ID, "SUDO_USER=newcomer", mine, "/var/tmp", uses_none(mine)),
         (ID_OF_ROOT, "", mine, theirs, uses_none(mine)),
         (ID, "SUDO_USER=newcomer", mine, mine, uses_all(mine, mine)),
         (ID, "", theirs, theirs, uses_all(theirs, theirs)),
@@ -1863,8 +1819,8 @@ fn a_second_run_from_the_web_brings_the_clone_up_to_date() {
     let clone = machine.path("home/.cache/tlsfp-src");
     let update = format!("-C {} pull --ff-only --quiet", path_str(&clone));
     let commands = machine.read("git-commands");
-    let after_the_first_run: Vec<&str> = commands.lines().skip(1).collect();
-    assert_eq!(after_the_first_run, [update], "{shown}");
+    assert_eq!(commands.matches("clone ").count(), 1, "{commands}");
+    assert_eq!(commands.lines().last(), Some(&*update), "{shown}");
     assert_eq!(machine.read("builds").lines().count(), 2, "{shown}");
 }
 
@@ -1886,9 +1842,26 @@ fn a_clone_that_cannot_be_updated_is_used_as_it_is() {
 fn a_clone_that_was_interrupted_is_replaced() {
     let machine = Machine::new();
     machine.script("bin/git", GIT);
-    fs::create_dir_all(machine.path("home/.cache/tlsfp-src/.git")).unwrap();
+    for left in [
+        "home/.cache/tlsfp-src/.git",
+        "home/.cache/tlsfp-src.part/.git",
+    ] {
+        fs::create_dir_all(machine.path(left)).unwrap();
+    }
     let shown = machine.terminal(&machine.default_path(), r#"bash < "$INSTALLER""#);
     machine.has_the_binary(&shown);
+    let commands = machine.read("git-commands");
+    assert!(commands.contains(" sparse-checkout set "), "{commands}");
+}
+
+#[test]
+fn a_git_that_no_package_brings_is_named() {
+    let machine = Machine::new();
+    machine.script("bin/sudo", SUDO);
+    machine.script("bin/apt-get", PACKAGE_MANAGER);
+    let shown = machine.terminal(&machine.default_path(), r#"bash < "$INSTALLER""#);
+    let end = "  x could not install git; install it then re-run\nx install failed\n";
+    assert!(shown.ends_with(end), "{shown}");
 }
 
 fn with_notes_in_the_clone(git: &str) -> (Machine, PathBuf) {
@@ -2019,10 +1992,28 @@ fn a_binary_that_a_capability_would_stop_goes_without_it() {
 }
 
 #[test]
+fn live_capture_is_not_promised_where_the_kernel_ignores_capabilities() {
+    let machine = Machine::new();
+    machine.script("bin/sudo", SUDO);
+    machine.script("sbin/setcap", SETCAP);
+    machine.script("bin/df", DF_IN_A_HOME_WITH_NOSUID);
+    let shown = machine.terminal(&machine.default_path(), r#"bash "$INSTALLER" --live"#);
+    assert!(shown.contains("with the option nosuid"), "{shown}");
+    assert!(!shown.contains("live capture enabled"), "{shown}");
+    assert!(!machine.path("granted").exists(), "{shown}");
+    let live = format!(
+        "sudo {} live --db ",
+        path_str(&machine.cargo_bin().join("tlsfp"))
+    );
+    assert!(shown.contains(&live), "{shown}");
+}
+
+#[test]
 fn live_capture_gets_setcap_from_the_package_that_has_it() {
     for system in &SYSTEMS {
         let machine = Machine::new();
         machine.script("bin/sudo", SUDO);
+        machine.script("bin/cc", "\n");
         machine.script(&format!("bin/{}", system.package_manager), PACKAGE_MANAGER);
         machine.script(
             &format!("packages/{}/sbin/setcap", system.with_setcap),
@@ -2131,7 +2122,7 @@ fn the_recipes_are_mentioned_to_whoever_can_run_them() {
     for (just, cargo, mentioned) in [
         (Some(JUST), Some(CARGO), true),
         (Some(JUST_OF_UBUNTU), Some(CARGO), false),
-        (Some(JUST), None, false),
+        (Some(JUST_WITH_ITS_OWN_RECIPES), None, false),
         (None, Some(CARGO), false),
     ] {
         let machine = Machine::new();
@@ -2166,7 +2157,7 @@ fn the_recipes_are_not_mentioned_to_somebody_who_cannot_open_the_clone() {
         machine.script("bin/cargo", CARGO);
         fs::create_dir(machine.path(clone)).unwrap();
         fs::write(machine.path(clone).join("justfile"), "").unwrap();
-        let commands = format!(r#"cd "$MACHINE/{clone}"; next_steps"#);
+        let commands = format!(r#"cd "$MACHINE/{clone}"; next_steps "$PWD""#);
         let shown = machine.instead_of_installing(caller, "", &commands);
         let hint = shown.contains("dev commands:");
         assert_eq!(hint, mentioned, "{caller}, {clone}: {shown}");
@@ -2174,37 +2165,295 @@ fn the_recipes_are_not_mentioned_to_somebody_who_cannot_open_the_clone() {
 }
 
 #[test]
-fn a_cargo_that_is_too_old_is_not_used() {
-    let machine = Machine::new();
-    machine.script("bin/cargo", OLD_CARGO);
-    let shown = machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
-    machine.has_the_binary(&shown);
-    assert!(shown.contains("cargo 1.97.0"), "{shown}");
-}
-
-/// A machine that has rustup already gets a new toolchain and keeps its default.
-#[test]
-fn a_toolchain_that_is_too_old_is_left_alone() {
-    let machine = Machine::new();
-    machine.script("old-cargo", OLD_CARGO);
-    machine.script("bin/cargo", CARGO_OF_RUSTUP);
-    machine.script("bin/rustup", RUSTUP_COMMAND);
-    machine.script("rustup.sh", "\nexit 1\n");
-    let shown = machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
-    machine.has_the_binary(&shown);
-
-    let version = machine.terminal(&machine.default_path(), "cargo --version");
-    assert_eq!(version, "cargo 1.75.0\n");
-}
-
-#[test]
-fn no_build_is_started_with_a_rust_that_cannot_finish_it() {
-    let machine = Machine::new();
-    machine.script("bin/cargo", OLD_CARGO);
-    machine.script("cargo", OLD_CARGO);
-    let shown = machine.terminal(&machine.default_path(), r#"bash "$INSTALLER""#);
-    assert!(!shown.contains("edition2024"), "{shown}");
-    for said in ["1.75.0", env!("CARGO_PKG_RUST_VERSION")] {
+fn a_rust_that_is_missing_or_of_no_use_is_replaced_for_the_build_only() {
+    let too_old = concat!(
+        "! cargo 1.75.0 is older than ",
+        env!("CARGO_PKG_RUST_VERSION"),
+        " and cannot build this\n"
+    );
+    let no_default = "error: rustup could not choose a version of cargo to run\n";
+    let failed = "! the build with your Rust failed; trying again with one";
+    for (cargo, said) in [
+        (None, ""),
+        (Some(OLD_CARGO), too_old),
+        (Some(CARGO_OF_A_RUSTUP_WITHOUT_A_DEFAULT), no_default),
+        (Some(CARGO_THAT_CANNOT_BUILD), failed),
+    ] {
+        let machine = Machine::new();
+        machine.script("cargo", &format!("{OBEYS_WHAT_IT_FINDS}{CARGO}"));
+        if let Some(cargo) = cargo {
+            machine.script("bin/cargo", cargo);
+        }
+        let settings = machine.path("home/.cargo/config.toml");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(settings, "[source.crates-io]\n").unwrap();
+        machine.script("bin/git", GIT);
+        let command = r#"RUSTFLAGS=-Cof-a-company bash < "$INSTALLER""#;
+        let shown = machine.terminal(&machine.default_path(), command);
+        machine.has_the_binary(&shown);
         assert!(shown.contains(said), "{shown}");
+        let borrowed = "+ downloading Rust stable for this build only\n";
+        assert!(shown.contains(borrowed), "{shown}");
+        assert!(!shown.contains("in your PATH"), "{shown}");
+        let left = machine.terminal(&machine.default_path(), "echo .cache/* .cargo/* .rustup*");
+        let nothing_else = ".cache/tlsfp-src .cargo/bin .cargo/config.toml .rustup*\n";
+        assert_eq!(left, nothing_else, "{shown}");
+    }
+}
+
+#[test]
+fn a_build_that_no_rust_can_finish_is_reported() {
+    let machine = Machine::new();
+    machine.script("bin/cargo", CARGO_THAT_CANNOT_BUILD);
+    machine.script("cargo", CARGO_THAT_CANNOT_BUILD);
+    let command = r#"bash "$INSTALLER"; echo "ended with $?"; echo .cache/*"#;
+    let shown = machine.terminal(&machine.default_path(), command);
+    let end = "  x the build failed\nx install failed\nended with 1\n.cache/*\n";
+    assert!(shown.ends_with(end), "{shown}");
+    assert_eq!(shown.matches("downloading Rust").count(), 1, "{shown}");
+}
+
+#[test]
+fn rustup_gets_wget_where_curl_is_missing_or_from_snap() {
+    for curl in ["", "snap/bin/curl"] {
+        let machine = Machine::with_wget(DOWNLOAD);
+        machine.script("bin/sudo", SUDO);
+        machine.script("bin/apt-get", PACKAGE_MANAGER);
+        machine.script("packages/wget/bin/wget", DOWNLOAD);
+        machine.script("bin/cc", "\n");
+        fs::remove_file(machine.path("bin/wget")).unwrap();
+        if !curl.is_empty() {
+            machine.script(curl, DOWNLOAD);
+        }
+        let path = format!(
+            "{}:{}",
+            machine.default_path(),
+            path_str(&machine.path("snap/bin"))
+        );
+        let shown = machine.terminal(&path, r#"bash "$INSTALLER""#);
+        machine.has_the_binary(&shown);
+        let as_root = machine.read("as-root");
+        assert!(as_root.contains(" wget ca-certificates\n"), "{as_root}");
+    }
+}
+
+#[test]
+fn rocky_and_alma_have_the_headers_in_a_repository_that_is_off() {
+    const HEADERS_ONLY_FROM_CRB: &str = r#"
+case "$*" in
+    *libpcap-devel*)
+        case "$*" in *--enablerepo=crb*) ;; *) echo "No match for argument" >&2; exit 1 ;; esac ;;
+esac
+"#;
+    let machine = Machine::new();
+    machine.script("bin/sudo", SUDO);
+    let dnf = format!("{HEADERS_ONLY_FROM_CRB}{PACKAGE_MANAGER}");
+    machine.script("bin/dnf", &dnf);
+    machine.script("packages/gcc/bin/cc", "\n");
+    machine.script("packages/git/bin/git", GIT);
+    let shown = machine.terminal(&machine.default_path(), r#"bash < "$INSTALLER""#);
+    machine.has_the_binary(&shown);
+}
+
+#[test]
+fn a_package_that_somebody_else_broke_does_not_stop_it() {
+    const FAILS_FOR_ANOTHER: &str = "\necho 'E: a-driver' >&2\nexit 100\n";
+    for (compiler, ends_with) in [
+        ("build-essential", "ended with 0\n"),
+        (
+            "nothing",
+            "x could not install a C compiler and the libpcap headers; \
+             install them then re-run\nx install failed\nended with 1\n",
+        ),
+    ] {
+        let machine = Machine::new();
+        machine.script("bin/sudo", SUDO);
+        let apt_get = format!("{PACKAGE_MANAGER}{FAILS_FOR_ANOTHER}");
+        machine.script("bin/apt-get", &apt_get);
+        machine.script(&format!("packages/{compiler}/bin/cc"), "\n");
+        machine.script("packages/git/bin/git", GIT);
+        let command = r#"bash < "$INSTALLER"; echo "ended with $?""#;
+        let shown = machine.terminal(&machine.default_path(), command);
+        assert!(shown.ends_with(ends_with), "{shown}");
+    }
+}
+
+#[test]
+fn folders_of_somebody_else_are_named_with_the_line_that_gives_them_back() {
+    const CARGO_HOME: &[&str] = &["home/.cargo"];
+    const CACHE: &[&str] = &["home/.cache"];
+    const DATABASE: &[&str] = &["home/my data/tlsfp"];
+    const CLONE: &[&str] = &["home/.cache/tlsfp-src"];
+    for (owner, whose, as_root, theirs, needed) in [
+        ("root", "root", "sudo", CARGO_HOME, CARGO_HOME),
+        ("root", "root", "sudo", CACHE, CACHE),
+        ("root", "root", "sudo", DATABASE, DATABASE),
+        (
+            "root",
+            "root",
+            "doas",
+            &["home/.cache/tlsfp-src", "home/.cargo"],
+            &["home/.cargo", "home/.cache/tlsfp-src"],
+        ),
+        (
+            "root",
+            "root",
+            "sudo",
+            &["home/.cargo", "home/.cargo/bin", CACHE[0], CLONE[0]],
+            &["home/.cargo", "home/.cache"],
+        ),
+        (
+            "root",
+            "somebody else",
+            "sudo",
+            &["home/.cache/tlsfp-src/.git/objects/.theirs"],
+            CLONE,
+        ),
+        ("UNKNOWN", "somebody else", "sudo", CARGO_HOME, CARGO_HOME),
+        ("root", "root", "as root:", CARGO_HOME, CARGO_HOME),
+    ] {
+        let machine = Machine::new();
+        machine.script("bin/git", GIT);
+        machine.script("bin/chown", SHOWS_ITS_ARGUMENTS);
+        if as_root != "as root:" {
+            machine.script(&format!("bin/{as_root}"), SUDO);
+        }
+        let settings = machine.leave_to(owner, theirs);
+        let install = r#"XDG_DATA_HOME="$HOME/my data" bash < "$INSTALLER""#;
+        let shown = machine.terminal(&machine.default_path(), &format!("{settings}; {install}"));
+        let said = format!(
+            "  x parts of your home belong to {whose}. \
+             Run this installer again after:  {as_root} "
+        );
+        let (_, command) = shown
+            .split_once(&said)
+            .unwrap_or_else(|| panic!("{said}: {shown}"));
+        assert_eq!(machine.read("git-commands"), "", "{shown}");
+
+        let (command, _) = command.split_once('\n').unwrap();
+        let given = machine.terminal(&machine.default_path(), command);
+        let folders: Vec<PathBuf> = needed.iter().map(|folder| machine.path(folder)).collect();
+        let folders: Vec<&str> = folders.iter().map(|folder| path_str(folder)).collect();
+        assert_eq!(given, format!("-R\nowner\n{}\n", folders.join("\n")));
+    }
+}
+
+#[test]
+fn a_user_without_a_name_gets_the_folders_back_by_number() {
+    let machine = Machine::new();
+    machine.script("bin/id", ID_WITHOUT_A_NAME);
+    let settings = machine.leave_to("root", &["home/.cargo"]);
+    let command = format!(r#"{settings}; bash "$INSTALLER""#);
+    let shown = machine.terminal(&machine.default_path(), &command);
+    let folder = machine.path("home/.cargo");
+    let end = format!(" chown -R 4321 {}\nx install failed\n", path_str(&folder));
+    assert!(shown.ends_with(&end), "{shown}");
+}
+
+#[test]
+fn folders_that_it_can_do_without_do_not_stop_it() {
+    let (in_a_checkout, from_the_web) = (r#"bash "$INSTALLER""#, r#"bash < "$INSTALLER""#);
+    let left_by_a_container = "home/.cache/tlsfp-src/PROJECTS/target";
+    for (folder, is_shared, command) in [
+        ("home/.cache/tlsfp-src", false, in_a_checkout),
+        (left_by_a_container, false, from_the_web),
+        ("home/.cache/another", false, from_the_web),
+        ("home/.cache", true, from_the_web),
+    ] {
+        let machine = Machine::new();
+        machine.script("bin/git", GIT);
+        machine.terminal(&machine.default_path(), from_the_web);
+        let git = machine.path("home/.cache/tlsfp-src/.git");
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("read-only"), "").unwrap();
+        fs::set_permissions(git.join("read-only"), fs::Permissions::from_mode(0o400)).unwrap();
+        symlink(HOME_OF_SOMEBODY_ELSE, git.join("link")).unwrap();
+
+        let mut settings = machine.leave_to("root", &[folder]);
+        if is_shared {
+            settings = settings.replace("THEIRS=", "SHARED=");
+        }
+        let shown = machine.terminal(&machine.default_path(), &format!("{settings}; {command}"));
+        assert!(shown.contains("tlsfp is ready."), "{folder}: {shown}");
+    }
+}
+
+#[test]
+fn a_project_in_a_folder_that_cannot_be_opened_is_cloned() {
+    let machine = Machine::new();
+    if is_root(&machine) {
+        return;
+    }
+    machine.script("bin/git", &format!("\n[ -d \"$PWD\" ] || exit 128{GIT}"));
+    let command = r#"
+mkdir -p private/checkout/crates/tlsfp
+cd private/checkout
+cp "$INSTALLER" "$PROJECT/Cargo.toml" .
+chmod 0 ..; bash ./install.sh; echo "ended with $?"; chmod 700 .."#;
+    let shown = machine.terminal(&machine.default_path(), command);
+    assert!(shown.ends_with("ended with 0\n"), "{shown}");
+    let clone = machine.path("home/.cache/tlsfp-src");
+    assert!(machine.read("builds").contains(path_str(&clone)), "{shown}");
+}
+
+#[test]
+fn the_home_is_found_where_nothing_names_it() {
+    let machine = Machine::new();
+    let own = machine.terminal(&machine.default_path(), "unset HOME; echo ~");
+    let own = own.trim_end();
+    let expected = format!("{own}/.cache:{own}/.cargo/bin:{own}/.local/share:{own}\n");
+    for environment in ["env -u HOME", "env HOME="] {
+        let shown = machine.instead_of_installing(
+            environment,
+            "",
+            r#"echo "$CACHE_DIR:$INSTALL_DIR:$DATA_DIR:$(env bash -c 'echo "$HOME"')""#,
+        );
+        assert_eq!(shown, expected, "{environment}");
+    }
+}
+
+#[test]
+fn a_copy_that_the_caller_keeps_is_named_after_sudo() {
+    const GETENT: &str = r#"
+[ "$*" = "passwd newcomer" ] && echo "newcomer:x:1:1::$MACHINE/newcomer:/bin/bash"
+"#;
+    let (sudo, doas) = ("SUDO_USER=newcomer", "DOAS_USER=newcomer");
+    for (id, caller, prefix, older, is_named) in [
+        (ID_OF_ROOT, sudo, "tools", ".cargo", true),
+        (ID_OF_ROOT, doas, "tools", ".local", true),
+        (ID_OF_ROOT, sudo, "home/tools", ".cargo", false),
+        (ID_OF_ROOT, "", "tools", ".cargo", false),
+        (ID, sudo, "tools", ".cargo", false),
+    ] {
+        let machine = Machine::new();
+        machine.script("bin/id", id);
+        machine.script("bin/getent", GETENT);
+        let older = format!("newcomer/{older}/bin/tlsfp");
+        machine.script(&older, ANOTHER_COPY);
+        let option = format!(r#"--prefix "$MACHINE/{prefix}""#);
+        let shown = machine.instead_of_installing(caller, &option, "path_hint");
+        let older = machine.path(&older);
+        let runs = format!("if your terminal still runs {}, ", path_str(&older));
+        let named = shown.contains(&(runs + "delete that file\n"));
+        assert_eq!(named, is_named, "{caller}, {prefix}: {shown}");
+    }
+}
+
+#[test]
+fn root_does_not_get_a_folder_of_somebody_else_on_its_path() {
+    let machine = Machine::new();
+    if is_root(&machine) {
+        return;
+    }
+    machine.script("bin/id", ID_OF_ROOT);
+    let command = r#"bash "$INSTALLER" --prefix "$MACHINE/tools""#;
+    let shown = machine.terminal(&machine.default_path(), command);
+    let hint = format!(
+        "; add {} to the PATH of whoever uses it, or run:",
+        path_str(&machine.path("tools/bin"))
+    );
+    assert!(last_lines(&shown).contains(&hint), "{shown}");
+    for file in [".bashrc", ".profile"] {
+        assert!(!machine.path("home").join(file).exists(), "{file}: {shown}");
     }
 }

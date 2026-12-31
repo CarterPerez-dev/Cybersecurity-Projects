@@ -110,7 +110,7 @@ You do NOT need to know in advance:
 
 - **A terminal that runs bash.** Mac and Linux have one built in (Terminal.app or any of dozens on Linux). On Windows, use Git Bash (it comes with [Git for Windows](https://git-scm.com)) or WSL. PowerShell cannot run `install.sh`.
 - **A working internet connection.** The install script downloads a few tools, and the scanner makes one real HTTPS request to whatever URL you point it at.
-- **`curl`.** The install script downloads with it. If you don't have it, the script stops and shows you the command that installs it.
+- **`curl`, `tar`, and `gzip`.** The install script downloads and unpacks `uv` and `just` with them. Almost every computer has all three. If one is missing, the script stops and shows you the command that installs it.
 
 The install script (`install.sh`) will set up everything else for you: `uv` (a Python package manager), `just` (a command runner), a virtual environment, and all the libraries this project uses.
 

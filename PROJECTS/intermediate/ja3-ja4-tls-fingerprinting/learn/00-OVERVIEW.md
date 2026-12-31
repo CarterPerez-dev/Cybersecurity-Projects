@@ -58,7 +58,7 @@ You do not need prior fingerprinting experience. You do need some comfort with t
 - **Basic Rust or a willingness to read it.** The code uses enums, pattern matching, iterators, and `Result`. If you know Go, C++, or Python with type hints, you can follow it.
 
 **Tools you'll need:**
-- **A Rust toolchain**, edition 2024 (rustc 1.85 or newer). The `install.sh` script checks for it, and gets one through rustup if yours is older or missing.
+- **A Rust toolchain**, edition 2024 (rustc 1.85 or newer). The `install.sh` script does without yours if it is older or missing: it downloads one for its own build and deletes it afterwards. To work on the code you need one of your own, for example from [rustup](https://rustup.rs).
 - **The development files of `libpcap`** (`libpcap-dev` on Debian or Ubuntu). The binary links against the library even if you only ever read capture files, so without them every build ends with a linker error about `-lpcap`. The `install.sh` script installs them.
 - **A capture to feed it.** The repository vendors several under `testdata/pcap/`, or capture your own with `tcpdump -w out.pcap`.
 

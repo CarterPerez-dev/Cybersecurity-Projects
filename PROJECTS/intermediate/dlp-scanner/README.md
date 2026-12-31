@@ -37,7 +37,9 @@ dlp-scan file sample.txt
 
 The terminal you installed from may not find `dlp-scan` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `dlp-scan`.
 
-In a clone of this repository, `./install.sh` installs the version you have. You need no Python for either, because `uv` brings its own.
+In a clone of this repository, `./install.sh` installs the version you have. You need no Python for either, because `uv` brings its own, and the installer fetches `uv` if you have none. A `uv` older than 0.9.0 has no finished Python 3.14, so the installer leaves it as it is and works with a current one of its own.
+
+Two systems need more, because a package has no finished build for them. On an Intel Mac, `uv` compiles `cryptography`, which takes a C compiler and OpenSSL, as [its installation notes](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) describe. On Alpine Linux for ARM, it compiles PyMuPDF.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.

@@ -7,7 +7,8 @@
 # regardless of whether they have uv or just installed yet.
 #
 # What this script does, in order:
-#   1. Checks that curl is installed, if there is something to download
+#   1. Checks that curl, tar and gzip are installed, if there is something
+#      to download and unpack
 #   2. Installs uv if it is missing (uv is the Python package manager we use)
 #   3. Installs just if it is missing, or too old to read our justfile
 #      (just is the command runner)
@@ -48,6 +49,19 @@ info()    { echo -e "${GREEN}[INFO]${NC} $1"; }
 warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
 error()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 success() { echo -e "${GREEN}[OK]${NC} $1"; }
+
+# -----------------------------------------------------------------------------
+# HOME — the folder that belongs to you
+# -----------------------------------------------------------------------------
+# Every terminal sets HOME. A script that a computer starts by itself, such
+# as a cloud server that sets itself up, can run without it, and then
+# `set -u` would stop us at the first $HOME below. bash knows the answer
+# anyway: when HOME is not set, it looks up which folder is yours and puts
+# that in the place of `~`.
+if [ -z "${HOME:-}" ]; then
+    unset HOME
+    export HOME=~
+fi
 
 # -----------------------------------------------------------------------------
 # PATH — the list of folders a shell searches when you type a command
@@ -104,6 +118,18 @@ make_temporary_folder() {
 }
 
 # -----------------------------------------------------------------------------
+# Is there a uv that works?
+# -----------------------------------------------------------------------------
+# Finding a uv on your PATH is not enough. Some people use a program that
+# keeps several versions of their tools, such as asdf or mise. It puts a
+# stand-in named uv on the PATH, and that one only works after you have
+# picked a version. So we ask uv for its version number, and all we look at
+# is whether it answers. `&>/dev/null` throws the answer itself away.
+uv_works() {
+    uv --version &>/dev/null
+}
+
+# -----------------------------------------------------------------------------
 # Is there a just that understands our justfile?
 # -----------------------------------------------------------------------------
 # `just --list` reads the justfile in this folder and prints its recipes.
@@ -116,23 +142,29 @@ just_reads_our_recipes() {
 }
 
 # -----------------------------------------------------------------------------
-# Step 1 — Confirm curl is on the system
+# Step 1 — Confirm that we can download and unpack
 # -----------------------------------------------------------------------------
-check_curl() {
+check_tools() {
     # Nothing to download? Then it does not matter.
-    # `command -v <name>` prints the path of <name> if it exists, nothing
-    # otherwise. `&>/dev/null` discards both stdout and stderr — we only
-    # care about the exit code (0 = found, non-zero = missing).
-    if command -v uv &>/dev/null && just_reads_our_recipes; then
+    if uv_works && just_reads_our_recipes; then
         return 0
     fi
 
-    if ! command -v curl &>/dev/null; then
-        error "This script downloads with curl, and curl is not installed. To get it:"
-        error "  Debian/Ubuntu:  sudo apt update && sudo apt install curl"
-        error "  Fedora:         sudo dnf install curl"
-        exit 1
-    fi
+    # curl downloads uv and just. Each of them arrives packed into one file,
+    # which tar and gzip unpack. Almost every computer has all three, but a
+    # small cloud server may not.
+    # `command -v <name>` prints the path of <name> if it exists, nothing
+    # otherwise. `&>/dev/null` discards both stdout and stderr — we only
+    # care about the exit code (0 = found, non-zero = missing).
+    local tool
+    for tool in curl tar gzip; do
+        if ! command -v "$tool" &>/dev/null; then
+            error "This script needs $tool to install uv and just, and $tool is not here. To get it:"
+            error "  Debian/Ubuntu:  sudo apt update && sudo apt install $tool"
+            error "  Fedora/Rocky:   sudo dnf install $tool"
+            exit 1
+        fi
+    done
 }
 
 # -----------------------------------------------------------------------------
@@ -141,12 +173,16 @@ check_curl() {
 install_uv() {
     # Already installed? Print confirmation and bail out of this function.
     # `return 0` exits the function with success — the caller continues.
-    if command -v uv &>/dev/null; then
+    if uv_works; then
         success "uv already installed ($(uv --version))"
         return 0
     fi
 
     info "Installing uv (Python package manager)..."
+    # A shell takes the first match it finds, going through the folders of
+    # PATH from the front. Ours goes to the front now, so that the new uv is
+    # found before one that does not work.
+    export PATH="$INSTALL_DIR:$PATH"
     # Pipe the official install script into sh. `-LsSf`:
     #   -L : follow redirects
     #   -s : silent (no progress meter)
@@ -159,7 +195,7 @@ install_uv() {
     # failure although uv is already in place. So when it fails we ask the
     # question that matters: does uv run now?
     if ! curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$INSTALL_DIR" sh; then
-        if ! uv --version &>/dev/null; then
+        if ! uv_works; then
             error "uv could not be installed. The lines above say what went wrong."
             exit 1
         fi
@@ -171,7 +207,19 @@ install_uv() {
 # -----------------------------------------------------------------------------
 # Step 3 — Install just if missing (https://github.com/casey/just)
 # -----------------------------------------------------------------------------
-download_just() {
+install_just() {
+    if just_reads_our_recipes; then
+        success "just already installed ($(just --version))"
+        return 0
+    fi
+
+    # A just that cannot read our recipes but knows its own version number
+    # is an old one.
+    if just --version &>/dev/null; then
+        warn "Your $(just --version) is too old to read this project's justfile."
+    fi
+
+    info "Installing just (command runner)..."
     # Make sure the install destination exists first.
     mkdir -p "$INSTALL_DIR"
     # Official install script. `--to <dir>` controls where the binary lands.
@@ -180,32 +228,12 @@ download_just() {
     # `--tag` names the version. Without it the script asks GitHub for the
     # newest one, and GitHub stops answering after 60 questions an hour
     # from one network.
-    # `"$@"` is whatever this function was called with. It goes to the
-    # install script as it is.
+    # `--force` allows the script to replace an old just in our folder.
     curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh \
-        | bash -s -- --to "$INSTALL_DIR" --tag 1.60.0 "$@"
-}
-
-install_just() {
-    if just_reads_our_recipes; then
-        success "just already installed ($(just --version))"
-        return 0
-    fi
-
-    if command -v just &>/dev/null; then
-        warn "Your $(just --version) is too old to read this project's justfile."
-        info "Installing a newer just into $INSTALL_DIR..."
-        # The install script does not overwrite a just that is already in
-        # our folder, unless `--force` tells it to.
-        download_just --force
-        # A shell takes the first match it finds, going through the
-        # folders of PATH from the front. Ours goes to the front now, so
-        # that the new just is found before the old one.
-        export PATH="$INSTALL_DIR:$PATH"
-    else
-        info "Installing just (command runner)..."
-        download_just
-    fi
+        | bash -s -- --to "$INSTALL_DIR" --tag 1.60.0 --force
+    # Our folder goes to the front here too, so that the new just is found
+    # before an old one somewhere else.
+    export PATH="$INSTALL_DIR:$PATH"
     success "just installed"
 }
 
@@ -239,10 +267,10 @@ check_project() {
 # Step 6 — Make sure your terminal can find uv and just
 # -----------------------------------------------------------------------------
 wire_path() {
-    # Look for uv, and for a just that reads our recipes, with the PATH
-    # your terminal started us with. The parentheses run this in a copy
-    # of the shell, so changing PATH in there changes nothing out here.
-    if (PATH="$STARTING_PATH"; command -v uv && just_reads_our_recipes) &>/dev/null; then
+    # Look for a uv that works, and for a just that reads our recipes, with
+    # the PATH your terminal started us with. The parentheses run this in a
+    # copy of the shell, so changing PATH in there changes nothing out here.
+    if (PATH="$STARTING_PATH"; uv_works && just_reads_our_recipes); then
         return 0
     fi
 
@@ -330,7 +358,7 @@ main() {
     echo "================================================"
     echo ""
 
-    check_curl
+    check_tools
     make_temporary_folder
     install_uv
     install_just
@@ -349,9 +377,14 @@ main() {
     if [ "$PWD" != "$starting_folder" ]; then
         echo "  cd $(printf '%q' "$PWD")"
     fi
-    echo "  just run -- --help          # see available commands"
-    echo "  just run -- init            # create your first vault"
-    echo "  just test                   # run the test suite"
+    # Each command has a line of its own. In zsh, the shell of every Mac, a #
+    # behind it would start no comment. It would be one more argument.
+    echo "  See the available commands:"
+    echo "    just run -- --help"
+    echo "  Create your first vault:"
+    echo "    just run -- init"
+    echo "  Run the test suite:"
+    echo "    just test"
     echo ""
 }
 

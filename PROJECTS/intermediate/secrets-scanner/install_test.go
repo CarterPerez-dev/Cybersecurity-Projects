@@ -187,9 +187,11 @@ exec rm "$@"
 	timeLimit      = time.Minute
 	ofSomebodyElse = "/usr"
 
-	exportLine  = `export PATH="%s:$PATH"`
-	fishLine    = `contains -- "%[1]s" $PATH; or set -gx PATH "%[1]s" $PATH`
-	cannotWrite = "cannot write to %s. Add this line to it yourself:  %s\n"
+	exportLine    = `export PATH="%s:$PATH"`
+	fishLine      = `contains -- "%[1]s" $PATH; or set -gx PATH "%[1]s" $PATH`
+	cannotWrite   = "cannot write to %s. Add this line to it yourself:  %s\n"
+	cannotInstall = "  x cannot write to %s; choose another directory " +
+		"with --prefix\nx install failed\n"
 )
 
 var statusOf = map[string]int{"HUP": 129, "INT": 130, "TERM": 143}
@@ -808,9 +810,19 @@ func TestInstallerIsNotStoppedByFoldersThatItCanDoWithout(t *testing.T) {
 		output, code := m.install(t)
 
 		assert.Equal(t, 1, code)
-		assert.NotContains(t, output, "parts of your home")
+		assert.Contains(t, output, fmt.Sprintf(cannotInstall, link+"/bin"))
+	})
+
+	t.Run("the whole home, as root has another one", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t, "LATEST=v1.2.3")
+		m.leaveToSomebodyElse(t, "root", m.home)
+
+		output, code := m.install(t)
+
+		assert.Equal(t, 1, code)
 		assert.Contains(t, output,
-			"  x "+link+"/bin belongs to root; run this as root or ",
+			fmt.Sprintf(cannotInstall, m.home+"/.portia/bin"),
 		)
 	})
 }

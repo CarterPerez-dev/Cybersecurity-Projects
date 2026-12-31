@@ -40,7 +40,7 @@ The terminal you installed from may not find `credenum` yet. Open a new one, or 
 
 `--dry-run` lists every path the scan would look at. The exit code is 0 when nothing HIGH or CRITICAL was found, 1 when something was, and 2 when the result is incomplete, for example because a directory could not be read. `credenum --help` lists all flags.
 
-`install.sh` needs nothing in advance. It installs gcc if there is none, downloads Nim for the build when yours is missing or too old, and adds `credenum` to your `PATH`. The binary is static only if `musl-gcc` is installed. Otherwise it depends on the C library of your system and may not start on an older one. To copy credenum to other machines, build it with `just release-static`.
+On Debian, Ubuntu, Fedora, Arch and openSUSE, `install.sh` needs nothing in advance. On Alpine it needs bash, so run `apk add bash` as root there first. The script installs gcc if there is none, downloads Nim for the build when yours is missing, is too old or fails, and adds `credenum` to your `PATH`. A Nim that it had to download is deleted afterwards, so the `just` recipes need [Nim 2.2 or newer](https://nim-lang.org/install.html) on your machine. The binary is static only if `musl-gcc` is installed. Otherwise it depends on the C library of your system and may not start on an older one. To copy credenum to other machines, build it with `just release-static`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
