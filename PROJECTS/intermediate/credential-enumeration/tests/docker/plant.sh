@@ -7,8 +7,8 @@
 # exposed holds credentials of all 7 categories, some readable by every
 # user (0644), some by the group (0640) and some private (0600). harmless
 # holds files of the same tools without a credential in them, all of them
-# readable by every user, and must not produce a warning. The SSH keys
-# come from ssh-keygen. Every other secret is made up.
+# with mode 0644, and must not produce a warning. The SSH keys come from
+# ssh-keygen. Every other secret is made up.
 #
 # Usage: plant.sh <directory>
 #

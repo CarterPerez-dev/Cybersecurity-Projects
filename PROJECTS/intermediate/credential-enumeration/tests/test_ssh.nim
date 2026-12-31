@@ -5,11 +5,11 @@
 #
 # The key fixtures are the header and first body line that ssh-keygen
 # writes. For the OpenSSH format that line carries the cipher name, which
-# is all the scanner reads. Covers every cipher ssh-keygen offers, the
-# PEM and PKCS#8 forms, keys in subdirectories, symlinked keys, symlink
-# loops and files that only mention a key header. The directory is graded
-# apart from the keys in it. The ssh_config settings are written in every
-# form that `ssh -G` accepts.
+# is all the scanner reads. Covers four of the ciphers ssh-keygen offers,
+# the PEM and PKCS#8 forms, keys in subdirectories, symlinked keys,
+# symlink loops and files that only mention a key header. The directory
+# is graded apart from the keys in it. The weak ssh_config settings are
+# written in many forms, all of which `ssh -G` accepts.
 #
 # Connects to:
 #   homes.nim          - newHome, plant, scan, findings, highest

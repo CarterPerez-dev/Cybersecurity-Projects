@@ -3,43 +3,36 @@
 #
 # Entry point of the test program and unit tests for pure functions
 #
-# Importing the test_* modules runs their suites, which scan real files
-# in throwaway homes or run the built binary. The suites below exercise
-# exported helpers. redactValue covers short, long, exact-length, and
-# empty strings. isPrivateKey validates detection of six PEM header
-# formats (OpenSSH, RSA, ECDSA, DSA, PKCS8 with and without
-# encryption) and rejection of public keys and non-key content.
-# isEncrypted checks the PEM marker and the cipher name of the OpenSSH
-# format versus unencrypted keys. matchesSecretPattern verifies
-# detection of export-prefixed and bare KEY=/SECRET=/TOKEN=/PASSWORD=
-# assignments while rejecting PATH exports and ordinary commands.
-# matchesCommandPattern tests curl with auth headers and -u flag, wget
-# with authorization header and password, mysql -p, psql password, and
-# sshpass detection, rejecting safe commands. matchesExclude validates
-# exact filename and directory segment matching without false positives
-# on partial or embedded substrings. directorySeverity confirms svInfo
-# for nonexistent paths. parseModules tests single, multiple,
-# whitespace-padded, full-set, empty, unknown, and repeated module string
-# parsing, and defaultConfig that no module is left out by default.
-# redactLine checks export-prefixed quoted, unquoted, and single-quoted
-# value redaction and that a line without a secret is not repeated.
-# runCollector checks that a crash stays inside its module. validText
-# rewrites only invalid bytes, printableText and printableJson also what
-# a terminal would act on.
+# Importing the test_* modules runs their suites, which scan real files in throwaway
+# homes or run the built binary or install.sh. The suites below exercise exported
+# helpers. redactValue covers short, long, exact-length, and empty strings. isPrivateKey
+# validates detection of six PEM header formats (OpenSSH, RSA, ECDSA, DSA, PKCS8 with
+# and without encryption) and rejection of public keys and non-key content. isEncrypted
+# checks the PEM marker and the cipher name of the OpenSSH format versus unencrypted
+# keys. matchesSecretPattern verifies detection of export-prefixed and bare
+# KEY=/TOKEN=/PASSWORD= assignments while rejecting PATH exports and ordinary
+# commands. matchesCommandPattern tests curl with auth headers and -u flag, wget with
+# authorization header and password, mysql -p, psql password, and sshpass detection,
+# rejecting safe commands. matchesExclude validates exact filename and directory segment
+# matching without false positives on partial or embedded substrings. directorySeverity
+# confirms svInfo for nonexistent paths. parseModules tests single, multiple,
+# whitespace-padded, full-set, empty, unknown, and repeated module string parsing, and
+# defaultConfig that no module is left out by default. redactLine checks export-prefixed
+# quoted, unquoted, and single-quoted value redaction and that a line without a secret
+# is not repeated. runCollector checks that a crash stays inside its module. validText
+# rewrites only invalid bytes, printableText and printableJson also what a terminal
+# would act on.
 #
 # Connects to:
-#   types.nim              - Category enum values for parseModules
-#   config.nim             - defaultConfig
-#   collectors/base.nim    - redactValue, matchesExclude,
-#                             directorySeverity
-#   collectors/ssh.nim     - isPrivateKey, isEncrypted
-#   collectors/history.nim - matchesSecretPattern,
-#                             matchesCommandPattern, redactLine
-#   harvester.nim          - parseModules
-#   runner.nim             - runCollector
-#   output/text.nim        - validText, printableText, printableJson
-#   test_*.nim             - suites for the collectors, the command line,
-#                             install.sh and the integration test
+#   types.nim                 - Category enum values for parseModules
+#   config.nim                - defaultConfig
+#   collectors/base.nim       - redactValue, matchesExclude, directorySeverity
+#   collectors/ssh.nim        - isPrivateKey, isEncrypted
+#   collectors/history.nim    - matchesSecretPattern, matchesCommandPattern, redactLine
+#   harvester.nim, runner.nim - parseModules, runCollector
+#   output/text.nim           - validText, printableText, printableJson
+#   test_*.nim                - suites for the collectors, the command line, install.sh
+#                                and the integration test
 
 import std/[json, sequtils, unittest, strutils]
 import types

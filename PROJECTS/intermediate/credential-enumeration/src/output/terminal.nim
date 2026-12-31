@@ -3,39 +3,34 @@
 #
 # ANSI terminal renderer with box-drawing output
 #
-# Renders the full credential enumeration report for the terminal
-# using Unicode box-drawing characters for bordered sections.
-# visualLen computes display width by skipping ANSI escape
-# sequences and UTF-8 continuation bytes so padding aligns
-# correctly despite embedded color codes. truncateVisual truncates
-# strings at a visual-width boundary without splitting escape
-# sequences. sevBadge produces colored severity labels using the
-# SeverityColors and SeverityLabels maps from config. Three box
-# helpers (boxTop, boxBottom, boxMid) draw top, bottom, and
-# mid-section borders at a fixed 78-column width, and boxRow closes a
-# line of content at the same width.
-# renderModuleHeader builds a bordered header with the module name,
-# category description, finding count, and duration. renderFinding
-# shows a severity badge, truncated description, file path with
-# permissions and modification date, and an optional credential
-# preview. renderSummary totals findings across all modules and
-# displays a severity badge breakdown. renderTerminal assembles
-# the full output sequence: banner, target and module metadata,
-# per-module sections (with verbose also those without findings, and
-# the paths each module scanned), and the summary footer. Every string
-# that comes from the scanned home passes printableText on its way in.
-# Nothing here writes to stdout, the caller does and can tell whether
-# the report got there.
+# Renders the full credential enumeration report for the terminal using Unicode
+# box-drawing characters for bordered sections. visualLen counts the characters
+# of a string by skipping ANSI escape sequences and UTF-8 continuation bytes so
+# padding aligns correctly despite embedded color codes. truncateVisual
+# truncates strings at a visual-width boundary without splitting escape
+# sequences. sevBadge produces colored severity labels using the SeverityColors
+# and SeverityLabels maps from config. Three box helpers (boxTop, boxBottom,
+# boxMid) draw top, bottom, and mid-section borders at a fixed 78-column width,
+# and boxRow closes a line of content at the same width. renderModuleHeader
+# builds a bordered header with the module name, category description, finding
+# count, and duration. renderFinding shows a severity badge, truncated
+# description, file path with permissions and modification date, and an optional
+# credential preview. renderSummary totals findings across all modules and
+# displays a severity badge breakdown. renderTerminal assembles the full output
+# sequence: banner, target and module metadata, per-module sections (with
+# verbose also those without findings or errors, and the paths each module
+# scanned), and the summary footer. Every string that comes from the scanned
+# home passes printableText on its way in. Nothing here writes to stdout, the
+# caller does and can tell whether the report got there.
 #
 # Connects to:
-#   types.nim       - Severity, Finding, Report, CollectorResult,
-#                      Credential, ReportMetadata
+#   types.nim       - Severity, Finding, Report, CollectorResult, Credential,
+#                      ReportMetadata
 #   config.nim      - BoxVertical, BoxTopLeft, BoxTopRight, BoxBottomLeft,
-#                      BoxBottomRight, BoxHorizontal, BoxTeeRight,
-#                      BoxTeeLeft, SeverityColors, SeverityLabels,
-#                      ColorBold, ColorReset, ColorDim, ColorCyan,
-#                      ColorBoldRed, Banner, BannerTagline, AppVersion,
-#                      Arrow, CrossMark, ModuleDescriptions
+#                      BoxBottomRight, BoxHorizontal, BoxTeeRight, BoxTeeLeft,
+#                      SeverityColors, SeverityLabels, ColorBold, ColorReset,
+#                      ColorDim, ColorCyan, ColorBoldRed, Banner, BannerTagline,
+#                      AppVersion, Arrow, CrossMark, ModuleDescriptions
 #   output/text.nim - printableText
 
 {.push raises: [].}

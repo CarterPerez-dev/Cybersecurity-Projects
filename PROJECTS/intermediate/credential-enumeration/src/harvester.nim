@@ -9,14 +9,14 @@
 # attached or as the next argument, in its long and its short form.
 # Anything the parser does not know stops the run, because a mistyped
 # flag, module or target must not look like a clean scan. Dispatches to
-# renderDryRun for --dry-run, which lists the paths of every module,
-# otherwise calls runCollectors to execute all enabled modules, stamps
-# the report with a UTC ISO 8601 timestamp, saves it when --output is
-# given, and prints it with renderTerminal, renderJson, or both.
-# exitCode reports critical or high severity findings as 1, a scan that
-# could not check every path as 2, and a clean scan as 0. Errors of the
-# run itself, such as a report that did not reach stdout, also exit with
-# 2.
+# renderDryRun for --dry-run, which lists the paths of every enabled
+# module, otherwise calls runCollectors to execute all enabled modules,
+# stamps the report with a UTC ISO 8601 timestamp, saves it when
+# --output is given, and prints it with renderTerminal, renderJson, or
+# both. exitCode reports critical or high severity findings as 1, a scan
+# that could not check every path as 2, and a clean scan as 0. Errors of
+# the run itself, such as a report that did not reach stdout, also exit
+# with 2.
 #
 # Connects to:
 #   config.nim          - defaultConfig, AppVersion, ModuleNames/

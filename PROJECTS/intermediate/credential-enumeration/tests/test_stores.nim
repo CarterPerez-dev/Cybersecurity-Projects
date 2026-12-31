@@ -7,8 +7,8 @@
 # is found: both Firefox roots, a profile that is named several times,
 # the four Chromium browsers, symlinked databases, KDE wallets next to
 # their salt files, a keyring directory without databases, and a password
-# store with folders. A Bitwarden vault is graded by the mode of its
-# file, not by that of the directory.
+# store with folders. A Bitwarden vault is graded by who can read its
+# file, not by who can list the directory.
 #
 # Connects to:
 #   homes.nim              - newHome, plant, scan, findings, errors, highest

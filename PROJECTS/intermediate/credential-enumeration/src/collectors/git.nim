@@ -5,15 +5,16 @@
 #
 # Scans for Git-related credential exposure in three areas.
 # scanGitCredentials reads the two files git-credential-store uses by
-# default for plaintext URL entries containing embedded passwords
-# (severity high, critical if readable by everyone). scanGitConfig reads
-# ~/.gitconfig and ~/.config/git/config once each. scanHelpers lists the
-# credential helpers of all credential sections, flagging the "store"
-# helper as medium severity since it persists plaintext, and names only
-# the program of a helper because its arguments may hold a secret.
-# scanTokens searches for GitHub personal access token prefixes (ghp_,
-# gho_, ghu_, ghs_, ghr_, github_pat_) and GitLab token prefixes
-# (glpat-), reporting detected tokens with redacted previews.
+# default and counts their URL entries, which hold the passwords in
+# plaintext (severity high, critical if readable by everyone).
+# scanGitConfig reads ~/.gitconfig and ~/.config/git/config once each.
+# scanHelpers lists the credential helpers of all credential sections,
+# flagging the "store" helper as medium severity since it persists
+# plaintext, and names only the program of a helper because its
+# arguments may hold a secret. scanTokens searches for GitHub token
+# prefixes (ghp_, gho_, ghu_, ghs_, ghr_, github_pat_) and GitLab token
+# prefixes (glpat-), reporting one token of each provider per file with
+# a redacted preview.
 #
 # Connects to:
 #   collectors/base.nim - expandHome, readFileContent, getPermsString,
