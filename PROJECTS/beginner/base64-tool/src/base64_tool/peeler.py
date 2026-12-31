@@ -12,13 +12,14 @@ PeelResult.
 
 Once a layer is off, the text underneath may already be the answer. Keys, digests, and
 many words are valid base64, base32, or hex, and decoding them destroys them. So peel()
-stops when the next decode is not readable text, unless the current text is marked as
-encoded: it holds percent sequences, ends in padding, or is longer than
-MAX_IDENTIFIER_LENGTH. The lines of a wrapped block count as one string, but a column of
-values of equal length does not.
-
-Whenever peel() stops at text that has a format, because of that rule or
-because of max_depth, it returns the format as PeelResult.unpeeled.
+stops when the next decode is not readable text, unless the current text is surely
+encoded: it holds percent sequences or is longer than MAX_IDENTIFIER_LENGTH. Padding is
+no such sign, because most keys in base64 end in it. The lines of a wrapped block count
+as one string, but a column of values does not. It is a block if only the last line is
+shorter, or if one of several lengths is too short for a digest, as in a hex dump. Full
+lines are one if tools wrap text at their width, and if the last is padded or any of them
+repeats its bytes too often to be a key, apart from a run at either end. Whenever peel()
+stops at text that has a format, PeelResult.unpeeled names the format.
 
 Key exports:
   PeelLayer - Frozen dataclass for a single decoded layer (depth, format, confidence, previews)
@@ -27,21 +28,26 @@ Key exports:
   peel() - Main entry point for recursive decoding
 
 Connects to:
-  constants.py - imports PEEL_MAX_DEPTH, MAX_IDENTIFIER_LENGTH, CONFIDENCE_THRESHOLD,
-                 EncodingFormat
+  constants.py - imports thresholds, wrap widths, EncodingFormat
   detector.py - imports DetectionResult, detect_best, score_all_formats
-  utils.py - imports is_printable_text, safe_bytes_preview, safe_text_preview
+  utils.py - imports is_printable_text, nonempty_lines, and the previews
   formatter.py - imports PeelResult
   cli.py - imports peel
   test_peeler.py - tests single and multi-layer peeling
 """
 
+from collections import Counter
 from dataclasses import dataclass
+from itertools import pairwise
 
 from base64_tool.constants import (
     CONFIDENCE_THRESHOLD,
+    HEX_WRAP_WIDTHS,
     MAX_IDENTIFIER_LENGTH,
+    MAX_RANDOM_COINCIDENCE,
+    MIN_DIGEST_SIZE,
     PEEL_MAX_DEPTH,
+    WRAP_WIDTHS,
     EncodingFormat,
 )
 from base64_tool.detector import (
@@ -51,6 +57,7 @@ from base64_tool.detector import (
 )
 from base64_tool.utils import (
     is_printable_text,
+    nonempty_lines,
     safe_bytes_preview,
     safe_text_preview,
 )
@@ -80,15 +87,44 @@ class PeelResult:
     unpeeled: DetectionResult | None = None
 
 
-def _is_marked(text: str, fmt: EncodingFormat) -> bool:
+def _may_be_key(value: bytes) -> bool:
     """
-    Checks whether text looks like encoded data rather than a key or a digest
+    Checks whether bytes repeat as rarely as in a key, apart from a run at either end
     """
-    if fmt == EncodingFormat.URL or text.rstrip().endswith("="):
+    middle = value.strip(value[: 1] + value[-1 :])
+    equal_pairs = sum(count * (count - 1) for count in Counter(middle).values())
+    return equal_pairs <= len(value) * (len(value) - 1) * MAX_RANDOM_COINCIDENCE
+
+
+def _is_column(lines: list[str], fmt: EncodingFormat, decoded: bytes) -> bool:
+    """
+    Checks whether lines are a list of values and not one wrapped text
+    """
+    width = len(lines[0])
+    last_width = len(lines[-1])
+    if any(len(line) != width for line in lines[:-1]) or last_width > width:
+        widths = [len(line) for line in lines]
+        return len(decoded) * min(widths) >= MIN_DIGEST_SIZE * sum(widths)
+    if len(lines) == 1 or last_width < width:
+        return False
+    if width not in (HEX_WRAP_WIDTHS if fmt == EncodingFormat.HEX else WRAP_WIDTHS):
         return True
-    lines = text.splitlines()
-    is_column = len(lines) > 1 and len(lines[-1]) == len(lines[0])
-    return not is_column and sum(map(len, lines)) > MAX_IDENTIFIER_LENGTH
+    if lines[-1].endswith("="):
+        return False
+    ends = [len(decoded) * count // len(lines) for count in range(len(lines) + 1)]
+    return all(_may_be_key(decoded[start : end]) for start, end in pairwise(ends))
+
+
+def _is_surely_encoded(text: str, fmt: EncodingFormat, decoded: bytes) -> bool:
+    """
+    Checks whether text in a format cannot be a key, a digest, or a column of them
+    """
+    if fmt == EncodingFormat.URL:
+        return True
+    lines = ["".join(line.split()) for line in nonempty_lines(text)]
+    value = decoded.hex() if fmt == EncodingFormat.HEX else "".join(lines)
+    is_long = len(value) > MAX_IDENTIFIER_LENGTH
+    return is_long and not _is_column(lines, fmt, decoded)
 
 
 def peel(
@@ -111,9 +147,13 @@ def peel(
         if decoded_bytes is None:
             break
 
-        is_text = is_printable_text(decoded_bytes)
-        is_ambiguous = not is_text and not _is_marked(current_text, detection.format)
-        if len(layers) >= max_depth or (layers and is_ambiguous):
+        is_certain = (
+            is_printable_text(decoded_bytes)
+            or _is_surely_encoded(current_text,
+                                  detection.format,
+                                  decoded_bytes)
+        )
+        if len(layers) >= max_depth or (layers and not is_certain):
             unpeeled = detection
             break
 

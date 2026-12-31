@@ -4,18 +4,18 @@ formatter.py
 
 Rich terminal output for all CLI commands
 
-Handles all display logic for encoded strings, decoded bytes,
-detection tables, peel layer summaries, and chain step results.
-Detects whether stdout is a TTY or a pipe and switches between
-Rich-formatted panels and raw output. All Rich output goes to stderr
-so piped stdout stays machine-readable.
+Handles all display logic for encoded strings, decoded bytes, detection tables, peel
+layer summaries, and chain step results. The result goes to stdout, on a terminal as a
+Rich panel or table and in a pipe as raw output. Everything else, such as layers,
+scores, and errors, goes to stderr, so piped stdout stays machine-readable. The steps of
+a chain are shown only on a terminal.
 
 Decoded data is untrusted. It reaches the terminal only as a preview from utils.py,
 wrapped in Text so that Rich does not read brackets in it as markup. In the layer list
-of peel, which has no borders, a second line could be made to look like another layer,
-so Rich cuts a preview there instead of wrapping it. But terminals draw some characters,
-like U+302E, wider than Rich counts them. A payload full of those still wraps, and can
-fake a layer or write outside a panel. A pipe gets the exact bytes, without a preview.
+of peel, which has no borders, a second line could be made to look like another layer.
+A preview is cut there as if every character outside ASCII were two cells wide, because
+Rich cannot know how wide a terminal draws it. Nor does Rich always know the width of
+the terminal itself, so _open_console() finds it out. Tables fold every column to fit.
 
 Key exports:
   print_encoded() - Displays an encoded string in a Rich panel or raw to stdout
@@ -28,14 +28,20 @@ Key exports:
   is_piped() - Returns True when stdout is not a TTY
 
 Connects to:
-  constants.py - imports CONFIDENCE_THRESHOLD, OUTPUT_PREVIEW_LENGTH, EncodingFormat
+  constants.py - imports EncodingFormat, thresholds, preview lengths, CUT_MARK, and the
+                 widths of terminals and characters
   detector.py - imports DetectionResult
   peeler.py - imports PeelResult
   utils.py - imports safe_bytes_preview, truncate
   cli.py - imports every print_* function except print_score_breakdown
 """
 
+import os
 import sys
+from bisect import bisect_right
+from contextlib import suppress
+from itertools import accumulate
+from shutil import get_terminal_size
 
 from rich.console import Console
 from rich.panel import Panel
@@ -44,21 +50,43 @@ from rich.text import Text
 
 from base64_tool.constants import (
     CONFIDENCE_THRESHOLD,
+    CUT_MARK,
+    DEFAULT_TERMINAL_WIDTH,
     EncodingFormat,
+    MAX_CHAR_CELLS,
     OUTPUT_PREVIEW_LENGTH,
+    PREVIEW_LENGTH,
 )
 from base64_tool.detector import DetectionResult
 from base64_tool.peeler import PeelResult
 from base64_tool.utils import safe_bytes_preview, truncate
 
 
-console = Console(stderr = True)
+def _open_console(*, is_stderr: bool) -> Console:
+    """
+    Opens a console that is as wide as COLUMNS says, but never wider than its terminal
+    """
+    console = Console(stderr = is_stderr)
+    real_width = 0
+    with suppress(OSError):
+        real_width = os.get_terminal_size(console.file.fileno()).columns
+    fallback = (real_width or DEFAULT_TERMINAL_WIDTH, console.height)
+    width, height = get_terminal_size(fallback)
+    console.size = (min(width, real_width or width), height)
+    return console
+
+
+stdout = _open_console(is_stderr = False)
+
+stderr = _open_console(is_stderr = True)
 
 
 def is_piped() -> bool:
     """
     Checks whether stdout is a pipe or a file and not a terminal
     """
+    if sys.stdout is None:
+        raise OSError("stdout is closed, so the result cannot be written")
     return not sys.stdout.isatty()
 
 
@@ -74,7 +102,40 @@ def print_error(error: Exception) -> None:
     """
     Prints an error message to stderr
     """
-    console.print(Text.assemble(("Error:", "red"), f" {error}"))
+    stderr.print(Text.assemble(("Error:", "red"), f" {error}"))
+
+
+def _print_instead_of_result(message: str) -> None:
+    """
+    Prints a message where a person looks for the result, but not into a pipe
+    """
+    console = stderr if is_piped() else stdout
+    console.print(message)
+
+
+def _escape_unencodable(preview: str, console: Console) -> str:
+    """
+    Replaces characters that the encoding of a console does not have with visible codes
+    """
+    return preview.encode(console.encoding, "backslashreplace").decode(console.encoding)
+
+
+def _preview_for_box(data: bytes, length: int = PREVIEW_LENGTH) -> str:
+    """
+    Returns the beginning of data as it can be shown in a panel or a table on stdout
+    """
+    preview = safe_bytes_preview(data, length, multiline = True)
+    return _escape_unencodable(preview, stdout)
+
+
+def _fit(preview: str, width: int) -> str:
+    """
+    Cuts a preview that some terminal could draw wider than the given number of cells
+    """
+    ends = list(accumulate(1 if c.isascii() else MAX_CHAR_CELLS for c in preview))
+    if bisect_right(ends, width) == len(preview):
+        return preview
+    return truncate(preview, bisect_right(ends, width - len(CUT_MARK)))
 
 
 def print_encoded(result: str, fmt: EncodingFormat) -> None:
@@ -90,7 +151,7 @@ def print_encoded(result: str, fmt: EncodingFormat) -> None:
         title = f"[bold cyan]{fmt.value}[/bold cyan] encoded",
         border_style = "cyan",
     )
-    console.print(panel)
+    stdout.print(panel)
 
 
 def print_decoded(result: bytes) -> None:
@@ -100,14 +161,14 @@ def print_decoded(result: bytes) -> None:
     if is_piped():
         write_raw(result)
         return
-    preview = safe_bytes_preview(result, OUTPUT_PREVIEW_LENGTH, multiline = True)
+    preview = _preview_for_box(result, OUTPUT_PREVIEW_LENGTH)
     panel = Panel(
         Text(preview,
              style = "green"),
         title = "[bold cyan]Decoded[/bold cyan]",
         border_style = "cyan",
     )
-    console.print(panel)
+    stdout.print(panel)
 
 
 def print_score_breakdown(
@@ -122,13 +183,9 @@ def print_score_breakdown(
         show_header = True,
         header_style = "bold magenta",
     )
-    table.add_column("Format", style = "cyan", min_width = 10)
-    table.add_column(
-        "Score",
-        justify = "right",
-        min_width = 8,
-    )
-    table.add_column("Status", min_width = 10)
+    table.add_column("Format", style = "cyan", overflow = "fold")
+    table.add_column("Score", justify = "right", overflow = "fold")
+    table.add_column("Status", overflow = "fold")
 
     sorted_scores = sorted(
         scores.items(),
@@ -149,7 +206,7 @@ def print_score_breakdown(
             status,
         )
 
-    console.print(table)
+    stderr.print(table)
 
 
 def print_detection(
@@ -163,10 +220,10 @@ def print_detection(
     """
     if verbose_scores is not None:
         print_score_breakdown(verbose_scores)
-        console.print()
+        stderr.print()
 
     if not results:
-        console.print("[yellow]No encoding format detected.[/yellow]")
+        _print_instead_of_result("[yellow]No encoding format detected.[/yellow]")
         return
 
     if is_piped():
@@ -179,27 +236,27 @@ def print_detection(
         show_header = True,
         header_style = "bold magenta",
     )
-    table.add_column("Format", style = "cyan", min_width = 10)
+    table.add_column("Format", style = "cyan", overflow = "fold")
     table.add_column(
         "Confidence",
         justify = "right",
         style = "green",
-        min_width = 12,
+        overflow = "fold",
     )
-    table.add_column("Decoded Preview", style = "dim")
+    table.add_column("Decoded Preview", style = "dim", overflow = "fold")
 
     for result in results:
         confidence_str = f"{result.confidence:.0%}"
         preview = ""
         if result.decoded is not None:
-            preview = safe_bytes_preview(result.decoded, multiline = True)
+            preview = _preview_for_box(result.decoded)
         table.add_row(
             result.format.value,
             confidence_str,
             Text(preview),
         )
 
-    console.print(table)
+    stdout.print(table)
 
 
 def print_peel_result(
@@ -211,58 +268,52 @@ def print_peel_result(
     Lists the layers that came off, then shows the final output or writes it to a pipe
     """
     if not result.success:
-        console.print("[yellow]No encoding layers detected.[/yellow]")
+        _print_instead_of_result("[yellow]No encoding layers detected.[/yellow]")
         if is_piped():
             write_raw(result.final_output)
         return
 
     layer_count = len(result.layers)
     suffix = "s" if layer_count > 1 else ""
-    console.print()
-    console.print(
+    stderr.print()
+    stderr.print(
         f"[bold cyan]Peeled {layer_count} encoding "
         f"layer{suffix}[/bold cyan]"
     )
-    console.print()
+    stderr.print()
 
+    indent = "    "
     for layer in result.layers:
         color = _confidence_color(layer.confidence)
-        console.print(
+        stderr.print(
             f"  [bold]Layer {layer.depth}[/bold]  "
             f"[cyan]{layer.format.value}[/cyan]  "
             f"[{color}]{layer.confidence:.0%}[/{color}]"
         )
-        console.print(
-            Text(f"    {layer.decoded_preview}",
-                 style = "dim"),
-            no_wrap = True,
-            overflow = "ellipsis",
-        )
+        preview = _escape_unencodable(layer.decoded_preview, stderr)
+        line = indent + _fit(preview, stderr.width - len(indent))
+        stderr.print(Text(line, style = "dim"))
 
         if verbose and layer.all_scores:
-            console.print()
+            stderr.print()
             print_score_breakdown(dict(layer.all_scores))
-            console.print()
+            stderr.print()
 
-    console.print()
+    stderr.print()
 
     if result.unpeeled is not None:
-        console.print(
+        stderr.print(
             f"  [yellow]Not peeled:[/yellow] {result.unpeeled.format.value} "
             f"{result.unpeeled.confidence:.0%}. "
             "Run peel on the output to go further"
         )
-        console.print()
+        stderr.print()
 
     if is_piped():
         write_raw(result.final_output)
         return
 
-    preview = safe_bytes_preview(
-        result.final_output,
-        OUTPUT_PREVIEW_LENGTH,
-        multiline = True,
-    )
+    preview = _preview_for_box(result.final_output, OUTPUT_PREVIEW_LENGTH)
     panel = Panel(
         Text(preview,
              style = "bold green"),
@@ -270,7 +321,7 @@ def print_peel_result(
         border_style = "green",
         subtitle = (f"[dim]{layer_count} layer{suffix} peeled[/dim]"),
     )
-    console.print(panel)
+    stdout.print(panel)
 
 
 def print_chain_result(
@@ -285,17 +336,17 @@ def print_chain_result(
         write_raw(final.encode("utf-8"))
         return
 
-    console.print()
-    console.print("[bold cyan]Encoding Chain[/bold cyan]")
-    console.print()
+    stderr.print()
+    stderr.print("[bold cyan]Encoding Chain[/bold cyan]")
+    stderr.print()
 
     for i, (fmt, intermediate) in enumerate(steps):
         line = Text("  [start] " if i == 0 else "    -> ")
         line.append(fmt.value, style = "cyan")
         line.append(f"  {truncate(intermediate)}", style = "dim")
-        console.print(line)
+        stderr.print(line)
 
-    console.print()
+    stderr.print()
     panel = Panel(
         Text(final,
              style = "green"),
@@ -303,7 +354,7 @@ def print_chain_result(
         border_style = "cyan",
         subtitle = f"[dim]{len(steps)} steps[/dim]",
     )
-    console.print(panel)
+    stdout.print(panel)
 
 
 def _confidence_color(confidence: float) -> str:

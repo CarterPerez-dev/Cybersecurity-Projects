@@ -115,6 +115,8 @@ Skipping characters means that many different strings decode to the same bytes. 
 
 Python's `base64.b64decode` skips such characters by default. Its `validate=True` parameter rejects them. The base64, base64url, and base32 decoders in this project reject anything outside their alphabet, with one exception: whitespace is removed first, because long base64 is usually wrapped into lines.
 
+There is a second way to write the same bytes differently (section 3.5). The letter `f` is 8 bits, but two base64 characters carry 12. An encoder sets the 4 bits that are left over to zero, which gives `Zg==`. `Zh==` has a one in there and still decodes to `f`. A decoder may reject that. The `base64` command of GNU coreutils 9.7 does, while OpenSSL, Python, Go, and Node.js accept it by default, and so does this project. So comparing encoded strings is never a safe check. Decode first, then compare.
+
 ## Encoding in Attacks
 
 ### Double Encoding (WAF Bypass)
@@ -163,7 +165,7 @@ How do you figure out what encoding something is? Pattern matching and heuristic
 - Characters from `A-Za-z0-9+/=`
 - Length divisible by 4
 - Ends with 0, 1, or 2 `=` characters
-- Mixed case in odd places. `SGVsbG8=` has a capital right after a lowercase letter (`bG`), `Password` and `/home/Alice` do not
+- Mixed case in odd places. `SGVsbG8=` has a capital right after a lowercase letter (`bG`), `Password` and `/home/Alice` do not. `userName` has one too, but only where a new word begins
 
 **Base64URL signals:**
 - `-` and `_` where base64 has `+` and `/`
@@ -188,7 +190,7 @@ How do you figure out what encoding something is? Pattern matching and heuristic
 
 The tricky part: some strings match multiple formats. The hex string `CAFE` is also valid base32 (if padded to 8 chars) and base64 (if length works out). Good detection uses confidence scoring, not binary yes/no. This project assigns each format a confidence from 0.0 to 1.0 and ranks them.
 
-The harder part: plain text matches formats too. `password` is eight letters from the base32 alphabet. `10.10.10.10` can be read as four hex bytes. An MD5 digest is text that people copy around, and it is also the hex form of 16 bytes. A decoder turns every one of them into garbage without complaint. So a detector looks for a sign of encoding that plain text lacks, or for a decode that is readable. Without either, the match is probably a coincidence.
+The harder part: plain text matches formats too. `password` is eight letters from the base32 alphabet. `10.10.10.10` can be read as four hex bytes. An MD5 digest is text that people copy around, and it is also the hex form of 16 bytes. A decoder turns every one of them into garbage without complaint. So a detector looks for a sign of encoding that plain text lacks, or for a decode that is readable. Without either, the match is probably a coincidence. Even a readable decode can be one if it is short: read as base64, `file` gives `~)^`, and `instance` read as base32 gives `Ce04D`.
 
 This matters most when you strip layers one after another. If base64 decodes to `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY`, the example secret key from the AWS documentation, that text is valid base64 again. Decoding it a second time destroys the key. Knowing when to stop is part of the job.
 

@@ -8,27 +8,44 @@ The limits are written in terms of constants.py, so a function that stops
 following its constant fails here as soon as the constant is changed.
 
 Tests:
+  TestLines - lines without empty ones and without the whitespace around them
   TestPreviews - text up to PREVIEW_LENGTH is whole, longer text is cut, binary is hex,
-                 one line or several, characters that are drawn as nothing
+                 one line or several, characters that are drawn as nothing, the width of
+                 every character of Unicode, text in many scripts
   TestIsPrintableText - shares at and below PRINTABLE_RATIO_THRESHOLD, line breaks,
                         data that is empty or not UTF-8
 
 Connects to:
-  utils.py - imports is_printable_text, safe_bytes_preview, safe_text_preview, truncate
+  utils.py - imports is_printable_text, nonempty_lines, safe_bytes_preview,
+             safe_text_preview, truncate
   constants.py - imports PREVIEW_LENGTH, PRINTABLE_RATIO_THRESHOLD
+  screen.py - imports widest_cells
 """
 
+import sys
 from collections.abc import Callable
 
 import pytest
+from rich.cells import cell_len
 
 from base64_tool.constants import PREVIEW_LENGTH, PRINTABLE_RATIO_THRESHOLD
 from base64_tool.utils import (
     is_printable_text,
+    nonempty_lines,
     safe_bytes_preview,
     safe_text_preview,
     truncate,
 )
+from tests.screen import widest_cells
+
+
+class TestLines:
+    def test_empty_lines_and_indents(self) -> None:
+        """
+        Checks that only the text of each line is left, whatever ends the line
+        """
+        assert nonempty_lines("\n  a b\t\r\n\r\n \nc\n\n") == ["a b", "c"]
+        assert nonempty_lines(" \n") == []
 
 
 class TestPreviews:
@@ -77,12 +94,53 @@ class TestPreviews:
         code = char.encode("unicode_escape").decode("ascii")
         assert safe_text_preview(f"a{char}b") == f"a{code}b"
 
-    def test_characters_of_any_script(self) -> None:
+    @pytest.mark.parametrize(
+        "char",
+        list("\xa0\xad\u0378\u0600\u2028\u202e\u200b\u3000\ue000\U000e0041"),
+    )
+    def test_characters_that_are_not_printable(self, char: str) -> None:
+        """
+        Checks that other spaces, formatting, and characters without a meaning are replaced
+        """
+        assert safe_text_preview(f"a{char}b") == f"a{ascii(char)[1 :-1]}b"
+
+    def test_no_character_is_wider_than_counted(self) -> None:
+        """
+        Checks that no terminal needs more cells for a preview than Rich leaves for it
+        """
+        too_wide = []
+        for char in filter(str.isprintable, map(chr, range(sys.maxunicode + 1))):
+            preview = safe_text_preview(char)
+            if sum(map(widest_cells, preview)) > cell_len(preview):
+                too_wide.append(ascii(char))
+        assert too_wide == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "caf\u00e9 na\u00efve stra\u00dfe",
+            "\u041f\u0440\u0438\u0432\u0435\u0442",
+            "\u03ba\u03cc\u03c3\u03bc\u03b5",
+            "\u05e9\u05dc\u05d5\u05dd",
+            "\u0645\u0631\u062d\u0628\u0627",
+            "\u4e16\u754c \u3053\u3093\u306b\u3061\u306f \uc548\ub155",
+            "\u20ac\u00a3\u00a9\u2122\u2192\u2713\u2500\u2801",
+            "\U0001f600\U0001f680",
+        ],
+    )
+    def test_characters_of_any_script(self, text: str) -> None:
         """
         Checks that letters and symbols that can be seen are not replaced, whatever they are
         """
-        text = "caf\u00e9 \u0416 \u4e16\u754c \u115e\u1161 \u2801 \ufdff\ufe10"
         assert safe_text_preview(text) == text
+
+    @pytest.mark.parametrize("mark", ["\u0301", "\u093e", "\u094d", "\u20dd", "\u302e"])
+    def test_marks_are_shown_as_codes(self, mark: str) -> None:
+        """
+        Checks that a mark is replaced, because it takes a cell of its own on some terminals
+        """
+        code = mark.encode("unicode_escape").decode("ascii")
+        assert safe_text_preview(f"cafe{mark}") == f"cafe{code}"
 
 
 class TestIsPrintableText:

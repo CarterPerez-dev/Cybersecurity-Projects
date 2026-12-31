@@ -11,12 +11,14 @@ results are sorted by confidence, and that unrecognized or too-short
 inputs return empty results or None.
 
 Tests:
-  TestDetectBase64 - padding, +/ characters, wrapped lines, words, paths, and numbers
-  TestDetectBase64Url - URL-safe -_ characters, JWT segments, short text, names, numbers,
-                        and UUIDs
-  TestDetectBase32 - uppercase inputs, binary data, groups, words and numbers
+  TestDetectBase64 - padding, +/ characters, wrapped and empty lines, binary data, short
+                     payloads, words, paths, and numbers
+  TestDetectBase64Url - URL-safe -_ characters, JWT segments, wrapped lines, short text,
+                        plain text, names, numbers, and UUIDs
+  TestDetectBase32 - uppercase inputs, random case, binary data, groups, words and numbers
   TestDetectHex - separators, digests, wrapped lines, digits-only text, numbers
   TestDetectUrl - heavily and sparsely encoded strings, percent signs in sentences
+  TestNames - names in camelCase that fit an alphabet are no format
   TestMissingSignal - no sum of bonuses outweighs a missing signal
   TestThreshold - precision of the comparison, thresholds other than the default
   TestDocumentedScores - examples that learn/ explains, update both together
@@ -25,17 +27,26 @@ Tests:
 
 Connects to:
   detector.py - imports detect_best, detect_encoding, score_all_formats
-  encoders.py - imports encode to build encoded data, decode_base64 and decode_base64url to
-                show a decode
-  constants.py - imports CONFIDENCE_THRESHOLD, EncodingFormat
+  encoders.py - imports encode to build encoded data, the decoders of base32, base64, and
+                base64url to show a decode
+  constants.py - imports CONFIDENCE_THRESHOLD, MAX_IDENTIFIER_LENGTH, EncodingFormat
   samples.py - imports HEX_OVER_BASE64, the JWT segments, sample_bytes, wrap_lines
 """
 
 import pytest
 
-from base64_tool.constants import CONFIDENCE_THRESHOLD, EncodingFormat
+from base64_tool.constants import (
+    CONFIDENCE_THRESHOLD,
+    MAX_IDENTIFIER_LENGTH,
+    EncodingFormat,
+)
 from base64_tool.detector import detect_best, detect_encoding, score_all_formats
-from base64_tool.encoders import decode_base64, decode_base64url, encode
+from base64_tool.encoders import (
+    decode_base32,
+    decode_base64,
+    decode_base64url,
+    encode,
+)
 from tests.samples import (
     HEX_OVER_BASE64,
     JWT_PAYLOAD,
@@ -43,6 +54,12 @@ from tests.samples import (
     sample_bytes,
     wrap_lines,
 )
+
+
+FILE_STARTS = {
+    "exe": b"MZ\x90\0\3\0\0\0\4\0\0\0\xff\xff\0\0\xb8" + bytes(43),
+    "elf": b"\x7fELF\2\1\1" + bytes(9) + b"\3\0\x3e\0\1" + bytes(39),
+}
 
 
 class TestDetectBase64:
@@ -96,6 +113,17 @@ class TestDetectBase64:
         assert result is not None
         assert result.format == EncodingFormat.BASE64
 
+    @pytest.mark.parametrize("fmt", [EncodingFormat.BASE64, EncodingFormat.BASE64URL])
+    def test_empty_lines(self, fmt: EncodingFormat) -> None:
+        """
+        Checks that empty lines around and between the lines of a block do not count
+        """
+        encoded = encode(sample_bytes(100), fmt)
+        double_spaced = wrap_lines(encoded, 64).replace("\n", "\n\n")
+        result = detect_best(f"\n{double_spaced}\n\n")
+        assert result is not None
+        assert result.format == fmt
+
     def test_digits_before_the_capital(self) -> None:
         """
         Checks that digits between a lowercase letter and a capital do not hide the signal
@@ -104,6 +132,58 @@ class TestDetectBase64:
         assert result is not None
         assert result.format == EncodingFormat.BASE64
         assert result.decoded == b"\xed\xfd\xd0"
+
+    @pytest.mark.parametrize(
+        ("size",
+         "least"),
+        [(6,
+          70),
+         (9,
+          90),
+         (12,
+          95),
+         (24,
+          100)],
+    )
+    def test_binary_without_padding(self, size: int, least: int) -> None:
+        """
+        Checks that the case of its letters is enough to detect base64 of most binary data
+        """
+        samples = [sample_bytes(size, seed) for seed in range(100)]
+        results = [detect_best(encode(data, EncodingFormat.BASE64)) for data in samples]
+        formats = [result.format for result in results if result is not None]
+        assert formats.count(EncodingFormat.BASE64) >= least
+
+    def test_long_filler_is_no_name(self) -> None:
+        """
+        Checks that a row of the same letter does not hide a program that comes after it
+        """
+        data = b"\xaa" * 120 + FILE_STARTS["exe"]
+        encoded = encode(data, EncodingFormat.BASE64)
+        assert encoded.startswith("q" * MAX_IDENTIFIER_LENGTH)
+        result = detect_best(encoded)
+        assert result is not None
+        assert result.format == EncodingFormat.BASE64
+
+    @pytest.mark.parametrize("size", [12, 15, 24, 30, 48, 60])
+    @pytest.mark.parametrize("start", FILE_STARTS.values(), ids = list(FILE_STARTS))
+    def test_start_of_a_program(self, start: bytes, size: int) -> None:
+        """
+        Checks that long runs of zero bytes, which are capitals in base64, do not look like words
+        """
+        result = detect_best(encode(start[: size], EncodingFormat.BASE64))
+        assert result is not None
+        assert result.format == EncodingFormat.BASE64
+
+    @pytest.mark.parametrize("fmt", [EncodingFormat.BASE64, EncodingFormat.BASE64URL])
+    def test_calls_in_machine_code(self, fmt: EncodingFormat) -> None:
+        """
+        Checks that rows of 0xFF bytes, which are slashes in base64, do not look like words
+        """
+        calls = [b"\xe8" + sample_bytes(1, seed) for seed in range(18)]
+        result = detect_best(encode(b"\xff\xff\xff".join(calls), fmt))
+        assert result is not None
+        assert result.format == fmt
 
     def test_single_case_text_payload(self) -> None:
         """
@@ -114,8 +194,41 @@ class TestDetectBase64:
         assert result.format == EncodingFormat.BASE64
 
     @pytest.mark.parametrize(
+        ("payload",
+         "is_detected"),
+        [
+            (b"abc",
+             True),
+            (b"123",
+             True),
+            (b"ls\n",
+             True),
+            (b"a=1",
+             False),
+            (b"main()",
+             True),
+            (b"user:root",
+             True),
+        ],
+    )
+    def test_punctuation_in_a_short_payload(
+        self,
+        payload: bytes,
+        is_detected: bool,
+    ) -> None:
+        """
+        Checks that a decode of only three bytes proves nothing if it has punctuation
+        """
+        result = detect_best(encode(payload, EncodingFormat.BASE64))
+        assert (result is not None) == is_detected
+
+    @pytest.mark.parametrize(
         "text",
         [
+            "file",
+            "byte",
+            "also",
+            "List",
             "password",
             "Password",
             "PASSWORD",
@@ -188,25 +301,84 @@ class TestDetectBase64Url:
             "245-359-0614",
             "53a6447b-cb7c-6158-baee-94f897acfecc",
             "53A6447B-CB7C-6158-BAEE-94F897ACFECC",
+            "user_id=",
+            "my_user_nam=",
         ],
     )
     def test_identifiers_not_detected(self, text: str) -> None:
         """
-        Checks that names, numbers, and UUIDs with a - or _ are not detected as base64url
+        Checks that names, numbers, and UUIDs with a - or _ are not detected, even before a =
         """
         assert detect_encoding(text) == []
 
     @pytest.mark.parametrize(
+        "text",
+        ["user",
+         "pass1",
+         "secret",
+         "admin:admin",
+         "uid=0",
+         "`id`"],
+    )
+    def test_short_text_without_padding(self, text: str) -> None:
+        """
+        Checks that unpadded base64url of a short text is detected without a - or _
+        """
+        encoded = encode(text.encode("utf-8"), EncodingFormat.BASE64URL).rstrip("=")
+        result = detect_best(encoded)
+        assert result is not None
+        assert result.decoded == text.encode("utf-8")
+
+    @pytest.mark.parametrize(
+        ("encoded",
+         "decoded"),
+        [
+            ("cGxhbg",
+             b"plan"),
+            ("YWJhbmRvbg",
+             b"abandon"),
+            ("YnkgdXNlcg",
+             b"by user"),
+            ("WkdselltRnVaQQ",
+             b"ZGlzYmFuZA"),
+        ],
+    )
+    def test_plain_text_in_long_words(self, encoded: str, decoded: bytes) -> None:
+        """
+        Checks that one inner capital is enough for a word or for seven letters and digits
+        """
+        [result] = detect_encoding(encoded)
+        assert result.format == EncodingFormat.BASE64URL
+        assert result.confidence == CONFIDENCE_THRESHOLD
+        assert result.decoded == decoded
+
+    def test_wrapped_lines(self) -> None:
+        """
+        Checks that base64url wrapped into lines is detected, wherever its dashes are
+        """
+        encoded = encode(sample_bytes(100), EncodingFormat.BASE64URL)
+        assert "-" in encoded
+        result = detect_best(wrap_lines(encoded, 20))
+        assert result is not None
+        assert result.format == EncodingFormat.BASE64URL
+
+    @pytest.mark.parametrize(
         ("text",
          "decoded"),
-        [("closed",
-          b"rZ,y"),
-         ("JavaScript",
-          b"%\xab\xdaI\xca\xe2\xa6")],
+        [
+            ("closed",
+             b"rZ,y"),
+            ("allied",
+             b"jYby"),
+            ("end2end",
+             b"zwvzw"),
+            ("7f3QaA",
+             b"\xed\xfd\xd0h"),
+        ],
     )
     def test_words_not_detected(self, text: str, decoded: bytes) -> None:
         """
-        Checks that without - or _ neither a readable decode nor a capital is enough alone
+        Checks that without - or _ neither a readable decode nor random case is enough alone
         """
         assert decode_base64url(text) == decoded
         assert score_all_formats(text)[EncodingFormat.BASE64URL] == 0.0
@@ -239,14 +411,28 @@ class TestDetectBase32:
         assert result.format == EncodingFormat.BASE32
         assert result.confidence == 0.75
 
-    def test_text_payload_without_digits(self) -> None:
+    @pytest.mark.parametrize(
+        ("text",
+         "decoded"),
+        [
+            ("JBCUYTCP",
+             b"HELLO"),
+            ("KRXWWZLO",
+             b"Token"),
+            ("NZXSAZDBORQQ",
+             b"no data"),
+            ("JNFFKRZWGNKEMRJVLJIQ",
+             b"KJUG63TFE5ZQ"),
+        ],
+    )
+    def test_text_payload_without_digits(self, text: str, decoded: bytes) -> None:
         """
-        Checks that base32 made of letters alone is detected when it decodes to a word
+        Checks that letters are base32 if a word or seven letters and digits are decoded
         """
-        result = detect_best("JBCUYTCP")
+        result = detect_best(text)
         assert result is not None
         assert result.format == EncodingFormat.BASE32
-        assert result.decoded == b"HELLO"
+        assert result.decoded == decoded
 
     @pytest.mark.parametrize("size", [10, 14, 19, 20, 32])
     def test_base32_of_binary(self, size: int) -> None:
@@ -290,17 +476,40 @@ class TestDetectBase32:
 
     @pytest.mark.parametrize(
         "text",
-        ["absolute",
-         "test data",
-         "GREEN",
-         "SHA256SUMS",
-         "22334455"],
+        [
+            "absolute",
+            "instance",
+            "industry",
+            "KEYWORDS",
+            "BUFFERSZ",
+            "instanceof",
+            "objecttype",
+            "test data",
+            "javaScript",
+            "GREEN",
+            "SHA256SUMS",
+            "22334455",
+        ],
     )
     def test_words_and_numbers_not_detected(self, text: str) -> None:
         """
         Checks that words and numbers in the base32 alphabet are not detected
         """
         assert detect_encoding(text) == []
+
+    def test_other_whitespace_is_not_text(self) -> None:
+        """
+        Checks that a decode with a form feed between two words does not count as words
+        """
+        assert decode_base32("KBSXIZIMOJQXMZLO") == b"Pete\x0craven"
+        assert detect_encoding("KBSXIZIMOJQXMZLO") == []
+
+    def test_random_case(self) -> None:
+        """
+        Checks that base32 is among the formats if some DNS resolver has changed its case
+        """
+        formats = [result.format for result in detect_encoding("jBsWy3DpEhPk3PxP")]
+        assert formats == [EncodingFormat.BASE64, EncodingFormat.BASE32]
 
     def test_letters_outside_the_alphabet_not_detected(self) -> None:
         """
@@ -350,14 +559,22 @@ class TestDetectHex:
         """
         assert score_all_formats(text)[EncodingFormat.HEX] == confidence
 
-    def test_mac_address(self) -> None:
+    @pytest.mark.parametrize(
+        ("address",
+         "confidence"),
+        [("aa:bb:cc:dd:ee:ff",
+          0.85),
+         ("aabbccddeeff",
+          0.65)],
+    )
+    def test_mac_address(self, address: str, confidence: float) -> None:
         """
-        Checks that separators are enough to detect hex that does not decode to text
+        Checks that letters are enough to detect hex that does not decode to text
         """
-        result = detect_best("aa:bb:cc:dd:ee:ff")
+        result = detect_best(address)
         assert result is not None
         assert result.format == EncodingFormat.HEX
-        assert result.confidence == 0.85
+        assert result.confidence == confidence
 
     def test_hex_with_non_breaking_spaces(self) -> None:
         """
@@ -498,12 +715,67 @@ class TestDetectUrl:
         assert detect_encoding(text) == []
 
 
+class TestNames:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "isOk",
+            "iPad",
+            "IntN",
+            "UserId",
+            "cmdGet",
+            "endTag",
+            "endVal",
+            "MyBody",
+            "KeySize",
+            "dllName",
+            "cmdName",
+            "encName",
+            "userName",
+            "loadData",
+            "isActive",
+            "initOnce",
+            "LinkedIn",
+            "iPhone15",
+            "Python37",
+            "toBase64",
+            "minInt64",
+            "objectType",
+            "instanceOf",
+            "JavaScript",
+            "FileSystem",
+            "InvalidKey",
+            "innerHTML",
+            "data-testId",
+            "my_userName",
+            "X-RequestId",
+            "getUserInfoX",
+            "InstanceInfo",
+            "localStorage",
+            "toJSONString",
+            "src/userName",
+            "XMLHttpRequest",
+            "addEventListener",
+            "float64Histogram",
+            "NullPointerException",
+            "HttpServletRequestWrapper",
+        ],
+    )
+    def test_name_in_camel_case_not_detected(self, name: str) -> None:
+        """
+        Checks that a name whose words begin with capitals is not detected as any format
+        """
+        assert detect_encoding(name) == []
+
+
 class TestMissingSignal:
     @pytest.mark.parametrize(
         ("text",
          "fmt"),
         [
             ("aic+enob",
+             EncodingFormat.BASE64),
+            ("cmd/UserList",
              EncodingFormat.BASE64),
             ("PASSWORD",
              EncodingFormat.BASE32),
@@ -586,6 +858,9 @@ class TestDocumentedScores:
             ("hello%20world",
              EncodingFormat.URL,
              0.69),
+            ("kernel32",
+             EncodingFormat.BASE32,
+             0.6),
         ],
     )
     def test_examples_in_learn(

@@ -13,13 +13,15 @@ redirect receives. test_terminal.py covers the rest.
 
 Tests:
   TestEncodeCommand - base64, hex, base32, url, form, empty input, non-UTF-8 argument
-  TestDecodeCommand - base64, base64url, hex, form, exact bytes, invalid base64 is an error
+  TestDecodeCommand - base64, base64url, hex, form, exact bytes, invalid text is an error,
+                      but no text is invalid as url
   TestDetectCommand - base64, hex, output lines, no-match message, score breakdown
   TestPeelCommand - layers, exact bytes, no layers, format it left, depth, score breakdown
   TestInputSources - argument, file, and stdin are equal, carriage returns, text that is
                      not UTF-8, precedence, missing file
-  TestMarkup - Rich tags in decoded data and in error messages are only text
-  TestChainCommand - single step, multiple steps, spelling of steps, unknown format error
+  TestErrorMessage - Rich tags in a path are only text
+  TestChainCommand - single step, multiple steps, spelling of steps, unknown format and
+                     missing steps are errors
   TestHelp - every command describes its argument
   TestVersionFlag - version string is all there is on stdout
 
@@ -212,18 +214,38 @@ class TestDecodeCommand:
         result = runner.invoke(app, ["decode", "Pj4+", "--format", "base64", "--form"])
         assert result.stdout == ">>>"
 
-    def test_decode_invalid_base64(self) -> None:
+    @pytest.mark.parametrize(
+        ("data",
+         "fmt"),
+        [
+            ("!!!invalid!!!",
+             EncodingFormat.BASE64),
+            ("Zg=",
+             EncodingFormat.BASE64URL),
+            ("MY=",
+             EncodingFormat.BASE32),
+            ("abc",
+             EncodingFormat.HEX),
+            ("0:1b:21:a:b:c",
+             EncodingFormat.HEX),
+        ],
+    )
+    def test_decode_invalid(self, data: str, fmt: EncodingFormat) -> None:
         """
-        Checks that decoding invalid base64 is an error and leaves stdout empty
+        Checks that decoding invalid text is an error and leaves stdout empty
         """
-        result = runner.invoke(
-            app,
-            ["decode",
-             "!!!invalid!!!"],
-        )
+        result = runner.invoke(app, ["decode", data, "--format", fmt])
         assert result.exit_code == ExitCode.ERROR
         assert "Error:" in plain(result.stderr)
         assert result.stdout == ""
+
+    def test_decode_url_without_sequences(self) -> None:
+        """
+        Checks that percent signs that start no sequence are part of the text, not an error
+        """
+        result = runner.invoke(app, ["decode", "100% %zz", "--format", "url"])
+        assert result.exit_code == 0
+        assert result.stdout == "100% %zz"
 
     @pytest.mark.parametrize(
         "data",
@@ -544,23 +566,9 @@ class TestInputSources:
         assert result.stdout == ""
 
 
-class TestMarkup:
-    @pytest.mark.parametrize("command", ["decode", "detect", "peel"])
-    @pytest.mark.parametrize(
-        "text",
-        ["[/b] hi there",
-         "[INST] hi [/INST]",
-         "str.split(/[/]/)"],
-    )
-    def test_closing_tag_is_only_text(self, command: str, text: str) -> None:
-        """
-        Checks that a payload containing a Rich closing tag does not end in an error
-        """
-        data = encode(text.encode("utf-8"), EncodingFormat.BASE64)
-        assert runner.invoke(app, [command, data]).exit_code == 0
-
+class TestErrorMessage:
     @pytest.mark.parametrize("command", COMMANDS)
-    def test_closing_tag_in_error_message(self, command: str, tmp_path: Path) -> None:
+    def test_path_with_a_closing_tag(self, command: str, tmp_path: Path) -> None:
         """
         Checks that an error naming a path with a Rich closing tag is reported normally
         """
@@ -612,6 +620,16 @@ class TestChainCommand:
         message = plain(result.stderr)
         assert "Unknown format 'fake'" in message
         assert all(fmt.value in message for fmt in EncodingFormat)
+
+    @pytest.mark.parametrize("steps", ["", " "])
+    def test_chain_without_steps(self, steps: str) -> None:
+        """
+        Checks that an empty list of steps is an error that says so
+        """
+        result = runner.invoke(app, ["chain", "test", "--steps", steps])
+        assert result.exit_code == ExitCode.INVALID_INPUT
+        assert "At least one step is required." in plain(result.stderr)
+        assert result.stdout == ""
 
 
 class TestHelp:

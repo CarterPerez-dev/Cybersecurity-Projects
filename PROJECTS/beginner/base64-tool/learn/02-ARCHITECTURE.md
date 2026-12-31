@@ -18,17 +18,17 @@ cli.py
 └── utils.py         (resolve_input_bytes, resolve_input_text)
 
 peeler.py
-├── constants.py     (CONFIDENCE_THRESHOLD, MAX_IDENTIFIER_LENGTH, PEEL_MAX_DEPTH, EncodingFormat)
+├── constants.py     (thresholds, wrap widths, EncodingFormat)
 ├── detector.py      (DetectionResult, detect_best, score_all_formats)
-└── utils.py         (is_printable_text, safe_bytes_preview, safe_text_preview)
+└── utils.py         (is_printable_text, nonempty_lines, safe_bytes_preview, safe_text_preview)
 
 detector.py
 ├── constants.py     (charsets, block sizes, thresholds, ScoreWeight, EncodingFormat)
 ├── encoders.py      (try_decode)
-└── utils.py         (is_printable_text)
+└── utils.py         (is_printable_text, nonempty_lines)
 
 formatter.py
-├── constants.py     (EncodingFormat, CONFIDENCE_THRESHOLD, OUTPUT_PREVIEW_LENGTH)
+├── constants.py     (thresholds, CUT_MARK, terminal and cell widths, EncodingFormat)
 ├── detector.py      (DetectionResult — type only)
 ├── peeler.py        (PeelResult — type only)
 └── utils.py         (safe_bytes_preview, truncate)
@@ -37,7 +37,7 @@ encoders.py
 └── constants.py     (EncodingFormat, block sizes, HEX_SEPARATORS)
 
 utils.py
-└── constants.py     (INVISIBLE_CHARS, PREVIEW_LENGTH, PRINTABLE_RATIO_THRESHOLD)
+└── constants.py     (unsafe characters, cell widths, CUT_MARK, thresholds)
 
 constants.py
 └── (no internal deps)
@@ -132,7 +132,7 @@ peel(text, max_depth=20)       ← peeler.py
     │    │
     │    ├── Break if: max_depth is reached, or, after the first layer,
     │    │   the text could already be the answer (its decode isn't
-    │    │   readable, and it isn't marked as encoded). The detection
+    │    │   readable, and it could be a key or a digest). The detection
     │    │   is kept as "unpeeled"
     │    │
     │    ├── Record PeelLayer (depth, format, confidence, previews)
@@ -145,7 +145,7 @@ PeelResult(layers, final_output, success, unpeeled)
     │
     ▼
 print_peel_result(result)      ← formatter.py
-    │  Layer-by-layer display on stderr, then:
+    │  Layer-by-layer display on stderr, then on stdout:
     │  Terminal: final output panel with a safe preview
     │  Pipe: the final output, unchanged
     ▼
@@ -162,6 +162,7 @@ resolve_input_bytes()          ← utils.py
     │
     ▼
 _parse_chain_steps("base64,hex,url")  ← cli.py
+    │  Rejects an empty list
     │  Validates each format name against EncodingFormat enum
     │  Returns [BASE64, HEX, URL]
     ▼
@@ -197,7 +198,7 @@ All result types use `@dataclass(frozen=True, slots=True)`. Frozen means the fie
 
 ### Pipeline-Friendly Output (formatter.py)
 
-The tool detects whether stdout is a terminal or a pipe. When interactive, it shows panels, tables, and colors. When stdout is piped or redirected, each command writes only its result there:
+What a command has to say decides about the stream, and whether that stream is a terminal decides about the form. The result always goes to stdout. On a terminal it is a panel or a table. When stdout is piped or redirected, each command writes only its plain result there:
 
 | Command | Written to stdout |
 |---------|-------------------|
@@ -206,25 +207,31 @@ The tool detects whether stdout is a terminal or a pipe. When interactive, it sh
 | `detect` | One line per format: name, tab, confidence |
 | `peel` | The final output, or the input if there was nothing to peel |
 
-This happens via `is_piped()` checking `sys.stdout.isatty()`. The result goes through `write_raw()`, which writes bytes to `sys.stdout.buffer`. Printing text instead would run decoded data through the locale's encoding and corrupt anything that isn't valid text, such as an image or shellcode.
+This happens via `is_piped()` checking `sys.stdout.isatty()`. The plain result goes through `write_raw()`, which writes bytes to `sys.stdout.buffer`. Printing text instead would run decoded data through the locale's encoding and corrupt anything that isn't valid text, such as an image or shellcode.
 
-Rich output goes to stderr (`Console(stderr=True)`), so diagnostic messages never contaminate piped data. That includes the layer list of `peel`, so you can redirect the payload to a file and still read how it was wrapped:
+How a result came about goes to stderr: the layer list of `peel`, the scores of `--verbose`, and of course errors. It never contaminates piped data, so you can redirect the payload to a file and still read how it was wrapped:
 
 ```bash
 b64tool peel 5957786c636e516f4a33687a63796370 > payload.bin
 ```
 
-This is a standard Unix convention that many CLI tools get wrong.
+It works the other way around, too. `2>/dev/null` hides the layer list and leaves the result. This is a standard Unix convention that many CLI tools get wrong.
+
+The steps of `chain` go to stderr as well, but only if the result goes to a terminal. You chose the steps yourself, so next to a pipe they would tell you nothing new, and a script that builds a thousand payloads would fill the screen with them.
+
+One message has no fixed stream. "No encoding format detected." stands where the result would be, so a person has to see it in the same place. A script that reads the pipe has to get nothing. The message therefore goes to stdout on a terminal and to stderr next to a pipe.
 
 ### Untrusted Output (utils.py, formatter.py)
 
 Decoded data is hostile by default, and a terminal is an interpreter. The bytes `ESC [2J` clear the screen, after which a payload can print a fake verdict of its own, and in terminals that support it `ESC ]52;c;...` writes to the clipboard. Three rules keep decoded data from passing for anything else:
 
-- `safe_text_preview()` and `safe_bytes_preview()` replace every control or invisible character with a visible code such as `\x1b`. Decoded data reaches the terminal only through them. Panels and tables keep line breaks and tabs.
+- `safe_text_preview()` and `safe_bytes_preview()` replace every control or invisible character with a visible code such as `\x1b`. They do the same with characters whose width is in doubt. Rich counts U+302E, a Korean tone mark, as nothing, and terminals draw it two cells wide. A row of them would push the text after it over the border of a panel. Decoded data reaches the terminal only through these two functions. Panels and tables keep line breaks and tabs.
 - The formatter wraps previews in `Text`. A plain string would be parsed as Rich markup, so a payload containing `[/b]` would raise an error and one containing `[char]` would lose it.
-- In the layer list of `peel`, a preview is exactly one line. Line breaks and tabs are shown as codes too, and a preview that is wider than the terminal is cut, not wrapped. If a payload could start a new line there, it could write `Layer 2  base64  95%` on it and invent a layer.
+- In the layer list of `peel`, a preview is exactly one line. Line breaks and tabs are shown as codes too, and a preview that may not fit is cut, not wrapped. If a payload could start a new line there, it could write `Layer 2  base64  95%` on it and invent a layer. No border would give it away, so the list doesn't rely on Rich's count at all. It reserves two cells for every character outside ASCII, and no terminal uses more for a character that is still shown.
 
-None of them applies to piped output, where changing a single byte would be a bug.
+The last rule only works if the formatter knows its terminal. A character that the terminal's encoding doesn't have, such as `€` in Latin-1, would be written as a longer code, so it becomes that code before anything is measured. And the width is the real one, even where Rich would assume another.
+
+None of this applies to piped output, where changing a single byte would be a bug.
 
 ### Scorer Architecture (detector.py)
 
@@ -237,7 +244,7 @@ Every scorer follows the same structure:
 4. Bonus if decoded output is printable text
 5. Return clamped to [0.0, 1.0]
 
-The scorers for the four alphabet-based formats also check for a signal that plain text lacks, such as padding, because `password` fits the base32 alphabet as well as a real secret does. A readable decode makes up for a missing signal, except in base64url without `-` or `_`, which needs both. Text that falls short is penalized, or rejected in the case of base64url.
+The scorers for the four alphabet-based formats also check for a signal that plain text lacks, because `password` fits the base32 alphabet as well as a real secret does. Each format has signals of its own. Padding is one in base64 and base32, but not in base64url, and hex has none. The table in [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) lists them all. A readable decode makes up for a missing signal, except in base64url without `-` or `_`, which needs both. A short decode can be readable by chance, so the shorter it is, the clearer it has to be. Text that falls short is penalized, or rejected in the case of base64url.
 
 ### Type Aliases with PEP 695 (encoders.py)
 
