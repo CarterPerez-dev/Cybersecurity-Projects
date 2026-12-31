@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_migrations.py
+
+Tests for the migrations on a real PostgreSQL server
+
+Rows for older revisions are written in plain SQL, because the models only
+know the latest schema.
+
+Tests:
+  The migrations build what the models describe, enum labels included
+  Each one can be undone and applied again, base keeps no table of the app
+  Addresses are put into lowercase, and two that clash stop the upgrade
+  Of several tiers for one severity the latest is kept
+  A downgrade turns company accounts into users
+
+Connects to:
+  alembic/versions - the migrations under test
+  Base.py - metadata of all models
+  postgres/conftest.py - Migrations, and a connection to the database
 """
 
 from uuid import uuid4

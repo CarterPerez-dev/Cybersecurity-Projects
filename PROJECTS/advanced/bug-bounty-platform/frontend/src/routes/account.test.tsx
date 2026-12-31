@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // account.test.tsx
+//
+// Tests for login, sign-up and settings, and for what a browser keeps of a user
+//
+// The whole app runs in jsdom, and serve answers in place of the backend.
+//
+// Tests:
+//   Login explains a refusal, takes unusual addresses and leads back to a page
+//   Sign-up leads to the login page and explains a refusal
+//   The next account sees neither the name nor the draft of the last one
+//   A draft survives the end of a session, but only for the same user
+//   The settings can clear the name, and they explain a refused password
+//
+// Connects to:
+//   login/index.tsx, register/index.tsx, settings/index.tsx - the pages
+//   new.tsx, auth.store.ts - show and clear the draft of a program
+//   testing/app.tsx - renders the app, and has serve and the test data
 // ===================
 // @vitest-environment jsdom
 

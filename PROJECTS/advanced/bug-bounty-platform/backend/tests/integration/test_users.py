@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2025
 test_users.py
+
+Tests for sign-up, for one's own account and for the list of users
+
+An account can be read by its owner and by admins. Everybody else gets the
+404 of an account that does not exist, because lists of programs show the
+IDs of their owners.
+
+Tests:
+  Sign-up refuses a taken address and a weak password
+  Users can change their name and clear it
+  The account of somebody else is not found, except by an admin
+  The list of users is for admins
+
+Connects to:
+  user/routes.py, admin/routes.py - the routes under test
+  conftest.py - client, and the headers of a user and of an admin
 """
 
 import pytest
@@ -15,10 +31,16 @@ URL_USER_ME = "/v1/users/me"
 
 
 def url_user_by_id(user_id: str) -> str:
+    """
+    Path of one account under /v1/users
+    """
     return f"{URL_USERS}/{user_id}"
 
 
 def url_admin_user_by_id(user_id: str) -> str:
+    """
+    Path of one account under /v1/admin/users
+    """
     return f"{URL_ADMIN_USERS}/{user_id}"
 
 
@@ -213,7 +235,7 @@ async def test_list_users_admin_only(
                        str],
 ):
     """
-    Non admin cannot list users (403).
+    Non admin cannot list users (403)
     """
     response = await client.get(
         URL_ADMIN_USERS,
@@ -255,7 +277,7 @@ async def test_list_users_pagination(
                              str],
 ):
     """
-    Pagination params work correctly
+    The response repeats the page and the size that were asked for
     """
     response = await client.get(
         URL_ADMIN_USERS,

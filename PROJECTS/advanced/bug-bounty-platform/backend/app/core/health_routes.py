@@ -1,6 +1,19 @@
 """
 ⒸAngelaMos | 2025
 health_routes.py
+
+Health checks of the backend
+
+/health says that the app is running, which is all the health checks of
+the containers ask. /health/detailed also tries the database and Redis
+and reports degraded if one of them fails. It answers with status 200
+either way, so a monitor has to read the body.
+
+Connects to:
+  database.py - opens a connection for the check
+  rate_limit.py - STORAGE_OPTIONS, the timeouts for Redis
+  common_schemas.py - HealthResponse and HealthDetailedResponse
+  factory.py - mounts the router
 """
 
 from fastapi import (

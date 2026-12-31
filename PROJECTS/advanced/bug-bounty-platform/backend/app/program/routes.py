@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 routes.py
+
+Routes for programs, under /v1/programs
+
+Reading works without an account, and the service decides what a visitor
+may see. The list of your own programs and every change need a signed-in
+user.
+
+Key exports:
+  router - programs, their assets and their reward tiers
+
+Connects to:
+  core/dependencies.py - CurrentUser, OptionalUser, PageNumber, PageSize
+  dependencies.py - ProgramService does the work
+  schemas.py - requests and responses
+  factory.py - mounts the router
 """
 
 from uuid import UUID

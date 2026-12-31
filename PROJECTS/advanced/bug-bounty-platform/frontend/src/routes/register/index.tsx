@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2025
+// index.tsx
+//
+// Sign-up page
+//
+// It asks for an email address and a password, typed twice. Nobody is logged in
+// afterwards and no email is sent. The login page opens next, and gets the page
+// passed on that the visitor asked for.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useUsers.ts - useRegister sends the form and shows the result
+//   user.types.ts - userCreateRequestSchema, which the form extends
+//   auth.form.store.ts - keeps the typed email address, but not the passwords
+//   login/index.tsx - opens after the sign-up
+//   routers.tsx - loads the page
+// ===================
 
 import { useState } from 'react'
 import { LuArrowLeft, LuEye, LuEyeOff } from 'react-icons/lu'

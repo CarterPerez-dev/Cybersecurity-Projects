@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * submit.tsx
- */
+// ===================
+// AngelaMos | 2026
+// submit.tsx
+//
+// Form for sending a vulnerability report to a program
+//
+// If the API refuses the report, useSubmitReport shows the reason and the
+// text stays in the form, so the catch block has nothing to do. The text is
+// kept nowhere else. A reload loses it, and the API client reloads the page
+// when the session is over.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   usePrograms.ts - useProgram finds the program behind the slug
+//   useReports.ts - useSubmitReport sends the report
+//   config.ts - REPORT_CONSTRAINTS, the limits of the text fields
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -37,9 +53,7 @@ export function Component(): React.ReactElement {
         severity_submitted: severity,
       })
       navigate(ROUTES.REPORTS.LIST)
-    } catch {
-      // Error handled by mutation
-    }
+    } catch {}
   }
 
   if (programLoading) {

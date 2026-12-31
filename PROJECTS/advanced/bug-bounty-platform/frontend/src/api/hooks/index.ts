@@ -1,6 +1,8 @@
 // ===================
 // AngelaMos | 2025
 // index.ts
+//
+// Re-exports all hooks of the API, so that one import path is enough
 // ===================
 
 export * from './useAdmin'

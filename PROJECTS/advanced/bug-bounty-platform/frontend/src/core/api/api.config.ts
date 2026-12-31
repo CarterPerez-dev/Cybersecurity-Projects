@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2025
 // api.config.ts
+//
+// Axios client for every request to the API
+//
+// It adds the access token. After a 401 it gets a new one and repeats the
+// request once, except for login and logout. The tabs of a browser take turns
+// under a lock, because they share one refresh cookie and the server takes each
+// cookie only once. Browsers have these locks on HTTPS and localhost only. If
+// the refresh gets a 401 as well, the session is over and the page reloads, so
+// that ProtectedRoute asks for a login that leads back to it.
+//
+// Key exports:
+//   apiClient - the client, which fails with an ApiError
+//
+// Connects to:
+//   useAuth.ts, useReports.ts and the other hooks - send their requests with it
+//   auth.store.ts - keeps the access token and the state of the session
+//   errors.ts - transformAxiosError turns a failure into an ApiError
+//   auth.types.ts - isValidTokenResponse checks the answer of a refresh
 // ===================
 
 import axios, {
@@ -17,7 +35,6 @@ interface RequestConfig extends InternalAxiosRequestConfig {
   _retry?: boolean
 }
 
-// Their 401 is about the password or the refresh cookie, not about the access token
 const ENDPOINTS_WITHOUT_REFRESH: readonly string[] = [
   API_ENDPOINTS.AUTH.LOGIN,
   API_ENDPOINTS.AUTH.REFRESH,
@@ -49,8 +66,6 @@ const requestAccessToken = async (): Promise<string> => {
   return response.data.access_token
 }
 
-// The server accepts each refresh cookie once and every tab shares the cookie, so
-// tabs must refresh one at a time. Browsers only have locks on HTTPS and localhost.
 const refreshInTurn = async (): Promise<string> => {
   if (navigator.locks === undefined) {
     return requestAccessToken()
@@ -61,8 +76,6 @@ const refreshInTurn = async (): Promise<string> => {
   )
 }
 
-// After the reload ProtectedRoute asks for a login and leads back to the same page.
-// Going to the login page directly would forget which page that was
 const refreshSession = async (): Promise<void> => {
   try {
     useAuthStore.getState().setAccessToken(await refreshInTurn())

@@ -1,6 +1,16 @@
 """
 ⒸAngelaMos | 2025
 Asset.py
+
+Database model of an entry in the scope of a program
+
+identifier names the target, for example a domain, a URL or the package
+name of an app. An entry with in_scope = False tells researchers what to
+stay away from.
+
+Connects to:
+  Program.py - the program it belongs to and is deleted with
+  repository.py - AssetRepository loads and counts the entries
 """
 
 from __future__ import annotations

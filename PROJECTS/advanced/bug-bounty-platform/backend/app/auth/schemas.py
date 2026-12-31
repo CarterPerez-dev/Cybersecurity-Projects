@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 schemas.py
+
+Requests and responses for signing in
+
+Routes use PasswordChange and the two token responses. The other four
+belong to no route: login reads a form, refresh reads the cookie, and a
+password reset does not exist.
+
+Key exports:
+  TokenResponse, TokenWithUserResponse - what refresh and login return
+  PasswordChange - current and new password
+
+Connects to:
+  field_types.py - rules for passwords and addresses
+  user/schemas.py - UserResponse, which login returns with the token
+  routes.py, service.py - take and return them
 """
 
 from core.base_schema import BaseSchema

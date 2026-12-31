@@ -1,6 +1,17 @@
 // ===================
 // © AngelaMos | 2026
 // auth.types.test.ts
+//
+// Test for the check of a login response
+//
+// The backend sends the role unknown if the database holds one that it does not
+// know. Such an account has to be able to log in like any other.
+//
+// Tests:
+//   isValidTokenWithUserResponse - takes the four roles of the server, no other
+//
+// Connects to:
+//   auth.types.ts - under test
 // ===================
 
 import { describe, expect, it } from 'vitest'

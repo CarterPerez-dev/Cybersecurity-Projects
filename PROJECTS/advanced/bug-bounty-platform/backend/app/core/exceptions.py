@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 exceptions.py
+
+Errors of the app, each with its HTTP status
+
+A service raises one of these and leaves the answer to the handler in
+factory.py, which sends the message and the name of the class. Whatever
+else an exception holds, such as extra or field, is not sent. A 429
+comes from slowapi, which raises a RateLimitExceeded of its own.
+
+Key exports:
+  BaseAppException - parent of all, with status 500 by default
+  ResourceNotFound, ConflictError, ValidationError - 404, 409 and 422
+  AuthenticationError, PermissionDenied - 401 and 403
+
+Connects to:
+  factory.py - answers with the status of the exception
+  database.py, core/dependencies.py, service.py of each module - raise them
 """
 
 from typing import Any
@@ -86,7 +102,7 @@ class AuthenticationError(BaseAppException):
 
 class TokenError(AuthenticationError):
     """
-    Raised for JWT token specific errors
+    Raised when an access token or a refresh token is not accepted
     """
     def __init__(
         self,
@@ -122,7 +138,7 @@ class PermissionDenied(BaseAppException):
 
 class RateLimitExceeded(BaseAppException):
     """
-    Raised when rate limit is exceeded
+    Error with status 420 that nothing raises, the limiter uses the one of slowapi
     """
     def __init__(
         self,
@@ -181,7 +197,7 @@ class InvalidCredentials(AuthenticationError):
 
 class InactiveUser(AuthenticationError):
     """
-    Raised when an inactive user attempts to authenticate.
+    Raised when the access token of a deactivated account is used
     """
     def __init__(self, extra: dict[str, Any] | None = None) -> None:
         super().__init__(message = "User account is inactive", extra = extra)

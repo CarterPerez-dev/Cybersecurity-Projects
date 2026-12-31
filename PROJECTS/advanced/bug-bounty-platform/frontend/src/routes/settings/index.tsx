@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// index.tsx
+//
+// Settings page for the name, the password and the sessions of a user
+//
+// Both forms are checked before they are sent, and a toast names the first
+// mistake. An empty name is sent as null, which clears it. Logging out of
+// all devices includes this one and leads to the login page.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useUsers.ts - useUpdateProfile saves the name
+//   useAuth.ts - useChangePassword and useLogoutAll
+//   auth.store.ts - useUser has the name and the address shown at first
+//   user.types.ts, auth.types.ts - the schemas that check the forms
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { LuEye, LuEyeOff } from 'react-icons/lu'

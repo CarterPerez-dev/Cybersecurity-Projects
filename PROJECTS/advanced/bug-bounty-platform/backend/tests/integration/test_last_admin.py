@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_last_admin.py
+
+Tests that the platform always keeps an admin who can sign in
+
+WAYS_OUT has the three ways to lose one: another role, a suspension and a
+deletion. The admin tries each of them on their own account. Two admins who
+demote each other at the same moment are in test_write_races.py, because
+SQLite has no row locks.
+
+Tests:
+  The last active admin stays an admin, whichever way is tried
+  With a second active admin all three ways work
+  The last admin can be renamed, and can delete the other accounts
+
+Connects to:
+  admin/routes.py - the routes under test
+  conftest.py - UserFactory, and an admin who is signed in
 """
 
 from typing import Any

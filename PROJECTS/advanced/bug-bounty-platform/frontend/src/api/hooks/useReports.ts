@@ -1,6 +1,24 @@
 // ===================
 // AngelaMos | 2025
 // useReports.ts
+//
+// Hooks for reports, their triage, their comments and a researcher's numbers
+//
+// What is loaded is checked with a zod schema, the answer to a change is not.
+// A changed report comes back without its attachments, so it is merged into
+// the cached one. Only page 1 of a list is invalidated. That is enough as long
+// as the stale time is 0, because other pages then load again when opened.
+//
+// Key exports:
+//   useMyReports, useInbox, useReport, useReportStats - what the pages load
+//   useSubmitReport, useTriageReport - by a researcher, and by the company
+//   useComments, useAddComment - the discussion of a report
+//
+// Connects to:
+//   report.types.ts - types, and the checks for what is loaded
+//   api.config.ts, errors.ts - the client, and the texts for errors
+//   reports/index.tsx, inbox/index.tsx - show the two lists
+//   submit.tsx, comments.tsx, company/reports/[id].tsx - send the changes
 // ===================
 
 import {

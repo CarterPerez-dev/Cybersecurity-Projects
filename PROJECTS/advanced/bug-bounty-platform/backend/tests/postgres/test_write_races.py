@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_write_races.py
+
+Tests for writes when two requests overlap
+
+overlap starts the second operation before the first one is committed, so
+the second one still reads the old state. It then has to wait and act on
+the new one, or end in a ConflictError that says to try again.
+
+Tests:
+  Sign-ups, slugs, deletions and deadlocks end in a conflict, bugs do not
+  Reward tiers, triage and edits wait for the first one to finish
+  Two reports cannot duplicate, and two admins cannot demote each other
+
+Connects to:
+  service.py of program, report, admin and user - the services under test
+  database.py - sessionmanager raises the ConflictError
+  conftest.py, postgres/conftest.py - factories, finish_or_block
 """
 
 import asyncio

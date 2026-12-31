@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_input_validation.py
+
+Tests for input that the API refuses with a 422
+
+Each request has a value that the app can read and has no use for, such as
+page 10**20, NaN as a password or null as a name. LIST_URLS is kept by
+hand, so a new route with page numbers has to be added there.
+
+Tests:
+  Page numbers end where a PostgreSQL integer ends
+  The answer names the broken rule and does not repeat a password
+  Slugs that no program can have are refused, and so is the name of a route
+  null clears a field only if the field can be empty
+
+Connects to:
+  program/routes.py - its router tells which slugs are routes
+  factory.py - validation_exception_handler writes the answer
+  conftest.py - client, factories and bearer
 """
 
 import pytest

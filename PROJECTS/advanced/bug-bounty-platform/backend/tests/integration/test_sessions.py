@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_sessions.py
+
+Tests for what can happen to a session after the login
+
+Using a refresh token again ends its session, except in the first seconds.
+age_revocations moves the first use an hour back, so that no test waits.
+
+Tests:
+  A replayed token ends its own session, two tabs at the same moment do not
+  A password change keeps this device signed in and no other
+  Expired tokens are deleted at the next login or refresh, spent ones stay
+  The stored address comes from the connection, or from nginx
+
+Connects to:
+  auth/routes.py - the routes under test
+  RefreshToken.py - the stored tokens, read and changed directly
+  conftest.py - proxied_client and RefreshTokenFactory
 """
 
 from datetime import (

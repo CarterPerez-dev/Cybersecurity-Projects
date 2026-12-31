@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 field_types.py
+
+Types with rules that several schemas share
+
+Every way to set a password uses NewPassword, and every email address
+passes NormalizedEmail. Passwords keep outer spaces, because login gets
+them as typed. The frontend repeats the password rules in auth.types.ts.
+
+Key exports:
+  NewPassword, ExactPassword - a password to set, and one to compare
+  NormalizedEmail, normalize_email - lowercase address, as type and as function
+  ProgramSlug, Cents, require_value - slugs, amounts, fields that refuse null
+
+Connects to:
+  constants.py - lengths, slug pattern and largest integer
+  config.py, auth/service.py - check ADMIN_EMAIL and the address at login
+  program/routes.py, schemas.py of each module - use the types
 """
 
 from typing import Annotated, Any

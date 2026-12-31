@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 service.py
+
+Business logic for login, refresh and logout
+
+A refresh token works once. A second use ends the whole session, unless
+the token was spent only seconds ago, which two tabs can cause. Tokens
+are issued and revoked under a lock on the user, and start_session
+expects its caller to hold that lock.
+
+Key exports:
+  AuthService - opens, refreshes and ends sessions
+
+Connects to:
+  repository.py - stores and revokes refresh tokens
+  user/repository.py - finds and locks the user
+  security.py - checks the password and creates tokens
+  dependencies.py - creates the service for a route
 """
 
 import uuid6

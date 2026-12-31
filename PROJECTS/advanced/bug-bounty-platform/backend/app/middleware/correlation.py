@@ -1,6 +1,16 @@
 """
 ⒸAngelaMos | 2025
 correlation.py
+
+Ties the log lines of a request together
+
+The ID comes from the X-Correlation-ID header of the request, or is new
+if there is none. It is bound to the log with the method and the path,
+and sent back in the same header. The 500 for an error that nobody
+handles is sent outside of this middleware and does not have it.
+
+Connects to:
+  factory.py - adds the middleware to the app
 """
 
 import uuid
@@ -26,6 +36,9 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         request: Request,
         call_next: RequestResponseEndpoint,
     ) -> Response:
+        """
+        Bind the ID to the log, handle the request and return the ID in a header
+        """
         correlation_id = request.headers.get("X-Correlation-ID", str(uuid.uuid4()))
 
         structlog.contextvars.clear_contextvars()

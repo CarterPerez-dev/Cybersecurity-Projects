@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2026
 service.py
+
+Business logic of the admin panel
+
+An admin can edit every program and report, whoever owns it. A report
+can be set to any status, also to one that triage would refuse. Accounts
+are only listed here, UserService changes them.
+
+Key exports:
+  AdminService - lists, overrides and statistics
+
+Connects to:
+  repository.py - lists, counts and statistics
+  program/repository.py, report/repository.py - store the changes
+  schemas.py - builds the responses
+  dependencies.py - creates the service for a route
 """
 
 from uuid import UUID

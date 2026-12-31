@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 service.py
+
+Business logic for accounts
+
+Whoever signs up with ADMIN_EMAIL becomes an admin as long as there is
+none. A password change ends every session of the user. Admins cannot
+delete, suspend or demote the last active admin. deactivate_user, which
+nothing calls yet, does not check that.
+
+Key exports:
+  UserService - accounts, for users and for admins
+
+Connects to:
+  repository.py - queries for accounts
+  auth/repository.py - revokes refresh tokens at a password change
+  security.py - hashes and checks passwords
+  dependencies.py - creates the service for a route
 """
 
 from uuid import UUID

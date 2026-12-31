@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // errors.test.ts
+//
+// Tests for the text that a toast shows after a failed action
+//
+// The refusals go through transformAxiosError first, as they do in the client.
+//
+// Tests:
+//   A reason from the server is named, or the first of several field errors
+//   A 429 and a 500 get a general text
+//   An unknown cause leaves only what has failed
+//
+// Connects to:
+//   errors.ts - getErrorMessage and transformAxiosError
 // ===================
 
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'

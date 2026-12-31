@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // index.test.tsx
+//
+// Tests for the three tables of the admin panel
+//
+// The whole app runs in jsdom. serveUsers stands in for the user routes of the
+// backend and remembers who was created or deleted. Unusual addresses are tried
+// in the list, one also in the edit form, none in the form for a new user.
+//
+// Tests:
+//   Users can be created, edited and deleted
+//   A broken password rule and a refusal by the server are explained
+//   An admin can take back the severity and the bounty of a report
+//   Each table says so when it cannot be loaded
+//
+// Connects to:
+//   admin/index.tsx, admin/programs/index.tsx, admin/reports/index.tsx - tested
+//   testing/app.tsx - renders the app, and has serve and the test data
 // ===================
 // @vitest-environment jsdom
 

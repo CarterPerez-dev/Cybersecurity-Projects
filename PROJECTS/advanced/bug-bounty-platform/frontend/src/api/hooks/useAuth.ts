@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2025
 // useAuth.ts
+//
+// Hooks for login, logout, the password and the signed-in user
+//
+// The login route takes a form and refuses JSON. useLogout signs the user out
+// in the browser even if the request fails, useLogoutAll does not. A new
+// password makes the access token invalid. The next request then gets a 401,
+// and api.config.ts fetches another token with the cookie of the new session.
+//
+// Key exports:
+//   useLogin, useLogout, useLogoutAll - start and end sessions
+//   useChangePassword - new password for the signed-in user
+//   useCurrentUser - the user from the server, pages take auth.store.ts instead
+//
+// Connects to:
+//   auth.types.ts - types, messages and checks for the answers
+//   auth.store.ts - keeps the user and the access token
+//   api.config.ts, errors.ts - the client, and the texts for errors
+//   login/index.tsx, settings/index.tsx, shell.tsx - use the hooks
 // ===================
 
 import {

@@ -1,6 +1,15 @@
 """
 ⒸAngelaMos | 2025
 RewardTier.py
+
+Database model of the bounty range for one severity
+
+min_bounty and max_bounty are in cents, and USD is the only currency. A
+unique constraint allows one range for each severity of a program.
+
+Connects to:
+  Program.py - the program it belongs to and is deleted with
+  repository.py - RewardTierRepository loads, creates and deletes tiers
 """
 
 from __future__ import annotations

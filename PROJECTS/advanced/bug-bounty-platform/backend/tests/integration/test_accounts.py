@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_accounts.py
+
+Tests for the rules that addresses and passwords follow everywhere
+
+Sign-up, the admin routes and a password change all set an address or a
+password. The rules are types in field_types.py, and these tests check
+that no route gets around them.
+
+Tests:
+  ADMIN_EMAIL gives the admin role while nobody else has it
+  Addresses that differ only by letter case are one account
+  Weak passwords are refused, and outer spaces belong to a password
+  The token of a deleted account gets a 401
+
+Connects to:
+  routes.py of user, auth and admin - the routes under test
+  config.py, conftest.py - ADMIN_EMAIL for some tests, client and accounts
 """
 
 import pytest

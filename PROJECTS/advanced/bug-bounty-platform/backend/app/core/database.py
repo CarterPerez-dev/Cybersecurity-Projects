@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 database.py
+
+Database engines, sessions and transactions
+
+A session commits when its block ends and rolls back if anything was
+raised. An error that only means that another request was faster becomes
+a ConflictError. The app uses the async side alone: nothing asks for the
+sync engine or its sessions, and Alembic creates an engine in env.py.
+
+Key exports:
+  sessionmanager - the one DatabaseSessionManager of a worker
+  get_db_session - session of a request, see DBSession
+
+Connects to:
+  config.py, exceptions.py - DB_* settings, SQLSTATE codes, ConflictError
+  factory.py, health_routes.py - open the engines, check the connection
+  core/dependencies.py - wraps get_db_session as DBSession
 """
 
 import contextlib
@@ -160,7 +176,7 @@ class DatabaseSessionManager:
     @property
     def sync_engine(self) -> Engine:
         """
-        Sync engine for Alembic migrations
+        Sync engine for the same database
         """
         if self._sync_engine is None:
             raise RuntimeError("DatabaseSessionManager is not initialized")
@@ -169,7 +185,7 @@ class DatabaseSessionManager:
     @contextlib.contextmanager
     def sync_session(self) -> Iterator[Session]:
         """
-        Sync context manager for migrations and CLI tools
+        Sync session that commits on success and rolls back on an exception
         """
         if self._sync_sessionmaker is None:
             raise RuntimeError("DatabaseSessionManager is not initialized")

@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2026
 config.py
+
+Settings of the backend, from environment variables and .env
+
+They are checked when the module is imported, so a wrong or missing
+value stops the backend before it takes a request. The constants and
+enums of core are passed on from here, and other modules import them
+from config.
+
+Key exports:
+  Settings - all settings with their defaults and limits
+  settings - the instance that the backend reads
+
+Connects to:
+  constants.py, enums.py - the source of the names in __all__
+  field_types.py - checks ADMIN_EMAIL with NormalizedEmail
+  env.py - takes DATABASE_URL for the migrations
 """
 
 from pathlib import Path

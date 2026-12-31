@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // useUsers.ts
+//
+// Hooks for sign-up, your own profile and an account by its ID
+//
+// Two hooks are called useUser. This one asks the server for an account, and
+// no page uses it. The one that the pages use is in auth.store.ts and returns
+// the signed-in user without a request.
+//
+// Key exports:
+//   useRegister - creates an account, without logging in
+//   useUpdateProfile - changes the name of the signed-in user
+//   useUser - an account, for its owner and for admins
+//
+// Connects to:
+//   user.types.ts, auth.types.ts - types, messages and the check of an answer
+//   auth.store.ts, useAuth.ts - updateUser and authQueries, for a changed profile
+//   register/index.tsx, settings/index.tsx - use the hooks
 // ===================
 
 import {

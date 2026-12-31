@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 schemas.py
+
+Requests and responses for accounts
+
+UserCreate has no role, so nobody can choose one at sign-up. Admins have
+two schemas of their own, which can set the role, the status and the
+address of an account.
+
+Key exports:
+  UserCreate, UserUpdate - sign-up, and what users change themselves
+  AdminUserCreate, UserUpdateAdmin - the same for admins
+  UserResponse - an account without its password hash
+
+Connects to:
+  base_schema.py, field_types.py - shared rules and types
+  routes.py, service.py, admin/routes.py - take and return them
+  auth/schemas.py - returns UserResponse with the token of a login
 """
 
 from pydantic import (

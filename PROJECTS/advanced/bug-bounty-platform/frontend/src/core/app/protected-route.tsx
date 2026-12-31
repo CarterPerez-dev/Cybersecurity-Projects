@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2025
 // protected-route.tsx
+//
+// Route for pages that need a login, or a certain role
+//
+// A visitor goes to the login page, which leads back to the address that was
+// asked for. An account without the role goes to /unauthorized, which shows the
+// landing page. All this only decides what the browser shows. The API checks
+// every request itself.
+//
+// Key components:
+//   ProtectedRoute - renders the routes below it, for allowedRoles if given
+//
+// Connects to:
+//   routers.tsx - puts it around the pages for users and for admins
+//   auth.store.ts - knows who is signed in, and with which role
+//   login/index.tsx - leads back to the address in the state of the location
 // ===================
 
 import { Navigate, Outlet, useLocation } from 'react-router-dom'

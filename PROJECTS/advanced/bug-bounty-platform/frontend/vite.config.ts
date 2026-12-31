@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * vite.config.ts
- */
+// ===================
+// ©AngelaMos | 2026
+// vite.config.ts
+//
+// Settings of Vite for the dev server and the build, and of Vitest for the tests
+//
+// The proxy for /api is only used without nginx. It takes the prefix off, as
+// nginx does, and goes to VITE_API_TARGET from the .env of the project folder,
+// or else to localhost:8000. VITE_API_URL is not read from that file. Compose
+// puts it into the environment. The build has separate files for React DOM with
+// the router, TanStack Query and Zustand. It also writes source maps, which the
+// files do not refer to.
+//
+// Connects to:
+//   .env.example - has VITE_API_TARGET
+//   dev.nginx - sends /api to the backend and everything else to the dev server
+//   tsconfig.app.json - has the alias @ for src as well
+//   package.json - the scripts dev, build and test use these settings
+// ===================
 
 import path from 'node:path'
 import react from '@vitejs/plugin-react'

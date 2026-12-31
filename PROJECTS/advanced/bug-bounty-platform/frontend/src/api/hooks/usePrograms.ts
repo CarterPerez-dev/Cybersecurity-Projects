@@ -1,6 +1,25 @@
 // ===================
 // AngelaMos | 2025
 // usePrograms.ts
+//
+// Hooks for programs, their scope and their rewards
+//
+// What is loaded is checked with a zod schema, the answer to a change is not.
+// The cache has a program under its slug, but a change only knows the ID, so
+// the hooks search all cached programs for it. Only page 1 of a list is
+// invalidated. That is enough as long as the stale time is 0, because every
+// other page then loads again when it is opened.
+//
+// Key exports:
+//   usePrograms, useMyPrograms, useProgram - public list, own list, one program
+//   useCreateProgram, useUpdateProgram, useDeleteProgram - changes by the owner
+//   useAddAsset, useDeleteAsset, useSetRewardTiers - scope and rewards
+//
+// Connects to:
+//   program.types.ts - types, and the checks for what is loaded
+//   api.config.ts, errors.ts - the client, and the texts for errors
+//   programs/index.tsx, company/programs/index.tsx - show the two lists
+//   new.tsx, edit.tsx - send the changes
 // ===================
 
 import {

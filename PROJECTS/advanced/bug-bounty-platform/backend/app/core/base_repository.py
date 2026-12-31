@@ -1,6 +1,20 @@
 """
 ⒸAngelaMos | 2025
 base_repository.py
+
+Queries that are the same for every model
+
+A subclass names its model and inherits the methods that load, lock,
+count, create, update and delete its records. They keep no state and
+take the session from the caller. Changes are flushed here, and the
+session manager commits them when the request is done.
+
+Key exports:
+  BaseRepository - generic class, typed by the model of the subclass
+
+Connects to:
+  Base.py - every model inherits Base
+  repository.py of user, auth, program and report - inherit from it
 """
 
 from collections.abc import Sequence

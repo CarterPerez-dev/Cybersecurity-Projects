@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_schemas.py
+
+Tests that request schemas refuse what their table cannot store
+
+A value that passes the schema and fails in the database ends in a 500.
+STORED_AS names the table of each request body, and its fields are compared
+with the columns. Columns for long texts have no length to compare with.
+
+Tests:
+  Every request body that ends up in a table is in STORED_AS
+  null is accepted where the column can be empty, and only there
+  NUL characters, integers over 32 bits and overlong strings are refused
+  A required text cannot be blank
+
+Connects to:
+  schemas.py of user, program, report and admin - under test
+  User.py, Program.py, Report.py and three more models - the columns
+  factory.py - lists the request bodies in the API document
 """
 
 import json

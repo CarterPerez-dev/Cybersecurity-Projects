@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2025
 test_auth.py
+
+Tests for login, refresh, logout and password changes
+
+They send what a browser would send, and ask the API afterwards whether a
+session still works. Tokens that are used twice are in test_sessions.py,
+and requests that overlap in test_session_races.py.
+
+Tests:
+  Login needs the right password and an active account
+  A refresh fails if its token is missing, expired or revoked
+  Logout ends a user's only session, logout-all every session of the user
+  A password change needs the current password and ends the access token
+
+Connects to:
+  auth/routes.py - the routes under test
+  conftest.py - users, headers, and refresh tokens in each state
 """
 
 import pytest
@@ -123,7 +139,7 @@ async def test_refresh_token_success(
 @pytest.mark.asyncio
 async def test_refresh_token_missing_returns_401(client: AsyncClient):
     """
-    Missing refresh token cookie returns 401, not 422.
+    Missing refresh token cookie returns 401, not 422
     """
     response = await client.post(URL_REFRESH)
 
@@ -156,7 +172,7 @@ async def test_refresh_token_revoked(
                                       str],
 ):
     """
-    Revoked refresh token returns 401.
+    Revoked refresh token returns 401
     """
     _, raw_token = revoked_refresh_token_pair
 
@@ -175,7 +191,7 @@ async def test_logout_success(
                               str],
 ):
     """
-    Logout revokes refresh token and clears cookie.
+    Logout revokes refresh token and clears cookie
     """
     _, raw_token = refresh_token_pair
     cookies = {"refresh_token": raw_token}
@@ -191,7 +207,7 @@ async def test_logout_success(
 @pytest.mark.asyncio
 async def test_logout_missing_token_returns_401(client: AsyncClient):
     """
-    Logout without refresh token returns 401, not 422.
+    Logout without refresh token returns 401, not 422
     """
     response = await client.post(URL_LOGOUT)
 
@@ -238,7 +254,7 @@ async def test_get_current_user(
                        str],
 ):
     """
-    /me returns current authenticated user.
+    /me returns current authenticated user
     """
     response = await client.get(
         URL_ME,
@@ -254,7 +270,7 @@ async def test_get_current_user(
 @pytest.mark.asyncio
 async def test_get_current_user_unauthenticated(client: AsyncClient):
     """
-    /me without auth returns 401.
+    /me without auth returns 401
     """
     response = await client.get(URL_ME)
 

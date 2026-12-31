@@ -3,6 +3,21 @@
 conftest.py
 
 Test configuration, fixtures, and factories
+
+The app runs on SQLite in memory, and every test is rolled back. All
+sessions of a test share one connection, so a request sees rows that were
+only flushed. DATABASE_URL and SECRET_KEY are set above the imports,
+because config.py reads them when it is imported.
+
+Key exports:
+  UserFactory, ProgramFactory, ReportFactory, RefreshTokenFactory - test data
+  client, proxied_client - the app over HTTP, the second as if through nginx
+  db_session, bearer - a database session, and headers that sign a user in
+
+Connects to:
+  factory.py, database.py, rate_limit.py - set up anew for each test
+  compose.yml - proxied_client takes FORWARDED_ALLOW_IPS from it
+  postgres/conftest.py - replaces app with one on PostgreSQL
 """
 
 import os
@@ -221,6 +236,9 @@ class UserFactory:
         is_active: bool = True,
         is_verified: bool = True,
     ) -> User:
+        """
+        Store a user, with an address of its own if none is given
+        """
         cls._counter += 1
 
         user = User(
@@ -238,6 +256,9 @@ class UserFactory:
 
     @classmethod
     def reset(cls) -> None:
+        """
+        Start again with the address user1@test.com
+        """
         cls._counter = 0
 
 
@@ -255,6 +276,9 @@ class RefreshTokenFactory:
         expires_delta: timedelta = timedelta(days = 7),
     ) -> tuple[RefreshToken,
                str]:
+        """
+        Store a token as a session of its own and return it with its raw value
+        """
         raw_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
 
@@ -286,6 +310,9 @@ class ProgramFactory:
         status: ProgramStatus = ProgramStatus.ACTIVE,
         visibility: ProgramVisibility = ProgramVisibility.PUBLIC,
     ) -> Program:
+        """
+        Store a program that is active and public unless a test says otherwise
+        """
         program = Program(
             company_id = company.id,
             name = slug,
@@ -312,6 +339,9 @@ class ReportFactory:
         researcher: User,
         **fields: Any,
     ) -> Report:
+        """
+        Store a report with a fixed title and text, and any other fields given
+        """
         report = Report(
             program_id = program.id,
             researcher_id = researcher.id,

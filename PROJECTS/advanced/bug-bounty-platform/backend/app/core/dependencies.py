@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 dependencies.py
+
+Types that routes declare to get the user, the session or a page number
+
+The user is loaded from the database on every request, so a deleted or
+suspended account, a lost role and a raised token version count at once,
+whatever the token says.
+
+Key exports:
+  CurrentUser, OptionalUser - the signed-in user, or None for a visitor
+  RequireRole - the signed-in user, if the role is one of those given
+  DBSession, ClientIP, PageNumber, PageSize - session, address, page limits
+
+Connects to:
+  security.py, user/repository.py - decode the token, load the user
+  database.py - get_db_session, the source of DBSession
+  routes.py, dependencies.py of each module - use these types
 """
 
 from __future__ import annotations
@@ -32,7 +48,6 @@ from .security import decode_access_token
 from user.repository import UserRepository
 
 
-# Relative to the address of the docs, which nginx serves below /api
 TOKEN_URL = f"{API_VERSION}/auth/login"
 
 oauth2_scheme = OAuth2PasswordBearer(

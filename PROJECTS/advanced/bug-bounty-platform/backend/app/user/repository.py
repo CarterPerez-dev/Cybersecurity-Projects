@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 repository.py
+
+Queries for accounts
+
+update_password also raises the token version, which ends the access
+tokens of the user. Refresh tokens are in auth/repository.py, and a
+caller that wants to end them too has to do it there.
+
+Key exports:
+  UserRepository - accounts by address, ID and role
+
+Connects to:
+  User.py - the model
+  base_repository.py - inherits the common queries
+  service.py, auth/service.py - sign-up, login and changes to an account
+  core/dependencies.py - loads the user of a request
+  auth/repository.py - locks the owner of a refresh token
 """
 
 from collections.abc import Sequence
@@ -127,7 +143,7 @@ class UserRepository(BaseRepository[User]):
         user: User,
     ) -> User:
         """
-        Invalidate all user tokens
+        Invalidate all access tokens of a user, but no refresh token
         """
         user.increment_token_version()
         await session.flush()

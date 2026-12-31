@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 schemas.py
+
+Requests and responses for programs, assets and reward tiers
+
+An update keeps every field that is left out. null clears a field, and
+is refused where the column needs a value. Lists have an excerpt instead
+of the long texts. ProgramStatsResponse belongs to no route.
+
+Key exports:
+  ProgramCreate, ProgramUpdate, AssetCreate, AssetUpdate - requests
+  RewardTiers - list of ranges, at most one for each severity
+  ProgramDetailResponse, ProgramListResponse - one program, a page of them
+
+Connects to:
+  base_schema.py, field_types.py - shared rules and types
+  routes.py, service.py - take and return them
 """
 
 from typing import Annotated
@@ -51,7 +66,7 @@ class RewardTierCreate(BaseSchema):
     @classmethod
     def max_gte_min(cls, v: int, info: ValidationInfo) -> int:
         """
-        Ensure max bounty is greater than or equal to min bounty
+        Refuse a max bounty that was sent and is below the min bounty
         """
         if "min_bounty" in info.data and v < info.data["min_bounty"]:
             raise ValueError("max_bounty must be >= min_bounty")

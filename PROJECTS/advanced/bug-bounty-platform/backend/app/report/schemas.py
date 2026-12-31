@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 schemas.py
+
+Requests and responses for reports and comments
+
+The researcher changes the text with ReportUpdate, the company decides
+with ReportTriageUpdate, and no field is in both. Bounties are in cents.
+Lists come without the long texts of a report.
+
+Key exports:
+  ReportCreate, ReportUpdate, ReportTriageUpdate, CommentCreate - requests
+  ReportDetailResponse, ReportListResponse, CommentListResponse - responses
+  ReportStatsResponse - earnings and reputation of a researcher
+
+Connects to:
+  base_schema.py, field_types.py - shared rules and types
+  routes.py, service.py - take and return them
 """
 
 from uuid import UUID

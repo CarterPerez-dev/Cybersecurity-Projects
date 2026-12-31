@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 service.py
+
+Business logic for programs, their scope and their rewards
+
+Changes are for the owner alone, admins have a service of their own.
+Readers pass require_visible, which answers the same for a hidden
+program as for a missing one. get_program_by_id, which nothing calls
+yet, has no such check.
+
+Key exports:
+  ProgramService - programs, assets and reward tiers
+  require_visible - returns a program if the viewer may see it
+
+Connects to:
+  repository.py - queries for the three models
+  Program.py - is_visible_to holds the rule
+  dependencies.py - creates the service for a route
 """
 
 from uuid import UUID

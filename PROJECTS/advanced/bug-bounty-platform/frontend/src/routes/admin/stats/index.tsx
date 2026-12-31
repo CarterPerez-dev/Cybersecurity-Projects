@@ -1,7 +1,20 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Admin page with the statistics of the platform, at /admin
+//
+// One request brings all numbers. The server counts researchers and companies
+// by the role of their accounts, and a bounty as paid once the report is
+// accepted. A status that no report has is missing from the list.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAdmin.ts - usePlatformStats loads the numbers
+//   routers.tsx - loads the page for admins
+// ===================
 
 import { usePlatformStats } from '@/api/hooks'
 import styles from './stats.module.scss'

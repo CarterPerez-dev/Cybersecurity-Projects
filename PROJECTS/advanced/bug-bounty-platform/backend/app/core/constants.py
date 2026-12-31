@@ -1,6 +1,17 @@
 """
 ⒸAngelaMos | 2025
 constants.py
+
+Fixed values that no environment variable can change
+
+Models and request schemas take their maximum lengths from the same
+names. The SQLSTATE codes, the largest integer and the message prefix
+belong to PostgreSQL and Pydantic and have to match them. The frontend
+keeps its own copy of the password, report and asset limits in config.ts.
+
+Connects to:
+  config.py - passes all but PROGRAM_SLUG_PATTERN on to other modules
+  field_types.py - imports from here, because config.py imports field_types.py
 """
 
 EMAIL_MAX_LENGTH = 320

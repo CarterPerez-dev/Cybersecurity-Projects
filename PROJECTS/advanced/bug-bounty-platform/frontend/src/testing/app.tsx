@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // app.tsx
+//
+// Renders the whole app in a test, with an API that the test answers
+//
+// serve replaces only the network, so the client, the hooks and the pages are
+// the real ones. In the test data user 1 owns the programs and user 2 has sent
+// the reports. signIn takes user 1 unless a test asks for another. Importing
+// this file also cleans up after each test, from the page to localStorage.
+//
+// Key exports:
+//   serve, openPage, signIn - answer requests, open an address, log in
+//   createUser, createReport, listPage and the others - data for the answers
+//
+// Connects to:
+//   App.tsx, routers.tsx - the app, and the router that opens an address
+//   api.config.ts, query.config.ts - the client that is answered, the cache
+//   account.test.tsx, hooks.test.tsx and four more tests - use it
 // ===================
 
 import { cleanup, render } from '@testing-library/react'

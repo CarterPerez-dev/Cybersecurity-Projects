@@ -1,6 +1,19 @@
 """
 ⒸAngelaMos | 2025
 Program.py
+
+Database model of a bug bounty program
+
+is_visible_to decides who may see a program. is_public compares the
+visibility alone and is true for a draft too, so it cannot replace that
+check. excerpt is calculated by the database, which lets a list show the
+start of a description without loading all of it.
+
+Connects to:
+  User.py - the owner, called company whatever its role is
+  Asset.py, RewardTier.py, Report.py - deleted together with the program
+  repository.py, service.py - load it and ask who may see it
+  report/service.py - asks is_visible_to and is_active for a new report
 """
 
 from __future__ import annotations
@@ -120,7 +133,7 @@ class Program(Base, UUIDMixin, TimestampMixin):
     @property
     def is_public(self) -> bool:
         """
-        Check if program is publicly visible
+        Check if the visibility is public, whatever the status is
         """
         return self.visibility == ProgramVisibility.PUBLIC
 

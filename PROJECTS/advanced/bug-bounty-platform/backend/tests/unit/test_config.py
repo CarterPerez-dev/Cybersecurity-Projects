@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_config.py
+
+Tests for the settings that a deployment starts with
+
+Settings are built from environment variables alone, so a .env in this
+checkout changes nothing. The environment fixture stands for a production
+container in which nothing optional is set.
+
+Tests:
+  A blank variable counts as unset, which stops the start for SECRET_KEY
+  A development key is refused in production and staging
+  No foreign origin is allowed by default, and * only without cookies
+  The error that stops the start prints no secret
+
+Connects to:
+  config.py - Settings, the class under test
+  conftest.py - sets DATABASE_URL, which has no default
 """
 
 import secrets
@@ -115,7 +131,7 @@ def test_any_origin_is_refused_while_cookies_are_allowed(
     name: str,
 ):
     """
-    Any page could read an access token from the refresh endpoint
+    Any page on the same site could read an access token from the refresh endpoint
     """
     environment.setenv("ENVIRONMENT", name)
     environment.setenv("CORS_ORIGINS", '["*"]')

@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2025
 test_admin.py
+
+Tests for managing accounts as an admin
+
+They call the routes under /v1/admin/users. The list of users is in
+test_users.py, and the rules for the last admin are in test_last_admin.py.
+
+Tests:
+  An admin can create, read, change and delete an account
+  Other users get a 403 for creating, changing and deleting
+  An unknown ID is answered with a 404, a taken address with a 409
+
+Connects to:
+  admin/routes.py - the routes under test
+  conftest.py - client, and the headers of an admin and of a user
 """
 
 import pytest
@@ -13,6 +27,9 @@ URL_ADMIN_USERS = "/v1/admin/users"
 
 
 def url_admin_user_by_id(user_id: str) -> str:
+    """
+    Path of one account under /v1/admin/users
+    """
     return f"{URL_ADMIN_USERS}/{user_id}"
 
 

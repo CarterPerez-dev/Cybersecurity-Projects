@@ -1,6 +1,8 @@
 // ===================
 // AngelaMos | 2026
 // index.ts
+//
+// Re-exports the schemas and types of the API, so that one import path is enough
 // ===================
 
 export * from './admin.types'

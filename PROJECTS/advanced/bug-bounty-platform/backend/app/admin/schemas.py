@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2026
 schemas.py
+
+Requests and responses of the admin panel
+
+The two updates refuse fields they do not know, so a field that is not
+stored is an error instead of a silent loss. Amounts are in cents. The
+requests for accounts are in user/schemas.py.
+
+Key exports:
+  AdminProgramUpdate, AdminReportUpdate - what an admin can change
+  AdminProgramListResponse, AdminReportListResponse - pages of a table
+  AdminUserListResponse - page of the accounts, with counts and reputation
+  PlatformStatsResponse - the statistics
+
+Connects to:
+  base_schema.py, field_types.py - shared rules and types
+  routes.py, service.py - take and return them
 """
 
 from datetime import datetime

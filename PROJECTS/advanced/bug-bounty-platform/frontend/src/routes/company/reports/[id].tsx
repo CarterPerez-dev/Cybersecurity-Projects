@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * [id].tsx
- */
+// ===================
+// AngelaMos | 2026
+// [id].tsx
+//
+// Page on which a company reads, discusses and triages a report
+//
+// The menu has the current status and what can follow it. Only what was changed
+// is sent, so a severity that an admin has set in the meantime stays. Bounties
+// are typed in dollars and sent in cents.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useReports.ts - useReport loads the report, useTriageReport saves
+//   report.types.ts - NEXT_REPORT_STATUSES, the steps of the workflow
+//   changed.fields.ts - finds the fields that were edited
+//   comments.tsx - the comments, here with internal notes
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'

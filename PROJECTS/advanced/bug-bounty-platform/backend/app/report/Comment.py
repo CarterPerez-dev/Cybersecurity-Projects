@@ -1,6 +1,17 @@
 """
 ⒸAngelaMos | 2025
 Comment.py
+
+Database model of a comment on a report
+
+is_internal marks a note of the company that the researcher must not
+see. The queries in repository.py leave such notes out unless a caller
+asks for them.
+
+Connects to:
+  Report.py - the report it belongs to and is deleted with
+  User.py - the author
+  repository.py - CommentRepository loads and counts comments
 """
 
 from __future__ import annotations

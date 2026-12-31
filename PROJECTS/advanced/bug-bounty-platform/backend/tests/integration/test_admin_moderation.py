@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_admin_moderation.py
+
+Tests for what admins can do with the programs and reports of others
+
+An admin can set any status, also one that triage would refuse. One test
+puts a thousand newer reports on top, because an edit has to reach the
+oldest one too.
+
+Tests:
+  Every program and report can be edited, however old
+  The times of a report follow its status, forwards and back
+  Fields that are not stored and severities that do not exist are refused
+  The severity filter uses the final severity as soon as there is one
+
+Connects to:
+  admin/routes.py - the routes under test
+  conftest.py - factories for users, programs and reports
 """
 
 import pytest

@@ -1,7 +1,22 @@
 """
 ⒸAngelaMos | 2025
 env.py
+
+Alembic environment, which connects the migrations to the app
+
+Alembic runs this file for every command that needs the database or the
+models. The address comes from the settings, the one in alembic.ini is a
+placeholder. Every model has to be imported here, because a generated
+migration drops the tables that no model describes. render_item writes a
+SafeEnum as a plain sa.Enum, so that a migration needs nothing from the app.
+
+Connects to:
+  config.py, Base.py, enums.py - DATABASE_URL, the metadata, SafeEnum
+  User.py, Program.py, Report.py and five more - the models
+  alembic.ini - names this folder and sets up the logging
+  fastapi.prod.dockerfile - runs alembic upgrade head at each start
 """
+
 import asyncio
 from logging.config import fileConfig
 
@@ -28,8 +43,9 @@ config = context.config
 
 def render_item(type_, obj, autogen_context):
     """
-    Custom renderer for alembic autogenerate.
-    Converts SafeEnum to standard sa.Enum and ensures DateTime uses timezone.
+    Custom renderer for alembic autogenerate
+
+    Converts SafeEnum to standard sa.Enum and ensures DateTime uses timezone
     """
     import sqlalchemy as sa
 

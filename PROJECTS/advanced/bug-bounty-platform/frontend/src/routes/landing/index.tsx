@@ -1,7 +1,20 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Landing page, also for /unauthorized and for addresses that do not exist
+//
+// It does not say why somebody ended up here. The button Browse Programs leads
+// a visitor to the login page first, because ProtectedRoute is around the page
+// with the list. The API itself sends the active public programs to everybody.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   routers.tsx - shows it for these three kinds of addresses
+//   programs/index.tsx, register/index.tsx - the pages behind the two buttons
+// ===================
 
 import { LuBug, LuShield, LuTarget, LuTrophy } from 'react-icons/lu'
 import { Link } from 'react-router-dom'

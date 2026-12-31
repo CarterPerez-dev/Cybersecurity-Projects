@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 repository.py
+
+Queries for reports, comments and attachments
+
+has_severity and reputation use the final severity, or the submitted one
+until there is a final one. Reputation is calculated from the accepted
+reports each time and stored nowhere. Lists of reports leave the long
+texts in the database.
+
+Key exports:
+  ReportRepository, CommentRepository, AttachmentRepository - one per model
+  has_severity, reputation - SQL expressions, shared with the admin lists
+
+Connects to:
+  Report.py, Comment.py, Attachment.py - the models
+  base_repository.py - inherits the common queries
+  service.py, admin/repository.py, admin/service.py - call them
 """
 
 from typing import Any

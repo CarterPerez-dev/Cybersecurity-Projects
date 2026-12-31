@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2025
 // auth.store.ts
+//
+// Store for the signed-in user and the access token
+//
+// The user is kept in localStorage, the token only in memory, so the API client
+// has to get another one after a reload. When a session expires the user stays,
+// because the next login has to know whose draft of a program is in the form.
+// Nothing calls setLoading, so isLoading is always false.
+//
+// Key exports:
+//   useAuthStore - the store, with login, logout, expire and updateUser
+//   useUser, useIsAdmin - the user, and whether it is an admin
+//
+// Connects to:
+//   program.form.store.ts - the draft, cleared by a logout or by another user
+//   api.config.ts - sends and replaces the token, and calls expire
+//   useAuth.ts, useUsers.ts - log in and out, and update the user
+//   protected-route.tsx, shell.tsx, comments.tsx - ask who is signed in
 // ===================
 
 import { create } from 'zustand'
@@ -66,7 +83,6 @@ export const useAuthStore = create<AuthStore>()(
           )
         },
 
-        // Keeps the user. The next login needs it to tell whose draft is in the form
         expire: () =>
           set(
             {

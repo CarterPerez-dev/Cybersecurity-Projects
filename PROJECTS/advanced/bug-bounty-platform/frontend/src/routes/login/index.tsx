@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2025
+// index.tsx
+//
+// Login page
+//
+// noValidate turns off the check of the browser, because it refuses some email
+// addresses that accounts can have, such as one with an umlaut. After the login
+// the visitor gets to the page they asked for, or to the dashboard.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAuth.ts - useLogin sends the form and shows the result
+//   auth.form.store.ts - keeps the typed email address, but not the password
+//   protected-route.tsx - sends visitors here, with the page they asked for
+//   register/index.tsx - gets that page passed on by the link to sign-up
+//   routers.tsx - loads the page
+// ===================
 
 import { useState } from 'react'
 import { LuArrowLeft, LuEye, LuEyeOff } from 'react-icons/lu'

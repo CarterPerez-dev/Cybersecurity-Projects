@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_security.py
+
+Test that password hashing waits for its own threads
+
+Argon2 takes 64 MiB for each hash, so a burst of logins must not hash all
+passwords at once. Gauge counts how many calls to argon2.PasswordHasher
+overlap, the class that pwdlib uses for the work.
+
+Tests:
+  Sign-ups, logins and logins with an unknown address share the threads
+
+Connects to:
+  security.py - the three functions that hash or verify a password
+  config.py - PASSWORD_HASHING_THREADS, the number of threads
 """
 
 import asyncio
@@ -34,6 +47,9 @@ class Gauge:
         self.peak = 0
 
     def watch(self, function: Callable[..., Any]) -> Callable[..., Any]:
+        """
+        Wrap a function so that its calls are counted while they run
+        """
         def watched(*args: Any, **kwargs: Any) -> Any:
             with self.lock:
                 self.running += 1

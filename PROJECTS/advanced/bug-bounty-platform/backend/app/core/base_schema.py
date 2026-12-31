@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
-base.py
+base_schema.py
+
+Rules that all request and response schemas share
+
+BaseSchema trims every text except passwords, refuses NUL characters and
+can be filled from a model instance. Decimal values are sent as JSON
+numbers. The docstring of a schema class is its description in the API
+documentation, so whoever changes one changes what readers see there.
+
+Key exports:
+  BaseSchema - parent of all schemas
+  BaseResponseSchema - adds id, created_at and updated_at
+
+Connects to:
+  common_schemas.py, error_schemas.py - inherit from it
+  schemas.py of each module - inherits from it
 """
 
 from typing import Any

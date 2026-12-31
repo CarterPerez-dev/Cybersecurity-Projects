@@ -1,6 +1,16 @@
 """
 ©AngelaMos | 2026
 test_login.py
+
+Test for a login name that PostgreSQL cannot search for
+
+On SQLite this test would pass even if the login sent the name to the
+database as it was typed, so it is here and not next to the other tests
+for login.
+
+Connects to:
+  auth/routes.py - the login route
+  postgres/conftest.py - app on PostgreSQL
 """
 
 import pytest

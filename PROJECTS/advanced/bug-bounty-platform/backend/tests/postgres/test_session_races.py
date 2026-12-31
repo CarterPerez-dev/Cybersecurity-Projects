@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_session_races.py
+
+Tests for sessions when two requests overlap
+
+Most tests leave the first transaction open until the second request is
+done or waits for a row lock. SQLite has none, so they need PostgreSQL.
+
+Tests:
+  A refresh token is spent once, however many requests send it
+  A replay, logout or password change ends a session during its refresh
+  After a change the old password opens no session and sets no password
+  An account that is being deleted does not get a new password
+
+Connects to:
+  auth/service.py, user/service.py - the services under test
+  conftest.py - UserFactory and RefreshTokenFactory
+  postgres/conftest.py - finish_or_block, app_database and connection
 """
 
 import asyncio

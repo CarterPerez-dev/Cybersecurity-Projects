@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 logging.py
+
+Log format of the backend and of the libraries it runs on
+
+Production writes JSON, every other ENVIRONMENT colored text. uvicorn
+and SQLAlchemy share the handler, so their lines look the same. During a
+request each line also has the correlation ID, the method and the path
+that correlation.py has bound.
+
+Key exports:
+  configure_logging - sets up structlog and the standard logging module
+  get_logger - logger for events of the app, nothing calls it yet
+
+Connects to:
+  config.py - reads ENVIRONMENT and LOG_LEVEL
+  factory.py - calls configure_logging when the app starts
 """
 
 import logging

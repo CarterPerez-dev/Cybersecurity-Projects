@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // user.types.ts
+//
+// Schemas, types and messages for creating and changing accounts
+//
+// Sign-up takes fewer addresses than the server does. The two schemas for
+// admins use accountEmailSchema, which takes them all.
+//
+// Key exports:
+//   userCreateRequestSchema, userUpdateRequestSchema - sign-up, own profile
+//   adminUserCreateRequestSchema, adminUserUpdateRequestSchema - for admins
+//   UserListResponse, isValidUserListResponse - one page of the accounts
+//   USER_ERROR_MESSAGES, USER_SUCCESS_MESSAGES - texts of the toasts
+//
+// Connects to:
+//   auth.types.ts - schemas for address, password and account
+//   useUsers.ts, useAdmin.ts - check the answers and show the messages
+//   register/index.tsx, settings/index.tsx, admin/index.tsx - check their forms
 // ===================
 
 import { z } from 'zod'

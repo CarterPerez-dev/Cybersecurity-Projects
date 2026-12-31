@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 rate_limit.py
+
+Request limits, counted for each route and client
+
+A client is the user of a verified access token, otherwise an address,
+so a made-up token does not buy a new quota. With REDIS_URL set, all
+workers count together. Without it, and while Redis does not answer,
+each worker counts for itself.
+
+Key exports:
+  limiter - applies the default limit, its limit() sets another for a route
+  STORAGE_OPTIONS - timeouts for the connection to Redis
+
+Connects to:
+  security.py - calls decode_access_token
+  factory.py, health_routes.py - run apply_default, use STORAGE_OPTIONS
+  auth/routes.py, user/routes.py - limit login, sign-up and password changes
 """
 
 import contextlib
