@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // useSessions.ts
+//
+// Hooks that load sessions, what was captured in one, and its recording
+//
+// useSessionReplay turns the 404 for a session without a recording into null,
+// so that it does not count as a failure. Only SSH sessions have a recording,
+// and only after they have ended.
+//
+// Key exports:
+//   useSessions - One page of the list, of all services or of one
+//   useSession, useSessionEvents - One session, and one page of its events
+//   useSessionReplay - Its recording as asciicast text, or null
+//
+// Connects to:
+//   index.tsx (sessions), detail.tsx (sessions) - show the list and one session
+//   session.types.ts, event.types.ts - have the types
+//   errors.ts - ApiErrorCode tells the 404 from other failures
+//   config.ts, query.config.ts - have the paths, the keys and the strategy
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

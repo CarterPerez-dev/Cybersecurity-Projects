@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 ioc_test.go
+
+Tests for the indicators in an event, and for the blocklists and STIX bundles
+
+capturedEvent has a private source address, so the tests for URLs find no
+indicator for the address.
+
+Tests:
+  Only a public source address is an indicator
+  A URL ends where a shell or a web request ends it, and quotes change that
+  Hosts that nobody else can reach and values that are too long are left out
+  One event has at most 16 URLs
+  The user agent or the SSH version names the tool behind an event
+  The confidence of an address follows from the kind of event
+  Every blocklist format has the addresses, and IPv6 gets ip6tables
+  A STIX bundle has an identity and an indicator for each IOC with a pattern
+  Captured text cannot break out of a STIX pattern
+
+Connects to:
+  ioc.go, blocklist.go, stix.go - the code under test
 */
 
 package intel

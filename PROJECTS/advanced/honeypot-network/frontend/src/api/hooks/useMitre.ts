@@ -1,6 +1,21 @@
 // ===================
 // ©AngelaMos | 2026
 // useMitre.ts
+//
+// Hooks that load the techniques hive can detect, and how often it has done so
+//
+// The techniques are part of the backend and are loaded only once. The counts
+// are renewed every minute. The parameter since is a Go duration such as 90m.
+// The backend reads anything else, even 7d, as 24 hours, without an error.
+//
+// Key exports:
+//   useMitreTechniques - Every technique, with its name and its tactic
+//   useMitreHeatmap - The number of detections of each technique that had any
+//
+// Connects to:
+//   index.tsx (mitre) - draws a cell for each technique and fills in the counts
+//   mitre.types.ts - has the types of both lists
+//   config.ts, query.config.ts - have the paths, the keys, static and slow
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

@@ -1,6 +1,22 @@
 /*
 ©AngelaMos | 2026
 commands_test.go
+
+Tests for the answers and the exit codes of the fake shell
+
+Most of them run a whole line through DispatchCommand, so they cover the
+splitting in line.go as well. The user is admin, unless a test needs another.
+
+Tests:
+  The answer to each command contains the expected text
+  Unknown commands, missing files and downloads leave an exit code of their own
+  A line runs its commands in order, and && and || look at the status before
+  A line that repeats a long answer is cut short
+  ls, cat and cd see the fake files, and ~ and .. lead to the right path
+
+Connects to:
+  commands.go, line.go - the code under test
+  filesystem.go - has the files that ls and cat show
 */
 
 package sshd

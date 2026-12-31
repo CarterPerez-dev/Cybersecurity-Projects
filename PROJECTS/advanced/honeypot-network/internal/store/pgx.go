@@ -4,19 +4,21 @@ pgx.go
 
 PostgreSQL implementation of all repository interfaces using pgxpool
 
-Manages a connection pool with tuned settings for high-throughput
-event ingestion. Uses batch inserts for bulk operations and prepared
-statements for frequent queries. Partitioned tables only accept rows
-for the months that EnsurePartitions has created, which are the current
-one and the two after it, so it has to run again before those are over.
-Sensors that share a database may create a partition at the same moment.
-IF NOT EXISTS does not prevent that, and the second one gets an error
-that means the partition is there.
+Manages a connection pool with the size and the timeouts from the
+configuration. Uses batch inserts for bulk operations and prepared
+statements for frequent queries. Events are stored one by one all the
+same, as nothing but the tests calls InsertBatch. Partitioned tables
+only accept rows for the months that EnsurePartitions has created, which
+are the current one and the two after it, so it has to run again before
+those are over. Sensors that share a database may create a partition at
+the same moment. IF NOT EXISTS does not prevent that, and the second one
+gets an error that means the partition is there.
 
 A batch is one transaction. The indicators of an event are written in
 sorted order, so two workers that touch the same rows lock them in the
 same order and cannot deadlock. The content of a captured file is kept
-once per SHA-256 hash.
+once per SHA-256 hash, unless two workers store the first copies at the
+same moment.
 */
 
 package store

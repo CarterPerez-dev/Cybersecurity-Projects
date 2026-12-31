@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 config_test.go
+
+Tests for the defaults, and for settings from the file and the environment
+
+Two tests read the README, so its table of variables and its example for the
+file have to match the code. A variable that is missing in the table goes
+unnoticed.
+
+Tests:
+  Documented variables have an effect, and all documented defaults are right
+  A file changes settings, and an empty or missing one changes none
+  An unknown setting is refused, and the error names it and the file
+  The FTP data ports are one port or a range, and anything else is an error
+  SSH, Apache and PHP have versions of Ubuntu 22.04, and MySQL claims none
+
+Connects to:
+  config.go, constants.go - the code under test
+  README.md - has the table and the example
 */
 
 package config

@@ -4,11 +4,13 @@ handlers.go
 
 REST endpoint handlers for the hive dashboard API
 
-Each handler reads from the persistent store, formats the response
-as JSON, and returns it with appropriate HTTP status codes.
-Pagination is supported on list endpoints via limit and offset
-query parameters. Export endpoints stream STIX bundles and
-firewall blocklists as downloadable files.
+Most handlers read from the persistent store, format the response
+as JSON, and return it with appropriate HTTP status codes. Health
+and sensors answer from the configuration, the list of techniques
+comes from the catalog in memory, and a replay is the .cast file of
+its session. Pagination is supported on list endpoints via limit and
+offset query parameters. The exports are downloadable files. A STIX
+bundle is streamed, and a firewall blocklist is sent as text or CSV.
 */
 
 package api

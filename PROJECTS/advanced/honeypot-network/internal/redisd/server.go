@@ -8,7 +8,8 @@ Reads commands from Redis client connections and dispatches them to
 the command handlers. CONFIG SET and SLAVEOF commands are flagged as
 exploit attempts commonly used for cryptominer deployment and
 unauthorized replication attacks. Every connection and command is
-published to the event bus for analysis.
+published to the event bus for analysis, except for a connection over
+the rate limit of its address, which is closed without an event.
 
 The server claims to have no password, so an attempt to log in fails.
 The exception is AUTH with the user name default. A real server without

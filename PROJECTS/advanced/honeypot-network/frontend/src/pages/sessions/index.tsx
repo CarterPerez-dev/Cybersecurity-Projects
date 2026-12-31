@@ -1,5 +1,22 @@
+// ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Page that lists the recorded sessions, the newest first
+//
+// A session is one connection, or one request to the web server. One without
+// an end counts as active, also if hive crashed before it could store the end.
+// The ID is cut to eight characters. They come from the start time and change
+// about once a minute, so many sessions share them.
+//
+// Key components:
+//   SessionsPage - the table, 50 rows at a time
+//
+// Connects to:
+//   router.tsx - shows it under /sessions
+//   detail.tsx (sessions) - the page behind each ID
+//   useSessions.ts - loads the rows
+// ===================
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'

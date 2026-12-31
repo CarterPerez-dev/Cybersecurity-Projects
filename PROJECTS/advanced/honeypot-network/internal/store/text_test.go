@@ -1,6 +1,17 @@
 /*
 ©AngelaMos | 2026
 text_test.go
+
+Tests for making captured bytes storable in PostgreSQL
+
+Tests:
+  A NUL in JSON becomes the visible text \x00
+  \u0000 that somebody typed stays as it is, and so do other characters
+  Text for an index is cut at the limit, and never inside a character
+
+Connects to:
+  text.go - the code under test
+  constants.go - DefaultMaxIndexedSize is the limit
 */
 
 package store

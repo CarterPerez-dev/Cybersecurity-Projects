@@ -4,8 +4,9 @@ database.go
 
 Throwaway PostgreSQL databases for tests
 
-Tests that need one are skipped unless HIVE_TEST_DATABASE_URL points to
-a server where databases may be created, which `just test-db` provides.
+Tests that need one are skipped unless HIVE_TEST_DATABASE_URL is set. It
+has to point to a server where databases may be created, which
+`just test-db` provides.
 */
 
 package testkit

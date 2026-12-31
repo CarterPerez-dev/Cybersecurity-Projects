@@ -8,7 +8,8 @@ Emulates a MySQL 5.7 server using the raw wire protocol. Accepts
 all authentication attempts, logs credentials and queries, and
 returns realistic responses to common SQL commands. Automated tools
 targeting exposed MySQL instances will interact long enough for
-the honeypot to capture their full attack sequence.
+the honeypot to capture their full attack sequence. A connection
+over the rate limit of its address is closed without an event.
 */
 
 package mysqld

@@ -5,10 +5,12 @@ serve.go
 The serve subcommand starts all honeypot services
 
 Loads configuration, brings the PostgreSQL schema up to date, registers
-the sensor, connects to Redis, creates the event bus and the feed of
-processed events, instantiates each enabled honeypot service, wires
+the sensor, sets up the Redis client, creates the event bus and the feed
+of processed events, instantiates each enabled honeypot service, wires
 them into an errgroup, and blocks until signal or error. Every service
-implements types.Service and runs in its own goroutine.
+implements types.Service and runs in its own goroutine. Nothing contacts
+Redis before the first event, so hive starts without it as well. SSH is
+left out if it has no usable host keys, and only the log says so.
 
 An event keeps the location that was known when it arrived. The services
 therefore wait while missing GeoIP databases are downloaded, but only

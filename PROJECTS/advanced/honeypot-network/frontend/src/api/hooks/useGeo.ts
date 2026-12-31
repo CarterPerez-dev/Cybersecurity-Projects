@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // useGeo.ts
+//
+// Hook that loads the credits for the sources of the stored locations
+//
+// DB-IP and MaxMind want a credit on every page that shows their data. The list
+// is renewed every minute, so a source that hive starts to use while the
+// dashboard is open gets its credit as well.
+//
+// Key exports:
+//   useGeoCredits - The text and the link for each source
+//
+// Connects to:
+//   geo-credit.tsx - shows the links
+//   geo.types.ts - has the type of a credit
+//   config.ts, query.config.ts - have the path, the keys and the strategy slow
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

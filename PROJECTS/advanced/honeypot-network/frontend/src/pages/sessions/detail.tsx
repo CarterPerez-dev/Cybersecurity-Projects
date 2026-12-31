@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // detail.tsx
+//
+// Page about one session: its data, its replay and its events
+//
+// Only SSH sessions have a replay, and it is stored when they end. Without one
+// its section is left out. React shows the captured fields as text, so markup
+// from an attacker does nothing. An empty field is left out, so a login with a
+// blank password shows no password.
+//
+// Key components:
+//   SessionDetailPage - takes the id from the URL
+//
+// Connects to:
+//   router.tsx - shows it under /sessions/:id
+//   index.tsx (sessions) - links to it
+//   useSessions.ts - loads the session, its events and its replay
+//   session-player.tsx - plays the replay
+// ===================
 
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'

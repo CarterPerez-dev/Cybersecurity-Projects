@@ -5,8 +5,10 @@ scanner.go
 HTTP scanner detection by user-agent fingerprinting
 
 Matches incoming User-Agent headers against known automated scanning
-tools. Returns the tool family name for tagging events when a scanner
-is identified, enabling correlation of probe activity.
+tools, and against plain HTTP clients such as curl, so a request with
+curl counts as a scan too. Returns the tool family name for tagging
+events when a scanner is identified, enabling correlation of probe
+activity.
 */
 
 package httpd

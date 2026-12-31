@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 hostkey_test.go
+
+Tests for creating, naming and keeping the SSH host keys
+
+Tests:
+  A client that knows only one algorithm can connect, also with the old ssh-rsa
+  The keys stay the same, and only a missing one is created again
+  The files can be read by their owner only
+  A path without _ed25519 at its end gives each key a file of its own as well
+  A key that cannot be read is an error that names its file
+
+Connects to:
+  hostkey.go - the code under test
+  server_test.go - startSSHWith() runs the honeypot with the keys
+  service.go (testkit) - Dial() opens the connection
 */
 
 package sshd

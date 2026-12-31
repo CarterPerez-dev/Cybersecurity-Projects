@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 index_test.go
+
+Tests that the catalog has what the detector reports and the README lists
+
+The events of the first test trigger every rule there is. A new rule needs one
+there too, or no test notices that its technique is missing in the catalog. Its
+detections would be stored without a tactic.
+
+Tests:
+  The catalog has every technique that is reported, and no other
+  The README has the same techniques and tactics, and counts them right
+
+Connects to:
+  index.go, detector.go - the code under test
+  detector_test.go - has testEvent() and testCommandEvent()
+  README.md - has the table and the numbers
 */
 
 package mitre

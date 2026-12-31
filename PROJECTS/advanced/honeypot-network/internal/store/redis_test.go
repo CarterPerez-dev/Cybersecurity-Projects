@@ -2,7 +2,19 @@
 ©AngelaMos | 2026
 redis_test.go
 
-Uses the Redis honeypot as the server, because it reports every command
+Test that the event stream follows the configuration
+
+Uses the Redis honeypot as the server, because it reports every command.
+It does not know XADD, so PublishEvent returns an error that the test ignores.
+
+Tests:
+  XADD names the configured key and maximum length
+
+Connects to:
+  redis.go - the code under test
+  server.go (redisd) - publishes the commands that it receives
+  service.go (testkit) - runs that server
+  pgx_test.go - has newEvent()
 */
 
 package store

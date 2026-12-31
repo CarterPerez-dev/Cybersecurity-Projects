@@ -4,10 +4,11 @@ fingerprint.go
 
 Attacker tool family classification from protocol metadata
 
-Maps SSH client version strings and HTTP user-agents to known
-offensive tool families. Identification enables correlation of
-attack campaigns and provides actionable intelligence for incident
-response teams analyzing honeypot data.
+Maps SSH client version strings and HTTP user-agents to known tool
+families, which include ordinary SSH clients such as OpenSSH and PuTTY.
+Identification enables correlation of attack campaigns and provides
+actionable intelligence for incident response teams analyzing honeypot
+data.
 */
 
 package intel

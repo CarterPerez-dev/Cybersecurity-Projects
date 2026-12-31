@@ -4,10 +4,14 @@ constants.go
 
 Tool metadata and default values for all honeypot services
 
-Centralizes every magic string, port number, banner, and timeout
-so that no literal values appear anywhere else in the codebase.
-Service banners are chosen to match real-world versions that avoid
-common honeypot fingerprinting signatures.
+Keeps most port numbers, banners, limits, and timeouts in one place.
+Some packages have values of their own, such as the time windows in
+detector.go and the page sizes in router.go. Service banners are chosen
+to match real-world versions that avoid common honeypot fingerprinting
+signatures. The kernel in the SSH greeting also stands in commands.go
+and filesystem.go (sshd) and in commands.go (redisd), and ToolVersion is
+the same number as Version in types.go and banner.go. No test compares
+them.
 */
 
 package config

@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 pgx_test.go
+
+Tests for what a real PostgreSQL makes of the queries
+
+Each test gets an empty database with all migrations. Without a server in
+HIVE_TEST_DATABASE_URL, all but the test for the pool are skipped. The recipe
+test-db of the Justfile starts one in Docker.
+
+Tests:
+  Every month finds its partitions, also if several sensors create them at once
+  Events and sessions come back as they were stored, in a stable order
+  Names, passwords and files may hold any bytes, and a name any length
+  An unknown password is not counted as a blank one
+  Indicators are merged and exported in full, and writers do not deadlock
+  Every copy of a file gets a row, and only the first one keeps the content
+  An attacker keeps the last known tool and location
+
+Connects to:
+  pgx.go, text.go - the code under test
+  database.go (testkit) - creates and removes the databases
 */
 
 package store

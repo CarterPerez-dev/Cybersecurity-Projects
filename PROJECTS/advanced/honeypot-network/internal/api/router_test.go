@@ -1,6 +1,22 @@
 /*
 ©AngelaMos | 2026
 router_test.go
+
+Tests for where the API listens and how it stops
+
+The server runs on a free port. slowStore holds back the answer to a request
+for the overview until the test releases it.
+
+Tests:
+  By default the API listens on 127.0.0.1 only
+  A stop waits for an answer in progress
+  An answer that never ends does not hold up the stop
+
+Connects to:
+  router.go - the code under test
+  handlers.go - handleStatsOverview waits for slowStore
+  repository.go - has the Store interface
+  service.go (testkit) - finds the port, and starts and stops the server
 */
 
 package api

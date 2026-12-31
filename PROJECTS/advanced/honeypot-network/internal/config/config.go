@@ -8,8 +8,13 @@ Loads configuration from a YAML file with environment variable
 overrides using the HIVE_ prefix. Each honeypot service has its
 own sub-config controlling port, enabled state, and protocol-specific
 options. Default() returns a fully populated config suitable for
-local development. A setting that does not exist is an error, because
-ignoring it would leave its author believing that it works.
+local development. In the file, a setting that does not exist is an
+error, because ignoring it would leave its author believing that it
+works. The environment is not checked like that. An unknown name and a
+port that is not a number are ignored, and a service is off when its
+ENABLED variable has any other value than true or 1. The exception is
+HIVE_FTP_PASSIVE_PORTS, where a value that is neither a port nor a range
+of ports is an error as well.
 */
 
 package config

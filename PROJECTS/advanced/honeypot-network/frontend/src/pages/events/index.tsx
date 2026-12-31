@@ -1,5 +1,22 @@
+// ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Page that lists the events of all services, the newest first
+//
+// The filter sends a request for every key that is pressed. The backend
+// compares whole addresses, so one that is typed in part finds nothing. The
+// session column shows eight characters of the session ID. They come from the
+// start time and change about once a minute, so many sessions share them.
+//
+// Key components:
+//   EventsPage - the table, 50 rows at a time
+//
+// Connects to:
+//   router.tsx - shows it under /events
+//   useEvents.ts - loads the rows and renews them every ten seconds
+//   service-badge.tsx, pagination.tsx, load-state.tsx - parts of the page
+// ===================
 
 import { useState } from 'react'
 import { useEvents } from '@/api/hooks'

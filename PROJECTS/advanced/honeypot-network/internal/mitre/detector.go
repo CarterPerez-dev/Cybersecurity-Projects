@@ -7,7 +7,7 @@ Rule engine for detecting MITRE ATT&CK techniques from honeypot events
 Evaluates each event against single-event pattern rules and multi-event
 sliding window rules. Single-event rules match on event types and on
 the programs in a shell command. Multi-event rules track per-IP state
-to detect brute force attacks and service scanning across configurable
+to detect brute force attacks and service scanning across fixed
 time windows. A scan is reported once per window, by the event that
 reached the service which completed it.
 

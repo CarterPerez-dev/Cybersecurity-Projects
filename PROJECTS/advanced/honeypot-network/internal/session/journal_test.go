@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 journal_test.go
+
+Tests for the journal, which a tracker fills here as in serve.go
+
+stallingStore stores nothing before its release channel is closed, like a
+database that hangs. The tests that have to wait use the clock of synctest.
+
+Tests:
+  A store that hangs holds up no session, and gets the start and the end later
+  A write that hangs is given up, and the next one goes through
+  A session that finds the queue full is lost, and the log names it
+  A closed journal ignores sessions
+
+Connects to:
+  journal.go, tracker.go - the code under test
+  constants.go - has the timeout of a write and the length of the queue
 */
 
 package session

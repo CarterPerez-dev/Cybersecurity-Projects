@@ -3,6 +3,23 @@
 install_test.go
 
 Runs install.sh on a machine whose curl, git and go only pretend
+
+newMachine makes that machine in a temporary folder. The scripts in fakeTools
+stand in for all that would use the network, compile, or need root. HOME is
+read-only while install.sh runs, because the script can fall back to the real
+home of whoever runs the tests. runInsteadOfInstalling lifts that, but it
+leaves out the last line of the script, which starts the installation.
+
+Tests:
+  New terminals find hive by its bare name, and startup files keep working
+  A clone is used, updated or made, and one that was changed is kept
+  Missing tools and Go are fetched, and Go is gone again after the build
+  A run that fails or is stopped keeps the old hive and leaves no files behind
+  A folder of somebody else stays untouched, also under sudo and doas
+  The commands that it prints can be pasted
+
+Connects to:
+  install.sh - the script under test
 */
 
 package infra

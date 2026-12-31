@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Page with the indicators of compromise, and links to download them
+//
+// A download has every stored indicator, whatever page the table shows. The
+// STIX bundle has all kinds, and the blocklists only have IP addresses. For a
+// format that the backend does not know it sends the plain list, so a wrong
+// name in BLOCKLIST_FORMATS would go unnoticed.
+//
+// Key components:
+//   IntelPage - the table, 50 rows at a time, and the links above it
+//
+// Connects to:
+//   router.tsx - shows it under /intel
+//   useIOCs.ts - loads the rows
+//   config.ts - has the paths and the formats of the downloads
+//   api.config.ts - getBaseURL() is the start of each link
+// ===================
 
 import { useState } from 'react'
 import { useIOCs } from '@/api/hooks'

@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // useStats.ts
+//
+// Hooks that load the numbers and the rankings of the dashboard
+//
+// The parameter since limits only the events by service and by country. It is a
+// Go duration such as 90m, and the backend reads anything else, even 7d, as 24
+// hours, without an error. The total and the credentials count all that is
+// stored, and active_sessions is the number of this moment.
+//
+// Key exports:
+//   useStatsOverview - The totals, and the events of each service
+//   useStatsCountries - The events of each country code, or of unknown
+//   useStatsCredentials - The 20 most frequent usernames, passwords and pairs
+//
+// Connects to:
+//   index.tsx (dashboard) - shows all but the pairs
+//   stats.types.ts - has the types
+//   config.ts, query.config.ts - have the paths, the keys, live and slow
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

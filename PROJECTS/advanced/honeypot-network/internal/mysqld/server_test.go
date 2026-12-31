@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 server_test.go
+
+Tests for the MySQL honeypot, with a client that builds its packets itself
+
+receive() ignores the sequence number of a reply. A real client refuses a wrong
+one, but no test would notice it.
+
+Tests:
+  Every salt is new and has no NUL or $, and the hash of a password has it
+  A password counts as blank only if the client has sent it that way
+  Answers about the server and its client follow the configuration and the login
+  A SELECT that is too long gets no table
+  A client that hangs up loses no query, unless it has flooded the sensor
+  Silent and idle clients are dropped, and a login lifts the first limit
+
+Connects to:
+  server.go, handler.go, queries.go - the code under test
+  service.go (testkit) - NewHarness() has all that the service needs
 */
 
 package mysqld

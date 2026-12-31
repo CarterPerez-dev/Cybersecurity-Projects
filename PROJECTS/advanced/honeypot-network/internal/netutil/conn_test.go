@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 conn_test.go
+
+Tests for the limits on how long a client may stall
+
+They use net.Pipe and the clock of synctest, so minutes pass at once.
+
+Tests:
+  The login limit counts from the start, whatever the client sends
+  LoginDone lifts it, also for a read that is already waiting
+  The idle limit starts over with every read and every write
+  Zero switches a limit off
+
+Connects to:
+  conn.go - the code under test
 */
 
 package netutil

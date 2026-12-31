@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 handlers_test.go
+
+Tests for the status codes of the API and for the credits of the locations
+
+The requests go straight to the router, without a network. Each stub embeds
+store.Store and has only the methods that its requests need. For a missing row
+it returns pgx.ErrNoRows like the real store, and handlers.go has to find the
+sql.ErrNoRows that this error wraps.
+
+Tests:
+  A missing session, attacker or recording is 404, and an ID like NaN is 400
+  Any other failure is 500, and only then the log says why
+  Every source of the stored locations is credited with its text and link
+
+Connects to:
+  handlers.go - the code under test
+  router.go - New() builds the server around a stub
+  repository.go - has the Store interface
 */
 
 package api

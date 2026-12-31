@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Page with a heatmap of the ATT&CK techniques that hive can detect
+//
+// The backend sends the techniques, and TACTIC_ORDER has the columns. A
+// technique whose tactic is missing there is not drawn at all, so a new tactic
+// in the catalog of the backend needs a column here. The colors show how often
+// a technique was detected in the last 24 hours. One to four detections have
+// the same color as none, and only the number in the cell tells them apart.
+//
+// Key components:
+//   MitrePage - one column for each tactic, one cell for each technique
+//
+// Connects to:
+//   router.tsx - shows it under /mitre
+//   useMitre.ts - loads the techniques once and the counts every minute
+//   mitre.module.scss - has a heat class for each step of HEAT_THRESHOLDS
+// ===================
 
 import { useMitreHeatmap, useMitreTechniques } from '@/api/hooks'
 import { LoadState } from '@/components/load-state'

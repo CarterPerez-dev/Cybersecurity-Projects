@@ -3,6 +3,9 @@
 banner.go
 
 ASCII art banner for the hive honeypot network CLI
+
+Version is the same number as ToolVersion in constants.go and Version in
+types.go, and no test compares them.
 */
 
 package ui

@@ -1,5 +1,15 @@
+// ===================
 // ©AngelaMos | 2026
 // stat-card.tsx
+//
+// Card with a label and one number of the dashboard
+//
+// A number that has not been loaded is shown as a dash, because a 0 would look
+// like a quiet day. accent is the color of the number, as a CSS value.
+//
+// Connects to:
+//   index.tsx (dashboard) - shows four of them at the top
+// ===================
 
 import styles from './stat-card.module.scss'
 

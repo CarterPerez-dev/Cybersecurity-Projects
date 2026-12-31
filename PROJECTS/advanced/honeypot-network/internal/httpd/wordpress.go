@@ -4,7 +4,7 @@ wordpress.go
 
 Fake WordPress login and admin pages for the HTTP honeypot
 
-Serves a realistic WordPress 6.5 login page that captures credential
+Serves a realistic WordPress login page that captures credential
 submissions, a wp-admin redirect, and an xmlrpc.php endpoint that
 returns standard fault responses. These are the top three paths
 targeted by automated WordPress exploitation tools.

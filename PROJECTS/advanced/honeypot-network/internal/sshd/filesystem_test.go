@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 filesystem_test.go
+
+Tests for the fake files and directories of the SSH shell
+
+What ls prints about them is tested in commands_test.go.
+
+Tests:
+  The usual directories and files exist, and /etc/hostname has the given name
+  ReadFile returns the content of a file, and nothing if the path leads to none
+  IsDir tells a directory from a file and from a path that does not exist
+  ListDir lists a directory, and returns nothing for an empty one or a file
+
+Connects to:
+  filesystem.go - the code under test
 */
 
 package sshd

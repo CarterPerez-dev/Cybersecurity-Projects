@@ -3,6 +3,13 @@
 spinner.go
 
 Terminal spinner for long-running operations
+
+Start draws it in a goroutine of its own. Stop returns once the line is
+empty again, so the caller can print there, and a stopped spinner cannot
+be started again. Nothing in hive shows one so far.
+
+Connects to:
+  color.go - Cyan() colors the spinner
 */
 
 package ui

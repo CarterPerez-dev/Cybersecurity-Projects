@@ -6,6 +6,21 @@ Runs the complete sensor against a real PostgreSQL
 
 A sensor without GeoIP databases tries to download them. TestMain names
 a proxy that cannot exist, so no test gets any from the internet.
+
+Without PostgreSQL every test that starts a sensor is skipped.
+`just test-db` starts one in a container.
+
+Tests:
+  An empty database gets its tables, and EnsurePartitions runs every day
+  Services wait for the first GeoIP databases, but not for long
+  Logins, commands, uploads and locations are stored, and exports are complete
+  A flood, a stalled database or a silent Redis does not hold up the rest
+  A shutdown stores what is still in the queues
+  Processed events reach the Redis stream and the live feed
+
+Connects to:
+  serve.go - the code under test
+  database.go, geoip.go, service.go (testkit) - databases, locations, ports
 */
 
 package cli

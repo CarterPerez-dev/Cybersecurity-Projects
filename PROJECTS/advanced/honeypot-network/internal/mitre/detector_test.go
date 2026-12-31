@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 detector_test.go
+
+Tests for the rules that find ATT&CK techniques in events
+
+TestProgramsAreMatchedByName is the place for a command line that was classified
+wrong, because it compares all techniques. TestCommandPatterns looks for one.
+
+Tests:
+  A login, an exploit, a scan and a command have the technique that fits
+  Programs are found by name, also behind sudo, in sh -c and after a pipe
+  Commands to FTP, MySQL and Redis have no technique
+  Five logins in five minutes are a brute force, however they are spread
+  Three services in a minute are a scan, which is reported once a minute
+  Silent addresses are forgotten, and only the newest logins are kept
+
+Connects to:
+  detector.go, commands.go - the code under test
+  index_test.go - uses testEvent() and testCommandEvent() as well
 */
 
 package mitre

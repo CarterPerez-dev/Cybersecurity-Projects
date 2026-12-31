@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 server_test.go
+
+Tests for the HTTP honeypot over real connections
+
+The harness has no rate limit, so no test here sees the answer 429. sendRaw
+sends the broken requests, because the client of net/http would refuse to.
+
+Tests:
+  Broken and unfinished requests are recorded as raw text, and valid ones once
+  Errors and unusual requests are answered in the words of Apache
+  Traps, path traversal, NUL bytes and JNDI lookups are exploits
+  Form fields, Basic credentials and XML-RPC arguments are logins
+  The detector finds a scan, a brute force and an exploit in the events
+  Start waits for the last record, but no handler waits for a client that left
+
+Connects to:
+  server.go, middleware.go, connection.go, routes.go - the code under test
+  errors.go, exploit.go, login.go, decode.go - under test as well
+  service.go (testkit) - NewHarness() has everything the service needs
+  detector.go - gets the events in TestWebEventsFeedTheDetector
 */
 
 package httpd

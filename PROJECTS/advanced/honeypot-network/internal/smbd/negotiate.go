@@ -6,13 +6,18 @@ SMB negotiate protocol handler for the honeypot
 
 Parses NetBIOS session framing and detects SMB1/SMB2 negotiate
 requests. Builds minimal negotiate responses that are valid enough
-for network scanners like nmap and masscan to identify the service
-as SMB. Only handles the initial negotiate exchange since full SMB
-session setup requires 15+ message types.
+for masscan, smbclient, and impacket to identify the service as SMB.
+Only handles the initial negotiate exchange since full SMB session
+setup requires 15+ message types.
 
-The answers are those of a server that speaks SMB 2.0 and 2.1. A client
-that offers only newer dialects is told so, as MS-SMB2 requires. Clients
-ignore a message without the flag that marks it as a reply.
+To an SMB2 client the answers are those of a server that speaks SMB 2.0
+and 2.1. A client that offers only newer dialects is told so, as MS-SMB2
+requires. Clients ignore a message without the flag that marks it as a
+reply.
+
+The answer to an SMB1 client always picks its first dialect, repeats no
+ID of the request, and names no domain. That is too little for nmap,
+both for -sV and for its SMB1 scripts.
 */
 
 package smbd

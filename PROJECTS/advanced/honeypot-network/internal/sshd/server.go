@@ -6,8 +6,9 @@ SSH honeypot service accepting all authentication attempts
 
 Emulates an OpenSSH server with accept-all password and public key
 callbacks. After authentication, provides an interactive shell with
-a fake filesystem and command execution. Logs every connection,
-credential attempt, and session to the event bus. Uses the SSH
+a fake filesystem and command execution. Publishes connections, logins,
+commands, and TCP tunnel requests to the event bus. A connection over
+the rate limit of its address is closed without an event. Uses the SSH
 server version banner from config to avoid honeypot fingerprinting.
 
 Clients ask whether a public key would do before they prove that they

@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 server_test.go
+
+Tests for the whole SSH honeypot, with a Go client that logs in to it
+
+Some tests search the stacks of all goroutines for a function, to see whether a
+session still has its handler or the shell waits for its client. They would
+also find those of another test, so none of them may run in parallel.
+
+Tests:
+  One connection holds ten sessions, and a slot is free after a confirmed close
+  A password or a proven key is a login, and asking about a key is none
+  Commands are counted and published, and their exit status reaches the client
+  Resizing never stalls the shell, and a replay shows what the client saw
+  Ctrl-C only drops the line, and an endless key sequence ends the shell
+  Subsystems and tunnels are refused and published
+  Silent clients are dropped, and those that left cause no backlog of events
+
+Connects to:
+  server.go, shell.go - the code under test
+  service.go (testkit) - runs the honeypot and sets the budget for events
 */
 
 package sshd
