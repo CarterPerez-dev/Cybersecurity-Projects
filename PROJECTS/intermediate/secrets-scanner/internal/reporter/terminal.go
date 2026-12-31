@@ -7,8 +7,8 @@ Colored terminal output reporter
 Renders findings sorted by severity with color-coded severity labels, file
 paths with line numbers, masked secrets, entropy scores, truncated commit
 SHAs, and HIBP breach status. Prints a summary footer with file, rule, and
-finding counts. Uses errWriter to accumulate errors across multiple Fprintf
-calls without interrupting output mid-render.
+finding counts. Uses errWriter to keep the first error of many Fprintf calls. It
+skips every call after that one, and Report returns the error at the end.
 
 After a scan with warnings, a report without findings only speaks for what was
 scanned, and every report counts the warnings. It does not repeat them, because
@@ -20,7 +20,7 @@ terminal does.
 
 Connects to:
   reporter/reporter.go - returned by New("terminal")
-  reporter/mask.go - masks secrets and context lines
+  reporter/mask.go - masks secrets and picks the context of each finding
   ui/color.go - uses color functions for styled output
   ui/printable.go - uses Printable for text from the scanned files
   ui/symbol.go - uses Arrow, Diamond, Warning, Check, Shield constants

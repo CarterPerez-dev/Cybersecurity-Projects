@@ -6,9 +6,9 @@ git.go
 
 Implements "portia git [repo-path]" which scans commit history (or only staged
 changes with --staged) for leaked secrets. Accepts --branch, --since, --depth,
-and --staged flags, merging them with values from the loaded config. Delegates
-to executeScan in scan.go once the Git source is constructed. The path may be
-any directory inside of the repository.
+and --staged flags, and takes since and depth from the loaded config if they are
+not on the command line. Delegates to executeScan in scan.go once the Git source
+is constructed. The path may be any directory inside of the repository.
 
 Connects to:
   cli/root.go - registered as gitCmd via rootCmd.AddCommand, calls unlessSet()

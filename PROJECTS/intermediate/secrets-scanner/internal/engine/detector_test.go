@@ -7,13 +7,13 @@ Tests for engine/detector.go
 Tests:
   AWS key, Stripe key, and password detection with entropy threshold
   Low-entropy secrets filtered by rule entropy gate
-  Keyword pre-filter prevents unnecessary regex work
+  Ordinary text without a keyword has no findings
   Placeholder values suppressed by the filter chain
   Multi-finding chunks and line number attribution
   A zero byte ends a value and separates it from an operator, but the lines are
     only counted by their line breaks
   Findings of an inexact chunk are inexact too
-  Allowed path (go.sum etc.) skips detection entirely
+  Findings in an allowed path (go.sum etc.) are dropped
   High-entropy fallback detector fires when no rule matches
   High-entropy detector does not duplicate rule-matched findings, and leaves out a
     string that contains another one on the line, as the color tables of a chart

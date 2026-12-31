@@ -4,48 +4,33 @@ cli_test.go
 
 End-to-end tests for the portia command line
 
-Runs the test binary itself as the portia command, so every test goes through
+Runs the test binary itself as the portia command, so the tests go through
 argument parsing, config loading, the pipeline, the reporters, and the real
-exit code. Lookups use a proxy address that refuses connections, so no test
-contacts the HIBP service. The git command makes the repositories, since go-git
-refuses some of the file names that git accepts.
+exit code. Only the test for --no-color calls rootCmd, since a pipe turns colors
+off in any case. Lookups use a proxy address that refuses connections, so no
+test contacts the HIBP service. The git command makes the repositories, since
+go-git refuses some of the file names that git accepts.
 
 Tests:
   Every documented command starts and exits 0
-  JSON and SARIF reports are the only thing written to stdout, both with
-    stderr on a character device, where the spinner runs, and on a pipe, where
-    it does not
+  JSON and SARIF reports are the only thing written to stdout, spinner or not
   A signal ends a report that nobody reads
   A path that cannot be scanned is an error with exit code 1 and no report
-  Unreadable files are named on stderr and do not stop the scan
-  A named archive is searched for what it stores in plain text, with a warning
-  No format shows a part of a short password that has an @ in it
-  Every format says what was not scanned, and so does stderr, and neither of
-    them does after a complete scan
-  Files over the size limit are counted and named on stderr
-  A scan that reads no file says so on stderr and in every format. A blank file
-    counts as one that was read
-  A build directory is only scanned if it is named, and then with the minified
-    files in it
-  A scan of the staged files or of recent commits is complete without any, and
-    only stderr mentions it
+  Files that are unreadable, too large, or compressed are named on stderr, and
+    every format tells a scan with gaps from a complete one
+  A scan that reads no file has a gap. One of the staged files or of recent
+    commits is complete without any, and only stderr mentions it
+  A build directory is only scanned if it is named
   The rules and allowlist sections of the config file decide what is reported
-  Unknown rule IDs, invalid patterns, and unusable stopwords stop the scan
-  Unknown formats, bad dates, negative numbers, and config files that are
-    missing or do not parse are errors, on the command line and in the file
+  Unknown formats, keys, and rules, bad dates, and negative numbers are errors
   A flag on the command line wins over the config file, also if it says 0,
     false, or nothing
-  init, pyproject, and config rules work next to a config file that does not
-    parse, and init replaces a pyproject.toml like that
-  Colors are off with --no-color and with no_color in the config file, also for
-    the message about a config that cannot be read and for commands without one
+  init, pyproject, and config rules work next to a config that does not parse
   A comma at the end of --exclude excludes nothing
   The git command finds the repository from a subdirectory
   A staged scan in a pre-commit hook sees what git is about to commit, also
     when "git commit --all" or "git commit <path>" stages it on the way
-  Control characters from files, file names, and config files are printed as
-    text
-  config rules lists every ID the config file accepts
+  Control characters from files, file names, and the config are printed as text
   config show prints the selected rules and the allowlist
   Failed HIBP lookups are counted apart and explained without the hash prefix,
     with a warning for each reason

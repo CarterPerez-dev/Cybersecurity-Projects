@@ -9,8 +9,8 @@ file, or a global ~/.config/portia/config.toml. If none exist, falls back to
 a [tool.portia] section in pyproject.toml. The file is decoded over the
 defaults for MaxFileSize and output format, so any key can be set on its own.
 A file that does not parse is an error that names the file, and so are a
-setting that does not exist and an explicit path that does not exist. Only a
-search that finds nothing returns the defaults.
+setting that does not exist and an explicit path that does not exist. A search
+that finds nothing returns the defaults.
 
 apply() writes the settings out again and decodes that. go-toml reports unknown
 keys without the name of the inline table they are in, so portia = { x = 1 } in
@@ -25,6 +25,7 @@ Key exports:
 
 Connects to:
   cli/root.go - calls Load() for the commands that use a config
+  cli/scan.go - calls AllowlistConfig.Compile()
   cli/init.go - calls DefaultTemplate() and PyprojectTemplate()
 */
 

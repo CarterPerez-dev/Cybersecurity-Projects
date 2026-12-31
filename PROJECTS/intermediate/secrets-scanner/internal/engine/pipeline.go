@@ -5,7 +5,7 @@ pipeline.go
 Concurrent scan pipeline coordinating source ingestion and detection workers
 
 Runs the source in one goroutine and fans chunks out to N worker goroutines
-(capped at CPU count, max 16) that each call Detector.Detect. Findings are
+(one per CPU, min 2, max 16) that each call Detector.Detect. Findings are
 collected into a single slice, deduplicated by rule+file+secret, and returned
 as a ScanResult. Uses errgroup for structured concurrency and propagates
 context cancellation. Verbose mode lists each file on stderr.
@@ -22,7 +22,7 @@ Key exports:
 
 Connects to:
   source/source.go - calls src.Chunks() to begin content ingestion
-  engine/detector.go - creates and calls a Detector for each chunk
+  engine/detector.go - creates one Detector that the workers share for all chunks
   cli/scan.go - calls Pipeline.Run() for both directory and git scans
 */
 

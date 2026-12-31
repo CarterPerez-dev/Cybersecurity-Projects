@@ -7,7 +7,8 @@ init.go
 "portia init" writes a default .portia.toml to the current directory if one
 does not already exist. "portia pyproject" writes a pyproject.toml file with
 a [tool.portia] section, using the current directory name as the project name.
-Both commands abort with a warning if the target file already exists.
+Neither touches a target file that already exists: init prints a warning and
+exits 0, and pyproject is an error with exit code 1.
 
 Connects to:
   cli/root.go - registered as initCmd and pyprojectCmd via rootCmd.AddCommand

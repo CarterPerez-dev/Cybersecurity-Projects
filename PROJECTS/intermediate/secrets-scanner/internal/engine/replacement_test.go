@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 replacement_test.go
+
+Tests for finding s/old/new/ commands in a line
+
+Tests:
+  Commands of sed, perl, and vi are found, alone or several in one line, also with
+    an address in front or another mark than a slash
+  The new text is completed with what \1 stands for or the name in the address
+  A URL, JSON, a list such as yes/no/maybe, and minified code have no command
+  The name in a placeholder goes in front of the text that takes its place
+  cutsInto is true for a range that starts or ends inside of a command, and false
+    for one around it
+
+Connects to:
+  replacement.go - calls replacementsIn and cutsInto
 */
 
 package engine

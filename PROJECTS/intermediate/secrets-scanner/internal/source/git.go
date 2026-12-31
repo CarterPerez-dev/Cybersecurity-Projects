@@ -13,40 +13,17 @@ Since and Depth limits. It walks them parents first and sends every version of
 a file once, with the commit that added it. A commit whose parents were not
 selected is sent in full, so a secret that is still in the tree is found however
 few commits are scanned. Its author is left out: nothing here tells what the
-commit changed from what it took over.
+commit changed from what it took over. The commits of a shallow clone end where
+the clone does, and NotScanned says so if the scan wanted more. With Since, that
+note goes by the dates of the commits, so a slow clock can make the scan miss
+commits without a word.
 
-The commits of a shallow clone end where the clone does. Their parents are not
-followed, even if some are left over from an earlier fetch, because the parents
-of those can be missing. NotScanned says so if the scan wanted more commits at
-such an end. Reaching Depth does not make up for it, since older commits of
-another branch count as well. Git ends a clone at a distance from HEAD, so the
-parents of a commit at its end can still be there by way of another branch. That
-is why the walk goes on after the last selected commit until it has seen those
-parents or runs out of commits.
-
-The note takes the dates of the commits for right. If a clone ends at a commit
-from before Since, its parents are taken to be from before Since as well. A slow
-clock can make that wrong, and then the scan misses commits without a word.
-Nothing in the clone gives it away, and a note about every clone that ends
-before Since would nearly always be a false alarm. With Depth, a slow clock can
-change which commits of a merged branch count as the newest.
-
-Submodules are only entries that name a commit of another repository. They are
-listed in NotScanned and not opened.
-
-Staged mode compares the index with HEAD and sends the blobs that differ. The
-working tree has no part in it: what is not staged is not committed either.
-Neither is a file that "git add --intent-to-add" has only announced, although it
-is in the index. A hook gets the index to look at from git in GIT_INDEX_FILE.
-For "git commit -a" that is a temporary one, and .git/index still has the state
-before it.
+Staged mode compares the index with HEAD and sends the blobs that differ.
 
 The walk reads Tree.Entries itself. The tree walker of go-git ends without an
 error when a directory is missing from the object database, and fails on file
-names that git accepts, such as the "Icon\r" of a macOS folder. An object that
-cannot be read is an error here, because an incomplete scan reads like a clean
-one. A directory that was seen before is not read again, so a commit costs as
-much as it changed.
+names that git accepts, such as the "Icon\r" of a macOS folder. A directory that
+was seen before is not read again, so a commit costs as much as it changed.
 
 Key exports:
   Git - scanner with RepoPath, Branch, Since, Depth, StagedOnly fields

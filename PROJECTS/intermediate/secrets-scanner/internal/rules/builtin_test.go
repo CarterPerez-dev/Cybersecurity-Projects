@@ -7,13 +7,14 @@ Tests for rules/builtin.go
 Tests:
   RegisterBuiltins loads at least 70 rules
   All rules have non-empty ID, description, keywords, and a non-nil pattern with no duplicates
-  Pattern match correctness for 50+ services (AWS, GitHub, GitLab, GCP, Azure, Stripe,
+  Pattern match correctness for 60+ rules (AWS, GitHub, GitLab, GCP, Azure, Stripe,
     Twilio, Slack, JWT, SSH/PGP keys, DB connection strings, Shopify, npm, PyPI, Docker,
     Vault, DigitalOcean, Grafana, Databricks, HuggingFace, Supabase, and more)
   MatchKeywords routes content to the correct rule by keyword
-  Whatever a pattern can match contains one of the rule's own keywords, except
-    for the rules with KeywordsAreContext, whose formats are too common to
-    report without a hint of the provider nearby
+  Every sample of what a pattern can match contains one of the rule's own
+    keywords, except for the rules with KeywordsAreContext, whose formats are
+    too common to report without a hint of the provider nearby. No sample has a
+    blank where _ or - fits as well, so names such as DD API KEY are not tried
   No false positives on benign code patterns (imports, constants, comments, loops)
 */
 

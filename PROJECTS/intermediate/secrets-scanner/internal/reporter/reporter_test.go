@@ -11,32 +11,27 @@ Tests:
   Terminal no-findings path shows "No secrets detected"
   Terminal findings start with the most severe and keep their order otherwise
   Terminal output has control characters from files and commits only as text
-  Terminal context line masks every secret the scan found, not only its own
-  Terminal and JSON reports show nothing of a short secret that another one
-    overlaps, starts with, or ends with
-  Terminal masks a line once, however many findings are on it. Masking copies
-    the line, so the memory a report allocates tells how often it was done
+  Terminal context masks every secret the scan found, not only its own, and has
+    nothing else of the line but the name in front of a key or the first password
+  Terminal and JSON reports show nothing of a password, also if another secret
+    overlaps it. What else the password can be is hidden as well
+  Terminal masks a line once for all its findings, going by the memory it takes
   Terminal shows each finding with its own line, also after a different one
   Failed HIBP lookups show in the terminal, JSON, and SARIF reports
-  SARIF properties say whether a password was breached, not breached, or could
-    not be checked, and nothing about a finding that was not looked up
+  SARIF properties tell a password that was not breached from one not looked up
   JSON and SARIF reports repeat the warnings of a scan. The terminal report
-    counts them and limits "No secrets detected" to what was scanned. Without
-    warnings, none of them mentions any
+    counts them and limits "No secrets detected" to what was scanned
   JSON output parses to jsonOutput with masked secrets and correct summary counts
   JSON no-findings path produces an empty findings array
+  JSON and SARIF keep <, >, and & in a text as they are
   SARIF output validates version, driver name, rule IDs, locations, and severity level
   SARIF locations are URIs, with the characters escaped that mean something else
   SARIF no-findings path produces an empty results array, not null
-  A mask shows nothing of a short secret, and the edges of a longer one
-  With several secrets in a text, a letter is hidden if any of them hides it, and
-    the rest of the text stays as it is
-  A short text in front of a second parameter is hidden completely, because it can
-    be the password on its own
-  A mask never shows more than half of a secret, whatever its length
+  A mask shows nothing of a short secret, at most half of a longer one, and no
+    part of it that can be a password
+  A letter is hidden if any secret in the text hides it, and no other letter is
   A mask stays short for a secret of any size
-  The time to mask a line does not grow with the square of the number of secrets
-    that start with the same characters, as all tokens of a provider can
+  100,000 tokens with the same start are masked within a minute
   truncateSHA produces an 8-character prefix
   severityToSARIF maps Critical/High to error, Medium to warning, Low to note
 */

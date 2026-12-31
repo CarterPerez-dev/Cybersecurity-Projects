@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 leak_test.go
+
+End-to-end tests that no report shows anything of a password
+
+Every password has a ! or a qz in it, and nothing else that portia prints does.
+distinctPassword and distinctLetters give each file its own, because mask.go
+hides a secret wherever it stands, also if only another file gave it away.
+
+Tests:
+  Of two passwords on a line a report shows neither, also if the scan missed one
+  A password is found and hidden whatever stands above it or next to it
+  A report shows the ends of a key, but only stars for a password
+  Nothing of the lines around a finding is shown
+
+Connects to:
+  cli_test.go - has writeTree() and portia(), which runs the command
 */
 
 package cli

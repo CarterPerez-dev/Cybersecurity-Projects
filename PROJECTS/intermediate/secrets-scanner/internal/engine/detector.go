@@ -9,48 +9,17 @@ whose keywords appear in the chunk content, then a fallback entropy scan that
 catches high-entropy strings not covered by any specific rule. Both phases
 call FilterFinding to drop false positives. Already-caught findings on the
 same line are checked to avoid double-reporting, by the entropy scan and by the
-rules that are a last resort.
-
-A zero byte ends a line like a line break does, but only line breaks are
-counted. Programs, databases, and the swap files of an editor end each text with
-one. If a value could run past it, whatever is stored next to a password would
-be a part of it. And a single = would be enough to make the entropy scan report
-every symbol name in a compiled program.
+rules that are a last resort. nextMatch shows a pattern a long line in parts, as
+1 MB with a match every 15 bytes would take hours otherwise.
 
 Kubernetes manifests, Terraform variables, and many other files have the name of
 a value on another line. A line that starts with "value:" or "default =" means
 nothing on its own, so the rules see it with the line of the name in front.
-valueLine ends in .*$ although it could stop before. It sees every line of a
-scan, and Go only needs a single pass for a pattern with an anchor at each end.
 
 The same goes for -u bob:s3cret on a line of its own, if the lines above end in
 a backslash and one of them has the curl. The rules see it with those lines in
-front, except for the ones that start with an option themselves.
-
-search goes on behind each secret and not behind each match. A match can end
-inside of the next parameter of a list, and that one can be a password too. If a
-secret is rejected, search goes on at its start, because it can have another one
-in it, as in PASSWORD="${PASSWORD:-s3cret}". It does that once. What is rejected
-in there is skipped as a whole, otherwise a line such as pwd:pwd:pwd:... would
-be searched again for every name in it.
-
-A pattern can have to read on to the end of a line before it is sure of a match
-in the middle. A line of 1 MB with a match every 15 bytes would take hours like
-that. So after ordinaryMatches in a line, nextMatch only shows the pattern what
-comes next, and more of the line if there is no match in it. A match that ends
-where the text is cut off is none, because its value can go on behind that. Such
-a match can hide a shorter one that ends before. So the pattern gets the text
-again, cut off one character earlier, and then with a < behind the cut, because
-no value without quotes ends there.
-
-What the allowlist of the config file drops is known all the same, and neither
-a last resort nor the entropy scan reports a part of it. Otherwise a database
-URL that somebody allowed would come back as the password in it.
-
-The base64 alphabet contains = and _, so an unquoted NAME=value is one token
-to the entropy scan. The name counts towards the length and entropy that make
-a token a candidate, but only the value is filtered and reported, and only if
-it would qualify without the name or mixes letters and digits like random text.
+front, except for the ones that start with an option themselves. Those would use
+up the 20 arguments that may stand between a command and its option.
 
 Key exports:
   Detector - wraps a Registry and applies detection to a single Chunk
@@ -59,6 +28,9 @@ Key exports:
 Connects to:
   engine/filter.go - calls FilterFinding, IsCode, EndsCall, IsTranslation,
     IsAddress, and HasAssignmentOperator
+  engine/orsecrets.go - calls orSecrets for the findings of password rules
+  engine/replacement.go - calls replacementsIn and cutsInto
+  rules/assignment.go - names the capture groups that fits goes by
   rules/registry.go - calls MatchKeywords, HasKeyword, IsDisabled, and Allowlist
   rules/entropy.go - calls ShannonEntropy and ExtractHighEntropyTokens
   engine/pipeline.go - calls Detector.Detect() per chunk

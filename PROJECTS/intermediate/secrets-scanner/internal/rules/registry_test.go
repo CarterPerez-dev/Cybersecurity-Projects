@@ -14,6 +14,7 @@ Tests:
   Has knows registered rules and the entropy scan, disabled or not
   MatchKeywords returns only enabled rules with matching keywords, case-insensitively
   MatchKeywords skips disabled rules even when the keyword matches
+  MatchKeywords returns rules in the order of their IDs, last resorts at the end
   Replace overwrites an existing rule by ID
   GlobalPathAllowlist allowlists go.sum, node_modules, vendor, .git, dist, media,
     but no archives, documents, databases, programs, or minified files, and not

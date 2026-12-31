@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 replacement.go
+
+Finds the s/old/new/ commands in a line, and the text that each one writes
+
+In sed 's/DB_PASSWORD=changeme/DB_PASSWORD=s3cretw0rd/' a pattern takes all that
+follows the first = for the value. So the detector reads the old and the new text
+as lines of their own, and drops a secret that starts or ends inside of a command.
+If the new text has no name, the one from the address, the group behind \1, or the
+placeholder goes in front of it.
+
+Key exports:
+  replacementsIn - the commands of a line in their order, without overlaps
+  cutsInto - whether a range of the line starts or ends inside of a command
+
+Connects to:
+  detector.go - calls replacementsIn for each line and cutsInto for each secret
 */
 
 package engine

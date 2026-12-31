@@ -8,31 +8,15 @@ Stores detection rules by ID and provides MatchKeywords to narrow candidate
 rules before running regex patterns against each line. They come in the order of
 their IDs, so that two scans of a file find the same, and the rules that are a
 last resort come at the end, because they depend on what the rules before them
-found. Carries what the config file selects: which
-rules run, and an allowlist that applies to every rule. The entropy scan has no
-pattern to register, but it reports as EntropyRule, so that ID can be enabled
-and disabled like any other. Also holds GlobalPathAllowlist and
-GlobalValueAllowlist: compile-time allowlists that skip what is generated or
-downloaded (lock files, dependencies, build output, caches, version control
-data), images, audio, video, and fonts, and known placeholder values (template
-vars, null strings, repeated characters, what a form asks of a password in a
-framework such as Laravel, 'required|string|min:8', and the color codes that a
-test script puts around the word PASS).
+found. Carries what the config file selects: which rules run, and an allowlist
+that applies to every rule. The entropy scan has no pattern to register, but it
+reports as EntropyRule, so that ID can be enabled and disabled like any other.
 
-A scan does not mention a path on the allowlist, so README.md has to say what
-is on it. A file that people put settings into does not belong there, even if it
-is next to something that does. Terraform, Bundler, and Gradle keep downloads
-and caches in subdirectories of .terraform, .bundle, and .gradle, but the
-passwords for a state backend, a gem server, and a signing key are in files
-beside those. A subdirectory such as ~/.gradle/init.d is for settings too, which
-is what the .d at the end of a name means. An exception is .git/config, which is
-skipped with the rest of .git, and README.md says how to scan it. Archives,
+A scan does not mention a path on GlobalPathAllowlist, so README.md has to say
+what is on it. A file that people put settings into does not belong there, even
+if it is next to something that does. An exception is .git/config. Archives,
 documents, databases, and programs do not belong on the allowlist either: the
 sources open them and say what they could not search.
-
-Minified files are what a website publishes, so they are searched. But they are
-full of random-looking strings, so EntropyRule has them on an allowlist of its
-own.
 
 Key exports:
   Registry - rule store with Register, Get, All, MatchKeywords, Len, Disable,

@@ -5,7 +5,7 @@ printable_test.go
 Tests for ui/printable.go
 
 Tests:
-  Text, tabs, and letters and symbols outside ASCII stay as they are
+  Text, tabs, and letters outside ASCII stay as they are
   Control characters, text direction marks, and invisible characters are
     written out as escapes
   Bytes that are not UTF-8 never come out raw

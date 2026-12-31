@@ -9,7 +9,9 @@ nothing of one under 16 characters. That has to hold where secrets overlap as
 well. A database URL can end in a password, and two rules can disagree about
 where a value starts. So a masker looks for every secret of the scan at every
 place of a line, and hides a character if one of them does not show it. The mask
-of a secret is the part of its line that the secret takes up.
+of a secret is the part of its line that the secret takes up. The context of a
+finding is the name in front of the secret or of the first password on the line,
+and nothing else, because the rest can have a password in it that no rule finds.
 
 A rule cannot always tell where a value ends, as in a1b2c3d4&useSSL=false. If the
 token is only what stands in front of the next parameter, the first letters of
@@ -29,7 +31,7 @@ file can hold several, such as the ones between two zero bytes, and their
 findings come in turns.
 
 Connects to:
-  reporter/terminal.go - masks secrets and context lines
+  reporter/terminal.go - masks secrets and gets the context of each finding
   reporter/json.go - masks secrets
 */
 

@@ -6,13 +6,15 @@ config.go
 
 Implements "portia config rules" to list every rule ID that rules.enable and
 rules.disable accept, with severity coloring, and "portia config show" to print
-the active flag and config values. Both commands are read-only introspection
-tools with no side effects.
+the active flag and config values, except for scan.depth and scan.since. Both
+commands are read-only introspection tools with no side effects.
 
 Connects to:
   cli/root.go - registered as configCmd via rootCmd.AddCommand
-  rules/registry.go - calls NewRegistry() and RegisterBuiltins()
-  ui/color.go - uses RedBold, Red, Yellow, Cyan, White, Diamond for display
+  rules/registry.go - calls NewRegistry() and All(), reads EntropyRule
+  rules/builtin.go - calls RegisterBuiltins()
+  ui/color.go - uses RedBold, Red, Yellow, Cyan, CyanBold, White for display
+  ui/printable.go - escapes what printSetting() prints from the config
   ui/symbol.go - uses Shield, Arrow, Diamond constants
 */
 

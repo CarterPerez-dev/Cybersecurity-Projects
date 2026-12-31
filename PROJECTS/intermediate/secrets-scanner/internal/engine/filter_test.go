@@ -18,6 +18,7 @@ Tests:
   IsCode with calls and types, and EndsCall with names in front of a closing
     bracket, against passwords with brackets
   IsTranslation with escaped letters, against passwords with an escape in them
+  IsAddress with user@host and page selectors, against passwords with @ or #
   HasAssignmentOperator with =, :, :=, => and negative cases (imports, bare names)
   IsAllowedPath against GlobalPathAllowlist (go.sum, vendor, dist, etc.)
   FilterFinding composing all checks into a single pass/fail decision, and

@@ -17,7 +17,8 @@ Tests:
   The other tools in a pyproject.toml may have any setting
   Allowlist entries compile to regular expressions, unusable ones are errors
   DefaultTemplate and PyprojectTemplate produce expected section markers
-  Every commented-out example in both templates loads and takes effect
+  Every commented-out example in both templates loads, with rule IDs that exist
+    and an allowlist that compiles
   .portia.toml.example is what "portia init" writes
   Invalid TOML returns a parse error that names the file, in both file types
 */

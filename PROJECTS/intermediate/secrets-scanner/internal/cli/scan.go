@@ -6,29 +6,17 @@ scan.go
 
 Implements "portia scan [path]" for directory scanning and provides
 executeScan() which both scan and git commands use. Picks the reporter, spins
-up the pipeline, optionally checks findings against HIBP (only of the rules that
-report passwords), and writes the report to stdout. Everything else, such as the
-banner and progress, goes to stderr, so that a redirected JSON or SARIF report
-stays parseable.
+up the pipeline, optionally checks findings against HIBP (only of the lookedUp
+rules), and writes the report to stdout. Everything else, such as the banner and
+progress, goes to stderr, so that a redirected JSON or SARIF report stays
+parseable.
 
 A warning goes both ways. warn prints it and adds it to the result, because
-whoever opens a saved report never saw what was on stderr, and a report without
-findings looks the same if half of the files could not be read.
-
-A scan that reads no file gets a warning, since the path or an exclude pattern
-can be wrong. A scan for changes only says so on stderr. Its report is complete:
-a commit may do nothing but delete a file, and nobody has to commit anything
-after the date in --since.
-
-A lookup can fail because of the connection, or because of what the password
-looks like. One of them would hide the other, so every reason gets a warning of
-its own. A secret that is Inexact is looked up as it was read. A match counts,
-and no match is a failure, because the real one can be another text.
+whoever opens a saved report never saw what was on stderr.
 
 An interrupt cancels the context, which stops the scan and the lookups. Nothing
 looks at the context while the report is written, so executeScan gives the
-signals their default effect back first. Otherwise Ctrl-C could not end a
-report that waits for whoever reads it.
+signals their default effect back first.
 
 Key exports:
   executeScan - shared scan driver called by runScan and runGit
