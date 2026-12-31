@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # client.cr
+#
+# Client for a token API that only an emulator of GitHub has
+#
+# GitHub has no API that creates a personal access token. create_pat and
+# delete_pat call paths that only docker/fake-github knows, so whoever uses them
+# has to pass its address as api_base. create_pat sends its request only once,
+# because every one creates another token.
+#
+# Key exports:
+#   Client - create_pat, delete_pat, and me for the account of a token
+#   Token - the id, the value and the end date of a new token
+#   GithubError - any status from 300 on
+#
+# Connects to:
+#   app.py - the emulator
+#   retry.cr - sends the requests
+#   github_pat.cr - rotates a token with them
+#   bootstrap.cr - creates it only if GITHUB_API_BASE is set
 # ===================
 
 require "http/client"
@@ -16,10 +34,6 @@ module CRE::Github
     end
   end
 
-  # Thin GitHub REST client. create_pat and delete_pat call
-  # /user/personal-access-tokens, which GitHub does not offer: it has no API
-  # that creates or deletes a personal access token. Whoever calls the two has
-  # to pass the api_base of an emulator such as docker/fake-github.
   class Client
     record Token, id : Int64, token_value : String, expires_at : String?
 

@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # system_events.cr
+#
+# Events of cre itself: alerts, ticks, sealed batches and the shutdown
+#
+# ShutdownRequested stops nothing. Engine#drain publishes it behind everything
+# else, and once the audit subscriber receives it, all earlier events have been
+# written to the audit log.
+#
+# Key exports:
+#   AlertRaised, Severity - something that an operator should know
+#   SchedulerTick - time to compare all credentials with the policies
+#   AuditBatchSealed - a new signed batch, which is recorded as well
+#
+# Connects to:
+#   scheduler.cr, engine.cr, batch_sealer_scheduler.cr - publish one each
+#   evaluator.cr, rotation_orchestrator.cr - raise most of the alerts
+#   audit_subscriber.cr - records alerts and batches
 # ===================
 
 require "./event"

@@ -1,6 +1,14 @@
 # ===================
 # ©AngelaMos | 2026
 # demo.cr
+#
+# 'cre demo', the tour that needs no server and no key
+#
+# Only warnings are logged, so that no log line breaks into the story.
+#
+# Connects to:
+#   tier_1.cr - tells the story
+#   cli.cr - runs it
 # ===================
 
 require "log"

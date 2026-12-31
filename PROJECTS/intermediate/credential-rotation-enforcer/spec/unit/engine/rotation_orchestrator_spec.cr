@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # rotation_orchestrator_spec.cr
+#
+# Tests for one rotation from start to end, and for the ways it can fail
+#
+# Tests:
+#   A success publishes every event and stores the new version encrypted
+#   A failure before commit withdraws the new secret and keeps the old one
+#   The new login is in its deliver_to file before the old one is revoked
+#   A failed commit ends as Inconsistent, and the next rotation revokes the rest
+#   Of two processes at the same moment only one issues a login
+#
+# Connects to:
+#   rotation_orchestrator.cr - the code under test
+#   fake_vault.cr, fake_github.cr - issue secrets and know which still work
+#   env_file.cr, vault_dynamic.cr, github_pat.cr - the rotators
+#   secret_store.cr - opens the stored version
 # ===================
 
 require "../../spec_helper"
@@ -131,7 +146,6 @@ describe CRE::Engine::RotationOrchestrator do
     events.should contain "CRE::Events::RotationCompleted"
     events.should_not contain "CRE::Events::RotationFailed"
 
-    # rotation row recorded as completed
     persist.rotations.in_flight.size.should eq 0
   ensure
     bus.try(&.stop)

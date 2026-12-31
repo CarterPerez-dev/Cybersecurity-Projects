@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # batch_sealer_scheduler.cr
+#
+# Fiber that has the audit log sealed at a fixed interval
+#
+# Calls BatchSealer#seal_pending when it starts, at every interval (5 minutes by
+# default) and when it stops. Nothing else in cre seals batches. Each seal is
+# published as AuditBatchSealed. When sealing fails, it raises one critical
+# alert, and the next one only after sealing has worked again.
+#
+# Key exports:
+#   BatchSealerScheduler - start and stop, and seal_once for a single try
+#
+# Connects to:
+#   batch_sealer.cr - does the sealing
+#   daemon.cr - runs it when a signing key is configured
+#   audit_subscriber.cr - records each AuditBatchSealed in the audit log
 # ===================
 
 require "log"
@@ -11,12 +26,6 @@ require "../events/system_events"
 require "../explain"
 
 module CRE::Audit
-  # BatchSealerScheduler calls BatchSealer#seal_pending when it starts, at
-  # every interval and when it stops. Without it no batch is ever signed, and
-  # 'cre audit verify' has nothing to check with a public key.
-  #
-  # Every seal is published as AuditBatchSealed. AuditSubscriber records it in
-  # the audit log, where the compliance frameworks look for it.
   class BatchSealerScheduler
     Log = ::Log.for("cre.batch_sealer")
 
@@ -42,7 +51,7 @@ module CRE::Audit
 
     def stop : Nil
       @running = false
-      seal_once # final seal on shutdown
+      seal_once
     end
 
     def seal_once : Nil

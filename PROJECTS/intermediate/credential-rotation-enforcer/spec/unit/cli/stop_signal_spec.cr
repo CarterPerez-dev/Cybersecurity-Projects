@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # stop_signal_spec.cr
+#
+# Tests that a signal lets cre finish its rotation first
+#
+# The signal is sent while the fake Vault revokes the old login, in the middle
+# of the last step. The test about output that nobody reads needs Crystal 1.22,
+# and an older compiler leaves it out without a word.
+#
+# Tests:
+#   INT and TERM with 'cre run' and 'cre watch', and HUP too with 'cre rotate'
+#   'cre tui-demo' ends before its time is up
+#   Every handler is gone after the first signal, and after the work
+#
+# Connects to:
+#   stop_signal.cr - the code under test
+#   run.cr, watch.cr, rotate.cr, tui_demo.cr - wait for the signal
+#   fake_vault.cr - tells when the last step has begun
+#   cli.cr, daemon.cr (support) - send the signal, and make the policy
 # ===================
 
 require "../../spec_helper"
@@ -15,8 +32,6 @@ private ENVIRONMENT = {
   "VAULT_ADDR" => FakeVault::ADDRESS, "VAULT_TOKEN" => "t",
 }
 
-# The block has to run a command that rotates the credential, and to send it a signal once the
-# channel says that the rotation is in the middle of its last step.
 private def should_finish_a_rotation(& : CRE::Domain::Credential, Channel(Nil) -> CliSpec::Result?) : CliSpec::Result
   result = nil
   CliSpec.workspace(ENVIRONMENT) do |directory|

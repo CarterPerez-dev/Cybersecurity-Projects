@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # github_pat.cr
+#
+# Replaces a token that an emulator of the GitHub API has issued
+#
+# GitHub has no API that creates a personal access token, so this only shows the
+# four steps on an API that does. The tags name and scopes are required, scopes
+# as a JSON list. commit deletes the tokens whose ids are in old_pat_id. Each
+# rotation puts the id of its own token there and keeps the ones that it could
+# not delete.
+#
+# Connects to:
+#   client.cr (github) - has the requests to that API
+#   rotator.cr - the contract of the four steps
+#   rotation_orchestrator.cr - delivers the token and stores next_tags
+#   bootstrap.cr - registers it only if GITHUB_API_BASE is set
 # ===================
 
 require "json"
@@ -8,18 +22,6 @@ require "../github/client"
 require "./rotator"
 
 module CRE::Rotators
-  # GithubPatRotator shows the 4-step contract against an HTTP API that issues
-  # tokens. It runs only against an emulator such as docker/fake-github, because
-  # GitHub has no API that creates or deletes personal access tokens. It uses an
-  # admin/issuer bearer to create the new PAT and to delete the old one.
-  #
-  # Required Credential.tags:
-  #   "name"       - PAT label
-  #   "scopes"     - JSON-encoded array of scope strings (e.g. ["repo","read:org"])
-  #   Optional "old_pat_id" - the PAT id to revoke on commit, or several
-  #   separated by commas; every rotation sets it to the PAT it issued and
-  #   keeps the ones it could not revoke
-  #   Optional "expires_in_days" - default 90
   class GithubPatRotator < Rotator
     def initialize(@client : Github::Client)
     end
@@ -51,7 +53,6 @@ module CRE::Rotators
 
     def apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = {c, s}
-      # No-op: create_pat already exposed the token. Old PAT still works.
     end
 
     def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
@@ -68,7 +69,6 @@ module CRE::Rotators
       old_pats(s).each do |id|
         @client.delete_pat(id.to_i64)
       rescue ex : Github::GithubError
-        # A token that is already gone is what this step is for.
         raise ex unless ex.status == 404
       end
     end

@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # migrate.cr
+#
+# 'cre migrate', which creates or upgrades the database schema
+#
+# The daemon runs the same migrations when it starts. On Postgres its role
+# should not be able to change the tables, so there somebody has to run this
+# first, as the role that owns them.
+#
+# Connects to:
+#   bootstrap.cr - finds the database and opens it
+#   persistence.cr - migrate! applies the missing steps
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"

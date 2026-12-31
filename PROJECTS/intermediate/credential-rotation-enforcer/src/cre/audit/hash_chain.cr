@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # hash_chain.cr
+#
+# SHA-256 chain that links each audit entry to the one before
+#
+# A hash covers the previous hash and the record of the entry. So nobody can
+# change an entry, or take one out of the middle, without computing every hash
+# from there on again. The chain starts from 32 zero bytes.
+#
+# Key exports:
+#   HashChain - genesis, next_hash and verify
+#
+# Connects to:
+#   audit_log.cr - extends the chain and verifies it
+#   verify_bundle.cr - walks the chain of an exported bundle
+#   random.cr - compares hashes in constant time
 # ===================
 
 require "openssl/digest"

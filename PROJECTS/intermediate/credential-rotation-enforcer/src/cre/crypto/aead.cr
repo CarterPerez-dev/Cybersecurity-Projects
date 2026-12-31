@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # aead.cr
+#
+# AES-256-GCM with associated data, through LibCrypto
+#
+# Crystal's OpenSSL::Cipher takes neither associated data nor a tag, so this
+# file calls the EVP functions itself. encrypt uses a new random nonce each
+# time. decrypt raises unless ciphertext, key, nonce, tag and AAD belong
+# together. Only the length of the key is checked: LibCrypto reads 12 bytes of
+# nonce and 16 bytes of tag, even if the caller passes fewer.
+#
+# Key exports:
+#   Aead - encrypt returns ciphertext, nonce and tag, decrypt takes them
+#   Aead::Error - the tag does not fit, or LibCrypto reports an error
+#
+# Connects to:
+#   envelope.cr - encrypts secrets and their keys with it
 # ===================
 
 require "openssl"

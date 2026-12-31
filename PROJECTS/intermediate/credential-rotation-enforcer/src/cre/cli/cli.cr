@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # cli.cr
+#
+# Runs the subcommand that the command line names
+#
+# dispatch returns the exit code of cre: 64 for a subcommand or an option that
+# it does not know, 78 for a mistake in the configuration (EX_USAGE and
+# EX_CONFIG in sysexits.h), and 1 for any other error. The commands add codes
+# of their own, such as 2 for a broken audit log.
+#
+# Key exports:
+#   dispatch - takes the arguments and the IO for all output, errors included
+#   USAGE - the text of 'cre help'
+#
+# Connects to:
+#   cre.cr, cre_demo.cr - exit with what dispatch returns
+#   commands.cr - loads the subcommands
+#   bootstrap.cr, persistence.cr - have the two errors that give 78
+#   explain.cr - words every other error, causes included
 # ===================
 
 require "option_parser"
@@ -44,7 +61,7 @@ module CRE::Cli
   def self.dispatch(argv : Array(String), io : IO = STDOUT) : Int32
     if argv.empty? || %w[--help -h help].includes?(argv.first)
       io.puts USAGE
-      return argv.empty? ? 64 : 0 # 64 = EX_USAGE
+      return argv.empty? ? 64 : 0
     end
 
     subcommand = argv.shift
@@ -74,7 +91,7 @@ module CRE::Cli
     64
   rescue ex : Bootstrap::ConfigError | CRE::Persistence::SchemaError
     io.puts "configuration error: #{ex.message}"
-    78 # EX_CONFIG
+    78
   rescue ex
     io.puts "error: #{CRE.explain(ex)}"
     1

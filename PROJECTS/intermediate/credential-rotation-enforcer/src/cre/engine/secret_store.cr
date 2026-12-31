@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # secret_store.cr
+#
+# Stores rotated secrets encrypted and opens them again
+#
+# Both directions have to build the same AAD, so they stay in one file. If its
+# text changes, no secret that is already stored opens any more. The AAD names
+# the credential, its kind and the version, so an old secret does not open once
+# somebody copies it into the row of a newer version. It does not protect
+# credentials.current_version_id: whoever can write to that table can still
+# make an older version the current one.
+#
+# Key exports:
+#   SecretStore - store gives the id of the new version, open gives the secret
+#
+# Connects to:
+#   envelope.cr - encrypts and decrypts under the KEK
+#   rotation_orchestrator.cr - stores the new secret before commit
+#   secret.cr - opens one for 'cre secret show'
 # ===================
 
 require "uuid"
@@ -11,7 +28,6 @@ require "../domain/new_secret"
 require "../persistence/persistence"
 
 module CRE::Engine
-  # Sealing and opening a secret have to build the same AAD, which is why they live together.
   class SecretStore
     def initialize(@persistence : Persistence::Persistence, @envelope : Crypto::Envelope)
     end
@@ -37,9 +53,6 @@ module CRE::Engine
       @envelope.open(sealed, aad(c, version.id))
     end
 
-    # The version is in here so that an old secret does not open once it is copied into the row of a
-    # newer one. This does not cover credentials.current_version_id: whoever can write to that table can
-    # still name an older row as the current one.
     private def aad(c : Domain::Credential, version_id : UUID) : Bytes
       "cred=#{c.id}|kind=#{c.kind}|version=#{version_id}".to_slice
     end

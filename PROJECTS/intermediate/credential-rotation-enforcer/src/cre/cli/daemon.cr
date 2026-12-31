@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # daemon.cr
+#
+# The daemon behind 'cre run' and 'cre watch'
+#
+# The two may differ in what they show and in nothing else, so every part is
+# built, started and stopped in here. start leaves the scheduler for last,
+# because its first tick has to find everybody else in place. stop never waits
+# without a limit, because another session can lock a table for as long as it
+# likes: 30 seconds for each step, and 15 minutes for the rotation that is
+# running, as long as the audit log answers. It returns false if the audit log
+# did not get everything.
+#
+# Connects to:
+#   run.cr, watch.cr - start it, wait for a signal and stop it
+#   bootstrap.cr - reads the keys, sets up database, rotators and Telegram
+#   engine.cr, rotation_worker.cr, evaluator.cr, scheduler.cr - what it runs
+#   batch_sealer_scheduler.cr - is only there with a signing key
 # ===================
 
 require "./bootstrap"
@@ -14,8 +30,6 @@ require "../notifiers/log_notifier"
 require "../policy/evaluator"
 
 module CRE::Cli
-  # 'cre run' and 'cre watch' may differ in what they show and in nothing else, so every part of the
-  # daemon has to be built, started and stopped in here.
   class Daemon
     getter persistence : Persistence::Persistence
 
@@ -56,7 +70,6 @@ module CRE::Cli
       @io.puts "telegram: #{@telegram_bot ? "enabled" : "(disabled)"}"
     end
 
-    # The scheduler comes last, because its first tick has to find everybody else in place.
     def start : Nil
       @engine.start
       @log_notifier.start
@@ -68,13 +81,7 @@ module CRE::Cli
       @scheduler.start
     end
 
-    # Returns false when audit events were lost on the way out.
-    #
-    # Another session can lock a table for as long as it likes, so nothing here may wait for the
-    # database without a limit. Only a rotation gets a longer one, because its API may be slow, and
-    # only while the audit log answers: without it, no rotation can finish.
     def stop : Bool
-      # Nobody may be reading the output any more: in 'cre run | tee log', Ctrl+C ends tee as well.
       @io.puts "\nshutting down after the rotation that is running, if any; a second signal quits at once" rescue nil
       @scheduler.stop
       @telegram_bot.try(&.stop)

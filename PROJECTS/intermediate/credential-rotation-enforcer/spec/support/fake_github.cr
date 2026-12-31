@@ -1,12 +1,27 @@
 # ===================
 # ©AngelaMos | 2026
 # fake_github.cr
+#
+# Stand-in for the token API that the GitHub rotator calls
+#
+# GitHub has no API that creates personal access tokens, so the rotator only
+# runs against the emulator in docker/fake-github. This class has the same three
+# endpoints and keeps the live tokens in a hash. /user answers to a live token
+# only, and deleting one that is gone gives 404.
+#
+# Key exports:
+#   FakeGithub - live has the tokens, protected_tokens refuse to be deleted
+#   FakeGithub.credential - a credential whose old token has the id 12345
+#
+# Connects to:
+#   client.cr (github) - sends the requests that WebMock answers here
+#   app.py - the emulator with the same endpoints
+#   github_pat_spec.cr, rotation_orchestrator_spec.cr - rotate against it
 # ===================
 
 require "json"
 require "webmock"
 
-# Has to answer like docker/fake-github, because that is the only API the rotator runs against.
 class FakeGithub
   API_BASE = "http://github.test"
   TOKENS   = "#{API_BASE}/user/personal-access-tokens"

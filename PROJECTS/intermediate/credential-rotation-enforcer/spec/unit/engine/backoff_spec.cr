@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # backoff_spec.cr
+#
+# Tests for the pause after a failed rotation
+#
+# Tests:
+#   It doubles with every failure, from one minute up to six hours
+#   It ends when its time is up, and concerns one credential only
+#   A success starts it over
+#
+# Connects to:
+#   backoff.cr - the code under test
 # ===================
 
 require "../../spec_helper"

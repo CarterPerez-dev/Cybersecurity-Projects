@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # request_spec.cr
+#
+# Test for how many requests CRE::Http.request really sends
+#
+# Crystal's HTTP::Client repeats a request by itself when no answer comes or the
+# connection is closed. Asked twice, Vault creates two logins, and nobody learns
+# of the first. WebMock, which other specs load, replaces that part of
+# HTTP::Client, so a separate program sends the requests and counts them.
+#
+# Tests:
+#   One attempt is one request, and three attempts are three
+#   That holds without an answer, after a closed connection and for a 502
+#
+# Connects to:
+#   retry.cr - the code under test
+#   request_counter.cr - the program that this spec compiles and runs
 # ===================
 
 require "../../spec_helper"

@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # aws_secrets_spec.cr
+#
+# Tests for the AWS Secrets Manager rotator
+#
+# Tests:
+#   The four steps move AWSCURRENT to a new value and keep the old one
+#   In a JSON secret only the field named by json_key changes
+#   A JSON secret that does not fit json_key is refused, and nothing is stored
+#   A value that somebody stored during the rotation is not overwritten
+#   A rollback takes the AWSPENDING label away again
+#
+# Connects to:
+#   aws_secrets.cr - the code under test
+#   fake_secrets_manager.cr - answers in the place of AWS
 # ===================
 
 require "../../spec_helper"

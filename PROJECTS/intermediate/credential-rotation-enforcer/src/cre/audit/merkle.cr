@@ -1,6 +1,15 @@
 # ===================
 # ©AngelaMos | 2026
 # merkle.cr
+#
+# Merkle root over the content hashes of a batch
+#
+# Hashes the leaves in pairs, level by level, until one hash is left. A leaf
+# without a partner moves up as it is, and a single leaf is its own root.
+#
+# Connects to:
+#   batch_sealer.cr - computes the root that gets signed
+#   batch_chain.cr - computes it again to check a batch
 # ===================
 
 require "openssl/digest"

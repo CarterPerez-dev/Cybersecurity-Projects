@@ -1,20 +1,32 @@
 # ===================
 # ©AngelaMos | 2026
 # retry.cr
+#
+# HTTP requests with timeouts, tried up to three times
+#
+# A broken connection or an answer such as 502 leads to another attempt after a
+# short random pause. Whoever creates something with a request has to pass
+# attempts: 1, because the server may have done its part before the answer got
+# lost. Crystal's HTTP::Client also repeats a request by itself, which
+# OneShotClient prevents. With more attempts or longer timeouts, check
+# Rotator::TIME_LIMIT: it has to stay longer than the slowest rotation.
+#
+# Key exports:
+#   request - returns the last answer, whatever its status
+#   Retry - the loop around the attempts
+#   CONNECT_TIMEOUT, READ_TIMEOUT - 5 and 30 seconds, or what the operator sets
+#
+# Connects to:
+#   client.cr (vault), client.cr (github) - create logins and tokens only once
+#   secrets_client.cr, telegram.cr - send all their requests with it
 # ===================
 
 require "http/client"
 require "log"
 
 module CRE::Http
-  # Transient HTTP statuses where retrying makes sense. We do NOT retry
-  # on 401/403/404 — those mean the request is bad, not flaky.
   RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504}.to_set
 
-  # Retry wraps a Proc with bounded retry-with-jitter. Default policy:
-  # 3 attempts (initial + 2 retries), 200ms..2s exponential backoff with
-  # full jitter, retries network errors and the canonical transient
-  # statuses listed above.
   module Retry
     Log = ::Log.for("cre.http.retry")
 
@@ -59,9 +71,6 @@ module CRE::Http
     end
   end
 
-  # When a connection breaks or times out before the answer is in, HTTP::Client connects again and
-  # repeats the request by itself. That would double every attempt, unseen and even where only one
-  # is allowed.
   private class OneShotClient < HTTP::Client
     @connected = false
 
@@ -72,21 +81,9 @@ module CRE::Http
     end
   end
 
-  # Connect/read timeouts come from env so operators can tune per
-  # environment without recompiling. Defaults are conservative for cloud
-  # APIs where 5xx blips are normal.
   CONNECT_TIMEOUT = ((ENV["CRE_HTTP_CONNECT_TIMEOUT_S"]? || "5").to_f).seconds
   READ_TIMEOUT    = ((ENV["CRE_HTTP_READ_TIMEOUT_S"]? || "30").to_f).seconds
 
-  # Single-shot HTTP request with timeouts + retry. Returns the
-  # HTTP::Client::Response. The HTTP::Client instance is created per
-  # call and closed in an ensure block so a hung peer can't pin
-  # resources past the timeout. Webmock intercepts via instance method
-  # override so test stubs continue to apply unchanged.
-  #
-  # Whoever creates something with a request has to pass one attempt. The
-  # server may have done its part before the answer got lost, and a second
-  # attempt would create a second one.
   def self.request(method : String, url : String, headers : HTTP::Headers, body : String = "", label : String = "http", attempts : Int32 = Retry::ATTEMPTS) : HTTP::Client::Response
     uri = URI.parse(url)
     request_target = String.build do |s|

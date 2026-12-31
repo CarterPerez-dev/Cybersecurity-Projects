@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # signing_spec.cr
+#
+# Tests for the Ed25519 signatures of the audit log
+#
+# Tests:
+#   A new pair has two keys of 32 bytes, and another pair has other keys
+#   A signature verifies for the message that was signed
+#   It does not once the message or the signature was changed
+#
+# Connects to:
+#   signing.cr - the code under test
 # ===================
 
 require "../../spec_helper"

@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # explain_spec.cr
+#
+# Tests for the text that cre makes of an error and its causes
+#
+# Tests:
+#   The messages of the causes follow the one of the error
+#   A cause that the message already quotes is not repeated
+#   Without any message, the text is the class of the error
+#
+# Connects to:
+#   explain.cr - the code under test
 # ===================
 
 require "../spec_helper"

@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # env_file.cr
+#
+# Replaces one value in a .env file and leaves the rest of the file alone
+#
+# apply writes a new version next to the file, and commit renames it into place.
+# If somebody has changed the file in between, commit first makes a new version
+# of that one. It takes no lock, because an editor would not ask for one, and
+# whoever can read the file could hold it for ever. Readers disagree on where a
+# value ends, so everything behind the = is replaced, and a value that may go on
+# in the next line is refused.
+#
+# Key exports:
+#   EnvFileRotator - path and key are the tags for the file and the variable
+#   ONE_LINE - matches a value that ends on its line for every reader
+#
+# Connects to:
+#   staged_file.cr - writes the new version with owner, group and mode
+#   rotator.cr - the contract of the four steps
+#   bootstrap.cr, tier_1.cr - register it
 # ===================
 
 require "c/fcntl"
@@ -9,24 +27,13 @@ require "./rotator"
 require "./staged_file"
 
 module CRE::Rotators
-  # EnvFileRotator gives one key of a .env file a new random value. Every other line stays as it is,
-  # and so do the owner, group and mode of the file, because they are what lets the application read
-  # it.
-  #
-  # Credential.tags must include:
-  #   "path" - absolute path to the .env file itself, not to a symbolic link
-  #   "key"  - the key whose value rotates
   class EnvFileRotator < Rotator
     DEFAULT_BYTES   = 32
     COMMIT_ATTEMPTS =  5
 
-    # A value that certainly ends on its line: every quote and bracket that is opened in it is closed
-    # again, and no backslash continues it. Programs disagree on what a backslash in front of a closing
-    # quote does, so a value with one does not match.
     ONE_LINE  = /\A(?!\()(?:[^\s\\"'`$]|\\.|#{EXPANSION}|"(?:[^\\"`$]|\\.|#{EXPANSION})*+(?<!\\)"|'[^']*+(?<!\\)'|`(?:[^\\`]|\\.)*+(?<!\\)`|\s++(?:#.*+)?)*+\z/
     EXPANSION = /\$(?:\([^()$\\"'`#]*+\)|\{[^{}$\\"'`]*+\}|(?![({]))/
 
-    # By credential, and not in the metadata of the new secret, because that is stored for good.
     @staged = {} of UUID => String
 
     def kind : Symbol
@@ -63,9 +70,6 @@ module CRE::Rotators
       content == assign(content, c, s)
     end
 
-    # Somebody may have changed another line since apply read the file, and the staged one would undo
-    # that. This looks again right before the rename and takes no lock: an editor does not ask for
-    # one, and whoever can read the file could hold it for ever.
     def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil
       path = c.tag("path").not_nil!
       COMMIT_ATTEMPTS.times do
@@ -89,8 +93,6 @@ module CRE::Rotators
       staged == assign(live, c, s)
     end
 
-    # Programs disagree on where a value ends and on which of two lines counts. So everything behind
-    # the '=' is replaced, a comment included, and that in every line that sets the key.
     private def assign(content : String, c : Domain::Credential, s : Domain::NewSecret) : String
       key, value = c.tag("key").not_nil!, String.new(s.ciphertext)
       found = false
@@ -109,9 +111,6 @@ module CRE::Rotators
       "#{content}#{separator}#{key}=#{value}\n"
     end
 
-    # Whoever can write to the directory could put a link to one of cre's own files here, whose
-    # content would then end up in the .env file, or a named pipe, on which an ordinary open would
-    # wait for ever.
     private def read(path : String) : {String, File::Info?}
       fd = LibC.open(path, LibC::O_RDONLY | LibC::O_NOFOLLOW | LibC::O_NONBLOCK | LibC::O_CLOEXEC)
       if fd == -1

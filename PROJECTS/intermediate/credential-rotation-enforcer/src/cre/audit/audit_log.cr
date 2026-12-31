@@ -1,6 +1,25 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_log.cr
+#
+# Append-only audit log, and the checks of its three layers
+#
+# append links an entry to the one before by hash and signs that hash with the
+# HMAC ratchet. It reads both positions from the stored entries while it holds
+# the log, because another process may have appended in the meantime. The hash
+# chain shows an entry that was changed or taken out of the middle, the ratchet
+# shows hashes that somebody recomputed without the seed, and the signed batches
+# need only a public key to check. Seeds and public keys that were replaced
+# have to be passed in the order in which they were used.
+#
+# Key exports:
+#   AuditLog - append, verify_hash_chain, verify_hmac_ratchet, batch_problem
+#
+# Connects to:
+#   canonical.cr, hash_chain.cr, hmac_ratchet.cr - make and check an entry
+#   batch_chain.cr - checks the signed batches
+#   audit_subscriber.cr, secret.cr - append to the log
+#   audit.cr - runs the checks for 'cre audit verify'
 # ===================
 
 require "log"
@@ -14,24 +33,6 @@ require "../persistence/persistence"
 require "../persistence/repos"
 
 module CRE::Audit
-  # AuditLog is the append-only, tamper-evident write API used by the
-  # AuditSubscriber. Verification is split across three layers, each
-  # callable independently:
-  #
-  #   verify_hash_chain         SHA-256 chain over (prev_hash || record),
-  #                             and every plain column against its record
-  #   verify_hmac_ratchet       HMAC-SHA256 of every content_hash, with
-  #                             the ratcheting key replayed from the
-  #                             initial seed
-  #   batch_problem             Ed25519-signed Merkle-root batches
-  #
-  # Together they answer 'has this log been mutated since it was written':
-  #   - hash chain catches a row that was edited, replaced or taken out of
-  #     the middle, unless every hash behind it was recomputed,
-  #   - HMAC ratchet catches edits an attacker who recomputed hashes might
-  #     have made (they don't have the seed key),
-  #   - Merkle batches give an external auditor an O(1) commitment to a
-  #     range of entries that they can verify offline with a public key.
   class AuditLog
     Log = ::Log.for("cre.audit")
 
@@ -50,8 +51,6 @@ module CRE::Audit
       @seed = seed.dup
     end
 
-    # The previous hash and the ratchet position come from the stored entries, never from memory:
-    # another process may have appended since this one last did.
     def append(event_type : String, actor : String, target_id : UUID?, payload : Hash) : Persistence::AuditEntry
       @persistence.audit.exclusively do |audit|
         event_id = UUID.random
@@ -84,8 +83,6 @@ module CRE::Audit
       verify_hash_chain && verify_hmac_ratchet(@seed)
     end
 
-    # seq may have gaps, because Postgres burns a sequence value for every insert that is rolled
-    # back. A missing entry shows up as a broken link instead.
     def verify_hash_chain : Bool
       entries = all_entries
       return false unless entries.all? { |entry| Canonical.covers?(entry) }
@@ -93,9 +90,6 @@ module CRE::Audit
       HashChain.verify(pairs, entries.map(&.payload.to_slice))
     end
 
-    # An entry may stay on the current key, move to the next one, or start over at version 1.
-    # Starting over happens when a writer begins a new ratchet, under the same seed or a later
-    # one, so previous_seeds has to be in the order the seeds were used.
     def verify_hmac_ratchet(seed_key : Bytes, previous_seeds : Array(Bytes) = [] of Bytes) : Bool
       seeds = previous_seeds + [seed_key]
       raise ArgumentError.new("seed key must be 32 bytes") unless seeds.all? { |seed| seed.size == 32 }
@@ -120,7 +114,6 @@ module CRE::Audit
       @persistence.audit.newest.try(&.hmac_key_version) || @hmac_version
     end
 
-    # Postgres keeps microseconds and rounds the rest, so the time is cut to what it can return.
     private def now : Time
       time = Time.utc
       time - (time.nanosecond % 1000).nanoseconds
@@ -136,7 +129,6 @@ module CRE::Audit
       HmacRatchet.new(@seed, @hmac_version, @ratchet_every)
     end
 
-    # Drops every seed the entry does not verify under, so a seed that was replaced cannot come back.
     private def start_over(seeds : Array(Bytes), entry : Persistence::AuditEntry) : HmacRatchet?
       while seed = seeds.first?
         ratchet = HmacRatchet.new(seed, FIRST_KEY_VERSION, @ratchet_every)

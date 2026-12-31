@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_subscriber_spec.cr
+#
+# Tests for writing events to the audit log
+#
+# A write that fails ends the whole spec run, unless the test has set
+# CRE_AUDIT_FAILURE_MODE to warn before.
+#
+# Tests:
+#   No event is lost, even if a write takes longer than the bus would wait
+#   The log keeps up with a fiber that publishes without a pause
+#   An event becomes an entry with its type and its credential
+#   A log that refuses writes raises one alert per outage, with a reason
+#
+# Connects to:
+#   audit_subscriber.cr - the code under test
+#   event_bus.cr, audit_log.cr - where the events come from and where they go
+#   daemon.cr (support) - wait_until waits for an entry
 # ===================
 
 require "../../spec_helper"

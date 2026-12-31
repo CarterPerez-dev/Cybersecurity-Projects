@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # rotations_repo.cr
+#
+# The rotations table in SQLite, with one rotation in flight per credential
+#
+# insert returns false while the credential has a rotation in flight. The check
+# is a condition of the INSERT itself, because another process could start a
+# rotation between a check and the insert. update_state keeps the
+# failure_reason that is there unless it gets a new one.
+#
+# Connects to:
+#   repos.cr - RotationsRepo, with IN_FLIGHT as the condition
+#   sqlite_persistence.cr - creates it
+#   rotation_orchestrator.cr - inserts a rotation and updates its state
 # ===================
 
 require "db"

@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # event_bus_spec.cr
+#
+# Tests for how events get from publish to the subscribers
+#
+# audit_subscriber_spec.cr covers the Wait mode, which only the audit subscriber
+# uses.
+#
+# Tests:
+#   Every subscriber gets an event, or only those that its block asks for
+#   Timers and signals get their turn while a fiber publishes without a pause
+#   stop ends every wait for room with an error
+#   A slow subscriber in Drop mode loses events
+#
+# Connects to:
+#   event_bus.cr - the code under test
+#   system_events.cr - has the events that are sent
 # ===================
 
 require "../../spec_helper"
@@ -121,8 +136,6 @@ describe CRE::Engine::EventBus do
     ch = bus.subscribe(buffer: 1, overflow: CRE::Engine::EventBus::Overflow::Drop)
     5.times { bus.publish(CRE::Events::SchedulerTick.new) }
     sleep 0.1.seconds
-    # The slow subscriber's channel buffered at most 1 event; rest were dropped.
-    # Drain non-blocking: we should be able to take 0 or 1 event before it would block.
     delivered = 0
     drained = false
     until drained
@@ -134,7 +147,7 @@ describe CRE::Engine::EventBus do
       end
     end
     delivered.should be <= 5
-    delivered.should be < 5 # at least one was dropped
+    delivered.should be < 5
   ensure
     bus.try(&.stop)
   end

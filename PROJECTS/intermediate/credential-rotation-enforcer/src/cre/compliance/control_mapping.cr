@@ -1,16 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # control_mapping.cr
+#
+# Which controls of a framework an audit event is evidence for
+#
+# An event stands only under controls that it proves by itself. The numbers are
+# those of PCI DSS v4.0.1 and ISO/IEC 27001:2022. Earlier editions number their
+# controls differently.
+#
+# Key exports:
+#   ControlMapping - for returns the table of a framework by its name
+#
+# Connects to:
+#   bundle.cr - writes the table of the chosen framework into a bundle
 # ===================
 
 module CRE::Compliance
-  # ControlMapping is the lookup that turns audit event_types into the specific
-  # framework controls they satisfy. The mapping is intentionally opinionated -
-  # each event maps only to controls where it provides direct evidence, not
-  # speculative coverage.
-  #
-  # The numbers are those of PCI DSS v4.0.1 and ISO/IEC 27001:2022. Earlier
-  # editions number their controls differently.
   module ControlMapping
     SOC2 = {
       "rotation.completed"      => ["CC6.1", "CC6.6"],

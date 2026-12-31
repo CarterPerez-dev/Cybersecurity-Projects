@@ -1,17 +1,27 @@
 # ===================
 # ©AngelaMos | 2026
 # state.cr
+#
+# What the screen shows: active rotations, recent events and a few counts
+#
+# apply takes in one event. The bus drops events if the screen cannot keep up,
+# so nothing here may count on having seen all of them. The progress of a
+# rotation, for example, follows from the name of its step.
+#
+# Key exports:
+#   State - apply for events, update_counts and forget for snapshotter.cr
+#   RotationRow, EventRow - one line on the screen each
+#
+# Connects to:
+#   tui.cr - applies the events of the bus
+#   snapshotter.cr - brings the counts from the database
+#   renderer.cr - draws it
 # ===================
 
 require "../events/credential_events"
 require "../events/system_events"
 
 module CRE::Tui
-  # State holds the rolling view of recent events for the TUI to render.
-  # Updated synchronously from the event subscriber; rendering reads it.
-  #
-  # The bus drops events when the terminal is slow, so nothing in here may
-  # depend on having seen all of them.
   class State
     MAX_RECENT_EVENTS    = 20
     MAX_ACTIVE_ROTATIONS = 10

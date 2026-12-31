@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # dsl_spec.cr
+#
+# Tests for policies in the form in which a policy file has them
+#
+# Tests:
+#   A policy block puts a policy with all its settings into the registry
+#   Symbols stand for actions and channels
+#   A match block can use variables from outside of it
+#   A policy without match raises BuilderError
+#
+# Connects to:
+#   dsl.cr - the code under test
+#   policy.cr - has the registry
 # ===================
 
 require "../../spec_helper"

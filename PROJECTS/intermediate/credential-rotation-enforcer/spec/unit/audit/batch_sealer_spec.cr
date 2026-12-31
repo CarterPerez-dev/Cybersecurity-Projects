@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # batch_sealer_spec.cr
+#
+# Tests for sealing audit entries into signed batches
+#
+# Tests:
+#   A batch has the range, the root and a signature that verifies
+#   Without new entries there is no batch, and a batch has only new entries
+#   A second sealer is locked out while a batch is being signed
+#   A new signing key raises the number of the key and logs a warning
+#
+# Connects to:
+#   batch_sealer.cr - the code under test
+#   signing.cr - signs, and verifies the result
+#   other_writer.cr - tries to write while InterruptedSigner signs
 # ===================
 
 require "log/spec"

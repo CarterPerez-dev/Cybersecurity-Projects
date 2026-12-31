@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # rotator_spec.cr
+#
+# Test that every kind of credential has a rotator
+#
+# It fails for a new kind until bootstrap.cr registers a rotator for it and
+# EVERY_INTEGRATION has the variables that turn it on.
+#
+# Connects to:
+#   credential.cr - has the kinds
+#   bootstrap.cr - registers the rotators
+#   cli.cr (support) - has EVERY_INTEGRATION and the worker
 # ===================
 
 require "../../spec_helper"

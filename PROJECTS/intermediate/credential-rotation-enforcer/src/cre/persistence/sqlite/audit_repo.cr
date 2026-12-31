@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_repo.cr
+#
+# The audit log in SQLite: entries, and the signed batches over them
+#
+# exclusively starts with BEGIN IMMEDIATE, which takes the write lock before the
+# first read, so no other process writes until the transaction ends. SQLite is
+# used through a single connection, so the block has to work with the repo that
+# it gets: any other query waits for that connection and times out.
+#
+# Connects to:
+#   repos.cr - AuditRepo, the contract of these methods
+#   sqlite_persistence.cr - creates it
+#   migrations.cr (sqlite) - has the tables and the triggers on them
+#   audit_log.cr, batch_sealer.cr - write in the block of exclusively
 # ===================
 
 require "db"

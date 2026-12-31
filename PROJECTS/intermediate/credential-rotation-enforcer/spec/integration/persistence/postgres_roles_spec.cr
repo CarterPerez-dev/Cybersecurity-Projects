@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # postgres_roles_spec.cr
+#
+# Tests for the rights that config/postgres-grants.sql gives the daemon role
+#
+# Each test has an owner role and a daemon role of its own. The statements of
+# the file run with the name of that daemon role in the place of cre.
+#
+# Tests:
+#   The daemon role can rotate, write the audit log and seal a batch
+#   It cannot change the log, disable the trigger or take over the table
+#   The error for missing rights names the file, for an old schema cre migrate
+#
+# Connects to:
+#   postgres-grants.sql - the statements under test
+#   migrations.cr (postgres) - raises these errors
+#   postgres.cr - creates the roles and the databases
 # ===================
 
 require "../../spec_helper"

@@ -1,14 +1,26 @@
 # ===================
 # ©AngelaMos | 2026
 # fake_secrets_manager.cr
+#
+# Stand-in for AWS Secrets Manager, with versions and staging labels
+#
+# Labels have to follow the rules that AWS gives for UpdateSecretVersionStage: a
+# label sits on one version, moving it takes the version that has it now, and
+# moving AWSCURRENT leaves AWSPREVIOUS behind. Only the three calls of the
+# rotator have an answer, any other one raises.
+#
+# Key exports:
+#   FakeSecretsManager - values by version, stages by label
+#   put - stores a value from outside, as a person could during a rotation
+#
+# Connects to:
+#   secrets_client.cr - sends the requests that WebMock answers here
+#   aws_secrets_spec.cr - rotates against it
 # ===================
 
 require "json"
 require "webmock"
 
-# Has to follow the rules that the UpdateSecretVersionStage reference gives for staging labels: a
-# label sits on one version, moving it needs the version it sits on now, and moving AWSCURRENT leaves
-# AWSPREVIOUS behind.
 class FakeSecretsManager
   ENDPOINT = "https://secretsmanager.us-east-1.amazonaws.com/"
 

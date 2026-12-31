@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # env_file_spec.cr
+#
+# Tests for the rotator that replaces one value in a .env file
+#
+# Tests:
+#   The live file changes at commit, and only in lines that set the key
+#   A value that may go on in the next line is refused
+#   Owner, group and mode are kept, and a failed write leaves the file alone
+#   A link or a pipe is refused, and a link planted beside it is not followed
+#   A change that somebody makes between apply and commit is kept
+#   Files that a cut-off rotation left behind are removed
+#
+# Connects to:
+#   env_file.cr - the code under test, which RestlessFile extends
+#   full_disk.cr - makes a write fail
 # ===================
 
 require "file_utils"

@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # telegram_bot.cr
+#
+# Telegram bot that answers questions about cre and can start a rotation
+#
+# Viewer chats can only read, operator chats can also use /rotate. In a group,
+# every member has the rights of the group. A bot that is an administrator there
+# also gets the commands for other bots, and leaves them alone. /rotate asks the
+# worker first, so the operator hears at once why nothing would be rotated.
+#
+# Key exports:
+#   TelegramBot - start and stop, and poll_once for a single round
+#
+# Connects to:
+#   telegram.cr - fetches the messages and sends the answers
+#   rotation_worker.cr - ensure_rotatable gives the reason
+#   persistence.cr - has the credentials, the rotations and the audit log
+#   bootstrap.cr - creates it with the two lists of chats
 # ===================
 
 require "json"
@@ -11,22 +27,13 @@ require "../engine/rotation_worker"
 require "../persistence/persistence"
 
 module CRE::Notifiers
-  # TelegramBot does long-polling getUpdates and dispatches commands to
-  # operator handlers. Two ACL tiers:
-  #   - viewer  : read-only commands (/status, /queue, /history, /alerts, /help)
-  #   - operator: viewer + mutating commands (/rotate)
-  #
-  # Authorization is by chat_id; not strictly authentication but adequate for a
-  # single-tenant deployment where the bot token + chat IDs live in env vars.
   class TelegramBot
     Log = ::Log.for("cre.telegram_bot")
 
     HISTORY_SIZE = 10
 
-    # HISTORY_SIZE alerts have to fit into Telegram::MESSAGE_LIMIT.
     ALERT_LENGTH = 300
 
-    # Has to be the event type under which AuditSubscriber records an alert.
     ALERT_RECORD = "alert.raised"
 
     @running : Bool
@@ -87,8 +94,6 @@ module CRE::Notifiers
       end
     end
 
-    # Asks for the bot's own name before it takes any update, so that no command is lost when that
-    # fails.
     def poll_once : Nil
       username = (@username ||= @telegram.username)
       updates = @telegram.get_updates(offset: @last_offset == 0 ? nil : @last_offset, timeout: 5)
@@ -101,7 +106,6 @@ module CRE::Notifiers
       end
     end
 
-    # In a group, '/status@other_bot' is meant for other_bot only, but an administrator gets it too.
     private def for_another_bot?(text : String, username : String) : Bool
       _, at, addressee = text.split.first.partition('@')
       !at.empty? && addressee.compare(username, case_insensitive: true) != 0

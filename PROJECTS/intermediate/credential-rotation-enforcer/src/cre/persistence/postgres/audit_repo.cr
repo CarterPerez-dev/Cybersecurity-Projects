@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_repo.cr
+#
+# The audit log in Postgres: entries, and the signed batches over them
+#
+# exclusively holds an advisory lock until its transaction ends, which keeps
+# every other cre process from appending. All of them have to ask for the same
+# number, so WRITER_LOCK must stay the same in every version. After a lost
+# connection the whole block runs again, so it must do nothing outside of the
+# database.
+#
+# Connects to:
+#   repos.cr - AuditRepo, the contract of these methods
+#   postgres_persistence.cr - creates it
+#   migrations.cr (postgres) - has the tables and the triggers on them
+#   audit_log.cr, batch_sealer.cr - write in the block of exclusively
 # ===================
 
 require "db"
@@ -11,7 +25,6 @@ module CRE::Persistence::Postgres
   class AuditRepo < CRE::Persistence::AuditRepo
     GENESIS_HASH = Bytes.new(32, 0_u8)
 
-    # Every cre process has to ask for the same number, or the lock excludes nobody.
     WRITER_LOCK = 0x6372655f617564_i64
 
     SELECT_ENTRY_COLS = "seq, event_id::text, occurred_at, event_type, actor, target_id::text, payload::text, prev_hash, content_hash, hmac, hmac_key_version"
@@ -20,8 +33,6 @@ module CRE::Persistence::Postgres
     def initialize(@db : DB::Database | DB::Connection)
     end
 
-    # The pool replaces a dead connection by itself for single statements but not for a
-    # transaction, so without retry the first write after a server restart would fail.
     def exclusively(& : AuditRepo -> T) : T forall T
       db = @db.as(DB::Database)
       result = db.retry do

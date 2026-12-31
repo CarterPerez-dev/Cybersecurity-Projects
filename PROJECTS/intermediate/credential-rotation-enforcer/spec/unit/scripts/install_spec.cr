@@ -1,6 +1,25 @@
 # ===================
 # ©AngelaMos | 2026
 # install_spec.cr
+#
+# Tests for install.sh on machines that are made up of stand-ins
+#
+# A Machine is a temporary folder with a home and a PATH of its own, on which
+# git, curl, apt-get, shards and others are small scripts, so nothing is
+# downloaded or compiled. BASH_ENV makes HOME read-only there, because after
+# sudo the installer can switch to the real home of whoever runs this. A test
+# that installs with a BASH_ENV of its own has to keep that line.
+#
+# Tests:
+#   Missing tools, libraries and a Crystal that works are brought along
+#   A folder of somebody else is named with the command that gives it back
+#   Ctrl-C and other signals end it, and nothing half done stays behind
+#   The clone is updated or replaced, and the policies in it are kept
+#   Each shell finds cre, or the missing line is named, also after sudo
+#
+# Connects to:
+#   install.sh - the script under test
+#   shell.cr - runs it in a temporary folder
 # ===================
 
 require "../../spec_helper"

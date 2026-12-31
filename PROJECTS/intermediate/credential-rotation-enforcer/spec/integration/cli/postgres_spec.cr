@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # postgres_spec.cr
+#
+# Tests for cre commands on the Postgres database that DATABASE_URL names
+#
+# Each test gets a new database. Without a test server they are pending.
+#
+# Tests:
+#   audit verify exits with 78 before the schema is there, 0 for a good log
+#   It exits with 2 after a forged change, for which the trigger is disabled
+#   check exits with 0 for an empty inventory, 1 for an overdue credential
+#
+# Connects to:
+#   audit.cr, check.cr - the commands under test
+#   cli.cr (support) - runs them without the developer's own configuration
+#   postgres.cr - creates the databases
 # ===================
 
 require "../../spec_helper"

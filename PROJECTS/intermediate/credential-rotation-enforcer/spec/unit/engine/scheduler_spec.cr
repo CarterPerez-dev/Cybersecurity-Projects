@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # scheduler_spec.cr
+#
+# Tests for the ticks of the scheduler
+#
+# Tests:
+#   The first tick comes at once, and others follow at the interval
+#   After stop there is one more at most
+#
+# Connects to:
+#   scheduler.cr - the code under test
+#   event_bus.cr - carries the ticks
 # ===================
 
 require "../../spec_helper"
@@ -46,10 +56,9 @@ describe CRE::Engine::Scheduler do
     scheduler.start
     sleep 0.18.seconds
     scheduler.stop
-    sleep 0.05.seconds # let final tick land
+    sleep 0.05.seconds
 
     ticks = drain(ch).count(&.is_a?(CRE::Events::SchedulerTick))
-    # Initial + ~3 interval ticks = 3-5 expected; allow some scheduling variance
     ticks.should be >= 2
     ticks.should be <= 6
   ensure
@@ -65,11 +74,11 @@ describe CRE::Engine::Scheduler do
     scheduler.start
     sleep 0.06.seconds
     scheduler.stop
-    drain(ch) # drain whatever was already published
+    drain(ch)
     sleep 0.2.seconds
 
     later = drain(ch).count(&.is_a?(CRE::Events::SchedulerTick))
-    later.should be <= 1 # at most one in-flight tick from the last sleep cycle
+    later.should be <= 1
   ensure
     bus.try(&.stop)
   end

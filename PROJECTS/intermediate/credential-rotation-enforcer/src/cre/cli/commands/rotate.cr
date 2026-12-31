@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # rotate.cr
+#
+# 'cre rotate', which rotates one credential at once
+#
+# The rotation runs inside an engine of its own, so the audit log records it
+# like one of the daemon, under the account that ran the command. A signal does
+# not cut it off. Ctrl+C also ends the tee in 'cre rotate ID | tee log', so
+# announce_delay must swallow its write error: an exception in a signal handler
+# ends the process. Exit code 2 means that commit failed or that the audit log
+# is incomplete. Closing an earlier rotation that was cut off publishes a
+# RotationFailed too, so the reason to print is the one of the last such event.
+#
+# Connects to:
+#   rotation_orchestrator.cr, engine.cr - run the rotation and record it
+#   rotation_worker.cr - only finds the rotator for the credential here
+#   stop_signal.cr - defer lets the rotation finish
+#   bootstrap.cr - has the keys, the rotators and the name of the account
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"
@@ -94,7 +111,6 @@ module CRE::Cli::Commands
       2
     end
 
-    # Nobody may be reading any more: in 'cre rotate ... | tee log', Ctrl+C ends tee as well.
     private def announce_delay(io : IO) : Nil
       io.puts "\nfinishing the rotation first; a second signal quits at once"
     rescue IO::Error
@@ -108,7 +124,6 @@ module CRE::Cli::Commands
       seen
     end
 
-    # The last one counts, because closing an earlier rotation that was cut off is a failure too.
     private def failure_reason(events : Array(CRE::Events::Event)) : String
       events.select(CRE::Events::RotationFailed).last?.try(&.reason) || "unknown"
     end

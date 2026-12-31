@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # output.cr
+#
+# Output formats of 'cre check' and 'cre policy list'
+#
+# json prints all rows as one array, ndjson prints one object per line. The
+# human text is different in each command, so they write it themselves. A name
+# that is no format raises, and cre then ends with exit code 1.
+#
+# Key exports:
+#   OutputFormat - Human, Json or Ndjson
+#   Output - parse_format reads the value of --output, print writes the rows
+#
+# Connects to:
+#   check.cr, policy.cr (commands) - take --output
+#   cli.cr - loads this file for them
 # ===================
 
 require "json"

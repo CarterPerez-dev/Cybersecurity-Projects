@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # check.cr
+#
+# 'cre check', which compares every credential with the policies once
+#
+# Made for CI, but exit code 1 can mean two things. Either a credential is
+# overdue, matches several policies, breaks a match block or has a row that
+# cannot be read. Or cre ran into an error, such as a database that does not
+# answer, and the output begins with 'error:'. A credential that is due soon
+# does not count. In a binary without policies it ends with 78, because it could
+# never report anything. Log lines go to stderr, because stdout may carry JSON.
+#
+# Connects to:
+#   finding.cr - judges a credential, for the daemon as well
+#   output.cr - prints json and ndjson
+#   bootstrap.cr - opens the database
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"

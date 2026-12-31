@@ -1,32 +1,26 @@
 # ===================
 # ©AngelaMos | 2026
 # signer_aws_vector_spec.cr
+#
+# Tests for the exact signature of a request with fixed keys and a fixed time
+#
+# The keys, the host and the time are those of get-vanilla in the SigV4 test
+# suite of AWS. The signature in there does not fit, because this signer also
+# signs X-Amz-Content-SHA256, so the expected one is not from AWS.
+#
+# Tests:
+#   The scope and the list of signed headers are as AWS specifies them
+#   The signature stays the same down to the last byte
+#   Another body or another region gives another signature
+#   A session token is among the signed headers
+#
+# Connects to:
+#   signer.cr - the code under test
 # ===================
 
 require "../../spec_helper"
 require "../../../src/cre/aws/signer"
 
-# AWS publishes a reference SigV4 test suite at
-# https://docs.aws.amazon.com/general/latest/gr/sigv4_signing.html with
-# golden values for canonical request, string-to-sign, and signature.
-#
-# Our signer always emits X-Amz-Content-SHA256 (required by Secrets Manager
-# and all the JSON-protocol services we target), which AWS's "vanilla"
-# reference vectors deliberately omit. So instead of matching the vanilla
-# vector byte-for-byte, we lock in:
-#   1. The exact AWS-spec credential-scope and signed-headers list,
-#   2. A regression-stable signature for a known input set with our
-#      always-on X-Amz-Content-SHA256 header.
-# Any change to canonicalization, key derivation, or header ordering
-# breaks the regression vector — which is the failure mode we care about.
-#
-# Inputs match the published reference suite for everything except the
-# extra signed header:
-#   access_key:  AKIDEXAMPLE
-#   secret_key:  wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY
-#   region:      us-east-1
-#   service:     service
-#   date:        20150830T123600Z (UTC)
 describe CRE::Aws::SigV4 do
   it "produces the AWS-spec credential-scope and signed-headers list" do
     signer = CRE::Aws::SigV4.new(
@@ -65,8 +59,6 @@ describe CRE::Aws::SigV4 do
 
     signer.sign("GET", uri, headers, "", fixed_time)
 
-    # If any of canonicalization / key derivation / signed-headers
-    # ordering / content-sha256 logic changes, this assertion catches it.
     expected = "726c5c4879a6b4ccbbd3b24edbd6b8826d34f87450fbbf4e85546fc7ba9c1642"
     headers["Authorization"].should contain "Signature=#{expected}"
   end
@@ -88,8 +80,6 @@ describe CRE::Aws::SigV4 do
     signer.sign("POST", URI.parse("https://example.amazonaws.com/"), h_a, body, fixed_time)
     signer.sign("POST", URI.parse("https://example.amazonaws.com/"), h_b, "different-body", fixed_time)
 
-    # Two bodies, two different content-sha256 inputs, two different
-    # signatures — proves the body actually flows into the signature.
     h_a["X-Amz-Content-SHA256"].should_not eq h_b["X-Amz-Content-SHA256"]
     h_a["Authorization"].should_not eq h_b["Authorization"]
   end

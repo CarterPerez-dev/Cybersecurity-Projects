@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # batch_sealer.cr
+#
+# Seals new audit entries into a Merkle batch that is signed with Ed25519
+#
+# seal_pending covers everything behind the last batch. Each seal is recorded in
+# the log as well, so it does nothing as long as the new entries are only such
+# records, or an idle daemon would go on sealing for ever. The signature covers
+# the range and the root, but not the number of the signing key.
+#
+# Key exports:
+#   BatchSealer - seal_pending, and pack_message with the bytes to sign
+#   SEAL_RECORD - event type under which audit_subscriber.cr records a seal
+#
+# Connects to:
+#   merkle.cr, signing.cr - compute the root and sign it
+#   batch_sealer_scheduler.cr - calls seal_pending
+#   batch_chain.cr - checks the batches
 # ===================
 
 require "log"
@@ -16,7 +32,6 @@ module CRE::Audit
 
     FIRST_KEY_VERSION = 1
 
-    # Has to be the event type under which AuditSubscriber records a seal.
     SEAL_RECORD = "audit.batch.sealed"
 
     def initialize(
@@ -31,8 +46,6 @@ module CRE::Audit
         start_seq = previous ? previous.end_seq + 1 : 1_i64
         end_seq = audit.latest_seq
         entries = audit.range(start_seq, end_seq)
-        # Every seal is recorded in the log as well. Sealing that record alone would write another
-        # one, and an idle daemon would go on like that for ever.
         next if entries.all?(&.event_type.==(SEAL_RECORD))
 
         root = Merkle.root(entries.map(&.content_hash))

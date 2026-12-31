@@ -1,6 +1,11 @@
 # ===================
 # ©AngelaMos | 2026
 # commands.cr
+#
+# Loads every subcommand for cli.cr
+#
+# None of them requires option_parser or output.cr, although they use both:
+# cli.cr loads these two as well.
 # ===================
 
 require "./commands/run"

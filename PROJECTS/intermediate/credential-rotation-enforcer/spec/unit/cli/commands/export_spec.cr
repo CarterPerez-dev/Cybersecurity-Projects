@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # export_spec.cr
+#
+# Tests for 'cre export'
+#
+# Tests:
+#   The bundle is signed and has the public key in it
+#   Without a signing key nothing is written unless --allow-unsigned is given
+#   It warns when no batch was ever sealed
+#   No database, an empty log or an unknown framework leaves no file behind
+#
+# Connects to:
+#   export.cr - the code under test
+#   verify_bundle.cr - rejects the bundle that came with the warning
+#   cli.cr (support) - writes the log and runs cre
 # ===================
 
 require "compress/zip"

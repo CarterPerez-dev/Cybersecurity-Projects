@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # policy.cr
+#
+# A policy, and the registry of the policies that are compiled into cre
+#
+# The matcher picks the credentials that a policy is for, and their age counts
+# from rotation_anchor. REGISTRY fills up when the program starts, because each
+# policy file adds its policies then. Only specs clear it.
+#
+# Key exports:
+#   Policy - matches?, overdue? and in_warning_window?
+#   Action, Channel - what enforce and notify_via can name
+#   registry - the policies of this binary
+#
+# Connects to:
+#   builder.cr, dsl.cr - create the policies and register them
+#   finding.cr - applies them to the credentials
+#   evaluator.cr, check.cr, policy.cr (commands) - read the registry
 # ===================
 
 require "../domain/credential"

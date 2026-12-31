@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # evaluator_spec.cr
+#
+# Tests for the policy evaluator, called directly and run by ticks
+#
+# Tests:
+#   An overdue credential is a violation, with a rotation or with an alert
+#   Reports come once a day, requests for a rotation on every tick
+#   Two policies for one credential give an alert and no rotation
+#   Rows that cannot be read and database errors do not stop the evaluation
+#   It does not hold up the bus, and it publishes nothing more after stop
+#
+# Connects to:
+#   evaluator.cr - the code under test
+#   dsl.cr - writes some of the policies
+#   daemon.cr (support) - has the other policies and the credentials
 # ===================
 
 require "../../spec_helper"
@@ -19,7 +33,6 @@ private def fresh_persistence
   persist
 end
 
-# Drain non-blocking; returns whatever events arrived without waiting.
 private def drain(ch : ::Channel(CRE::Events::Event)) : Array(CRE::Events::Event)
   out = [] of CRE::Events::Event
   loop do
@@ -33,7 +46,6 @@ private def drain(ch : ::Channel(CRE::Events::Event)) : Array(CRE::Events::Event
   out
 end
 
-# Run the bus dispatcher inline for a few ticks so subscribers see events.
 private def settle(bus : CRE::Engine::EventBus, duration : Time::Span = 0.1.seconds)
   sleep duration
 end

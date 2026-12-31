@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # client_spec.cr
+#
+# Tests for the Vault client, with WebMock in the place of Vault
+#
+# Tests:
+#   read_dynamic returns the login and its lease, and asks only once
+#   revoke_lease names the lease, and tries again after a 502
+#   renew_lease returns the new duration
+#   A status of 404 raises VaultError
+#
+# Connects to:
+#   client.cr (vault) - the code under test
 # ===================
 
 require "../../spec_helper"

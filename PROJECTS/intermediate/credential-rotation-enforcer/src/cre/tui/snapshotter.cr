@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # snapshotter.cr
+#
+# Asks the database for what the events do not tell the screen
+#
+# Every 5 seconds it counts the credentials, those that are due soon or overdue,
+# and the rotations completed in the last 24 hours. It also takes rotations off
+# the screen that are not in flight any more, because the bus may have dropped
+# their end. For that it has to read the screen before the database. The other
+# way round, a rotation that starts in between would vanish.
+#
+# Connects to:
+#   state.cr - takes the counts and forgets rotations
+#   finding.cr - says which credentials are due, as for 'cre check'
+#   persistence.cr - has the credentials and the rotations
+#   watch.cr - runs it beside the TUI
 # ===================
 
 require "log"
@@ -10,10 +24,6 @@ require "../policy/finding"
 require "../policy/policy"
 
 module CRE::Tui
-  # Snapshotter polls the persistence layer at a low frequency and updates
-  # State#creds_total / due_now / overdue / completed_24h. The TUI render
-  # path reads the cached snapshot, never the database — so a slow query
-  # can't stall frame paint.
   class Snapshotter
     Log = ::Log.for("cre.tui.snapshotter")
 
@@ -58,8 +68,6 @@ module CRE::Tui
       Log.warn(exception: ex) { "tui snapshot refresh failed" }
     end
 
-    # A rotation whose last event was dropped would stay on the screen for good. What is shown has to
-    # be looked at first, because another rotation may start before the database has answered.
     private def forget_finished_rotations : Nil
       shown = @state.active.keys
       running = @persistence.rotations.in_flight.map(&.credential_id)

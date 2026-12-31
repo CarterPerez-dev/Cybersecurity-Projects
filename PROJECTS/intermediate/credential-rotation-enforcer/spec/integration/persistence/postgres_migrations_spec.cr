@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # postgres_migrations_spec.cr
+#
+# Tests for the upgrade of a Postgres database that is already in use
+#
+# migrate_to builds the schema of an earlier version, and EVENTS has one record
+# of every type that earlier versions wrote. They stored it as jsonb, which does
+# not keep the text that was hashed. So AWKWARD has to hold every kind of
+# character that JSON encoders write in different ways.
+#
+# Tests:
+#   Only a database with the tables of cre counts as set up
+#   Records stored as jsonb verify after the upgrade, odd ones are left alone
+#   A completed rotation no longer counts as in flight
+#   A step that fails part way is undone and can run again
+#
+# Connects to:
+#   migrations.cr (postgres) - the steps under test
+#   audit_log.cr - verifies the upgraded log
+#   postgres.cr - creates a database for each test
 # ===================
 
 require "../../spec_helper"
@@ -11,7 +29,6 @@ private alias Migrations = CRE::Persistence::Postgres::Migrations
 
 private SEED = Bytes.new(32) { |i| (i + 1).to_u8 }
 
-# Has to hold every character class that JSON encoders disagree on.
 private AWKWARD = "quote \" backslash \\ slash / newline \n return \r tab \t bell \u0007 delete \u007f accent \u00e9 han \u6f22"
 
 private EVENTS = {

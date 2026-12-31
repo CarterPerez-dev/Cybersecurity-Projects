@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # builder_spec.cr
+#
+# Tests for the policy builder and the mistakes that it refuses
+#
+# Tests:
+#   A complete policy keeps every setting
+#   An unknown channel is refused, and the error names the valid ones
+#   A warn_at that is not shorter than max_age is refused
+#   A policy without match, max_age or enforce is refused
+#
+# Connects to:
+#   builder.cr - the code under test
 # ===================
 
 require "../../spec_helper"

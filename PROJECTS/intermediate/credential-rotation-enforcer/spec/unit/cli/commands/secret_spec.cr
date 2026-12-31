@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # secret_spec.cr
+#
+# Tests for 'cre secret show', after two rotations with a fake Vault
+#
+# Tests:
+#   The current login is printed, or the one that --version names
+#   The read is recorded, and nothing is printed when that fails
+#   A swapped ciphertext and a version of another credential do not open
+#   Log lines go to stderr, because stdout carries the secret
+#   Both keys are needed
+#
+# Connects to:
+#   secret.cr - the code under test
+#   rotate.cr - stores the versions that are read here
+#   fake_vault.cr - issues the logins
+#   cli.cr (support) - runs cre in an empty folder
 # ===================
 
 require "../../../spec_helper"

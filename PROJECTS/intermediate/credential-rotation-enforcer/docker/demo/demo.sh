@@ -2,11 +2,22 @@
 # ©AngelaMos | 2026
 # demo.sh
 #
-# The full demo: real services in Docker, and one credential for each rotator.
+# The full demo: real services in Docker, and one credential for each rotator
 #
 #   docker/demo/demo.sh up           start the services and prepare them
 #   docker/demo/demo.sh cre <args>   run cre against them, for example: cre run
 #   docker/demo/demo.sh check        wait until every rotator has done its work, then verify the log
+#
+# demo_cre replaces the shell that calls it, so that a signal meant for cre
+# reaches it. Where the script has to go on afterwards, it calls demo_cre in a
+# subshell. The keys in there protect nothing but the demo. They must not
+# change, because a second run goes on with the database of the first.
+#
+# Connects to:
+#   cre_demo.cr - becomes bin/cre-demo
+#   docker-compose.yml - has the four services
+#   seed.sql - puts the four credentials into the database
+#   justfile - demo-full, demo-full-check and demo-cre call it, no other recipe
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,8 +27,6 @@ EVERY_ROTATOR="AwsSecretsmgr EnvFile GithubPat VaultDynamic"
 
 compose() { docker compose -f docker/docker-compose.yml "$@"; }
 
-# Replaces the shell it is called in, so that a signal meant for cre reaches it. The keys protect
-# nothing but the demo's own database, and stay the same because a second run goes on with it.
 demo_cre() {
     local postgres localstack vault github
     postgres="$(compose port postgres 5432)"

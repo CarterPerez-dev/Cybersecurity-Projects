@@ -1,6 +1,15 @@
 # ===================
 # ©AngelaMos | 2026
 # kek_spec.cr
+#
+# Tests for reading the KEK from an environment variable
+#
+# Tests:
+#   64 hex characters give a key of 32 bytes, with its version and its source
+#   A value of another length and a missing variable raise InvalidKekError
+#
+# Connects to:
+#   kek.cr - the code under test
 # ===================
 
 require "../../spec_helper"

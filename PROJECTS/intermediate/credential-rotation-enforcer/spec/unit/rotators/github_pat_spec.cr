@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # github_pat_spec.cr
+#
+# Tests for the GitHub token rotator
+#
+# Tests:
+#   The four steps create a token, try it out and delete the old one
+#   A token that the API rejects does not pass verify
+#   A rollback deletes the new token
+#   The new token goes to the configured API and never to api.github.com
+#   An old token that is gone counts as deleted, any other error does not
+#
+# Connects to:
+#   github_pat.cr - the code under test
+#   fake_github.cr - the configured API in one of the tests
 # ===================
 
 require "../../spec_helper"
@@ -46,7 +59,7 @@ describe CRE::Rotators::GithubPatRotator do
     new_secret.metadata["old_pat_id"].should eq "111"
     String.new(new_secret.ciphertext).should eq "ghp_new"
 
-    rotator.apply(cred, new_secret) # no-op
+    rotator.apply(cred, new_secret)
 
     WebMock.stub(:get, "https://api.github.com/user")
       .with(headers: {"Authorization" => "Bearer ghp_new"})

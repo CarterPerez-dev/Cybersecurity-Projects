@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # migrations.cr
+#
+# The schema of the SQLite database, step by step
+#
+# Each step runs once, in one transaction with its number, so a step that fails
+# half-way can run again. Triggers refuse to change or delete a row of the two
+# audit tables, but SQLite has no roles: whoever can write the file can drop
+# them.
+#
+# Key exports:
+#   MIGRATIONS - all steps in order
+#   run - applies the ones that schema_migrations does not list
+#
+# Connects to:
+#   sqlite_persistence.cr - migrate! calls run
+#   migrate_spec.cr, sqlite_persistence_spec.cr - read MIGRATIONS
 # ===================
 
 require "db"

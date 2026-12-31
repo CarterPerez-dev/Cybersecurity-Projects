@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # credentials_repo.cr
+#
+# The credentials table in Postgres
+#
+# Ids and tags are uuid and jsonb in the table and travel as text. update sets
+# updated_at to the current time and leaves kind, external_id and created_at as
+# they are.
+#
+# Connects to:
+#   repos.cr - CredentialsRepo also sorts out the rows that do not parse
+#   postgres_persistence.cr - creates it
+#   credential.cr - what a row becomes
 # ===================
 
 require "db"

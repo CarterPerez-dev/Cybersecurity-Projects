@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # tier_1.cr
+#
+# The story of 'cre demo': an overdue key in a .env file is found and replaced
+#
+# Engine, evaluator and worker are the real ones. The database is in memory and
+# the .env file a temporary one, so nothing is left at the end. The policy is
+# built in here, because a fresh clone has none. What is printed about the
+# rotation comes from the events on the bus. The HMAC key is all zeros, which
+# only does for a log that nobody keeps.
+#
+# Connects to:
+#   demo.cr - runs it for 'cre demo'
+#   engine.cr, rotation_worker.cr, evaluator.cr - do the work
+#   env_file.cr - replaces the key in the file
+#   tier_1_spec.cr - checks the whole story
 # ===================
 
 require "../engine/engine"

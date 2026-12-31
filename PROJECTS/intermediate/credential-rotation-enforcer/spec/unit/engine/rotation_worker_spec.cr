@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # rotation_worker_spec.cr
+#
+# Tests for which requests turn into a rotation, and when
+#
+# In during_a_rotation the bus waits an hour for a subscriber whose buffer is
+# full. After the usual 5 seconds it would drop the event, and nobody would see
+# that the worker does not take its requests.
+#
+# Tests:
+#   Without a rotator, the right tags or a deliver_to file nothing is rotated
+#   A rotation of another process is left alone, one cut off by a crash is not
+#   A failed one is not tried on every tick, but a person's request always is
+#   While one runs the bus never waits, and each credential is rotated once
+#   stop waits for the rotation that is running and starts no other
+#
+# Connects to:
+#   rotation_worker.cr - the code under test
+#   daemon.cr (support) - runs it with an evaluator and a tick of 50 ms
+#   stub_rotator.cr, fake_vault.cr - rotate without a file and without a server
 # ===================
 
 require "../../spec_helper"
@@ -59,7 +77,6 @@ private class GatedRotator < StubRotator
   end
 end
 
-# The bus has to wait for a subscriber for an hour, or it would hide one that does not take its events.
 private def during_a_rotation(others = [] of CRE::Domain::Credential, & : CRE::Engine::EventBus, CRE::Engine::RotationWorker, GatedRotator, CRE::Persistence::Sqlite::SqlitePersistence ->) : Nil
   first = DaemonSpec.credential
   DaemonSpec.database(first) do |persist|

@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # client.cr
+#
+# Client for what the rotation of a database login asks of Vault
+#
+# Every read of a role creates another login, so read_dynamic sends its request
+# only once. If the answer gets lost, nobody knows that login, and it stays
+# valid until its lease ends.
+#
+# Key exports:
+#   Client - read_dynamic, renew_lease and revoke_lease
+#   DynamicSecret - a login and its lease
+#   VaultError - any status from 300 on
+#
+# Connects to:
+#   retry.cr - sends the requests
+#   vault_dynamic.cr - rotates a login with them
+#   bootstrap.cr - creates it from VAULT_ADDR and VAULT_TOKEN
 # ===================
 
 require "http/client"
@@ -26,7 +42,6 @@ module CRE::Vault
     def initialize(@addr : String, @token : String)
     end
 
-    # Vault creates a new login for every one of these requests.
     def read_dynamic(role_path : String) : DynamicSecret
       json = http_get("/v1/#{role_path}", attempts: 1)
       data = json["data"]

@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # envelope_spec.cr
+#
+# Tests for sealing a secret under a KEK and opening it again
+#
+# Tests:
+#   A sealed secret opens again and names its algorithm and its KEK version
+#   It does not open with another AAD
+#   The same secret sealed twice gives two ciphertexts and two wrapped keys
+#
+# Connects to:
+#   envelope.cr - the code under test
+#   kek.cr - reads the KEK from a variable that the test sets
 # ===================
 
 require "../../spec_helper"

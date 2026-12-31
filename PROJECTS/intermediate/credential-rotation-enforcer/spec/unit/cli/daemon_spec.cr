@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # daemon_spec.cr
+#
+# Tests for the daemon, most of them through 'cre run' and 'cre watch'
+#
+# Tests:
+#   Telegram hears of a violation and gets its answers, with both commands
+#   The first lines say what is switched on
+#   stop returns with a stuck audit log, and the new secret is withdrawn
+#   'cre watch' logs to a file, or ends before it touches the database
+#
+# Connects to:
+#   daemon.cr (src) - the code under test
+#   run.cr, watch.cr - start it
+#   cli.cr, daemon.cr (support) - run a command, and make a policy for it
+#   fake_telegram.cr, fake_vault.cr - answer the requests
+#   stuck_audit_repo.cr - stands for a database that has stopped answering
 # ===================
 
 require "log/spec"

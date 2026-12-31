@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # secrets_client.cr
+#
+# Client for the three calls of AWS Secrets Manager that a rotation needs
+#
+# Each call is a signed POST, and X-Amz-Target names the operation. Every
+# request may be sent more than once. For put_secret_value that is safe because
+# of the ClientRequestToken: AWS recognizes it and stores the value only once.
+# endpoint replaces the address of the region, for LocalStack.
+#
+# Key exports:
+#   SecretsManagerClient - store a value, read it, and move a staging label
+#   SecretVersion - secret_string is nil for a binary secret
+#   AwsApiError - any status from 300 on, with the error code of AWS
+#
+# Connects to:
+#   signer.cr - signs the requests
+#   retry.cr - sends them
+#   aws_secrets.cr - rotates a secret with them
+#   bootstrap.cr - creates it from the AWS_ variables
 # ===================
 
 require "http/client"
@@ -36,7 +54,6 @@ module CRE::Aws
       @signer = SigV4.new(@access_key_id, @secret_access_key, @region, "secretsmanager", @session_token)
     end
 
-    # Stages a new secret version with the AWSPENDING label.
     def put_secret_value(secret_id : String, secret_string : String, version_stages : Array(String) = [AWSPENDING]) : SecretVersion
       payload = {
         "SecretId"           => secret_id,

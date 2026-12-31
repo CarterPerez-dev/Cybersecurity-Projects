@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # run.cr
+#
+# 'cre run', the daemon without a screen
+#
+# The log goes to stdout. INT or TERM stops the daemon once the rotation that is
+# running has finished. Exit code 2 means that the audit log did not get
+# everything.
+#
+# Connects to:
+#   daemon.cr - does the work
+#   stop_signal.cr - waits for INT or TERM
+#   bootstrap.cr - has the tick interval and sends the log to stdout
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"

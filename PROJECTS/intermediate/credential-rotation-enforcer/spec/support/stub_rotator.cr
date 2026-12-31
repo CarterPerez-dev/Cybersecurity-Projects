@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # stub_rotator.cr
+#
+# Rotator for specs that replaces nothing and remembers what it was asked
+#
+# By default every step succeeds at once, without a file and without a server.
+# can_rotate: false has it decline every credential, verified: false has it fail
+# at verify, and duration is the time that generate takes.
+#
+# Key exports:
+#   StubRotator - generated_for has the credential id of every call of generate
+#   declined_credentials - the ids that it was asked about and declined
+#
+# Connects to:
+#   rotator.cr - the contract of the four steps
+#   rotation_worker_spec.cr, telegram_bot_spec.cr, channels_spec.cr - use it
 # ===================
 
 require "../../src/cre/rotators/rotator"

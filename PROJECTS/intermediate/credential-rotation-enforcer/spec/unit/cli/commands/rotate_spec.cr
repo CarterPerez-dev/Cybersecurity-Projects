@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # rotate_spec.cr
+#
+# Tests for 'cre rotate' with a fake Vault
+#
+# Tests:
+#   Without one of the two keys nothing is issued and nothing is revoked
+#   The audit log names the account that ran it, and who used sudo
+#   A rotation that was cut off raises an alert and starts over
+#   A rotation that is still running stops the command
+#   The new login is stored, and the command says how to read it
+#
+# Connects to:
+#   rotate.cr - the code under test
+#   fake_vault.cr - issues logins and keeps a list of the revoked ones
+#   cli.cr (support) - runs cre in an empty folder
 # ===================
 
 require "../../../spec_helper"

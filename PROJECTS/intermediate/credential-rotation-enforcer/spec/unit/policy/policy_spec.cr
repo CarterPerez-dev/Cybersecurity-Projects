@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # policy_spec.cr
+#
+# Tests for what a policy says about the age of a credential
+#
+# Tests:
+#   The matcher decides which credentials a policy is for
+#   Age counts from the last rotation, or from created_at if there was none
+#   An edit of the credential does not reset its age
+#   The warning window lies between warn_at and max_age
+#
+# Connects to:
+#   policy.cr - the code under test
 # ===================
 
 require "../../spec_helper"
@@ -89,7 +100,7 @@ describe CRE::Policy::Policy do
       kind: CRE::Domain::CredentialKind::EnvFile,
       name: "n", tags: {} of String => String,
       created_at: Time.utc - 30.days,
-      updated_at: Time.utc, # tag/name was just edited
+      updated_at: Time.utc,
       last_rotated_at: Time.utc - 30.days,
     )
     p.overdue?(just_renamed).should be_true

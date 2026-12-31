@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # state_spec.cr
+#
+# Tests for what an event changes on the screen
+#
+# Tests:
+#   A rotation moves on with its steps, and is gone once it has completed
+#   Its progress follows from the step, whatever events were lost before
+#   A failed rotation is listed as such
+#   Only the last 20 events are kept
+#
+# Connects to:
+#   state.cr - the code under test
+#   credential_events.cr - most of the events
 # ===================
 
 require "../../spec_helper"

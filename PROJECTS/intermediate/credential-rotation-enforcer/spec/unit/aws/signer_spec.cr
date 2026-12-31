@@ -1,14 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # signer_spec.cr
+#
+# Tests for the headers that the AWS signer adds to a request
+#
+# The exact value of a signature is tested in signer_aws_vector_spec.cr.
+#
+# Tests:
+#   The same request at the same time gets the same signature
+#   Authorization, the date, the hash of the body and Host are well formed
+#   Another body gives another signature
+#   A session token is sent and signed
+#
+# Connects to:
+#   signer.cr - the code under test
 # ===================
 
 require "../../spec_helper"
 require "../../../src/cre/aws/signer"
 
-# Reference SigV4 vector from AWS docs:
-# https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-test-suite.html
-# Using the well-known "get-vanilla" test vector adapted for our API.
 describe CRE::Aws::SigV4 do
   it "signs a request idempotently for the same time" do
     signer = CRE::Aws::SigV4.new(

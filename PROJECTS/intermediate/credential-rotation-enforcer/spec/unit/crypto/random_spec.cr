@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # random_spec.cr
+#
+# Tests for the random bytes and for the comparison in constant time
+#
+# Only the results of the comparison are tested, not the time it takes.
+#
+# Tests:
+#   bytes and hex give as much as was asked for, and bytes differ each time
+#   Two slices are only equal with the same size and the same bytes
+#
+# Connects to:
+#   random.cr - the code under test
 # ===================
 
 require "../../spec_helper"
