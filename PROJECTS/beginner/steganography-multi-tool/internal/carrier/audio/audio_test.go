@@ -3,6 +3,20 @@
 audio_test.go
 
 Round-trip, FLAC-in, rejection, capacity, and sniff tests for the LSB audio carrier
+
+The FLAC covers come from the encoder of mewkiz/flac, which crypha itself never
+calls. One test lowers maxSamples, because the real limit would take a gigabyte.
+
+Tests:
+  Payloads come back from WAV and FLAC covers, and one that fills a WAV exactly
+  A FLAC cover leads to a WAV file, and only WAV files are sniffed and revealed
+  Other formats and depths, damaged files and too many samples are refused
+  An encrypted envelope comes back byte for byte
+
+Connects to:
+  audio.go, wav.go - the code under test
+  wav_test.go - takes its samples and payloads from here
+  envelope.go - packs the encrypted envelope
 */
 
 package audio

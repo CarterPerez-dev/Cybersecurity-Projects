@@ -2,7 +2,20 @@
 ©AngelaMos | 2026
 limits_test.go
 
-Tests that oversized covers and images are refused before the QR encoder or an image decoder works on them
+Tests that oversized covers and images are refused without being encoded or decoded as a whole
+
+skip2 gets the first 293 bytes of a cover, more than the largest supported
+symbol holds. bmpClaiming makes the huge images, a header without pixels.
+
+Tests:
+  Only an image with the size of a symbol is decoded
+  A cover of 4 MiB is refused without using much memory
+  The longest covers are 288 digits, 174 capitals or 119 other bytes
+  A stego saved again as a JPEG of quality 80 can still be revealed
+
+Connects to:
+  qr.go, matrix.go - the code under test
+  qr_test.go - has testCover and qrRandom()
 */
 
 package qr

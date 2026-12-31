@@ -3,6 +3,14 @@
 compress.go
 
 Optional flate compression applied before encryption in the payload envelope
+
+A small file can inflate to a thousand times its size, so decompress stops at
+256 MiB. compress refuses more than that as well, so that Pack never builds an
+envelope that Unpack would refuse.
+
+Connects to:
+  envelope.go - calls both functions
+  payload.go - has the limit, and calls compress() in EnvelopeSize
 */
 
 package payload

@@ -3,6 +3,17 @@
 steps.go
 
 Per-operation wizard step labels, current-step mapping, and contextual footer hints
+
+stepLabels and stepStages have to list the same steps in the same order, because
+the place that stepIndex finds in the stages is used for the labels. footerHints
+only names the keys, update.go handles them. During a run, at the passphrase
+prompt and at the result, the stepper stays on the last step.
+
+Connects to:
+  model.go - has the stages, and hasTechniques() for the extra step of a PDF
+  view.go - passes the steps and the hints on to chrome.go
+  chrome.go - has keyHint, and draws the stepper and the footer
+  update.go - handles the keys
 */
 
 package tui

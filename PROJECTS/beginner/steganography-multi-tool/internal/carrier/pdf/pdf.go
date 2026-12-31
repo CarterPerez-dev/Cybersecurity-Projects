@@ -3,6 +3,28 @@
 pdf.go
 
 PDF carrier with three techniques: embedded-file attachment, Info-dict metadata keys, and raw append-after-EOF
+
+Hide removes an older payload, whichever technique put it there, and reads the
+new one back before it writes the file. Still, an older one can stay in the file
+without an error. With attachment, the default, that can happen if another
+program did not sort the attachments by the bytes of their names, because pdfcpu
+may then fail to remove one and return no error. metadata and append return
+ErrNotReadBack in that case, but they miss an attachment if pdfcpu cannot list
+the attachments. append also misses attachments and metadata if pdfcpu cannot
+open the PDF, and an appended payload if other bytes follow it. Reveal looks for
+an attachment, then for metadata, then at the end of the file. pdfcpu crashes on
+some legal PDFs, so every call to it goes through guard. No test covers two of
+its settings: ConfigPath stops it from writing into the user's config directory,
+and Cmd from deleting resources that a page declares but does not use.
+
+Key exports:
+  New - Carrier for one technique, the registry has the one for attachments
+  Technique, TechniqueAttachment, TechniqueMetadata, TechniqueAppend - The three
+  ErrLocked, ErrPayloadTooLarge, ErrNotReadBack and others - Why Hide refuses
+
+Connects to:
+  carrier.go - has the interface, and the registry that init adds it to
+  engine.go - calls New() with the technique that the user picked
 */
 
 package pdf

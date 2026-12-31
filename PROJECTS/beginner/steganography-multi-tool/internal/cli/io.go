@@ -3,6 +3,17 @@
 io.go
 
 Payload source reading and revealed-output writing for the crypha CLI
+
+Only the owner can read a new file, but one that exists keeps its mode when it
+is overwritten. A payload that is binary or has control characters other than
+line breaks and tabs is not printed on a terminal, because it could change what
+the user sees or write to the clipboard. Into a pipe it goes as it is.
+
+Connects to:
+  hide.go - calls readPayloadSource() and writeOutputFile()
+  reveal.go - calls writeRevealed() and writeOutputFile()
+  report.go - TerminalSafe() judges the payload
+  flags.go - has the file mode and the path that stands for stdin
 */
 
 package cli

@@ -2,7 +2,21 @@
 ©AngelaMos | 2026
 cli.go
 
-Descriptive catalog metadata for each carrier, surfaced by the formats and help output
+Descriptive catalog metadata for each carrier, surfaced by the formats command and the wizard
+
+The keys are the names that the carriers register with. A carrier without an
+entry still works, but both lists show it without a description. The wizard also
+gets the extension of the file name that it suggests from Output. The Notes are
+not shown anywhere.
+
+Key exports:
+  FormatDetails - The catalog, with one entry for each carrier
+  FormatDetail - What a carrier does, which covers it takes, what it writes
+
+Connects to:
+  report.go - Formats() prints the catalog as a table or as JSON
+  model.go - formatItems() and outputExt() use it for the wizard
+  covers_test.go (image) - compares the Output of images with a real stego
 */
 
 package config

@@ -3,6 +3,20 @@
 cli_test.go
 
 End-to-end tests that drive the crypha commands through the cobra tree
+
+run executes one command line. TestMain removes CRYPHA_PASSPHRASE first, because
+an exported one would encrypt every payload.
+
+Tests:
+  Every format hides and reveals, with --format and without it
+  PDF techniques, payloads from a file or stdin, and the stego as an argument
+  Keys from -k and CRYPHA_PASSPHRASE, AES-256-GCM and --strength high
+  The JSON is valid, and reveal --json has the payload in base64
+  Wrong or missing flags lead to an error that names the problem
+
+Connects to:
+  root.go - has newRootCmd(), the command tree under test
+  interactive_test.go, passphrase_test.go and others - use run() as well
 */
 
 package cli

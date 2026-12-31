@@ -3,6 +3,16 @@
 carrier_test.go
 
 Registry behaviour tests using fake carriers
+
+A fakeCarrier accepts a file that begins with the byte it was given. Both tests
+start with an empty registry.
+
+Tests:
+  Get finds a carrier by its name, and both lists are sorted by name
+  Detect returns the carrier that accepts the file, or none at all
+
+Connects to:
+  carrier.go - the code under test
 */
 
 package carrier

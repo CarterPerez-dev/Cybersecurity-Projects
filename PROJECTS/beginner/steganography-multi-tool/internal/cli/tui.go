@@ -3,6 +3,15 @@
 tui.go
 
 The tui command plus the terminal check that launches the wizard on a bare invocation
+
+launchInteractive wants both stdin and stdout to be a terminal. It is a
+variable, so that a test can switch it off. The tui command starts the wizard
+without this check.
+
+Connects to:
+  root.go - adds the command, and asks launchInteractive() if crypha got none
+  tui.go (tui) - Run() is the wizard
+  tui_test.go (cli) - replaces launchInteractive
 */
 
 package cli

@@ -3,6 +3,15 @@
 crypto.go
 
 Argon2id key derivation and AEAD selection for the payload envelope
+
+An envelope says how much work its key takes, so a hostile file could ask for
+years. valid refuses more than 16 passes or 2 GiB, and also zero passes or
+threads, on which argon2 would panic. newAEAD picks a cipher by its name for
+Pack, and aeadByID by the byte in an envelope for Unpack.
+
+Connects to:
+  envelope.go - calls these functions
+  payload.go - has the costs of both strengths, the limits and the cipher IDs
 */
 
 package payload

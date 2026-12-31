@@ -3,6 +3,18 @@
 bitio.go
 
 MSB-first bit reader and writer for carriers that embed data bit by bit
+
+Reader and Writer both begin with the highest bit of a byte. The stego files
+that people already have are written in that order, so a change would make them
+unreadable. ReadBit returns io.EOF when no bit is left. WriteBit takes only the
+lowest bit of its argument, and Bytes fills an incomplete byte with zeros.
+
+Key exports:
+  Reader, Writer - Take bytes apart into bits, and join bits to bytes again
+  TotalBits, Remaining, BitsWritten - Counters that only the tests use
+
+Connects to:
+  image.go, audio.go, text.go - hide and reveal their payload with it
 */
 
 package bitio

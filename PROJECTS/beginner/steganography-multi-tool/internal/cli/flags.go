@@ -3,6 +3,13 @@
 flags.go
 
 Shared command and flag identifiers plus small helpers for the crypha cobra tree
+
+pathFromFlagOrArg takes a file from -i or as an argument, but not from both. If
+there is neither, it returns an empty path, which the command has to refuse.
+
+Connects to:
+  root.go, hide.go, reveal.go, capacity.go - use the names and the helpers
+  io.go - uses outFilePerm, stdioPath and stdoutName, and has errAmbiguousPath
 */
 
 package cli

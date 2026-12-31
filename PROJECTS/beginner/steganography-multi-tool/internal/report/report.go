@@ -3,6 +3,20 @@
 report.go
 
 Human-readable tables and JSON rendering for crypha command output
+
+An error can quote a name from a hostile file, so Reason and Printable escape
+control characters. The JSON of a capacity leaves out every number that is 0.
+
+Key exports:
+  Formats, Capacity, HideSummary, RevealStatus, RevealJSON, Version - The output
+  TerminalSafe, Printable - Whether a text is safe to print, and a copy that is
+  Reason - An error as one line, without the package it comes from
+
+Connects to:
+  engine.go - has the results and the list of carriers
+  cli.go, config.go - have the descriptions, the name and the version
+  hide.go, reveal.go, capacity.go, formats.go, version.go - print with it
+  model.go, view.go - use Reason() for the errors in the wizard
 */
 
 package report

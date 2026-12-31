@@ -3,6 +3,20 @@
 qr.go
 
 QR carrier that hides a payload as Reed-Solomon-correctable errors so scanners self-heal to the cover
+
+skip2 draws a clean symbol of the cover text, and Hide XORs the payload into its
+data codewords. In each block it changes at most half as many as the block can
+correct, so that a scanner can still cope with dirt. The largest symbol has room
+for 52 bytes, which is too few for an encrypted envelope.
+
+Key exports:
+  Format - Name of the carrier in the registry
+  ErrCoverTooLarge, ErrPayloadTooLarge, ErrNotQR and others - Why it refuses
+
+Connects to:
+  carrier.go - has the interface, and the registry that init adds it to
+  matrix.go, blocks.go - take a symbol apart and put it together again
+  rs.go - rsDecode() corrects a block, and what it changes is the payload
 */
 
 package qr

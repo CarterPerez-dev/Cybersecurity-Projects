@@ -3,6 +3,20 @@
 text_test.go
 
 Round-trip, incidental-zero-width, normalization, and framing tests for the text carrier
+
+zeroWidth turns bytes into invisible characters, so that a test can build frames
+that are cut off or have a wrong length.
+
+Tests:
+  Payloads come back from any cover, and the visible text stays the same
+  They survive the four Unicode normalization forms and text pasted behind them
+  The newest payload wins over an older one, and over a frame inside itself
+  Damaged frames are ignored, and a failing reader or writer is noticed
+  An encrypted envelope comes back byte for byte
+
+Connects to:
+  text.go - the code under test
+  envelope.go - packs the encrypted envelope
 */
 
 package text

@@ -3,6 +3,14 @@
 gf.go
 
 Arithmetic over GF(2^8) under the QR primitive polynomial for Reed-Solomon coding
+
+Addition is XOR and needs no function. The others work with logarithms, from two
+tables that init fills. gfExp has all powers twice, so that gfMul can look up a
+sum of two logarithms without a modulo. 0 has no inverse, but gfInv returns 1
+for it, so the caller has to check.
+
+Connects to:
+  rs.go - calculates with gfMul(), gfInv() and gfPow()
 */
 
 package qr

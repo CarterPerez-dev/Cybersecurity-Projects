@@ -3,6 +3,17 @@
 report_test.go
 
 Table and JSON rendering tests for command output
+
+Tests:
+  The list of formats has all five carriers, as a table and as JSON
+  A capacity shows what fits, what is unbounded, and the error of a carrier
+  TerminalSafe refuses control characters and invalid UTF-8
+  Printable and Reason escape them, and Reason puts an error on one line
+  The JSON of reveal has the payload, or the path if it went into a file
+
+Connects to:
+  report.go - the code under test
+  engine.go - has the types of the results
 */
 
 package report

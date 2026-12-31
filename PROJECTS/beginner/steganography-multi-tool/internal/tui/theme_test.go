@@ -3,6 +3,17 @@
 theme_test.go
 
 Unit tests for the gradient engine, frame and meter geometry, and pure view helpers
+
+Tests:
+  Gradients and bars are as wide as asked for, and the wordmark is a rectangle
+  From 60 to 160 columns the frame fits, and no line in it is broken
+  The list jumps from one end to the other
+  The encryption form shows its fields, and the keys change them
+  File names, hex previews and carrier labels come out as expected
+
+Connects to:
+  theme.go, chrome.go, view.go, picker.go, secure.go, model.go - under test
+  tui_test.go - has step() and the keys
 */
 
 package tui

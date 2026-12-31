@@ -3,6 +3,20 @@
 envelope_test.go
 
 Round-trip, integrity, and hardening tests for the payload envelope
+
+The two envelopes in hex were built with other libraries. A change that makes
+them unreadable does the same to the stego files that people already have.
+
+Tests:
+  A payload comes back plain, compressed, and encrypted with either cipher
+  Envelopes built with other libraries open
+  One changed bit in the header, the ciphertext or the tag makes Unpack fail
+  A damaged body fails the checksum, whether it is encrypted or not
+  A wrong or missing key, bad magic, another version and a cut envelope fail
+
+Connects to:
+  envelope.go, crypto.go, payload.go - the code under test
+  limits_test.go - has paramsOffset, and uses the secret from here
 */
 
 package payload
@@ -178,7 +192,6 @@ func TestHostileParamsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// zero out the Argon2 time field (offset magic+ver+flags+cipherID)
 	timeOff := len(magic) + 1 + 1 + 1
 	for i := 0; i < 4; i++ {
 		env[timeOff+i] = 0

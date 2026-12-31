@@ -3,6 +3,16 @@
 picker.go
 
 A compact keyboard-driven selection list with an inline blurb for the highlighted item
+
+The list does not know any keys. update.go moves the cursor, which jumps from
+one end of the list to the other. In the list of carriers, an item with an empty
+value stands for auto-detect.
+
+Connects to:
+  model.go - makes the lists of operations, carriers and techniques
+  update.go - calls up(), down() and selected()
+  view.go - draws the list
+  theme.go - has the styles
 */
 
 package tui

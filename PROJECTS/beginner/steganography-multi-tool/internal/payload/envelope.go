@@ -6,6 +6,20 @@ Pack and unpack the crypha payload envelope
 
 Layout: magic(4) ver(1) flags(1) [cipher(1) params(9) salt(16) nonce(12) if encrypted]
         len(4) body(N) crc32(4). The header up to nonce is the AEAD additional data.
+
+Pack compresses first and encrypts second. The checksum covers the body as it is
+stored, so nobody needs a key to check it. It finds accidents only, because
+anybody can compute a new one. Unpack ignores a passphrase if the envelope is
+not encrypted, so a caller who expects encryption has to ask IsEncrypted.
+
+Key exports:
+  Pack, Unpack - Build an envelope, and get the payload out of it
+  Validate, IsEncrypted - Look at an envelope without a key
+
+Connects to:
+  engine.go - calls all four
+  crypto.go, compress.go - encrypt and compress the body
+  payload.go - has the lengths, the limits and the errors
 */
 
 package payload

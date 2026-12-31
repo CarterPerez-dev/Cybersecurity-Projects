@@ -3,6 +3,20 @@
 engine_test.go
 
 Resolution, round-trip, auto-detect, and capacity tests for the shared engine
+
+The round trips here use a text, an image and a QR code. Those with WAV and PDF
+files are in cli_test.go.
+
+Tests:
+  A name leads to its carrier, and a wrong name or technique to an error
+  A payload comes back if the format is given, and also if it is not
+  A QR stego is not taken for an image, and plain bytes are not a stego
+  A missing and a wrong passphrase lead to different errors
+  A locked PDF has room for the append technique only
+
+Connects to:
+  engine.go - the code under test
+  payload.go, pdf.go - have the options and the errors to expect
 */
 
 package engine

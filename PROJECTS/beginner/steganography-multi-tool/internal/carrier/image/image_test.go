@@ -3,6 +3,19 @@
 image_test.go
 
 Round-trip, rejection, capacity, and sniff tests for the LSB image carrier
+
+Most covers are 8 by 8 pixels, which gives room for 20 bytes.
+
+Tests:
+  Payloads come back from PNG and BMP covers, also one that fills the cover
+  Only low bits of red, green and blue change, also in a translucent cover
+  Paletted, 16-bit and JPEG images are refused, and one pixel has no room
+  An encrypted envelope comes back byte for byte
+
+Connects to:
+  image.go - the code under test
+  covers_test.go - uses nrgbaCover(), encodePNG() and encodeBMP() as well
+  envelope.go - packs the encrypted envelope
 */
 
 package image

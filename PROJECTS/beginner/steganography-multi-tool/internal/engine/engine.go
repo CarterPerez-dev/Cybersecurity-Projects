@@ -3,6 +3,22 @@
 engine.go
 
 The shared steganography engine that both frontends drive, wiring carriers to the payload envelope
+
+Without a format, Reveal tries the carriers in alphabetical order, until one
+gives back a valid envelope. The image carrier alone could take an ordinary
+picture for a stego. A passphrase is ignored if the payload is not encrypted, so
+a frontend that expects encryption has to look at Encrypted in the result.
+
+Key exports:
+  Hide, Reveal - Put a payload into a cover, and get it out again
+  Capacity, CapacityAll - Room in a cover, with one carrier or with each
+  ResolveCarrier, Catalog, Techniques - Find a carrier, or list what there is
+  Overhead, EnvelopeSize - What an envelope adds, and how long it will be
+
+Connects to:
+  carrier.go, all.go, pdf.go - the registry, what fills it, and the techniques
+  envelope.go, payload.go - pack, check and open the envelope
+  hide.go, reveal.go, capacity.go, report.go, commands.go, model.go - call it
 */
 
 package engine

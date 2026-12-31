@@ -3,6 +3,20 @@
 text.go
 
 Zero-width Unicode text carrier that appends an invisible framed payload after cover text
+
+U+200B is a 0 and U+2060 is a 1, so every byte of the payload makes the text 24
+bytes longer. A frame starts with a magic number and the length. A text can have
+several frames, left over from an older payload or inside the new one. findFrame
+takes the one that ends last, and of two that end together the one that starts
+first.
+
+Key exports:
+  Format - Name of the carrier in the registry
+  ErrNoPayload - There is no complete frame in the text
+
+Connects to:
+  carrier.go - has the interface, and the registry that init adds it to
+  bitio.go - splits the payload into bits and joins them again
 */
 
 package text

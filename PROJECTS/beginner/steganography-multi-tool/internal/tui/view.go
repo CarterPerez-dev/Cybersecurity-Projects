@@ -3,6 +3,18 @@
 view.go
 
 The render layer: layout composition and one render per wizard stage
+
+An error can quote a name from inside a hostile file, so each one goes through
+report.Reason, which escapes control characters. A revealed payload is shown as
+text only if it is safe for a terminal, and as hex otherwise. The box is 46 to
+88 columns wide, and bubbletea cuts it off if the terminal is narrower.
+
+Connects to:
+  model.go - has the state to show, and hideProblem() for the review step
+  chrome.go, steps.go - the header, the stepper and the footer
+  meter.go, secure.go, picker.go - draw their own parts
+  report.go - Reason() for the errors, TerminalSafe() for the payload
+  theme.go - has the styles and the frame
 */
 
 package tui

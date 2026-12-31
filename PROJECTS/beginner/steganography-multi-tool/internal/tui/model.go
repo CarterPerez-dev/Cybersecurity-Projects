@@ -3,6 +3,21 @@
 model.go
 
 The wizard model: state, flow definition, stage navigation, and engine-facing helpers
+
+flow lists the stages of an operation, and advance and back move along it. Only
+the passphrase prompt is in no flow, update.go goes there and back by itself.
+The items of operationItems have to stand in the order of opHide, opReveal and
+opCapacity, because the position of the cursor becomes the operation.
+
+Key exports:
+  Model - Everything the wizard knows
+  New - A wizard at its first step, encrypting if CRYPHA_PASSPHRASE is set
+
+Connects to:
+  update.go, view.go, steps.go - have the other methods of Model
+  commands.go - has the commands that measure, hide and reveal
+  secure.go, picker.go - the encryption form and the lists inside Model
+  engine.go, cli.go - have the carriers and their descriptions
 */
 
 package tui

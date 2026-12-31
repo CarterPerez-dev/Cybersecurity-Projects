@@ -2,7 +2,17 @@
 ©AngelaMos | 2026
 envelopesize_test.go
 
-Known-answer tests proving EnvelopeSize equals the real packed envelope length
+Tests proving EnvelopeSize equals the real packed envelope length
+
+The wizard compares this size with the capacity of a cover before it embeds.
+
+Tests:
+  The size is the length of what Pack builds, also compressed and encrypted
+  Without compression it is the payload plus Overhead
+  Compression makes it smaller
+
+Connects to:
+  payload.go, envelope.go - the code under test
 */
 
 package payload

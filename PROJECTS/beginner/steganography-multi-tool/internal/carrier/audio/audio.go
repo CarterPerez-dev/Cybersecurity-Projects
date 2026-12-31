@@ -3,6 +3,20 @@
 audio.go
 
 LSB audio carrier for 16-bit PCM WAV covers, accepting FLAC covers decoded to WAV
+
+The low bits of the samples hold a length of 32 bits and then the payload, from
+the first sample on. The stego is always a WAV file, and the tags of its cover
+are lost. A small FLAC file can unpack to gigabytes, so decodeFLAC counts the
+samples and gives up above 2^29.
+
+Key exports:
+  Format - Name of the carrier in the registry
+  ErrNotPCM, ErrTooManySamples and others - Why a file cannot be used
+
+Connects to:
+  carrier.go - has the interface, and the registry that init adds it to
+  wav.go - reads and writes the WAV files
+  bitio.go - splits the payload into bits and joins them again
 */
 
 package audio

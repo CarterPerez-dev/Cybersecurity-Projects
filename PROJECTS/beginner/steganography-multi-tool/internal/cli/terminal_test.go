@@ -3,6 +3,19 @@
 terminal_test.go
 
 Tests for what revealed payloads and error messages can do to a terminal
+
+The hostile payloads would change the window title, write to the clipboard or
+overwrite a line. The hostile PDF has such sequences in its /PageMode.
+
+Tests:
+  reveal refuses them on a terminal, but writes them to a file or a pipe
+  capacity and hide print the name from the PDF with the sequences escaped
+  An error starts with the name of the program and keeps its line breaks
+  Text with line breaks, tabs and an emoji is printed as it is
+
+Connects to:
+  io.go, root.go, report.go - the code under test
+  cli_test.go - has run() and makeTextCover()
 */
 
 package cli

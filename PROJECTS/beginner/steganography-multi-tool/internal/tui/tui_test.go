@@ -3,6 +3,20 @@
 tui_test.go
 
 Model navigation, engine round-trips through the wizard, and view smoke tests
+
+No terminal is involved. step hands a message to Update, settle does so with the
+results of a command, and finishRun also plays the progress bar to its end.
+TestMain removes CRYPHA_PASSPHRASE, which would switch encryption on.
+
+Tests:
+  The wizard hides a message and reveals it again, plain and encrypted
+  A wrong passphrase leads to the next prompt
+  Only PDF has the step for a technique, and another carrier clears the choice
+  Every stage can be drawn for every operation, in 50 and in 100 columns
+
+Connects to:
+  model.go, update.go, view.go - the code under test
+  flows_test.go, inputs_test.go, review_test.go, theme_test.go - use its helpers
 */
 
 package tui

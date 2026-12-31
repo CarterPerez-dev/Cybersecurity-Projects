@@ -3,6 +3,20 @@
 inputs_test.go
 
 Tests that what the user exports, pastes, or loads reaches the engine unchanged, or is refused with the reason
+
+hideWizardAt walks through the wizard up to the stage that a test needs, and
+textFields opens each of its five text fields.
+
+Tests:
+  CRYPHA_PASSPHRASE encrypts and unlocks as it is, unless another key is typed
+  A paste is kept as it is or refused, from the terminal and with ctrl+v
+  A file that nobody waits for any more is dropped, and the last choice wins
+  If the measurement finds a problem, the review step says what it is
+  Control characters in a revealed payload lead to a hex preview
+
+Connects to:
+  update.go, secure.go, model.go, view.go - the code under test
+  tui_test.go, review_test.go - have the helpers step(), shown() and others
 */
 
 package tui

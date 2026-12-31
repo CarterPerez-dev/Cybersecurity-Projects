@@ -3,6 +3,16 @@
 rs_test.go
 
 Field-table sanity plus Reed-Solomon encode/decode correctness under injected errors
+
+Tests:
+  The tables fit the polynomial 0x11D, and every byte but 0 has an inverse
+  A clean block decodes to the data that rsEncode has left in front
+  Up to half as many errors as check bytes are corrected
+  With one error more, the decoder does not return the original data
+  A block that is not longer than its check bytes is refused
+
+Connects to:
+  gf.go, rs.go - the code under test
 */
 
 package qr

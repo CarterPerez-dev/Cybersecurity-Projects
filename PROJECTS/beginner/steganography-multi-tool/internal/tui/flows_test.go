@@ -3,6 +3,19 @@
 flows_test.go
 
 Coverage for the file-mode payload, save flow, reset, and command plumbing
+
+hideStego goes through the whole wizard once, to have a stego to reveal.
+
+Tests:
+  The payload can come from a file, and a revealed one can be saved to a file
+  The suggested name follows the cover and the carrier, a typed one stays
+  The capacity screen leads back to the cover, or to a new run
+  Loading another stego sets the count of passphrase prompts back to 0
+  A payload that fits only when it is compressed is accepted
+
+Connects to:
+  model.go, update.go, commands.go - the code under test
+  tui_test.go - has the helpers that press keys and run commands
 */
 
 package tui

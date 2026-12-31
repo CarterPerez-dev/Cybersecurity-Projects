@@ -3,6 +3,20 @@
 rs.go
 
 Systematic Reed-Solomon over GF(2^8): encode plus a syndrome-Berlekamp-Massey decoder
+
+rsDecode finds the wrong bytes of a block by itself, and corrects up to half as
+many as the block has check bytes. Polynomials start with the highest power, and
+the first root of the generator is 2^0, as in every QR code. Only tests call
+rsEncode, because skip2 computes the check bytes of a cover.
+
+Key exports:
+  ErrRSInput - The lengths of block and check bytes do not go together
+  ErrRSUncorrectable - Too many bytes are wrong
+
+Connects to:
+  gf.go - has the arithmetic
+  qr.go - calls rsDecode() for every block
+  rs_test.go, qr_test.go - call rsEncode()
 */
 
 package qr

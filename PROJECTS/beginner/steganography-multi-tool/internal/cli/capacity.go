@@ -3,6 +3,18 @@
 capacity.go
 
 The capacity command: report how much a cover can hold, per carrier
+
+A carrier that cannot use the cover is no error here, and the exit code stays 0.
+Its row says why, but only if the carrier returns an error. hide also refuses a
+cover that is too long for a QR code, which has a capacity of 0 here, and a
+damaged image, which has the capacity that its header promises. The row for PDF
+is always about attachments, because the command has no --technique flag.
+
+Connects to:
+  root.go - adds the command
+  engine.go - Capacity() and CapacityAll() measure the cover
+  report.go - Capacity() prints the table or the JSON
+  flags.go - pathFromFlagOrArg() finds the cover
 */
 
 package cli
