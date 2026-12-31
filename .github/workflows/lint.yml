@@ -216,6 +216,10 @@ jobs:
           - name: network-traffic-analyzer-cpp
             type: cpp
             path: PROJECTS/beginner/network-traffic-analyzer/cpp
+          # Ruby
+          - name: deserialization-gadget-lab
+            type: ruby
+            path: PROJECTS/beginner/deserialization-gadget-lab
           # Bash (shellcheck)
           - name: linux-cis-hardening-auditor
             type: bash
@@ -399,6 +403,21 @@ jobs:
         sudo apt-get install -y cppcheck
         uv tool install clang-format==19.1.7
         uv tool dir --bin >> "$GITHUB_PATH"
+
+    # Ruby Setup
+    - name: Install Ruby
+      if: matrix.type == 'ruby'
+      uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: '4.0'
+
+    # The project turns on every rule that a new RuboCop brings, so a version
+    # that is not pinned here would fail unchanged code
+    - name: Install RuboCop 1.93.0
+      if: matrix.type == 'ruby'
+      run: >-
+        gem install --no-document rubocop:1.93.0 rubocop-minitest:0.42.1
+        rubocop-performance:1.27.0 rubocop-rake:0.7.1
 
     # Bash Setup (shellcheck pre-installed on ubuntu-latest, but ensure latest)
     - name: Install shellcheck
@@ -626,6 +645,22 @@ jobs:
           echo "CPP_PASSED=false" >> "$GITHUB_ENV"
         fi
         cat cpp-output.txt
+      continue-on-error: true
+
+    # Ruby Linting
+    - name: Run RuboCop
+      if: matrix.type == 'ruby'
+      id: ruby
+      run: |
+        echo "Running rubocop..."
+        if rubocop --force-exclusion > ruby-output.txt 2>&1; then
+          echo "RUBY_PASSED=true" >> "$GITHUB_ENV"
+          echo "rubocop: no issues"
+        else
+          echo "RUBY_PASSED=false" >> "$GITHUB_ENV"
+          echo "rubocop: issues found"
+        fi
+        cat ruby-output.txt
       continue-on-error: true
 
     # Bash Linting
@@ -886,6 +921,35 @@ jobs:
           fi
         } >> "$GITHUB_STEP_SUMMARY"
 
+    # Create Summary for Ruby
+    - name: Create Ruby Lint Summary
+      if: matrix.type == 'ruby'
+      run: |
+        {
+          echo "## Lint Results: ${{ matrix.name }}"
+          echo ''
+          if [[ "${{ env.RUBY_PASSED }}" == "true" ]]; then
+            echo '### RuboCop: **Passed**'
+            echo 'No Ruby issues found.'
+          else
+            echo '### RuboCop: **Issues Found**'
+            echo '<details><summary>View output</summary>'
+            echo ''
+            echo '```'
+            head -100 ruby-output.txt
+            echo '```'
+            echo '</details>'
+          fi
+          echo ''
+          if [[ "${{ env.RUBY_PASSED }}" == "true" ]]; then
+            echo '---'
+            echo '### All checks passed!'
+          else
+            echo '---'
+            echo '### Review the issues above'
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
     # Create Summary for Bash
     - name: Create Bash Lint Summary
       if: matrix.type == 'bash'
@@ -957,6 +1021,11 @@ jobs:
         elif [[ "${{ matrix.type }}" == "cpp" ]]; then
           if [[ "${{ env.CPP_PASSED }}" != "true" ]]; then
             echo "C++ lint checks failed"
+            exit 1
+          fi
+        elif [[ "${{ matrix.type }}" == "ruby" ]]; then
+          if [[ "${{ env.RUBY_PASSED }}" != "true" ]]; then
+            echo "Ruby lint checks failed"
             exit 1
           fi
         elif [[ "${{ matrix.type }}" == "bash" ]]; then
