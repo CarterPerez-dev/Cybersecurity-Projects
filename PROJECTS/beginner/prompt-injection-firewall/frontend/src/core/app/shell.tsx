@@ -4,33 +4,42 @@
 //
 // Frame around the page, with a strip of fixed texts above and one below it
 //
-// The strips do not show the state of the firewall or of the server. An error
-// that the page throws while it renders takes the place of the page. A failed
-// request does not get here. The loading text never shows so far, because React
-// Router loads the code of the page before it renders the frame.
+// The strips do not show the state of the firewall or of the server. A failed
+// request does not get to PageError either, because the page shows it itself.
+//
+// Key components:
+//   Shell - the frame
+//   PageError - in place of a page that breaks or cannot be loaded
+//   PageLoading - until the code of the first page is there
 //
 // Connects to:
 //   routers.tsx - puts the page inside it
 //   config.ts - COPY has the texts
 // ===================
 
-import { Suspense } from 'react'
-import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
-import { Outlet } from 'react-router-dom'
+import { Outlet, useRouteError } from 'react-router-dom'
 import { COPY } from '@/config'
 import styles from './shell.module.scss'
 
-function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
+export function PageError(): React.ReactElement {
+  const error = useRouteError()
   const message = error instanceof Error ? error.message : String(error)
   return (
     <div className={styles.error}>
       <h2 className={styles.errorHeading}>{COPY.ERRORS.DEFAULT}</h2>
       <pre className={styles.errorBody}>{message}</pre>
+      <button
+        type="button"
+        className={styles.reload}
+        onClick={() => window.location.reload()}
+      >
+        {COPY.RELOAD}
+      </button>
     </div>
   )
 }
 
-function ShellLoading(): React.ReactElement {
+export function PageLoading(): React.ReactElement {
   return <div className={styles.loading}>{COPY.SUBMITTING}</div>
 }
 
@@ -54,11 +63,7 @@ export function Shell(): React.ReactElement {
         </header>
 
         <main className={styles.content}>
-          <ErrorBoundary FallbackComponent={ShellErrorFallback}>
-            <Suspense fallback={<ShellLoading />}>
-              <Outlet />
-            </Suspense>
-          </ErrorBoundary>
+          <Outlet />
         </main>
 
         <footer className={styles.strip}>

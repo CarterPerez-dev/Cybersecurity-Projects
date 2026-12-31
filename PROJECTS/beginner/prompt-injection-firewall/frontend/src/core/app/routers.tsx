@@ -5,8 +5,8 @@
 // Routes of the app, which show the arena under every path
 //
 // The code of the page is loaded separately, and React Router renders what it
-// exports as Component. Until then the screen is empty. If the code cannot be
-// loaded, React Router shows an error page of its own, without the shell.
+// exports as Component. The frame is there from the start. It stays while the
+// code is on its way, if it cannot be loaded, and if the page breaks.
 //
 // Connects to:
 //   App.tsx - renders the router
@@ -17,19 +17,25 @@
 
 import { createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { ROUTES } from '@/config'
-import { Shell } from './shell'
+import { PageError, PageLoading, Shell } from './shell'
 
 const routes: RouteObject[] = [
   {
     element: <Shell />,
     children: [
       {
-        path: ROUTES.HOME,
-        lazy: () => import('@/pages/arena'),
-      },
-      {
-        path: '*',
-        lazy: () => import('@/pages/arena'),
+        hydrateFallbackElement: <PageLoading />,
+        errorElement: <PageError />,
+        children: [
+          {
+            path: ROUTES.HOME,
+            lazy: () => import('@/pages/arena'),
+          },
+          {
+            path: '*',
+            lazy: () => import('@/pages/arena'),
+          },
+        ],
       },
     ],
   },
