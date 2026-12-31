@@ -49,9 +49,9 @@ Scale matters as well. The reconstruction error is a mean over 35 features, and 
 
 ### What Anomaly Detection Sees Here
 
-1. **Application-layer DDoS** - Requests that are individually valid but collectively abnormal. A client sending 1,200 requests in a minute drives the autoencoder score to about 1.0 through the per-IP windowed features.
+1. **Application-layer DDoS** - Requests that are individually valid but collectively abnormal. The autoencoder gives an ordinary request about 0.2. For a client that sends 1,200 requests in a minute, the per-IP windowed features drive the score to between 0.75 and 1.0. No two trainings end with the same model, so the exact number differs.
 
-2. **Credential stuffing** - Repeated POST requests to a login endpoint. `req_count_1m` and `error_rate_5m` build a behavioral profile that stands out even though each request looks normal. 600 failed logins in a minute also reach about 1.0.
+2. **Credential stuffing** - Repeated POST requests to a login endpoint. `req_count_1m` and `error_rate_5m` build a behavioral profile that stands out even though each request looks normal. 600 failed logins in a minute score as high as the flood.
 
 3. **Zero-day exploits** - Only as far as the features reach. Little of a payload arrives in the 35 numbers: how long the query is, how many parameters it has, whether it is encoded, and `has_attack_pattern`, which is set by a rule. No feature measures the characters of the query string. With the rules switched off, a Log4Shell string scores like an ordinary search, and it's the rule engine that catches it.
 

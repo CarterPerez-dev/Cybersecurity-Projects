@@ -503,7 +503,7 @@ This protects against:
 Make the Docker Compose stack compliant with the CIS Docker Benchmark.
 
 **Current gaps:**
-- Containers run as root (add `USER` directives to Dockerfiles)
+- Not every container gives up root. The production backend runs as `appuser`, but the nginx of the frontend, the development images, and the traffic generator have no `USER` directive yet
 - No resource limits (add `mem_limit` and `cpus` to compose.yml)
 - No read-only root filesystem (add `read_only: true` where possible)
 - No security options (add `security_opt: [no-new-privileges:true]`)

@@ -6,7 +6,10 @@ Pydantic-settings application configuration loaded from
 environment variables and .env file
 
 Defines the Settings model with defaults for: server
-(host 0.0.0.0, port 8000, log_level), database
+(host 0.0.0.0, port 8000, log_level), who may use the API
+(api_key, and in allowed_origins the addresses of the
+dashboard that it cannot recognize by itself, whose names it
+answers to as well), database
 (postgresql+asyncpg URL), Redis URL, GeoIP databases (the
 path at which geoipupdate keeps MaxMind's city database, and
 the directory for the ones the backend downloads from DB-IP),
@@ -15,8 +18,10 @@ feature 200, alert 100), inference batch size (32), and ML
 configuration (model_dir, ensemble weights for
 autoencoder/random-forest/isolation-forest at
 0.40/0.40/0.20 with model_validator enforcing sum-to-1.0,
-ae_threshold_percentile 99.5, MLflow tracking URI in mlruns,
-where MLflow also puts the files of the runs).
+ae_threshold_percentile 99.5, training_threads 4, because more
+of them only wait for each other with models this small,
+MLflow tracking URI in mlruns, where MLflow also puts the
+files of the runs).
 Variables in .env that belong to other containers are
 ignored. Exports a module-level singleton settings instance
 
@@ -26,15 +31,15 @@ Connects to:
                         path, model_dir, ensemble weights, and
                         the GeoIP paths on to core/
   cli/main.py        - server host/port
-  api/deps.py        - api_key
+  api/deps.py        - api_key, host, allowed_origins
   core/redis_manager - redis_url
   ml/orchestrator    - threshold percentile, ensemble
-                        weights, MLflow tracking URI
+                        weights, threads, MLflow tracking URI
 """
 
 from typing import Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -54,6 +59,7 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     api_key: str = ""
+    allowed_origins: str = ""
     log_level: str = "INFO"
 
     database_url: str = "postgresql+asyncpg://vigil:changeme@localhost:5432/angelusvigil"
@@ -76,6 +82,7 @@ class Settings(BaseSettings):
     ensemble_weight_rf: float = 0.40
     ensemble_weight_if: float = 0.20
     ae_threshold_percentile: float = 99.5
+    training_threads: int = Field(default = 4, ge = 1)
     mlflow_tracking_uri: str = "sqlite:///mlruns/mlflow.db"
 
     @property

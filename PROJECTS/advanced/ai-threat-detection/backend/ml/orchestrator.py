@@ -12,15 +12,18 @@ exports all three to ONNX (ae.onnx, rf.onnx, if.onnx)
 plus scaler.json and threshold.json, runs validate_ensemble
 against the held-out test set with PR-AUC and F1 quality
 gates, and logs parameters, metrics, and artifacts to MLflow
-via VigilExperiment. The autoencoder's threshold percentile
-and the weights the gates score with come from settings.
+via VigilExperiment. The autoencoder's threshold percentile,
+the number of threads, and the weights the gates score with
+come from settings.
 Returns a TrainingResult dataclass aggregating per-model
 metrics, gate status, output directory, and MLflow run ID
 
 The backend loads whatever is in the output directory at its
 next start. New models are therefore exported and validated
 in a staging directory and only moved over the old ones once
-they passed the gates. The staging directory is inside the
+they passed the gates. That is the last step, so whatever
+else fails leaves the old ones in place, and the error goes
+to the caller. The staging directory is inside the
 output directory, because that is a volume of its own in
 Docker, and a file can only be moved in one step within a
 filesystem
@@ -51,7 +54,7 @@ from ml.export_onnx import (
     export_isolation_forest,
     export_random_forest,
 )
-from ml.splitting import prepare_training_data
+from ml.splitting import TrainingSplit, prepare_training_data
 from ml.train_autoencoder import train_autoencoder
 from ml.train_classifiers import (
     train_isolation_forest,
@@ -92,7 +95,7 @@ class TrainingResult:
     ae_metrics: dict[str, float]
     rf_metrics: dict[str, float]
     if_metrics: dict[str, float]
-    ensemble_metrics: ValidationResult | None
+    ensemble_metrics: ValidationResult
     passed_gates: bool
     output_dir: Path
     mlflow_run_id: str | None
@@ -126,6 +129,37 @@ class TrainingOrchestrator:
         """
         self._output_dir.mkdir(parents = True, exist_ok = True)
 
+        with TemporaryDirectory(
+                prefix = STAGING_PREFIX,
+                dir = self._output_dir,
+        ) as staging_name:
+            staging = Path(staging_name)
+            result = self._train(X, y, staging)
+
+            if result.passed_gates:
+                for name in ARTIFACT_FILENAMES:
+                    (staging / name).replace(self._output_dir / name)
+                logger.info("Published models to %s", self._output_dir)
+            else:
+                logger.warning("Models rejected by the quality gates")
+
+        logger.info(
+            "Training complete: passed_gates=%s run_id=%s",
+            result.passed_gates,
+            result.mlflow_run_id,
+        )
+        return result
+
+    def _train(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        staging: Path,
+    ) -> TrainingResult:
+        """
+        Train all 3 models, export them to the staging directory, and judge
+        them there. Any error means that there is no verdict
+        """
         split = prepare_training_data(X, y)
 
         logger.info(
@@ -140,14 +174,7 @@ class TrainingOrchestrator:
             self._experiment_name,
             tracking_uri = settings.mlflow_tracking_uri,
         )
-        with (
-                tracked_run as experiment,
-                TemporaryDirectory(
-                    prefix = STAGING_PREFIX,
-                    dir = self._output_dir,
-                ) as staging_name,
-        ):
-            staging = Path(staging_name)
+        with tracked_run as experiment:
             experiment.log_params(
                 {
                     "epochs": self._epochs,
@@ -159,99 +186,88 @@ class TrainingOrchestrator:
                 }
             )
 
-            ae_result = self._train_ae(split.X_normal_train)
+            ae_result = self._train_ae(
+                split.X_normal_train,
+                split.X_val[split.y_val == 0],
+            )
             ae_metrics = {
                 "ae_threshold": ae_result["threshold"],
                 "ae_final_train_loss": ae_result["history"]["train_loss"][-1],
                 "ae_final_val_loss": ae_result["history"]["val_loss"][-1],
             }
 
-            rf_result = self._train_rf(split.X_train, split.y_train)
+            rf_result = self._train_rf(split)
             rf_metrics = rf_result["metrics"]
 
             if_result = self._train_if(split.X_normal_train)
             if_metrics = if_result["metrics"]
 
             self._export_models(staging, ae_result, rf_result, if_result)
+            for name in ARTIFACT_FILENAMES:
+                experiment.log_artifact(staging / name)
 
             experiment.log_metrics(ae_metrics)
             experiment.log_metrics({f"rf_{k}": v for k, v in rf_metrics.items()})
 
-            try:
-                ensemble = validate_ensemble(
-                    staging,
-                    split.X_test,
-                    split.y_test,
-                    ensemble_weights = settings.ensemble_weights,
-                )
-                experiment.log_metrics(
-                    {
-                        "ensemble_precision": ensemble.precision,
-                        "ensemble_recall": ensemble.recall,
-                        "ensemble_f1": ensemble.f1,
-                        "ensemble_pr_auc": ensemble.pr_auc,
-                        "ensemble_roc_auc": ensemble.roc_auc,
-                    }
-                )
-                passed = ensemble.passed_gates
-            except Exception:
-                logger.exception("Ensemble validation failed")
-                ensemble = None
-                passed = False
-
-            for name in ARTIFACT_FILENAMES:
-                experiment.log_artifact(staging / name)
-
-            if passed:
-                for name in ARTIFACT_FILENAMES:
-                    (staging / name).replace(self._output_dir / name)
-                logger.info("Published models to %s", self._output_dir)
-            else:
-                logger.warning("Models rejected by the quality gates")
-
-            run_id = experiment.run_id
-
-        logger.info(
-            "Training complete: passed_gates=%s run_id=%s",
-            passed,
-            run_id,
-        )
+            ensemble = validate_ensemble(
+                staging,
+                split.X_test,
+                split.y_test,
+                ensemble_weights = settings.ensemble_weights,
+            )
+            experiment.log_metrics(
+                {
+                    "ensemble_precision": ensemble.precision,
+                    "ensemble_recall": ensemble.recall,
+                    "ensemble_f1": ensemble.f1,
+                    "ensemble_pr_auc": ensemble.pr_auc,
+                    "ensemble_roc_auc": ensemble.roc_auc,
+                }
+            )
 
         return TrainingResult(
             ae_metrics = ae_metrics,
             rf_metrics = rf_metrics,
             if_metrics = if_metrics,
             ensemble_metrics = ensemble,
-            passed_gates = passed,
+            passed_gates = ensemble.passed_gates,
             output_dir = self._output_dir,
-            mlflow_run_id = run_id,
+            mlflow_run_id = experiment.run_id,
         )
 
-    def _train_ae(self, X_normal: np.ndarray) -> dict[str, Any]:
+    def _train_ae(self, X_train: np.ndarray, X_val: np.ndarray) -> dict[str, Any]:
         """
         Train the autoencoder on normal-only data
         """
         logger.info(
             "Training autoencoder (%d epochs, %d samples)",
             self._epochs,
-            len(X_normal),
+            len(X_train),
         )
         return train_autoencoder(
-            X_normal,
+            X_train,
+            X_val,
             epochs = self._epochs,
             batch_size = self._batch_size,
             percentile = settings.ae_threshold_percentile,
+            threads = settings.training_threads,
         )
 
-    def _train_rf(self, X: np.ndarray, y: np.ndarray) -> dict[str, Any]:
+    def _train_rf(self, split: TrainingSplit) -> dict[str, Any]:
         """
         Train the random forest classifier
         """
         logger.info(
             "Training random forest (%d samples)",
-            len(X),
+            len(split.X_train),
         )
-        return train_random_forest(X, y)
+        return train_random_forest(
+            split.X_train,
+            split.y_train,
+            split.X_val,
+            split.y_val,
+            threads = settings.training_threads,
+        )
 
     def _train_if(self, X_normal: np.ndarray) -> dict[str, Any]:
         """
@@ -261,7 +277,10 @@ class TrainingOrchestrator:
             "Training isolation forest (%d samples)",
             len(X_normal),
         )
-        return train_isolation_forest(X_normal)
+        return train_isolation_forest(
+            X_normal,
+            threads = settings.training_threads,
+        )
 
     @staticmethod
     def _export_models(

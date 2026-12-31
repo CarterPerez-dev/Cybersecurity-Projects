@@ -133,17 +133,18 @@ async def process(
         """
         async with redis.pubsub() as channel:
             await channel.subscribe(ALERTS_CHANNEL)
+            dispatcher = AlertDispatcher(redis, sessions)
             pipeline = Pipeline(
                 redis_client = redis,
                 rule_engine = RuleEngine(),
-                on_result = AlertDispatcher(redis,
-                                            sessions).dispatch,
+                on_result = dispatcher.dispatch,
                 inference_engine = models,
             )
             await pipeline.start()
             for line in lines:
                 await pipeline.raw_queue.put(line)
             await pipeline.stop()
+            await dispatcher.stop()
             assert pipeline.stats["dispatched"] == len(lines)
 
             published = 0

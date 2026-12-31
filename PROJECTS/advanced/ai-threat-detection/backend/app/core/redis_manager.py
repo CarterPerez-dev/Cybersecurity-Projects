@@ -28,6 +28,8 @@ Connects to:
                       one RedisBreaker
   api/websocket    - client for pub/sub
   api/health       - ping() for readiness probe
+  api/models_api   - ping() before a retrain starts
+  api/errors       - turns RedisUnavailableError into an answer
   core/ingestion/
     pipeline       - RedisBreaker for windowed features
   core/alerts/
@@ -49,6 +51,14 @@ logger = logging.getLogger(__name__)
 
 REDIS_TIMEOUT_SECONDS = 2.0
 REDIS_RETRY_SECONDS = 5.0
+
+
+class RedisUnavailableError(Exception):
+    """
+    Redis is gone or hangs, and what was asked for cannot do without it
+    """
+    def __init__(self) -> None:
+        super().__init__("Redis cannot be reached")
 
 
 class RedisBreaker:

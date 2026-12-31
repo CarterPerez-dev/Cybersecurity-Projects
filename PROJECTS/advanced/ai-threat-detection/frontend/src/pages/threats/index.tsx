@@ -6,11 +6,15 @@
 // pagination, and detail modal
 //
 // Exports a lazy-loaded Component (displayName ThreatsPage)
-// that manages offset, severity filter (ALL/HIGH/MEDIUM/
-// LOW), and source IP text filter as local state. The IP
-// filter uses useDeferredValue, so the input is updated
-// before the table. There is no debounce, so typing an
-// address usually sends one request for each character.
+// that manages offset, severity filter (ALL/HIGH/MEDIUM), and
+// source IP text filter as local state. LOW is not offered,
+// because the backend stores nothing below MEDIUM. The IP
+// filter takes the beginning of an address, so it finds the
+// client while the address is typed, and is applied after
+// FILTERS.TYPING_PAUSE_MS without a new character. An address
+// that is complete can still be the beginning of others. The
+// API lists its own threats first, and a line in the table
+// says where the others begin.
 // Passes these as ThreatParams to useThreats with
 // PAGINATION defaults. Renders a responsive table with the
 // time of the request, source IP, MethodBadge, path with
@@ -26,15 +30,25 @@
 // config
 // ===================
 
-import { useDeferredValue, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { useThreats } from '@/api/hooks'
 import type { ThreatEvent } from '@/api/types'
 import { LoadError, MethodBadge, SeverityBadge, ThreatDetail } from '@/components'
-import { PAGINATION } from '@/config'
+import { FILTERS, PAGINATION } from '@/config'
 import { requestTarget } from '@/core/lib'
 import styles from './threats.module.scss'
 
-type SeverityFilter = 'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'
+type SeverityFilter = 'ALL' | 'HIGH' | 'MEDIUM'
+
+const COLUMNS = [
+  'Time',
+  'Source IP',
+  'Method',
+  'Path',
+  'Score',
+  'Severity',
+  'Status',
+]
 
 function formatTime(dateStr: string): string {
   return new Date(dateStr).toLocaleString()
@@ -43,20 +57,30 @@ function formatTime(dateStr: string): string {
 export function Component(): React.ReactElement {
   const [offset, setOffset] = useState(0)
   const [severity, setSeverity] = useState<SeverityFilter>('ALL')
+  const [typedIp, setTypedIp] = useState('')
   const [sourceIp, setSourceIp] = useState('')
   const [selectedThreat, setSelectedThreat] = useState<ThreatEvent | null>(null)
-  const deferredIp = useDeferredValue(sourceIp)
+
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setSourceIp(typedIp.trim()),
+      FILTERS.TYPING_PAUSE_MS
+    )
+    return () => clearTimeout(timer)
+  }, [typedIp])
 
   const params = {
     limit: PAGINATION.DEFAULT_LIMIT,
     offset,
     ...(severity !== 'ALL' && { severity }),
-    ...(deferredIp && { source_ip: deferredIp }),
+    ...(sourceIp && { source_ip: sourceIp }),
   }
 
   const { data, error, refetch } = useThreats(params)
 
   const total = data?.total ?? 0
+  const exact = data?.exact ?? null
+  const firstOther = exact === null ? null : exact - offset
   const showing = Math.min(offset + PAGINATION.DEFAULT_LIMIT, total)
   const hasPrev = offset > 0
   const hasNext = offset + PAGINATION.DEFAULT_LIMIT < total
@@ -75,16 +99,15 @@ export function Component(): React.ReactElement {
           <option value="ALL">All Severities</option>
           <option value="HIGH">High</option>
           <option value="MEDIUM">Medium</option>
-          <option value="LOW">Low</option>
         </select>
 
         <input
           className={styles.input}
           type="text"
-          placeholder="Filter by source IP..."
-          value={sourceIp}
+          placeholder="Source IP or its beginning..."
+          value={typedIp}
           onChange={(e) => {
-            setSourceIp(e.target.value)
+            setTypedIp(e.target.value)
             setOffset(0)
           }}
         />
@@ -94,40 +117,22 @@ export function Component(): React.ReactElement {
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Source IP</th>
-              <th>Method</th>
-              <th>Path</th>
-              <th>Score</th>
-              <th>Severity</th>
-              <th>Status</th>
+              {COLUMNS.map((name) => (
+                <th key={name}>{name}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {!data ? (
-              <tr>
-                <td colSpan={7} className={styles.loadingCell}>
-                  {error ? (
-                    <LoadError
-                      subject="the threats"
-                      error={error}
-                      onRetry={refetch}
-                    />
-                  ) : (
-                    'Loading threats...'
-                  )}
-                </td>
-              </tr>
-            ) : data.items.length === 0 ? (
-              <tr>
-                <td colSpan={7} className={styles.emptyCell}>
-                  No threats found matching your filters
-                </td>
-              </tr>
-            ) : (
-              data.items.map((threat) => (
+            {data?.items.map((threat, i) => (
+              <Fragment key={threat.id}>
+                {i === firstOther && (
+                  <tr>
+                    <td colSpan={COLUMNS.length} className={styles.divider}>
+                      Addresses that begin like {sourceIp}
+                    </td>
+                  </tr>
+                )}
                 <tr
-                  key={threat.id}
                   className={styles.row}
                   onClick={() => setSelectedThreat(threat)}
                 >
@@ -149,10 +154,20 @@ export function Component(): React.ReactElement {
                   </td>
                   <td>{threat.status_code}</td>
                 </tr>
-              ))
-            )}
+              </Fragment>
+            ))}
           </tbody>
         </table>
+
+        {!data &&
+          (error ? (
+            <LoadError subject="the threats" error={error} onRetry={refetch} />
+          ) : (
+            <p className={styles.message}>Loading threats...</p>
+          ))}
+        {data?.items.length === 0 && (
+          <p className={styles.message}>No threats found matching your filters</p>
+        )}
       </div>
 
       <div className={styles.pagination}>

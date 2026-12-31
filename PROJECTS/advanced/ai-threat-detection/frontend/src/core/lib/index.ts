@@ -4,8 +4,7 @@
 //
 // Barrel export for core library utilities
 //
-// Re-exports requestTarget, the useUIStore Zustand hook, and
-// its derived selectors (useSidebarOpen, useSidebarCollapsed)
+// Re-exports requestTarget and the useUIStore Zustand hook
 // ===================
 
 export * from './request-target'

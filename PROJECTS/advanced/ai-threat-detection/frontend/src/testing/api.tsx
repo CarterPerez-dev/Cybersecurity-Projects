@@ -5,7 +5,8 @@
 // Stand-in for the API in tests that render whole pages
 //
 // serve decides what every request is answered with, and
-// returns the list in which it writes them down. It replaces
+// returns the list in which it writes them down. An answer
+// can also be a promise, for one that takes time. It replaces
 // the axios adapter, so the interceptors, the query client
 // with its retries, and the zod schemas are the real ones.
 // renderPage puts a page into the query client the app uses.
@@ -27,7 +28,7 @@ export interface Answer {
 }
 
 export function serve(
-  answer: (url: string) => Answer
+  answer: (url: string) => Answer | Promise<Answer>
 ): InternalAxiosRequestConfig[] {
   const requests: InternalAxiosRequestConfig[] = []
   apiClient.defaults.adapter = async (config) => {
@@ -37,7 +38,7 @@ export function serve(
       statusText: '',
       headers: {},
       config,
-      ...answer(config.url ?? ''),
+      ...(await answer(config.url ?? '')),
     }
     if (response.status >= 400) {
       throw new AxiosError('failed', undefined, config, null, response)

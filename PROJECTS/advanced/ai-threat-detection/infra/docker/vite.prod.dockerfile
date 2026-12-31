@@ -7,9 +7,10 @@
 # frozen-lockfile install and pnpm build to produce the
 # dist output. Runtime stage: nginx 1.31, removes the
 # default config, installs vigil.conf as a template in which
-# only API_KEY is replaced at startup, and copies the built
-# assets to the nginx html root. Includes a HEALTHCHECK on
-# /health. Connects to compose.yml, infra/nginx/vigil.conf
+# only API_KEY and ALLOWED_ORIGINS are replaced at startup, and
+# copies the built assets to the nginx html root. Includes a
+# HEALTHCHECK on /health. Connects to compose.yml,
+# infra/nginx/vigil.conf
 
 FROM node:26-alpine AS builder
 
@@ -27,7 +28,7 @@ FROM nginx:1.31-alpine
 
 RUN rm /etc/nginx/conf.d/default.conf
 
-ENV NGINX_ENVSUBST_FILTER=^API_KEY$
+ENV NGINX_ENVSUBST_FILTER=^(API_KEY|ALLOWED_ORIGINS)$
 
 COPY infra/nginx/vigil.conf /etc/nginx/templates/vigil.conf.template
 COPY --from=builder /app/dist /usr/share/nginx/html

@@ -112,7 +112,7 @@ ai-threat-detection/
 │   │   │   └── ingestion/     # Log tailer, parsers, 4-stage pipeline
 │   │   ├── models/            # SQLModel ORM (ThreatEvent, ModelMetadata)
 │   │   ├── schemas/           # Pydantic request/response models
-│   │   ├── services/          # Queries (threat_service, stats_service), training data selection (training_service)
+│   │   ├── services/          # Queries (threat_service, stats_service, model_service), training data selection (training_service)
 │   │   ├── config.py          # Pydantic Settings (env vars, defaults, validation)
 │   │   └── factory.py         # App factory with async lifespan
 │   ├── ml/                    # Training data (synthetic, sessions, data_loader) and training pipeline (orchestrator, splitting, export, validation)
@@ -154,7 +154,13 @@ Solution: Make sure PostgreSQL is running. If using Docker, check `just dev-ps` 
 This is expected if you run the backend outside Docker (`just serve`) without the ML dependencies. The system falls back to rules-only mode automatically. To enable ML detection, run `cd backend && uv sync --extra ml` and then train the models with `just vigil-train`, which writes them to `MODEL_DIR`. That is `backend/data/models` unless you set it, and the backend loads them from there.
 
 **WebSocket alerts not appearing on the dashboard**
-Open `http://localhost:36969/ready`. If it says `"redis": "error"`, the backend cannot use Redis, and a `Redis cannot be used` message in its log (`just dev-logs backend`) names the reason. Requests are scored without Redis too, and their events are on the Threats page, but live alerts travel through it. `"log": "error"` means that there is no `access.log` the backend can read, which is normal before the first `just devlog-up`. If `/ready` is fine, open `http://localhost:36969/health` and look at `pipeline_stats`: `parsed` has to grow while traffic comes in. A LOW request raises no alert, but it is in the backend log like every other scored request.
+Open `http://localhost:36969/ready`. If it says `"redis": "error"`, the backend cannot use Redis, and a `Redis cannot be used` message in its log (`just dev-logs backend`) names the reason. Requests are scored without Redis too, and their events are on the Threats page, but live alerts travel through it. `"log": "error"` means that there is no `access.log` the backend can read, which is normal before the first `just devlog-up`. A `No live alerts for the page at` message in the log means that the backend takes the dashboard for a page of another website. That happens behind a reverse proxy, and `ALLOWED_ORIGINS` in `.env` solves it. If `/ready` is fine, open `http://localhost:36969/health` and look at `pipeline_stats`: `parsed` has to grow while traffic comes in. A LOW request raises no alert, but it is in the backend log like every other scored request.
+
+**"The database cannot be reached" on every page**
+PostgreSQL is stopped, hangs, or refuses the backend. A `PostgreSQL cannot be used` message in the backend log names the reason, and `just dev-ps` shows whether the container runs. You don't have to restart anything else. The backend looks for PostgreSQL every two seconds, stores the threats from the meantime when it is back, and the pages load by themselves within half a minute. Until then, new attacks show up in the live alerts on the dashboard.
+
+**The browser shows "This is not an address of the dashboard"**
+The proxy in front of the dashboard answers only to `localhost`, `127.0.0.1`, `[::1]`, and the names in `ALLOWED_ORIGINS`, with the status 421 for all others. If you use a name of your own, enter the address in `.env`, for example `ALLOWED_ORIGINS=https://vigil.example.com`, and run `docker compose up -d`. In the dev stack, Vite says `Blocked request` instead. A program that calls the backend by such a name gets `The backend does not know this name`, and the same setting helps.
 
 **A threat has no location**
 The details leave the section out if nobody knows where an address is. That is normal for a private address, like the one of Docker's gateway, from which all requests to `http://localhost:58319` reach nginx. The simulator names its clients in a header, but nginx refuses paths such as `/../../etc/passwd` before it has read one. If the section is missing for public addresses too, or only names a network, look for `GeoIP` in the backend log (`just dev-logs backend`). `not downloaded` or `rejected` is followed by the reason. The backend tries again every hour and whenever it starts. Threats that were stored before a database was there stay without a location.

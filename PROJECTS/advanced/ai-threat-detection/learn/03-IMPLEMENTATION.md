@@ -8,7 +8,8 @@ This document walks through the actual code. We'll trace how data flows from raw
 backend/
 ├── app/
 │   ├── api/
-│   │   ├── deps.py              # Dependency injection (DB sessions, API key)
+│   │   ├── deps.py              # Dependency injection (DB sessions, API key, origin)
+│   │   ├── errors.py            # What a caller reads while PostgreSQL is away
 │   │   ├── health.py            # GET /health, GET /ready
 │   │   ├── ingest.py            # POST /ingest/batch (manual log ingestion)
 │   │   ├── models_api.py        # GET /models/status, POST /models/retrain
@@ -37,6 +38,8 @@ backend/
 │   │   │   ├── parsers.py       # Nginx log line parser
 │   │   │   ├── pipeline.py      # 4-stage async pipeline
 │   │   │   └── tailer.py        # Follows the log through rotations and restarts
+│   │   ├── addresses.py         # Finds clients by the beginning of an address
+│   │   ├── database.py          # Sessions with a deadline, notices an outage
 │   │   ├── log_config.py        # JSON logging to stdout at LOG_LEVEL
 │   │   ├── migrations.py        # Applies Alembic revisions at startup
 │   │   ├── redaction.py         # Masks credentials in query strings
@@ -47,8 +50,9 @@ backend/
 │   │   └── threat_event.py      # Stored threat events
 │   ├── schemas/                 # Pydantic response models
 │   ├── services/
-│   │   ├── stats_service.py     # Aggregate query builder
-│   │   ├── threat_service.py    # CRUD for threat events
+│   │   ├── model_service.py     # Which trained models are in use
+│   │   ├── stats_service.py     # Numbers for GET /stats, counts unstored threats
+│   │   ├── threat_service.py    # Stores threat events and finds them again
 │   │   └── training_service.py  # Live requests as training data
 │   ├── config.py                # Pydantic Settings
 │   └── factory.py               # App factory + lifespan
@@ -265,7 +269,7 @@ try:
                 break
         else:
             raise EOFError("the file ends too early")
-    open_database(unfinished).close()
+    await asyncio.to_thread(lambda: open_database(unfinished).close())
     ...
     unfinished.replace(path)
 except (httpx.HTTPError, OSError):
@@ -287,6 +291,8 @@ with suppress(AddressNotFoundError):
     self._lookup(reader, SAMPLE_ADDRESS)
 return reader
 ```
+
+**Why a thread opens it:** Opening a database and looking something up both read from the disk, and nobody knows for how long. On the event loop, every request in the pipeline would wait for that. `load` runs in a thread as well, and a lock in it lets one thread at a time open the file. Otherwise a slow one could finish last and put an old database in the place of a new one.
 
 **Why a download has limits:** `TIMEOUT_SECONDS` is how long the server may be silent. One that sends a byte every few seconds never exceeds that, and its download would never end, so `download` also puts an `asyncio.timeout` around the whole transfer. The size needs a limit as well: 600 KB of gzip can unpack to 600 MB, on the disk that PostgreSQL writes to. And the loop stops where the gzip data ends, because zlib collects everything behind that in memory.
 
@@ -428,7 +434,7 @@ def encode_for_inference(features):
 
 `FEATURE_ORDER` defines the canonical ordering. This ordering must be identical at training and inference time. The `InferenceEngine` validates this by checking the `feature_names` field in `scaler.json` against `FEATURE_ORDER` at model load time.
 
-Country codes use deterministic ordinal encoding (A=1, Z=26, two characters -> 1 to 676). This avoids one-hot encoding which would blow up the feature dimension.
+Country codes use deterministic ordinal encoding. With A as 1 and Z as 26, the number is 26 times the first letter plus the second, which gives 27 for AA and 702 for ZZ. 0 means that the country is unknown. This avoids one-hot encoding which would blow up the feature dimension.
 
 ## Building the Detection Engine
 
@@ -581,53 +587,66 @@ for vector, matched_rules, reviewed, review_label in events:
 
 The database holds only requests that alerted, so it can't provide ordinary ones. Those come from `NormalSampler`, to which the dispatcher offers every LOW request. `complete_with_synthetic` then adds generated requests, so that both classes are present however little live data there is.
 
-The endpoint records the job in `app.state.retrain_job` before it answers. From that moment on, a second call gets a 409, and `GET /models/status` reports the job in `last_retrain` with its state, the result of the quality gates, or the error. Data generation and training run in worker threads, so the pipeline and the API keep running meanwhile.
+The endpoint first asks whether PostgreSQL and Redis answer. A job begins with the ordinary requests in Redis and the events in the database, so without either of them it could only fail. The caller gets a 503 with the reason then, and the result of the last retrain stays.
+
+Otherwise it records the job in `app.state.retrain_job` before it answers. From that moment on, a second call gets a 409, and `GET /models/status` reports the job in `last_retrain` with its state, the result of the quality gates, or the error. Nothing is awaited between the look at the last job and the new record. If there were an `await` in between, two calls at the same time could both find no job, and start one each. Data generation and training run in a worker thread, so the pipeline and the API keep running meanwhile. `_train` in `models_api.py` also imports the training code there. PyTorch, scikit-learn, and MLflow take up to ten seconds to load, and an `import` at the top of a coroutine would stop every page and every live alert for that long, the first time somebody clicks Retrain.
+
+The Models page asks for that status every 30 seconds, and every 5 while a retrain runs. It therefore shows a retrain that somebody else has started, and a click that gets a 409 leads to the one that is running.
 
 ### The Training Orchestrator
 
-`TrainingOrchestrator.run()` in `orchestrator.py` executes the full pipeline:
+`TrainingOrchestrator.run()` in `orchestrator.py` puts the new models in the place of the old ones, once `_train` has made and judged them:
 
 ```python
 def run(self, X: np.ndarray, y: np.ndarray) -> TrainingResult:
     self._output_dir.mkdir(parents=True, exist_ok=True)
 
+    with TemporaryDirectory(
+        prefix=STAGING_PREFIX, dir=self._output_dir
+    ) as staging_name:
+        staging = Path(staging_name)
+        result = self._train(X, y, staging)
+
+        if result.passed_gates:
+            for name in ARTIFACT_FILENAMES:
+                (staging / name).replace(self._output_dir / name)
+    ...
+    return result
+
+def _train(self, X, y, staging: Path) -> TrainingResult:
     split = prepare_training_data(X, y)
 
     tracked_run = VigilExperiment(
         self._experiment_name,
         tracking_uri=settings.mlflow_tracking_uri,
     )
-    with (
-        tracked_run as experiment,
-        TemporaryDirectory(
-            prefix=STAGING_PREFIX, dir=self._output_dir
-        ) as staging_name,
-    ):
-        staging = Path(staging_name)
-        experiment.log_params({
-            "epochs": self._epochs,
-            "batch_size": self._batch_size,
-            "n_samples": len(X),
-            "n_attack": int(np.sum(y == 1)),
-            "n_normal": int(np.sum(y == 0)),
-            "n_features": X.shape[1],
-        })
+    with tracked_run as experiment:
+        experiment.log_params({...})
 
-        ae_result = self._train_ae(split.X_normal_train)
-        rf_result = self._train_rf(split.X_train, split.y_train)
+        ae_result = self._train_ae(
+            split.X_normal_train, split.X_val[split.y_val == 0]
+        )
+        rf_result = self._train_rf(split)
         if_result = self._train_if(split.X_normal_train)
 
         self._export_models(staging, ae_result, rf_result, if_result)
+        for name in ARTIFACT_FILENAMES:
+            experiment.log_artifact(staging / name)
+
+        ensemble = validate_ensemble(
+            staging, split.X_test, split.y_test,
+            ensemble_weights=settings.ensemble_weights,
+        )
         ...
-        if passed:
-            for name in ARTIFACT_FILENAMES:
-                (staging / name).replace(self._output_dir / name)
 ```
 
-Note the training data used by each model:
-- Autoencoder: `X_normal_train` (normal traffic only, no attacks)
-- Random Forest: `X_train, y_train` (labeled mix of normal + attack, with SMOTE)
+Training, export, MLflow, and validation are all in `_train`. An error in one of them leaves `run` before a single file has moved, and the retrain ends as `failed`. A rejected set of models is no error. It is a result with `passed_gates=False`.
+
+Note the data used by each model:
+- Autoencoder: `X_normal_train` (normal traffic only, no attacks). The normal rows of `X_val` decide when the training stops and where the threshold is
+- Random Forest: `X_train, y_train` (labeled mix of normal + attack, with SMOTE). `X_val, y_val` measure how good it is by itself
 - Isolation Forest: `X_normal_train` (normal traffic only)
+- The ensemble of the three: `X_test, y_test`, which nothing before has seen
 
 The autoencoder and isolation forest learn what "normal" looks like. The random forest learns to distinguish normal from attack. This mix of supervised and unsupervised approaches is the core of the ensemble strategy.
 
@@ -659,7 +678,7 @@ with torch.no_grad():
 threshold = float(np.percentile(val_errors.numpy(), percentile))
 ```
 
-With the default `AE_THRESHOLD_PERCENTILE` of 99.5, the 99.5th percentile of reconstruction errors on the validation set becomes the anomaly threshold. Roughly 0.5% of normal traffic then gets an autoencoder score above 0.5. That alone raises no alert, because the other two models and the blend with the rule score come after it.
+With the default `AE_THRESHOLD_PERCENTILE` of 99.5, the 99.5th percentile of reconstruction errors on the validation set becomes the anomaly threshold. Of new normal requests, about 1% then get an autoencoder score above 0.5. It is not exactly 0.5%, because the validation set only has a few hundred normal requests, and one or two of them decide where the threshold is. A score above 0.5 alone raises no alert, because the other two models and the blend with the rule score come after it.
 
 ### Ensemble Validation and Quality Gates
 
@@ -702,6 +721,8 @@ The rejected models can still be examined. MLflow keeps the five files of every 
 python -m mlflow artifacts download --run-id <run_id> --dst-path /tmp/rejected
 ```
 
+All of this stays on your machine. MLflow would report every run to its makers, with the operating system, the Python version, and an ID of the installation. `ml/__init__.py` turns that off for the project, and the images for every command in the container.
+
 **Why a staging directory:** The backend loads whatever is in `MODEL_DIR` at its next start, so nothing unchecked may ever be written there. The staging directory is a subdirectory of it and not somewhere under `/tmp`, because `MODEL_DIR` is a Docker volume. Moving a file within a filesystem is one atomic step. Between two filesystems it isn't possible at all, only copying is.
 
 ## Building the Alert System
@@ -720,12 +741,13 @@ async def dispatch(self, scored: ScoredRequest) -> None:
         await self._sampler.offer(scored)
         return
     if scored.rule_result.behavioral and await self._is_repeat(scored, severity):
+        await self._count_unstored(scored)
         return
 
     try:
-        await self._store_event(scored)
-    finally:
         await self._publish_alert(scored, severity)
+    finally:
+        await self._store_soon(scored)
 ```
 
 Every event is logged as one JSON line on stdout, as long as `LOG_LEVEL` is `INFO` or `DEBUG`:
@@ -734,13 +756,32 @@ Every event is logged as one JSON line on stdout, as long as `LOG_LEVEL` is `INF
 {"time": "2026-12-26T03:22:32.887765+00:00", "level": "INFO", "logger": "app.core.alerts.dispatcher", "message": "threat_event", "severity": "LOW", "score": 0.112, "mode": "hybrid", "rules": [], "ip": "203.0.113.9", "method": "GET", "path": "/search", "query": "q=shoes&token=***", "status": 200, "referer": "", "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0"}
 ```
 
-For a LOW request this line is the only trace, so it's where to look for an attack that the scoring underrated. Query strings carry credentials, so `redact_query` masks the values of parameters such as `token`, `password`, and `code`. Stored events and live alerts go through the same function. The log line and the alert hold the first 2,048 characters of the query string, the stored event as many as the rules inspect. `configure_logging` in `core/log_config.py` sets this up for the project's own loggers. uvicorn only configures its own, and Python drops INFO records of a logger that nobody configured.
+For a LOW request this line is the only trace, so it's where to look for an attack that the scoring underrated. Query strings carry credentials, so `redact_query` masks the values of parameters such as `token`, `password`, and `code`. Stored events and live alerts go through the same function. The log line and the alert hold 2,048 characters of the query string at most, masks included, and the stored event as many as the rules inspect. `configure_logging` in `core/log_config.py` sets this up for the project's own loggers. uvicorn only configures its own, and Python drops INFO records of a logger that nobody configured.
 
 Only MEDIUM and HIGH severity events are stored to PostgreSQL and published to the WebSocket channel. This keeps storage bounded while ensuring analysts have full context for non-trivial threats.
 
-**Why `finally`:** The live alert must not depend on the database. If the insert fails, the alert still goes out, and the exception still reaches the dispatch worker, which counts it in `dispatch_errors`.
+**Why `finally`:** The event must not depend on Redis. If publishing the alert fails, the event is stored all the same, and the exception still reaches the dispatch worker, which counts it in `dispatch_errors`.
+
+**Why `dispatch` doesn't store the event itself:** An `INSERT` takes a few milliseconds when all is well, and seconds when it isn't. One dispatch worker serves all requests, so every alert behind this one would have to wait. `_store_soon` only puts the request at the end of a list, which a task stores in its order:
+
+```python
+while len(self._waiting) >= MAX_WAITING_EVENTS and not self._is_away:
+    self._has_moved.clear()
+    await self._has_moved.wait()
+if len(self._waiting) >= MAX_WAITING_EVENTS:
+    await self._count_unstored(scored)
+    raise DatabaseUnavailableError
+
+self._waiting.append(scored)
+if self._storing is None or self._storing.done():
+    self._storing = asyncio.create_task(self._store_in_turn())
+```
+
+**Why a full list is not always the end of an event:** If PostgreSQL works, a place becomes free in a moment, and waiting for it is better than losing the event. If it is away, waiting would stop all alerts for as long as the outage lasts. `_is_away` tells the two apart. The task sets it when an attempt has failed, and announces every change with `_has_moved`.
 
 **Why `_is_repeat`:** A flood makes every request of its client match RATE_ANOMALY. `_is_repeat` sets one Redis key per client, rule, severity, and 10-minute window with `NX`, and only the request that creates a key gets through. The window comes from the timestamp in the log line, so replaying an old log raises the alerts it would have raised live. A request with a payload never takes this path.
+
+**Why `_count_unstored`:** "How many threats were there" and "how many are in the table" have different answers. A flood of 40,000 requests can leave a single row. `count_unstored` in `stats_service.py` adds each of the others to a number in Redis, one per minute of the log, and `GET /stats` returns both answers: `threats_stored` is the number of rows, and `threats_detected` adds the counted ones. The dashboard shows them on two cards.
 
 The pub/sub publish sends a Pydantic-serialized JSON payload:
 
@@ -763,7 +804,92 @@ async def _publish_alert(self, scored, severity):
         await self._redis.publish(ALERTS_CHANNEL, alert.model_dump_json())
 ```
 
+### While PostgreSQL Is Away
+
+Pages and dispatcher get their sessions from `Database` in `core/database.py`. A session has a deadline, and it raises one of two errors that mean "not now":
+
+```python
+@asynccontextmanager
+async def session(self, seconds=None) -> AsyncIterator[AsyncSession]:
+    if self._search not in (None, asyncio.current_task()):
+        raise DatabaseUnavailableError
+    is_connected = False
+    try:
+        async with (
+            asyncio.timeout(seconds or DATABASE_REQUEST_SECONDS),
+            self._sessions() as session,
+        ):
+            async with asyncio.timeout(DATABASE_CONNECT_SECONDS):
+                await session.connection()
+            is_connected = True
+            yield session
+    except Exception as exc:
+        if is_connected and isinstance(exc, TimeoutError):
+            raise DatabaseTooSlowError from exc
+        if is_connected and not _is_lost(exc):
+            raise
+        self._look_for_it(exc)
+        raise DatabaseUnavailableError from exc
+```
+
+**Why the connection has a deadline of its own:** A server that hangs still accepts connections, and the first query on one never returns. The engine is created with `pool_pre_ping`, so it asks a question on each connection before it hands it out. If that takes longer than 3 seconds, the server is the problem, and not a query that has a lot to do.
+
+**Why one task looks for the server:** When a container stops, Docker forgets its name, and looking it up takes eight seconds to fail. `_look_for_it` starts a task that asks every two seconds whether PostgreSQL is back. While `_search` is set, everybody but this task gets the error at once. Without it, every request of the outage would wait, and each one would occupy a thread with its own lookup.
+
+**Why nobody catches these errors in the routes:** `create_app` registers `explain_outage` from `api/errors.py` for both of them. It answers with 503 or 504 and the text of the error, for every route there is and every one you add.
+
+The task that stores events does catch them, because nobody waits for it. `_store_in_turn` calls `_store_waiting` again every two seconds until the list is empty:
+
+```python
+while self._waiting:
+    ...
+    try:
+        with suppress(IntegrityError):
+            await self._store_event(self._waiting[0])
+    except DatabaseOutageError:
+        raise
+    ...
+    scored = self._waiting.popleft()
+```
+
+An event leaves the list only when it is stored or refused. If an attempt breaks off, it is still the first one.
+
+**Why an `IntegrityError` is good news here:** If the answer to a `COMMIT` got lost, nobody can say whether the event was stored. The next attempt finds out. `event_id` belongs to the `ScoredRequest`, so it is the same in every attempt, and the primary key refuses a second row with it. The event is there already then, and its place in the list is free.
+
+**Why the request knows when it was detected:** `create_threat_event` writes the `detected_at` of the `ScoredRequest` to `created_at`. The database would fill that column in by itself, but with the time of the `INSERT`. An attack during an outage would then look as if nobody had noticed it before the outage was over.
+
 ### WebSocket Relay on the Backend
+
+Before anything is relayed, `require_dashboard_or_api_key` in `deps.py` decides who may listen:
+
+```python
+def require_dashboard_or_api_key(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if origin is None:
+        is_welcome = _is_api_key(websocket.headers.get("x-api-key"))
+    else:
+        is_welcome = _is_dashboard(origin, websocket.headers.get("host", ""))
+    if not is_welcome:
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
+```
+
+**Why the key is not enough:** A browser can't add a header when it opens a WebSocket, so the dashboard has no way to send one. The proxy could add the key for it, as it does for the other requests. But those carry a marker that only the dashboard can set, and here there is none to look for. The proxy would sign every website's connection.
+
+**Why the origin is enough for a browser:** The browser writes the `Origin` header itself, and a page can't change it. A program can send whatever it likes. Pretending to be the dashboard gains it nothing that the dashboard's own address wouldn't give it, because whoever reaches the port can open the dashboard as well. Without an `Origin`, the backend asks for the key, as it does on every other endpoint.
+
+**Why `_is_dashboard` looks at the name too:** The `Origin` of the dashboard is the address that the socket goes to, which the browser sends as the `Host`. That is also true for a page at `http://evil.example:46969` whose owner has pointed `evil.example` to 127.0.0.1. So the two have to be equal, and the name has to be `localhost` or an IP address, which nobody can point anywhere. An address in `ALLOWED_ORIGINS` is accepted whatever the `Host` is.
+
+**Why every other endpoint looks at the name as well:** In the development stack, the backend has a port of its own, and the README has the API key of the quick start. A page at `http://evil.example:36969` could read all threats with it. For the browser, its requests don't even go to another site, so most of them have no `Origin`. The `Host` is always there, and `require_own_name` goes by that:
+
+```python
+def require_own_name(request: Request) -> None:
+    name = _name_in(request.headers.get("host", ""))
+    own_names = map(_name_in, [settings.host, *_configured_origins()])
+    if not _is_fixed(name) and name not in own_names:
+        raise HTTPException(...)
+```
+
+`_is_fixed` is true for `localhost` and for IP addresses. `require_api_key` depends on `require_own_name`, so a router that asks for the key asks for the name too.
 
 The backend only learns that a browser has left by reading from the connection. `_relay` in `websocket.py` therefore has a second task that reads while it waits for alerts:
 
@@ -851,16 +977,62 @@ useEffect(() => {
 An empty threats table says "nothing happened". If the API is down, the dashboard must not look the same. React Query keeps the two apart: `data` stays `undefined` until an answer has arrived, whatever the reason. Each page therefore asks for `data` first and for `error` second:
 
 ```tsx
-if (!stats) {
-  return statsError ? (
+{stats && (
+  <Numbers stats={stats} ... />
+)}
+{!stats &&
+  (statsError ? (
     <LoadError subject="the statistics" error={statsError} onRetry={refetch} />
   ) : (
     <div className={styles.loading}>Loading dashboard...</div>
-  )
-}
+  ))}
 ```
 
 `LoadError` names the reason and offers a retry. Checking `isLoading` would not be enough. It is also `false` after the last failed attempt, and while the browser is offline and the query is paused.
+
+On the dashboard, this is only about the numbers. The live alerts come over the WebSocket and need no database, so `AlertFeed` is there whatever happens to the statistics. During an outage of PostgreSQL, no other page shows the attacks of that time.
+
+React Query repeats a failed request three times, but not every one. `query.config.ts` makes an exception for a refused API key, an invalid parameter, and something that doesn't exist, because the next attempt would get the same answer. It makes another one for the 503 and 504 of an outage. The backend has waited for the database already, so the page shows the reason at once, and asks again after 30 seconds like it always does. For an invalid parameter, `readReason` in `errors.ts` takes the reason from the list that FastAPI sends with a 422.
+
+A filter can set the same trap. Somebody pastes an address, the table stays empty, and that reads as "this client did nothing". What you type is therefore the beginning of an address, even if it is a complete one: `203.0.113.7` finds `203.0.113.77` as well, and `2001:db8::`, which is an address too, finds `2001:db8::1`. The threats from the address itself come first, and a line in the table separates them from the others. A text that no address begins with is refused, so a typo can't look like a quiet client.
+
+The spelling must not be the reason for an empty table either. nginx writes each address in one way, but you may have typed another one. `beginnings_of` in `core/addresses.py` returns patterns for `LIKE` that fit what nginx writes:
+
+```python
+>>> beginnings_of("2001:0db8:0:0")
+['2001:0db8:0:0%', '2001:db8:0:%', '2001:db8::%']
+>>> beginnings_of("203.0.113.7")
+['203.0.113.7', '::ffff:203.0.113.7', '203.0.113.7%', '::ffff:203.0.113.7%']
+```
+
+The log has `::ffff:203.0.113.7` if nginx listens on one socket for both versions of IP. And `::` stands for any number of zeros, so `beginnings_of` tries all of them.
+
+**Why it rather finds too much:** The last `0` of `2001:db8:0` can be a whole group or the beginning of `0a00`. So the pattern stops at the colon before it, and finds everything in `2001:db8:`. A few threats too many are visible in the table, and a missing one is not. Two beginnings can still leave somebody out, because their digits can be read in two ways. Behind `::ffff:`, they are taken for decimal ones as long as they can be. Behind any other colon, they are taken for hexadecimal ones until a dot follows, as in `64:ff9b::203.0.113.7`.
+
+### Pages That Break
+
+A page can crash. Its file can also be missing: after an update, the browser of somebody who has the dashboard open still asks for the files of the old version. The router handles both, with a route between the `Shell` and the pages that has no path of its own:
+
+```tsx
+{
+  element: <Shell />,
+  errorElement: <PageError />,
+  children: [
+    {
+      hydrateFallbackElement: <PageLoading />,
+      errorElement: <PageError />,
+      children: [
+        { path: ROUTES.DASHBOARD, lazy: () => import('@/pages/dashboard') },
+        ...
+      ],
+    },
+  ],
+}
+```
+
+React Router shows the nearest `errorElement` in the place of what failed. That is inside the `Shell`, so the menu keeps working, and the error disappears as soon as somebody opens another page. `PageError` uses `LoadError` as well, but its Retry reloads the document. The router asks for the file of a page only once and remembers that it failed.
+
+The last of these routes has the path `*` and catches every address that doesn't exist. Its loader leads to the dashboard. Because it is inside the `Shell` too, the menu is there while the dashboard is loading.
 
 ## Application Lifecycle
 
@@ -869,8 +1041,9 @@ The `factory.py` lifespan manages startup and shutdown:
 ```python
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    engine = create_async_engine(settings.database_url)
-    app.state.session_factory = async_sessionmaker(engine, ...)
+    engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+    database = Database(engine)
+    app.state.database = database
 
     await upgrade_database(engine)
 
@@ -883,7 +1056,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     dispatcher = AlertDispatcher(
         redis_client=redis_client,
-        session_factory=app.state.session_factory,
+        session_factory=database.session,
         redis_breaker=redis_breaker,
     )
 
@@ -908,12 +1081,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     await tailer.stop()
     await pipeline.stop()
+    await dispatcher.stop()
     await geoip.stop()
     await redis_manager.disconnect()
-    await engine.dispose()
+    await database.close()
 ```
 
-The startup order matters: database first (schema migrations), then Redis (pipeline depends on it), then GeoIP, then the pipeline (depends on all three), then the tailer (feeds the pipeline). Shutdown reverses the order: stop input (tailer), drain pipeline, close connections.
+The startup order matters: database first (schema migrations), then Redis (pipeline depends on it), then GeoIP, then the pipeline (depends on all three), then the tailer (feeds the pipeline). Shutdown reverses the order: stop input (tailer), drain pipeline, store the events that still wait (dispatcher), close connections.
 
 The `_load_inference_engine` function attempts to load ONNX models and returns `None` if they don't exist or onnxruntime isn't installed. This graceful fallback is what makes rules-only mode work.
 
@@ -923,8 +1097,8 @@ The `_load_inference_engine` function attempts to load ONNX models and returns `
 
 1. Add the field to the model in `app/models/`
 2. Start the dev stack and let Alembic write the revision: `just migration "add request id"`. It compares the models with the database and creates a file in `backend/alembic/versions`
-3. Read the file. Autogenerate doesn't know what existing rows should hold, so a new column that can't be empty needs a `server_default`
-4. Run `just test`. `tests/test_migrations.py` builds a database from the revisions and compares it with the models
+3. Read the file. Autogenerate doesn't know what existing rows should hold, so a new column that can't be empty needs a `server_default`. It also doesn't see a changed primary key, a changed condition of an index, or a CHECK constraint without a name. Add those yourself
+4. Run `just test`. `tests/test_migrations.py` builds a database from the revisions and compares it with the models. It fails if something is missing, also if autogenerate didn't see it. "Schema Changes" in [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) names the three things it doesn't notice either
 
 The next start of the backend applies the revision, in both stacks. `just db-current` shows which one a running production database is at, and `just rollback` undoes the last one. Do that before you go back to an older version of the code, because it can't know revisions that came after it.
 
@@ -1111,7 +1285,7 @@ The events keep the time of their requests. Older ones are on the Threats page, 
 
 ### Model Training Fails Quality Gates
 
-**Problem:** Training completes but `passed_gates: false`. The retrain endpoint reports failure.
+**Problem:** `GET /models/status` shows `"passed_gates": false` in `last_retrain`, and the old models stay in use. If `state` is `failed` instead, the retrain broke off, and `error` says why.
 
 **How to debug:**
 1. Check the MLflow metrics: Look at `pr_auc` and `f1` in the training output
@@ -1125,7 +1299,7 @@ The events keep the time of their requests. Older ones are on the Threats page, 
 **How to debug:**
 1. Check the severity in the log lines: only MEDIUM and HIGH events are published, and a scan or a flood only once per 10 minutes
 2. Check Redis pub/sub: `docker exec -it vigil-redis-dev redis-cli SUBSCRIBE alerts` in a separate terminal should show messages when threats are detected (`vigil-redis` in production)
-3. Check WebSocket connection: The browser dev tools Network tab should show a WebSocket connection to `/ws/alerts`
+3. Check WebSocket connection: The browser dev tools Network tab should show a WebSocket connection to `/ws/alerts`. If it was refused with 403, the backend takes the dashboard for a page of another website, and its log names the address of that page. That happens behind a reverse proxy, as long as this address is not in `ALLOWED_ORIGINS`
 4. Check the connection status: The `useAlerts` hook exposes `connectionError`, which the dashboard shows below the feed until the connection is back
 
 ## Build and Deploy

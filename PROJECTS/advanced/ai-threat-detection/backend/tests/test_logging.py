@@ -10,21 +10,26 @@ app.factory:create_app with its own logging configuration,
 which leaves application loggers without a handler. Checks
 the fields of a LOW event, that a higher LOG_LEVEL silences
 it, that credentials in the query string and the referer are
-masked, that long ones are cut, that a line break in a request
-cannot forge a second log line, and that vigil train reports
-its progress
+masked, that long ones are cut without showing a secret or
+half a mask, that a line break in a request
+cannot forge a second log line, that a failure which lasts is
+repeated every minute, and that vigil train reports its
+progress
 
 Connects to:
   app/factory             - create_app
   core/alerts/dispatcher  - AlertDispatcher
-  core/log_config         - configure_logging
-  core/redaction          - MAX_LOGGED_CHARS
+  core/log_config         - configure_logging, Throttle
+  core/redaction          - redact_query, redact_url,
+                             MAX_LOGGED_CHARS
   cli/main                - train command
 """
 
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest import mock
 
 import fakeredis.aioredis
@@ -34,11 +39,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from typer.testing import CliRunner
 
 from app.config import settings
+from app.core import log_config
 from app.core.alerts.dispatcher import AlertDispatcher
 from app.core.detection.rules import RuleEngine
 from app.core.ingestion.parsers import ParsedLogEntry
 from app.core.ingestion.pipeline import ScoredRequest
-from app.core.redaction import MAX_LOGGED_CHARS
+from app.core.redaction import MAX_LOGGED_CHARS, redact_query, redact_url
 from cli.main import app as cli
 
 
@@ -96,6 +102,7 @@ async def _logged(
                            class_ = AsyncSession),
     )
     await dispatcher.dispatch(scored)
+    await dispatcher.stop()
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     return [line for line in lines if line["message"] == "threat_event"]
 
@@ -250,6 +257,54 @@ async def test_long_values_are_cut(
     assert event[field] == "x" * MAX_LOGGED_CHARS
 
 
+@pytest.mark.parametrize(
+    ("redact",
+     "text",
+     "masked"),
+    [
+        (
+            redact_query,
+            "pin=1&q=shoes&token=s3cret&pw=&page=2",
+            "pin=***&q=shoes&token=***&pw=***&page=2",
+        ),
+        (
+            redact_url,
+            "https://example.org/?pin=1&q=shoes&pw=&page=2",
+            "https://example.org/?pin=***&q=shoes&pw=***&page=2",
+        ),
+    ],
+    ids = ["query",
+           "url"],
+)
+def test_limit_holds_wherever_it_cuts(
+    redact: Callable[[str,
+                      int],
+                     str],
+    text: str,
+    masked: str,
+) -> None:
+    """
+    A mask is longer than a short secret. What is left is the start of the
+    masked text, without half a mask at its end
+    """
+    for limit in range(1, len(masked) + 1):
+        shown = redact(text, limit)
+        assert len(shown) <= limit
+        assert masked.startswith(shown)
+        assert not shown.endswith("*") or shown.endswith("=***")
+    assert redact(text, len(masked)) == masked
+
+
+def test_many_short_secrets_do_not_exceed_the_limit() -> None:
+    """
+    A client can choose a query that masks make longer than anything else
+    """
+    shown = redact_query("pin=1&" * 1000)
+
+    assert MAX_LOGGED_CHARS - len("pin=***") < len(shown) <= MAX_LOGGED_CHARS
+    assert {*shown.split("&")} <= {"pin=***", "pin=", "pin", "pi", "p", ""}
+
+
 async def test_request_text_cannot_forge_a_log_line(
     db_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
@@ -276,7 +331,12 @@ def test_train_command_reports_progress(monkeypatch: pytest.MonkeyPatch) -> None
     vigil train runs in its own process and has to configure logging itself
     """
     monkeypatch.setattr(settings, "log_level", "INFO")
-    outcome = mock.Mock(ensemble_metrics = None, passed_gates = True, ae_metrics = {})
+    outcome = mock.Mock(
+        ensemble_metrics = mock.Mock(f1 = 1.0,
+                                     pr_auc = 1.0),
+        passed_gates = True,
+        ae_metrics = {},
+    )
     with (
             mock.patch("ml.orchestrator.TrainingOrchestrator") as orchestrator,
             mock.patch("cli.main._write_metadata"),
@@ -298,12 +358,32 @@ def test_train_command_reports_progress(monkeypatch: pytest.MonkeyPatch) -> None
     assert any(record["logger"] == "ml.synthetic" for record in records)
 
 
+def test_lasting_failure_is_logged_once_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    One message in ten minutes would look like an outage that is over. Each
+    kind of failure has a minute of its own
+    """
+    clock = SimpleNamespace(now = 1000.0)
+    monkeypatch.setattr(
+        log_config,
+        "time",
+        SimpleNamespace(monotonic = lambda: clock.now)
+    )
+    throttle = log_config.Throttle()
+
+    allowed = []
+    for clock.now in (1000.0, 1030.0, 1059.0, 1061.0, 1100.0, 1122.0):
+        allowed.append(throttle.allows("redis"))
+    assert allowed == [True, False, False, True, False, True]
+    assert throttle.allows("geoip")
+
+
 def test_unknown_log_level_is_refused() -> None:
     """
     A typo in LOG_LEVEL stops the program instead of hiding its log
     """
-    from app.core.log_config import configure_logging
-
     with pytest.raises(ValueError, match = "Unknown level"):
-        configure_logging("LOUD")
+        log_config.configure_logging("LOUD")
     assert logging.getLogger("app").level == logging.NOTSET

@@ -20,8 +20,9 @@ RESPONSE_SIZE_MAX are the limits PostgreSQL enforces on
 values that come straight from the request
 
 requested_at is the time in the log line, created_at the time
-the event was stored. They are far apart when an old log is
-replayed or a backlog is read
+at which the backend detected the threat, also if the event had
+to wait for PostgreSQL afterwards. They are far apart when an
+old log is replayed or a backlog is read
 
 Connects to:
   models/base               - inherits TimestampedModel
@@ -79,10 +80,16 @@ class ThreatEvent(TimestampedModel, table = True):
     source_ip: str = Field(max_length = SOURCE_IP_LENGTH)
     request_method: str = Field(max_length = REQUEST_METHOD_LENGTH)
     request_path: str
-    query_string: str = Field(default = "", sa_column_kwargs = {"server_default": ""})
+    query_string: str = Field(
+        default = "",
+        sa_column_kwargs = {"server_default": text("''")},
+    )
     status_code: int = Field(sa_column = Column(SmallInteger, nullable = False))
     response_size: int
-    referer: str = Field(default = "", sa_column_kwargs = {"server_default": ""})
+    referer: str = Field(
+        default = "",
+        sa_column_kwargs = {"server_default": text("''")},
+    )
     user_agent: str
     threat_score: float = Field(sa_column = Column(Float, nullable = False))
     severity: str = Field(max_length = 6)

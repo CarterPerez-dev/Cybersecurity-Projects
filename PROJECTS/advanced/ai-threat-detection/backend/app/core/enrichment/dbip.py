@@ -11,10 +11,10 @@ hours of a month the new edition can be missing, and the one before is the
 newest there is
 
 DbIpClient.download unpacks the file next to its destination, has it opened as
-a test, and moves it over the old one at the end. What is at the destination is
-therefore always a database that works, however a download fails. The file
-keeps the time at which DB-IP published it. That is its age, and it lets the
-server answer 304 instead of sending the same edition twice
+a test, in a thread, and moves it over the old one at the end. What is at the
+destination is therefore always a database that works, however a download
+fails. The file keeps the time at which DB-IP published it. That is its age,
+and it lets the server answer 304 instead of sending the same edition twice
 
 A file that is of no use is rejected, and the edition before takes its place.
 With a try every hour, the same file would come to 1.4 GB a day. The client
@@ -192,7 +192,7 @@ async def _store(
                     break
             else:
                 raise EOFError("the file ends too early")
-        open_database(unfinished).close()
+        await asyncio.to_thread(lambda: open_database(unfinished).close())
 
         published = _published(response)
         os.utime(unfinished, (published, published))

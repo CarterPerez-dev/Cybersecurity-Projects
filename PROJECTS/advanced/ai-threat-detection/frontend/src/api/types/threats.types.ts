@@ -15,7 +15,10 @@
 // component_scores record, geo info, nullable matched_rules
 // array, model_version, reviewed flag, and review_label.
 // ThreatListSchema wraps paginated results with total, limit,
-// offset, and items array. Connects to api/hooks/useThreats,
+// offset, and items array. exact is how many of the total come
+// from the very address that was asked for. They are the first
+// ones. Without a complete address it is null.
+// Connects to api/hooks/useThreats,
 // pages/threats, components/threat-detail
 // ===================
 
@@ -56,6 +59,7 @@ export const ThreatEventSchema = z.object({
 
 export const ThreatListSchema = z.object({
   total: z.number().int(),
+  exact: z.number().int().nullable().default(null),
   limit: z.number().int(),
   offset: z.number().int(),
   items: z.array(ThreatEventSchema),

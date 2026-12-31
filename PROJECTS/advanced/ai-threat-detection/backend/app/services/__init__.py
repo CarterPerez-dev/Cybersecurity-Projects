@@ -3,5 +3,6 @@
 __init__.py
 
 Service layer package that stores and reads threat events,
-aggregates statistics, and selects training data
+aggregates statistics, reads which models are in use, and
+selects training data
 """

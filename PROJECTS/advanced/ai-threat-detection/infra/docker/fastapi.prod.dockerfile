@@ -10,7 +10,8 @@
 # entrypoint, creates the directories that volumes cover,
 # because Docker gives a new volume the owner of the
 # directory it covers, and runs uvicorn without --reload as
-# the non-root appuser. Includes a HEALTHCHECK on /ready,
+# the non-root appuser. No command of MLflow in here reports to
+# its makers. Includes a HEALTHCHECK on /ready,
 # which fails when Redis or the database cannot be used.
 # Connects to compose.yml, entrypoint.sh
 
@@ -43,7 +44,8 @@ RUN apt-get update && \
     useradd -m -u 1000 appuser
 
 COPY --from=builder /opt/venv /opt/venv
-ENV PATH=/opt/venv/bin:$PATH
+ENV PATH=/opt/venv/bin:$PATH \
+    MLFLOW_DISABLE_TELEMETRY=true
 
 COPY backend/ .
 COPY infra/docker/entrypoint.sh /app/entrypoint.sh
@@ -55,8 +57,8 @@ USER appuser
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
-    CMD curl -f http://localhost:8000/ready || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=600s --retries=3 \
+    CMD curl -sS --fail-with-body http://localhost:8000/ready || exit 1
 
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["uvicorn", "app.factory:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

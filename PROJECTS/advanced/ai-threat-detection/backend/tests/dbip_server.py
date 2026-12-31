@@ -26,6 +26,7 @@ import asyncio
 import gzip
 import re
 import zlib
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from email import message_from_string
 from email.message import Message
@@ -70,7 +71,7 @@ class DbIpServer:
         """
         Send what a request asks for, unless the client leaves before it has
         asked. A server that stalls keeps the second half of the file until the
-        client gives up
+        client gives up, which can reset the connection
         """
         try:
             head = (await reader.readuntil(b"\r\n\r\n")).decode()
@@ -109,7 +110,8 @@ class DbIpServer:
         )
         writer.write(body[: len(body) // 2])
         if self.stalls:
-            await reader.read()
+            with suppress(ConnectionError):
+                await reader.read()
         writer.write(body[len(body) // 2 :])
         writer.close()
 

@@ -9,32 +9,36 @@
 // DashboardPage) that fetches useStats, useModelStatus, and
 // useAlerts. Renders a stat row (threats detected, stored,
 // high severity count, detection mode), a proportional
-// SeverityBar with colored segments and a SeverityLegend,
+// SeverityBar with colored segments and a SeverityLegend for
+// HIGH and MEDIUM, because nothing below is stored,
 // a live AlertFeed capped at 360px, and two RankedList
 // panels for top source IPs and most attacked paths. Shows
 // a WebSocket connection error banner when present, and a
-// LoadError if loading failed and there are no statistics to
-// show. Connects to api/hooks/useStats, api/hooks/useModels,
+// LoadError in the place of the numbers if loading failed and
+// there are no statistics to show. The feed is on the page all
+// the time. It needs no database, so it goes on when nothing
+// else can be loaded, and then has the width of the lists as
+// well. Connects to api/hooks/useStats, api/hooks/useModels,
 // api/hooks/useAlerts, components/alert-feed,
 // components/load-error, components/stat-card
 // ===================
 
 import { useAlerts, useModelStatus, useStats } from '@/api/hooks'
+import type { ModelStatus, StatsResponse } from '@/api/types'
 import { AlertFeed, LoadError, StatCard } from '@/components'
+import type { ApiError } from '@/core/api'
 import styles from './dashboard.module.scss'
 
 function SeverityBar({
   high,
   medium,
-  low,
 }: {
   high: number
   medium: number
-  low: number
 }): React.ReactElement {
-  const total = high + medium + low
+  const total = high + medium
   if (total === 0) {
-    return <div className={styles.severityBarEmpty}>No threats detected</div>
+    return <div className={styles.severityBarEmpty}>No threats stored</div>
   }
 
   return (
@@ -47,10 +51,6 @@ function SeverityBar({
         className={styles.severityMedium}
         style={{ width: `${(medium / total) * 100}%` }}
       />
-      <div
-        className={styles.severityLow}
-        style={{ width: `${(low / total) * 100}%` }}
-      />
     </div>
   )
 }
@@ -58,11 +58,9 @@ function SeverityBar({
 function SeverityLegend({
   high,
   medium,
-  low,
 }: {
   high: number
   medium: number
-  low: number
 }): React.ReactElement {
   return (
     <div className={styles.legend}>
@@ -73,10 +71,6 @@ function SeverityLegend({
       <span className={styles.legendItem}>
         <span className={`${styles.legendDot} ${styles.dotMedium}`} />
         Medium: {medium}
-      </span>
-      <span className={styles.legendItem}>
-        <span className={`${styles.legendDot} ${styles.dotLow}`} />
-        Low: {low}
       </span>
     </div>
   )
@@ -108,30 +102,30 @@ function RankedList({
   )
 }
 
-export function Component(): React.ReactElement {
-  const { data: stats, error: statsError, refetch } = useStats()
-  const { data: modelStatus, error: modelError } = useModelStatus()
-  const { alerts, isConnected, connectionError } = useAlerts()
-
-  if (!stats) {
-    return statsError ? (
-      <LoadError subject="the statistics" error={statsError} onRetry={refetch} />
-    ) : (
-      <div className={styles.loading}>Loading dashboard...</div>
-    )
-  }
-
-  const { severity_breakdown: sb } = stats
+function Numbers({
+  stats,
+  modelStatus,
+  modelError,
+}: {
+  stats: StatsResponse
+  modelStatus: ModelStatus | undefined
+  modelError: ApiError | null
+}): React.ReactElement {
+  const { high, medium } = stats.severity_breakdown
 
   return (
-    <div className={styles.page}>
+    <>
       <div className={styles.statRow}>
         <StatCard label="Threats Detected" value={stats.threats_detected} />
-        <StatCard label="Threats Stored" value={stats.threats_stored} />
+        <StatCard
+          label="Threats Stored"
+          value={stats.threats_stored}
+          sublabel="Scans and floods once per 10 minutes"
+        />
         <StatCard
           label="High Severity"
-          value={sb.high}
-          sublabel={`of ${stats.threats_detected} total`}
+          value={high}
+          sublabel={`of ${stats.threats_stored} stored`}
         />
         <StatCard
           label="Detection Mode"
@@ -144,29 +138,62 @@ export function Component(): React.ReactElement {
       </div>
 
       <div className={styles.severitySection}>
-        <SeverityBar high={sb.high} medium={sb.medium} low={sb.low} />
-        <SeverityLegend high={sb.high} medium={sb.medium} low={sb.low} />
+        <SeverityBar high={high} medium={medium} />
+        <SeverityLegend high={high} medium={medium} />
       </div>
+    </>
+  )
+}
+
+function RankedLists({ stats }: { stats: StatsResponse }): React.ReactElement {
+  return (
+    <div className={styles.lists}>
+      <RankedList
+        title="Top Source IPs"
+        items={stats.top_source_ips.map((ip) => ({
+          label: ip.source_ip,
+          count: ip.count,
+        }))}
+      />
+      <RankedList
+        title="Top Attacked Paths"
+        items={stats.top_attacked_paths.map((p) => ({
+          label: p.path,
+          count: p.count,
+        }))}
+      />
+    </div>
+  )
+}
+
+export function Component(): React.ReactElement {
+  const { data: stats, error: statsError, refetch } = useStats()
+  const { data: modelStatus, error: modelError } = useModelStatus()
+  const { alerts, isConnected, connectionError } = useAlerts()
+
+  return (
+    <div className={styles.page}>
+      {stats && (
+        <Numbers
+          stats={stats}
+          modelStatus={modelStatus}
+          modelError={modelError}
+        />
+      )}
+      {!stats &&
+        (statsError ? (
+          <LoadError
+            subject="the statistics"
+            error={statsError}
+            onRetry={refetch}
+          />
+        ) : (
+          <div className={styles.loading}>Loading dashboard...</div>
+        ))}
 
       <div className={styles.bottomRow}>
         <AlertFeed alerts={alerts} isConnected={isConnected} maxHeight="360px" />
-
-        <div className={styles.lists}>
-          <RankedList
-            title="Top Source IPs"
-            items={stats.top_source_ips.map((ip) => ({
-              label: ip.source_ip,
-              count: ip.count,
-            }))}
-          />
-          <RankedList
-            title="Top Attacked Paths"
-            items={stats.top_attacked_paths.map((p) => ({
-              label: p.path,
-              count: p.count,
-            }))}
-          />
-        </div>
+        {stats && <RankedLists stats={stats} />}
       </div>
 
       {connectionError && <div className={styles.wsError}>{connectionError}</div>}

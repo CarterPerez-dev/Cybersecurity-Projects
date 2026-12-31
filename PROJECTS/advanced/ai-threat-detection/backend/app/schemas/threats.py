@@ -5,7 +5,10 @@ threats.py
 Pydantic response models for the /threats endpoints
 
 Severity lists the tiers an event can have, and SeverityFilter
-accepts them in any case. GeoInfo holds what a GeoIP lookup
+accepts them in any case. SourceIpFilter accepts whatever an
+address can begin with. A filter that nothing can match is
+refused, because an empty list reads as an all-clear. GeoInfo
+holds what a GeoIP lookup
 found: country (its code), country_name, city, lat, lon, the
 number and the owner of the network, and the GeoSource, which
 is the publisher of the databases. Both publishers ask pages
@@ -15,13 +18,18 @@ full event schema with UUID id, the times of the request
 details, threat_score, severity, component_scores, geo info,
 matched_rules, model_version, and review status
 (from_attributes enabled for ORM conversion). Threat
-ListResponse wraps paginated items with total/limit/offset
+ListResponse wraps paginated items with total/limit/offset. If
+the filter was a complete address, exact says how many of the
+threats come from it. Those are the first ones, and behind
+them are the addresses that only begin like it
 
 Connects to:
   api/threats              - response_model for list and
                               detail endpoints,
-                              SeverityFilter as query parameter
+                              SeverityFilter and SourceIpFilter
+                              as query parameters
   services/threat_service  - _to_response builds these
+  core/addresses           - beginnings_of
   core/enrichment/geoip    - GeoSource
 """
 
@@ -29,11 +37,24 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator
+from pydantic import AfterValidator, BaseModel, BeforeValidator
+from pydantic_core import PydanticCustomError
+
+from app.core.addresses import beginnings_of
+
+
+def _begins_an_address(text: str) -> str:
+    """
+    Refuse a text that no address begins with
+    """
+    if not beginnings_of(text):
+        raise PydanticCustomError("no_address", "no address begins like this")
+    return text
 
 
 Severity = Literal["HIGH", "MEDIUM", "LOW"]
 SeverityFilter = Annotated[Severity, BeforeValidator(str.upper)]
+SourceIpFilter = Annotated[str, AfterValidator(_begins_an_address)]
 GeoSource = Literal["DB-IP", "MaxMind"]
 
 
@@ -86,6 +107,7 @@ class ThreatListResponse(BaseModel):
     """
 
     total: int
+    exact: int | None = None
     limit: int
     offset: int
     items: list[ThreatEventResponse]

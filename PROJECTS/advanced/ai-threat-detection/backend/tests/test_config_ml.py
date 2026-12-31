@@ -11,8 +11,9 @@ Validates that ensemble weights (AE + RF + IF) sum to exactly
 that weights from the environment reach ensemble_weights and
 are refused if they do not sum to 1.0, that a .env file may
 hold variables for other containers, model_dir defaults to
-'data/models', ae_threshold_percentile defaults to 99.5, and
-mlflow_tracking_uri defaults to 'sqlite:///mlruns/mlflow.db'
+'data/models', ae_threshold_percentile defaults to 99.5,
+training_threads is at least 1, and mlflow_tracking_uri
+defaults to 'sqlite:///mlruns/mlflow.db'
 
 Connects to:
   app/config              - Settings pydantic-settings model
@@ -73,6 +74,18 @@ def test_default_ae_threshold_percentile() -> None:
     Default autoencoder threshold percentile is 99.5
     """
     assert settings.ae_threshold_percentile == 99.5
+
+
+def test_training_needs_at_least_one_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Zero would be an error of the libraries in the middle of a training
+    """
+    monkeypatch.setenv("TRAINING_THREADS", "0")
+    with pytest.raises(ValidationError, match = "training_threads"):
+        Settings()
+
+    monkeypatch.setenv("TRAINING_THREADS", "2")
+    assert Settings().training_threads == 2
 
 
 def test_default_mlflow_tracking_uri() -> None:

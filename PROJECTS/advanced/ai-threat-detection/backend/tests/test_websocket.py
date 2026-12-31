@@ -3,7 +3,8 @@
 test_websocket.py
 
 Tests that the alert WebSocket relays what is published to
-Redis, and that a connection ends without a trace
+Redis, to nobody but the dashboard and holders of the API key,
+and that a connection ends without a trace
 
 The relay waits for messages a limited time and starts over,
 because the Redis client ends any longer wait with an error.
@@ -12,6 +13,11 @@ like the first one. Dashboards are opened and closed all day,
 so none may leave an error in the log, a task, or a Redis
 connection behind. Without Redis there are no alerts, and
 the dashboard has to learn that by losing its connection
+
+A browser lets any page open a WebSocket to any address, and
+says which page it was. A page of another site, one behind
+another port of this machine, or one whose own name leads to
+this machine must not get a single alert
 
 The tests play the browser and the server in front of the
 application. Like uvicorn, that server raises an OSError for
@@ -22,7 +28,9 @@ answers a subscription and is gone
 
 Connects to:
   api/websocket      - /ws/alerts
+  api/deps           - who may listen
   core/alerts        - ALERTS_CHANNEL
+  core/log_config    - Throttle
   core/redis_manager - redis_manager
 """
 
@@ -36,33 +44,33 @@ import fakeredis.aioredis
 import pytest
 import redis.asyncio as aioredis
 
+from app.api import deps as deps_module
 from app.api import websocket as websocket_module
 from app.config import settings
 from app.core.alerts import ALERTS_CHANNEL
+from app.core.log_config import Throttle
 from app.core.redis_manager import redis_manager
 from app.factory import create_app
 
 
 TIMEOUT_SECONDS = 30
 REDIS_UNAVAILABLE = 1011
+POLICY_VIOLATION = 1008
 SUBSCRIBED = (
     b"*3\r\n$9\r\nsubscribe\r\n$6\r\nalerts\r\n:1\r\n"
     b"*3\r\n$7\r\nmessage\r\n$6\r\nalerts\r\n$5\r\nfirst\r\n"
 )
 
-SCOPE = {
-    "type": "websocket",
-    "path": "/ws/alerts",
-    "query_string": b"",
-    "headers": [],
-}
+API_KEY = "a-real-secret"
+HOST = "localhost:46969"
+OWN_PAGE = {"host": HOST, "origin": f"http://{HOST}"}
 
 
 class Dashboard:
     """
-    A browser that has the dashboard open
+    A browser that has the dashboard open, or whoever sends these headers
     """
-    def __init__(self) -> None:
+    def __init__(self, headers: dict[str, str] = OWN_PAGE) -> None:
         self._sent: asyncio.Queue[dict[str, object]] = asyncio.Queue()
         self._received: asyncio.Queue[dict[str, object]] = asyncio.Queue()
         self._has_left = False
@@ -70,8 +78,17 @@ class Dashboard:
         self._sent.put_nowait({"type": "websocket.connect"})
         app = create_app()
         logging.getLogger("app").propagate = True
+        scope = {
+            "type": "websocket",
+            "path": "/ws/alerts",
+            "query_string": b"",
+            "headers": [
+                (name.encode(),
+                 value.encode()) for name, value in headers.items()
+            ],
+        }
         self._connection = asyncio.create_task(
-            app(SCOPE,
+            app(scope,
                 self._sent.get,
                 self._deliver)
         )
@@ -314,3 +331,188 @@ async def test_dashboard_is_turned_away_without_redis(
     [error] = _errors(caplog)
     assert "Redis" in error.getMessage()
     assert error.exc_info is None
+
+
+@pytest.fixture(params = [API_KEY, ""], ids = ["key", "no-key"])
+def key_of_the_api(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
+    """
+    An API that asks for a key, and one that nobody has given a key
+    """
+    monkeypatch.setattr(settings, "api_key", request.param)
+    return request.param
+
+
+async def _hears(client: Dashboard, redis: fakeredis.aioredis.FakeRedis) -> bool:
+    """
+    Whether alerts reach the client. One that is refused hears just that
+    """
+    answer = await client.receive()
+    is_welcome = answer["type"] == "websocket.accept"
+    if is_welcome:
+        await redis.publish(ALERTS_CHANNEL, "an alert")
+        assert (await client.receive())["text"] == "an alert"
+        client.leave()
+    else:
+        assert (answer["type"], answer["code"]) == ("websocket.close", POLICY_VIOLATION)
+    await client.ended()
+    return is_welcome
+
+
+def _at(address: str) -> Dashboard:
+    """
+    A page that connects to the address it came from
+    """
+    return Dashboard({"host": address.partition("://")[2], "origin": address})
+
+
+@pytest.mark.usefixtures("key_of_the_api")
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://localhost:46969",
+        "http://127.0.0.1:46969",
+        "http://[::1]:46969",
+        "http://10.0.0.5:46969",
+        "http://localhost",
+        "https://localhost:8443",
+    ],
+)
+async def test_dashboard_may_listen_at_an_address_of_this_machine(
+    address: str,
+    redis: fakeredis.aioredis.FakeRedis,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    The page and its socket have the same one, on whatever port, and a proxy in
+    front of the dashboard can add HTTPS
+    """
+    assert await _hears(_at(address), redis)
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("key_of_the_api")
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://evil.example:46969",
+        "http://localhost.evil.example:46969",
+        "http://127.0.0.1.evil.example",
+        "http://127x0y0z1:46969",
+        "https://vigil.example.com",
+    ],
+)
+async def test_page_may_not_listen_because_its_name_leads_here(
+    address: str,
+    redis: fakeredis.aioredis.FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Everybody can point a name of their own to 127.0.0.1. Their page and the
+    socket have the same address then, like those of the dashboard. A name
+    that is meant for the dashboard has to be configured
+    """
+    assert not await _hears(_at(address), redis)
+
+    monkeypatch.setattr(settings, "allowed_origins", address)
+    assert await _hears(_at(address), redis)
+
+
+@pytest.mark.usefixtures("key_of_the_api")
+@pytest.mark.parametrize(
+    "page",
+    [
+        "https://evil.example",
+        "http://localhost:3000",
+        "http://localhost",
+        "http://127.0.0.1:46969",
+        "http://localhost:46969.evil.example",
+        "http://evil.example:46969",
+        "null",
+        "",
+    ],
+)
+async def test_page_of_another_site_may_not_listen(
+    page: str,
+    redis: fakeredis.aioredis.FakeRedis,
+) -> None:
+    """
+    It can connect through the browser of somebody who has the dashboard, and
+    must not learn who attacks the site, and how
+    """
+    assert not await _hears(Dashboard({"host": HOST, "origin": page}), redis)
+
+
+@pytest.mark.usefixtures("key_of_the_api")
+@pytest.mark.parametrize(
+    "allowed_origins",
+    [
+        "https://soc.example.com",
+        "https://vigil.example.com, https://soc.example.com",
+        "https://soc.example.com/",
+        "https://SOC.Example.com",
+    ],
+    ids = ["one",
+           "two",
+           "copied",
+           "capitals"],
+)
+async def test_dashboard_behind_a_proxy_may_listen_once_it_is_configured(
+    allowed_origins: str,
+    redis: fakeredis.aioredis.FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A proxy that does not pass the Host header on hides the address of the
+    page. ALLOWED_ORIGINS can name more than one, and an address that was
+    copied from a browser ends with a slash
+    """
+    headers = {"host": "vigil-frontend", "origin": "https://soc.example.com"}
+    assert not await _hears(Dashboard(headers), redis)
+
+    monkeypatch.setattr(settings, "allowed_origins", allowed_origins)
+    assert await _hears(Dashboard(headers), redis)
+    assert await _hears(Dashboard(OWN_PAGE), redis)
+    for page in ("https://soc.example.com.evil.example", "https://soc.example", ","):
+        assert not await _hears(Dashboard({**headers, "origin": page}), redis)
+
+
+async def test_program_needs_the_api_key(
+    key_of_the_api: str,
+    redis: fakeredis.aioredis.FakeRedis,
+) -> None:
+    """
+    Only browsers say which page they come from. Anybody else is asked for the
+    key, like everywhere in the API
+    """
+    needs_none = not key_of_the_api
+
+    assert await _hears(Dashboard({"host": HOST, "x-api-key": API_KEY}), redis)
+    assert await _hears(Dashboard({"host": HOST}), redis) is needs_none
+    assert await _hears(
+        Dashboard({
+            "host": HOST,
+            "x-api-key": "a-wrong-secret"
+        }),
+        redis
+    ) is needs_none
+
+
+async def test_log_says_once_which_page_was_refused(
+    redis: fakeredis.aioredis.FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    It names the variable that lets the dashboard in, if it was the dashboard.
+    A page can try as often as it wants, and does not fill the log with that
+    """
+    monkeypatch.setattr(deps_module, "_throttle", Throttle())
+    for _ in range(3):
+        await _hears(Dashboard({"host": HOST, "origin": "https://evil.example"}), redis)
+
+    [refusal] = _errors(caplog)
+    assert "https://evil.example" in refusal.getMessage()
+    assert "ALLOWED_ORIGINS" in refusal.getMessage()

@@ -5,14 +5,16 @@
 // TanStack Query hooks for model status and retraining
 //
 // useModelStatus fetches API_ENDPOINTS.MODELS.STATUS and
-// validates the response through ModelStatusSchema, using
-// the standard query strategy, and polls while a retrain is
-// running so that its result shows up. useRetrain posts to
+// validates the response through ModelStatusSchema. It uses
+// the frequent query strategy, because somebody else can
+// start a retrain as well, and asks more often while one is
+// running, so that its result shows up. useRetrain posts to
 // API_ENDPOINTS.MODELS.RETRAIN, validates through
-// RetrainResponseSchema, shows a Sonner success toast, and
-// invalidates all QUERY_KEYS.MODELS queries to refresh the
-// status display. Connects to api/types/models.types,
-// core/api, config, pages/models
+// RetrainResponseSchema, and shows a Sonner success toast.
+// Whatever the answer was, it is pending until the status has
+// been asked again. A refusal can mean that a retrain runs
+// that the page does not know of. Connects to
+// api/types/models.types, core/api, config, pages/models
 // ===================
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -29,10 +31,11 @@ export function useModelStatus() {
       const { data } = await apiClient.get<unknown>(API_ENDPOINTS.MODELS.STATUS)
       return ModelStatusSchema.parse(data)
     },
-    ...QUERY_STRATEGIES.standard,
+    ...QUERY_STRATEGIES.frequent,
     refetchInterval: ({ state }) =>
-      state.data?.last_retrain?.state === 'running' &&
-      QUERY_CONFIG.POLL_INTERVAL.RETRAIN,
+      state.data?.last_retrain?.state === 'running'
+        ? QUERY_CONFIG.POLL_INTERVAL.RETRAIN
+        : QUERY_STRATEGIES.frequent.refetchInterval,
   })
 }
 
@@ -46,10 +49,8 @@ export function useRetrain() {
     },
     onSuccess: () => {
       toast.success('Retraining started')
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.MODELS.ALL })
     },
-    onError: () => {
-      toast.error('Failed to start retraining')
-    },
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.MODELS.ALL }),
   })
 }

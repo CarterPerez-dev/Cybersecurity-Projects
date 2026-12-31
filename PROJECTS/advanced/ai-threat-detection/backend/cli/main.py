@@ -6,11 +6,11 @@ Typer CLI application with serve, train, replay, config,
 and health commands
 
 serve launches uvicorn on HOST and PORT. replay and health look
-for a server at PORT on this machine unless they are given a
-URL. train loads CSIC 2010 dataset and/or synthetic data, runs
+for a server there unless they are given a URL. train loads
+CSIC 2010 dataset and/or synthetic data, runs
 TrainingOrchestrator, exports ONNX models to MODEL_DIR, where
 the backend loads them, and writes metadata to the database via
-_write_metadata (creates an async engine, calls
+_write_metadata (opens a session of a Database, calls
 save_model_metadata). Models exported to another directory get
 no metadata, because it says which models the backend uses.
 train exits with 1 if the models fail the quality gates. replay
@@ -18,13 +18,16 @@ sends historical log lines in batches to a running server's
 /ingest/batch endpoint via httpx. The server says how many lines
 of a batch it queued, and the rest is sent again a second later.
 replay exits with 1 if lines are left because the server refuses
-them or stays full. config prints all settings with secrets
+them or stays full. If it refuses the request, replay and health
+print the reason it gives, for example that it does not know the
+name in the URL. config prints all settings with secrets
 redacted. Any of them can be a URL with credentials in it, so
 _redact_url goes over all values. health pings /health and
 displays status, uptime, and pipeline state
 
 Connects to:
   app/config            - settings of every command
+  app/core/database     - Database for train
   app/core/log_config   - configure_logging for train
   app/core/migrations   - upgrade_database for train
   app/core/redaction    - redact_url for config
@@ -46,6 +49,8 @@ import typer
 from app.core.redaction import redact_url
 
 if TYPE_CHECKING:
+    import httpx
+
     from ml.validation import ValidationResult
 
 
@@ -62,6 +67,7 @@ DEFAULT_SYNTHETIC_ATTACK = 500
 DEFAULT_EXPERIMENT_NAME = "angelusvigil-training"
 REPLAY_WAIT_SECONDS = 1.0
 REPLAY_MAX_REFUSALS = 30
+EVERY_ADDRESS = ("", "0.0.0.0", "::")
 
 
 async def _write_metadata(
@@ -75,24 +81,17 @@ async def _write_metadata(
     Persist training metadata to the database
     """
     from app.config import settings
+    from app.core.database import Database
     from app.core.migrations import upgrade_database
     from ml.metadata import save_model_metadata
-    from sqlalchemy.ext.asyncio import (
-        AsyncSession,
-        async_sessionmaker,
-        create_async_engine,
-    )
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     engine = create_async_engine(settings.database_url)
+    database = Database(engine)
     try:
         await upgrade_database(engine)
 
-        factory = async_sessionmaker(
-            engine,
-            class_ = AsyncSession,
-            expire_on_commit = False,
-        )
-        async with factory() as session:
+        async with database.session() as session:
             await save_model_metadata(
                 session,
                 model_dir = model_dir,
@@ -102,7 +101,7 @@ async def _write_metadata(
                 ae_threshold = ae_threshold,
             )
     finally:
-        await engine.dispose()
+        await database.close()
 
 
 @app.command()
@@ -242,11 +241,8 @@ def train(
     )
     result = orch.run(X, y)
 
-    if result.ensemble_metrics is not None:
-        typer.echo(f"  Ensemble F1:"
-                   f" {result.ensemble_metrics.f1:.4f}")
-        typer.echo(f"  Ensemble PR-AUC:"
-                   f" {result.ensemble_metrics.pr_auc:.4f}")
+    typer.echo(f"  Ensemble F1: {result.ensemble_metrics.f1:.4f}")
+    typer.echo(f"  Ensemble PR-AUC: {result.ensemble_metrics.pr_auc:.4f}")
     typer.echo(f"  Passed gates: {result.passed_gates}")
 
     if not result.passed_gates:
@@ -288,7 +284,8 @@ def replay(
                                   help = "Path to nginx access log file"),
     url: str | None = typer.Option(
         None,
-        help = "Running server URL to send logs to, by default this machine at PORT",
+        help = "Running server URL to send logs to, by default HOST and PORT in"
+        " the settings",
     ),
     batch_size: int = typer.Option(100,
                                    min = 1,
@@ -314,7 +311,7 @@ def replay(
 
     text = log_file.read_text(encoding = "utf-8", errors = "replace")
     lines = text.strip().splitlines()
-    url = url or _local_server()
+    url = url or _configured_server()
     typer.echo(f"Replaying {len(lines)} lines to {url}")
 
     accepted = 0
@@ -333,10 +330,7 @@ def replay(
                 if queued < len(batch):
                     time.sleep(REPLAY_WAIT_SECONDS)
     except httpx.HTTPStatusError as exc:
-        typer.echo(
-            f"Error: server returned {exc.response.status_code}",
-            err = True,
-        )
+        typer.echo(f"Error: {_describe_refusal(exc.response)}", err = True)
     except httpx.HTTPError as exc:
         typer.echo(f"Error: cannot reach the server: {exc}", err = True)
 
@@ -371,7 +365,8 @@ def config() -> None:
 def health(
     url: str | None = typer.Option(
         None,
-        help = "Base URL of the running server, by default this machine at PORT",
+        help = "Base URL of the running server, by default HOST and PORT in the"
+        " settings",
     ),
 ) -> None:
     """
@@ -379,7 +374,7 @@ def health(
     """
     import httpx
 
-    url = url or _local_server()
+    url = url or _configured_server()
     try:
         response = httpx.get(f"{url}/health", timeout = 5.0)
         response.raise_for_status()
@@ -390,10 +385,7 @@ def health(
             f"  pipeline: {'running' if data.get('pipeline_running') else 'stopped'}"
         )
     except httpx.HTTPStatusError as exc:
-        typer.echo(
-            f"Error: server returned {exc.response.status_code}",
-            err = True,
-        )
+        typer.echo(f"Error: {_describe_refusal(exc.response)}", err = True)
         raise typer.Exit(code = 1) from None
     except httpx.HTTPError as exc:
         typer.echo(f"Error: cannot reach the server: {exc}", err = True)
@@ -403,13 +395,28 @@ def health(
         raise typer.Exit(code = 1) from None
 
 
-def _local_server() -> str:
+def _configured_server() -> str:
     """
-    URL of a server on this machine that has the same settings
+    URL of the server that serve starts with the same settings
     """
     from app.config import settings
 
-    return f"http://localhost:{settings.port}"
+    host = settings.host
+    if host in EVERY_ADDRESS:
+        host = "localhost"
+    elif ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{settings.port}"
+
+
+def _describe_refusal(response: httpx.Response) -> str:
+    """
+    The status of an answer, and its text unless that is a web page
+    """
+    refusal = f"server returned {response.status_code}"
+    if "html" in response.headers.get("content-type", "") or not response.text:
+        return refusal
+    return f"{refusal}: {response.text.strip()}"
 
 
 def _redact_url(value: str) -> str:

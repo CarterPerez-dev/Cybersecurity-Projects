@@ -9,7 +9,8 @@ integration_env fixture creates a temp log file, in-memory
 SQLite, fake Redis, AlertDispatcher, RuleEngine, Pipeline,
 and LogTailer wired together. Tests write nginx-format log
 lines (normal, SQLi, XSS, path traversal) to the file, wait
-until the pipeline has dispatched every one of them, and read
+until the pipeline has dispatched every one of them and the
+dispatcher has nothing left to store, and read
 the stored ThreatEvent rows. Validates that MEDIUM+ threats
 are persisted, LOW severity requests are not stored, and
 stored events have a severity, score, and matched_rules, and
@@ -124,6 +125,7 @@ async def integration_env(monkeypatch: pytest.MonkeyPatch):
     yield {
         "log_path": log_path,
         "pipeline": pipeline,
+        "dispatcher": dispatcher,
         "tailer": tailer,
         "session_factory": session_factory,
         "engine": engine,
@@ -137,12 +139,13 @@ async def integration_env(monkeypatch: pytest.MonkeyPatch):
 
 async def _stored_after(env: dict, *lines: str) -> list[ThreatEvent]:
     """
-    Events in the database once the pipeline is done with these log lines
+    Events in the database once the backend is done with these log lines
     """
     _write_lines(env["log_path"], *lines)
     async with asyncio.timeout(TIMEOUT_SECONDS):
         while env["pipeline"].stats["dispatched"] < len(lines):
             await asyncio.sleep(0.01)
+        await env["dispatcher"].stop()
     async with env["session_factory"]() as session:
         return list((await session.execute(select(ThreatEvent))).scalars())
 

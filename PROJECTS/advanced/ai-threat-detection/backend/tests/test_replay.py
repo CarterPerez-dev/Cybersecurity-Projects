@@ -131,12 +131,14 @@ def test_lines_go_to_the_configured_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Without --url, the server is the one on this machine at PORT
+    Without --url, the server is the one at HOST and PORT
     """
+    monkeypatch.setattr(settings, "host", "10.0.0.5")
     monkeypatch.setattr(settings, "port", 36969)
+    monkeypatch.setattr(settings, "allowed_origins", "http://site:8000")
     server = serve()
     assert _replay(tmp_path).exit_code == 0
-    assert server.urls == {"http://localhost:36969/ingest/batch"}
+    assert server.urls == {"http://10.0.0.5:36969/ingest/batch"}
 
     server = serve()
     assert _replay(tmp_path, "--url", "http://site:8000").exit_code == 0
@@ -181,6 +183,23 @@ def test_refused_key_is_an_error(tmp_path: Path, serve: Callable[..., Server]) -
     assert result.exit_code == 1
     assert "401" in result.output
     assert "Replayed 0/50 lines" in result.output
+    assert server.processed == []
+
+
+def test_unknown_name_of_a_server_is_an_error_with_a_reason(
+    tmp_path: Path,
+    serve: Callable[...,
+                    Server],
+) -> None:
+    """
+    A server only answers to its own names, and says where to enter another one
+    """
+    server = serve()
+    result = _replay(tmp_path, "--url", "http://site:8000")
+
+    assert result.exit_code == 1
+    assert "421" in result.output
+    assert "ALLOWED_ORIGINS" in result.output
     assert server.processed == []
 
 

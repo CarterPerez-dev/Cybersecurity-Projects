@@ -42,7 +42,7 @@ export const ModelStatusSchema = z.object({
 })
 
 export const RetrainResponseSchema = z.object({
-  status: z.string(),
+  status: z.literal('accepted'),
   job_id: z.string(),
 })
 

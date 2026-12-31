@@ -2,23 +2,25 @@
 // © AngelaMos | 2026
 // alert-feed.tsx
 //
-// Live WebSocket alert feed with auto-scroll and color-coded
-// entries
+// Live WebSocket alert feed with color-coded entries
 //
 // Renders a scrollable list of WebSocketAlert items with a
 // connection status indicator dot (green connected, red
 // disconnected). Each row displays formatted timestamp,
 // source IP, HTTP method with color-coded SCSS class
 // (GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS), request path with
-// query string, SeverityBadge, and threat score. Auto-scrolls
-// to the top when the number of alerts changes, via a
-// useEffect keyed on alert count. Shows an empty-state
+// query string, SeverityBadge, and threat score. A feed that
+// is too narrow to show enough of the path in one line, as on
+// most laptops and on phones, takes two. New alerts
+// arrive at the top. The scroll position is left to the
+// browser: at the top the newest alert is in view, and the
+// scroll anchoring of the browser holds the place of somebody
+// who has scrolled down to read. Shows an empty-state
 // message when no alerts are present. Connects to
 // api/types/websocket.types, components/severity-badge,
 // core/lib/request-target, pages/dashboard
 // ===================
 
-import { useEffect, useRef } from 'react'
 import type { WebSocketAlert } from '@/api/types'
 import { requestTarget } from '@/core/lib'
 import styles from './alert-feed.module.scss'
@@ -49,16 +51,6 @@ export function AlertFeed({
   isConnected,
   maxHeight,
 }: AlertFeedProps): React.ReactElement {
-  const listRef = useRef<HTMLDivElement>(null)
-
-  const alertCount = alerts.length
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on new alerts
-  useEffect(() => {
-    if (listRef.current) {
-      listRef.current.scrollTop = 0
-    }
-  }, [alertCount])
-
   return (
     <div className={styles.feed}>
       <div className={styles.header}>
@@ -68,11 +60,7 @@ export function AlertFeed({
         />
       </div>
 
-      <div
-        ref={listRef}
-        className={styles.list}
-        style={maxHeight ? { maxHeight } : undefined}
-      >
+      <div className={styles.list} style={maxHeight ? { maxHeight } : undefined}>
         {alerts.length === 0 ? (
           <div className={styles.empty}>Waiting for alerts...</div>
         ) : (

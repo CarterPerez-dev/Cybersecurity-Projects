@@ -13,10 +13,10 @@ index on model_type filtered by is_active=TRUE allows one
 deployed version per type
 
 Connects to:
-  models/base        - inherits TimestampedModel
-  api/models_api     - queried for /models/status
-  ml/metadata        - save_model_metadata writes the rows of
-                        new models
+  models/base            - inherits TimestampedModel
+  services/model_service - queried for /models/status
+  ml/metadata            - save_model_metadata writes the
+                            rows of new models
 """
 
 from sqlalchemy import Column, Index, JSON, text

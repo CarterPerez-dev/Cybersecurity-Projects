@@ -7,21 +7,20 @@
 //
 // Manages sidebarOpen (mobile drawer toggle) and
 // sidebarCollapsed (desktop narrow mode) state. Persists
-// sidebarCollapsed to localStorage under 'ui-storage' via
+// sidebarCollapsed to localStorage under STORAGE_KEYS.UI via
 // the persist middleware with partialize. Exposes
-// toggleSidebar, setSidebarOpen, and toggleSidebarCollapsed
-// actions with devtools action labels. useSidebarOpen and
-// useSidebarCollapsed provide granular selector hooks
+// toggleSidebar and toggleSidebarCollapsed actions with
+// devtools action labels
 // ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'
+import { STORAGE_KEYS } from '@/config'
 
 interface UIState {
   sidebarOpen: boolean
   sidebarCollapsed: boolean
   toggleSidebar: () => void
-  setSidebarOpen: (open: boolean) => void
   toggleSidebarCollapsed: () => void
 }
 
@@ -39,9 +38,6 @@ export const useUIStore = create<UIState>()(
             'ui/toggleSidebar'
           ),
 
-        setSidebarOpen: (open) =>
-          set({ sidebarOpen: open }, false, 'ui/setSidebarOpen'),
-
         toggleSidebarCollapsed: () =>
           set(
             (state) => ({ sidebarCollapsed: !state.sidebarCollapsed }),
@@ -50,7 +46,7 @@ export const useUIStore = create<UIState>()(
           ),
       }),
       {
-        name: 'ui-storage',
+        name: STORAGE_KEYS.UI,
         partialize: (state) => ({
           sidebarCollapsed: state.sidebarCollapsed,
         }),
@@ -59,7 +55,3 @@ export const useUIStore = create<UIState>()(
     { name: 'UIStore' }
   )
 )
-
-export const useSidebarOpen = (): boolean => useUIStore((s) => s.sidebarOpen)
-export const useSidebarCollapsed = (): boolean =>
-  useUIStore((s) => s.sidebarCollapsed)

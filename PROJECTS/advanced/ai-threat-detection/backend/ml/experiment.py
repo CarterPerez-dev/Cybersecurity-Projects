@@ -10,9 +10,20 @@ manager, recording Python version, platform, and git commit
 hash on entry, and setting status/error tags on exit.
 Provides log_params, log_metrics (with optional step), and
 log_artifact convenience methods. _get_git_hash shells out
-to git rev-parse --short HEAD
+to git rev-parse --short HEAD, and a run without an answer
+in time has no hash
+
+mlflow.start_run would ask git as well, and wait for as long
+as git takes. It only does that for a run it creates itself,
+so the client creates the run, and start_run opens that one
+
+MLflow refuses to start a run while the process has another
+one open. Nothing that can fail therefore comes between the
+start of a run and its with block, and the run ends even if
+the store refuses the last tags
 
 Connects to:
+  ml/__init__      - turns the reports of MLflow off
   ml/orchestrator  - used to wrap the full training run
 """
 
@@ -23,6 +34,9 @@ from pathlib import Path
 from types import TracebackType
 
 import mlflow
+
+
+GIT_TIMEOUT_SECONDS = 5.0
 
 
 class VigilExperiment:
@@ -37,7 +51,6 @@ class VigilExperiment:
     ) -> None:
         self._experiment_name = experiment_name
         self._tracking_uri = tracking_uri
-        self._run: mlflow.ActiveRun | None = None
         self._run_id: str | None = None
 
     @property
@@ -50,10 +63,12 @@ class VigilExperiment:
     def __enter__(self) -> VigilExperiment:
         if self._tracking_uri is not None:
             mlflow.set_tracking_uri(self._tracking_uri)
-        mlflow.set_experiment(self._experiment_name)
-        self._run = mlflow.start_run()
-        self._run_id = self._run.info.run_id
-        self._log_system_metadata()
+        experiment = mlflow.set_experiment(self._experiment_name)
+        run = mlflow.MlflowClient().create_run(
+            experiment.experiment_id,
+            tags = _system_tags(),
+        )
+        self._run_id = mlflow.start_run(run.info.run_id).info.run_id
         return self
 
     def __exit__(
@@ -62,13 +77,14 @@ class VigilExperiment:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        if exc_type is not None:
-            mlflow.set_tag("status", "failed")
-            mlflow.set_tag("error", str(exc_val)[: 500])
-        else:
-            mlflow.set_tag("status", "completed")
-        mlflow.end_run()
-        self._run = None
+        try:
+            if exc_type is not None:
+                mlflow.set_tag("status", "failed")
+                mlflow.set_tag("error", str(exc_val)[: 500])
+            else:
+                mlflow.set_tag("status", "completed")
+        finally:
+            mlflow.end_run()
 
     def log_params(self, params: dict[str, object]) -> None:
         """
@@ -93,16 +109,19 @@ class VigilExperiment:
         """
         mlflow.log_artifact(str(path))
 
-    def _log_system_metadata(self) -> None:
-        """
-        Record Python version and git commit hash
-        """
-        mlflow.set_tag("python_version", sys.version.split()[0])
-        mlflow.set_tag("platform", platform.system())
 
-        git_hash = _get_git_hash()
-        if git_hash is not None:
-            mlflow.set_tag("git_commit", git_hash)
+def _system_tags() -> dict[str, str]:
+    """
+    Python version, platform, and git commit hash, if there is one
+    """
+    tags = {
+        "python_version": sys.version.split()[0],
+        "platform": platform.system(),
+    }
+    git_hash = _get_git_hash()
+    if git_hash is not None:
+        tags["git_commit"] = git_hash
+    return tags
 
 
 def _get_git_hash() -> str | None:
@@ -117,11 +136,11 @@ def _get_git_hash() -> str | None:
              "HEAD"],
             capture_output = True,
             text = True,
-            timeout = 5,
+            timeout = GIT_TIMEOUT_SECONDS,
             check = False,
         )
         if result.returncode == 0:
             return result.stdout.strip()
-    except FileNotFoundError:
+    except (OSError, subprocess.SubprocessError):
         pass
     return None

@@ -15,6 +15,11 @@ minority class has fewer than k_neighbors+1 samples.
 Returns a TrainingSplit dataclass with X_train, y_train,
 X_val, y_val, X_test, y_test, and X_normal_train arrays
 
+The models learn from the training part. The validation part
+tells the autoencoder when to stop and where its threshold
+is, and how good the random forest is by itself. The test
+part decides about the ensemble, and nothing else sees it
+
 Connects to:
   ml/orchestrator - called at the start of the training
                     pipeline
@@ -46,23 +51,22 @@ def prepare_training_data(
     X: np.ndarray,
     y: np.ndarray,
     train_ratio: float = 0.70,
-    val_ratio: float = 0.15,
     smote_strategy: float = 0.3,
     smote_k: int = 5,
     random_state: int = 42,
 ) -> TrainingSplit:
     """
-    Split data into train/val/test with SMOTE on training set only
+    Split data into train/val/test with SMOTE on training set only. Val and
+    test share equally what the training set leaves
     """
     n_classes = len(np.unique(y))
     if n_classes < 2:
         raise ValueError("y must contain at least 2 classes")
 
-    test_size = 1.0 - train_ratio
     X_train, X_rem, y_train, y_rem = train_test_split(
         X,
         y,
-        test_size=test_size,
+        train_size=train_ratio,
         stratify=y,
         random_state=random_state,
     )

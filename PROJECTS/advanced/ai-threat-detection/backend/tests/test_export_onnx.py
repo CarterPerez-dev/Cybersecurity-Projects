@@ -9,15 +9,18 @@ TestAutoencoderExport validates file creation, PyTorch-to-
 ONNX output match within 1e-5 tolerance, and dynamic batch
 dimension (1, 16, 64). TestRandomForestExport validates
 file creation and ONNX inference returning class predictions
-and probabilities. TestIsolationForestExport validates file
+and probabilities, which match sklearn predict_proba within
+1e-4 tolerance. TestIsolationForestExport validates file
 creation and ONNX anomaly scores matching sklearn
 decision_function within 1e-4 tolerance
 
 Connects to:
-  ml/export_onnx  - export_autoencoder,
-                    export_random_forest,
-                    export_isolation_forest
-  ml/autoencoder  - ThreatAutoencoder for AE export
+  ml/export_onnx           - export_autoencoder,
+                             export_random_forest,
+                             export_isolation_forest
+  ml/autoencoder           - ThreatAutoencoder for AE export
+  ml/train_classifiers     - train_random_forest
+  core/detection/inference - reads the probabilities
 """
 
 from pathlib import Path
@@ -27,12 +30,14 @@ import onnxruntime as ort
 import torch
 from sklearn.ensemble import IsolationForest, RandomForestClassifier
 
+from app.core.detection.inference import InferenceEngine
 from ml.autoencoder import ThreatAutoencoder
 from ml.export_onnx import (
     export_autoencoder,
     export_isolation_forest,
     export_random_forest,
 )
+from ml.train_classifiers import train_random_forest
 
 
 class TestAutoencoderExport:
@@ -117,6 +122,34 @@ class TestRandomForestExport:
         result = session.run(None, {"features": x_test})
         assert len(result) == 2
         assert len(result[0]) == 5
+
+    def test_onnx_probabilities_match_sklearn(self, tmp_path: Path) -> None:
+        """
+        A calibrated forest, as the training makes it, gives every request the
+        same probability as its ONNX file. One attack in five has the wrong
+        label, so the probabilities are not only 0 and 1
+        """
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((600, 35)).astype(np.float32)
+        y = (X[:, 0] + X[:, 1] > 0).astype(np.int64)
+        y = np.where(rng.random(600) < 0.2, 1 - y, y)
+        model = train_random_forest(
+            X[: 400],
+            y[: 400],
+            X[400 : 500],
+            y[400 : 500],
+            n_estimators = 10,
+        )["model"]
+        onnx_path = export_random_forest(model, 35, tmp_path / "rf.onnx")
+        session = ort.InferenceSession(str(onnx_path))
+
+        x_test = X[500 :]
+        expected = model.predict_proba(x_test)[:, 1]
+        exported = session.run(None, {"features": x_test})[1]
+        attack = InferenceEngine._extract_rf_proba(exported)
+
+        assert len({*expected.round(2)}) > 10
+        np.testing.assert_allclose(attack, expected, atol = 1e-4)
 
 
 class TestIsolationForestExport:

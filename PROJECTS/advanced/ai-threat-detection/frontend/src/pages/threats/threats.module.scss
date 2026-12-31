@@ -3,7 +3,7 @@
 // threats.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   padding: $space-6;
@@ -72,6 +72,12 @@
     border-bottom: 1px solid $border-muted;
     color: $text-light;
   }
+
+  .divider {
+    background: $bg-surface-75;
+    color: $text-lighter;
+    font-size: $font-size-xs;
+  }
 }
 
 .row {
@@ -108,11 +114,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.loadingCell,
-.emptyCell {
+.message {
+  padding: $space-2-5 $space-4;
+  color: $text-light;
+  font-size: $font-size-sm;
   text-align: center;
-  padding: $space-10 $space-4;
-  color: $text-muted;
 }
 
 .pagination {

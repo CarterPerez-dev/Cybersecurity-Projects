@@ -9,8 +9,9 @@ GeoIPService.lookup resolves an IP to a GeoResult: country, city, and
 coordinates from a city database, number and owner of the network from an ASN
 database, and the publisher of the two, whom a page that shows the result has
 to credit. Private addresses and those that neither database knows have none.
-Without a database, every lookup returns None. Lookups run in a thread via
-asyncio.to_thread, opening a database does not
+Without a database, every lookup returns None. Lookups, and the opening of a
+database, run in a thread via asyncio.to_thread, because both can have to wait
+for the disk
 
 There can be databases of two publishers. Those of DB-IP need no account, and
 the service downloads them itself. Those of MaxMind do, and MaxMind's program
@@ -39,6 +40,7 @@ Connects to:
 import asyncio
 import ipaddress
 import logging
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -91,6 +93,7 @@ class DatabaseFile:
         self.modified = 0.0
         self._lookup = lookup
         self._version: tuple[int, int] | None = None
+        self._one_at_a_time = threading.Lock()
 
     @property
     def is_current(self) -> bool:
@@ -116,35 +119,40 @@ class DatabaseFile:
         """
         Open the file, unless this version of it was tried before. A database
         that was replaced is not closed, because lookups in other threads may
-        still be reading it. Python frees it after the last one
+        still be reading it. Python frees it after the last one. Threads that
+        want to open the file take turns, or a slow one could put an old
+        database in the place of a new one
         """
-        if not self.path.exists():
-            return
-        try:
-            status = self.path.stat()
-            version = (status.st_ino, status.st_ctime_ns)
-            if version == self._version:
+        with self._one_at_a_time:
+            if not self.path.exists():
                 return
-            self._version = version
-            self.reader = self.open(self.path)
-            self.modified = status.st_mtime
-        except Exception as exc:
-            logger.warning(
-                "GeoIP database %s not loaded: %s: %s",
-                self.path,
-                type(exc).__name__,
-                exc,
-            )
-        else:
-            logger.info("GeoIP database loaded from %s", self.path)
+            try:
+                status = self.path.stat()
+                version = (status.st_ino, status.st_ctime_ns)
+                if version == self._version:
+                    return
+                self._version = version
+                self.reader = self.open(self.path)
+                self.modified = status.st_mtime
+            except Exception as exc:
+                logger.warning(
+                    "GeoIP database %s not loaded: %s: %s",
+                    self.path,
+                    type(exc).__name__,
+                    exc,
+                )
+            else:
+                logger.info("GeoIP database loaded from %s", self.path)
 
     def close(self) -> None:
         """
-        Close the database, if there is one
+        Close the database, if there is one, and the one that a thread is still
+        opening
         """
-        if self.reader is not None:
-            self.reader.close()
-            self.reader = None
+        with self._one_at_a_time:
+            if self.reader is not None:
+                self.reader.close()
+                self.reader = None
 
 
 class Databases(NamedTuple):
@@ -207,8 +215,6 @@ class GeoIPService:
         self._first_round_over = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
-        self._load()
-
     @property
     def _in_use(self) -> Databases:
         """
@@ -222,9 +228,10 @@ class GeoIPService:
 
     async def start(self) -> None:
         """
-        Keep the databases up to date from now on. Without a city database, give
-        the first downloads a moment
+        Open the databases that are there, and keep them up to date from now on.
+        Without a city database, give the first downloads a moment
         """
+        await self._load()
         self._tasks = [
             asyncio.create_task(self._watch(),
                                 name = "geoip-watch"),
@@ -247,7 +254,7 @@ class GeoIPService:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions = True)
         for file in self._files:
-            file.close()
+            await asyncio.to_thread(file.close)
 
     async def lookup(self, ip: str) -> GeoResult | None:
         """
@@ -270,14 +277,14 @@ class GeoIPService:
         """
         while True:
             await asyncio.sleep(RELOAD_INTERVAL_SECONDS)
-            self._load()
+            await self._load()
 
-    def _load(self) -> None:
+    async def _load(self) -> None:
         """
         Open every file that is another one than before
         """
         for file in self._files:
-            file.load()
+            await asyncio.to_thread(file.load)
 
     async def _keep_current(self) -> None:
         """
@@ -304,4 +311,4 @@ class GeoIPService:
                 type(exc).__name__,
                 exc,
             )
-        file.load()
+        await asyncio.to_thread(file.load)

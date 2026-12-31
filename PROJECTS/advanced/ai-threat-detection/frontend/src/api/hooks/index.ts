@@ -6,8 +6,8 @@
 //
 // Re-exports useAlerts (WebSocket alert stream),
 // useModelStatus and useRetrain (model management),
-// useStats (dashboard statistics), and useThreats and
-// useThreat (threat event listing and detail)
+// useStats (dashboard statistics), and useThreats (list of
+// threat events)
 // ===================
 
 export * from './useAlerts'

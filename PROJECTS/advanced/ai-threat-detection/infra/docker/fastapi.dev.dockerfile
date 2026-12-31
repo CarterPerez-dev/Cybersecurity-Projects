@@ -10,13 +10,15 @@
 # directories that dev.compose.yml mounts. Copies the backend
 # source and entrypoint script, installs the project in
 # editable mode, creates the model data directory, and runs
-# uvicorn with --reload for live code changes. Connects to
+# uvicorn with --reload for live code changes. No command of
+# MLflow in here reports to its makers. Connects to
 # dev.compose.yml, entrypoint.sh
 
 FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    MLFLOW_DISABLE_TELEMETRY=true \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH=/opt/venv/bin:$PATH
 

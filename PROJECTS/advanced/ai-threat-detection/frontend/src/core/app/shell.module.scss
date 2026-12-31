@@ -3,7 +3,7 @@
 // shell.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 $sidebar-width: 240px;
 $sidebar-collapsed-width: 64px;
@@ -28,8 +28,11 @@ $header-height: 56px;
   border-right: 1px solid $border-default;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   z-index: $z-fixed;
-  @include transition-fast;
+  transition:
+    width $duration-fast $ease-out,
+    transform $duration-fast $ease-out;
 
   &.collapsed {
     width: $sidebar-collapsed-width;
@@ -126,12 +129,6 @@ $header-height: 56px;
   }
 }
 
-.adminItem {
-  margin-top: auto;
-  border-top: 1px solid $border-default;
-  padding-top: $space-3;
-}
-
 .collapseBtn {
   width: 45px;
   height: 45px;
@@ -156,46 +153,6 @@ $header-height: 56px;
   }
 }
 
-.sidebarFooter {
-  padding: $space-3;
-  border-top: 1px solid $border-default;
-}
-
-.logoutBtn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: $space-3;
-  padding: $space-3;
-  border-radius: $radius-md;
-  font-size: $font-size-sm;
-  color: $text-default;
-  @include transition-fast;
-
-  @include hover {
-    background: $bg-surface-200;
-  }
-
-  .sidebar.collapsed & {
-    justify-content: center;
-
-    .logoutText {
-      display: none;
-    }
-  }
-}
-
-.logoutIcon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
-.logoutText {
-  font-weight: $font-weight-medium;
-  @include transition-fast;
-}
-
 .overlay {
   position: fixed;
   inset: 0;
@@ -217,7 +174,7 @@ $header-height: 56px;
   flex-direction: column;
   margin-left: $sidebar-width;
   min-width: 0;
-  @include transition-fast;
+  transition: margin-left $duration-fast $ease-out;
 
   &.collapsed {
     margin-left: $sidebar-collapsed-width;
@@ -286,29 +243,6 @@ $header-height: 56px;
   margin-left: 7px;
 }
 
-.headerRight {
-  display: flex;
-  align-items: center;
-  gap: $space-3;
-}
-
-.avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: $radius-full;
-  background: $bg-surface-300;
-  color: $text-light;
-  font-size: $font-size-sm;
-  font-weight: $font-weight-medium;
-  @include flex-center;
-  cursor: pointer;
-  @include transition-fast;
-
-  @include hover {
-    filter: brightness(1.2);
-  }
-}
-
 .content {
   flex: 1;
   overflow-y: auto;
@@ -318,29 +252,7 @@ $header-height: 56px;
 
 .loading {
   @include flex-center;
-  height: 100%;
+  height: 300px;
   color: $text-muted;
-}
-
-.error {
-  @include flex-column-center;
-  height: 100%;
-  gap: $space-4;
-  padding: $space-6;
-  color: $error-default;
-
-  h2 {
-    font-size: $font-size-xl;
-    font-weight: $font-weight-semibold;
-  }
-
-  pre {
-    font-family: $font-mono;
-    font-size: $font-size-sm;
-    padding: $space-4;
-    background: $bg-surface-200;
-    border-radius: $radius-lg;
-    overflow-x: auto;
-    max-width: 100%;
-  }
+  font-size: $font-size-sm;
 }

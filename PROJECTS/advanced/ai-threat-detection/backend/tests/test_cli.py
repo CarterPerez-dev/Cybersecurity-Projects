@@ -40,6 +40,7 @@ from app.config import Settings, settings
 from cli.main import app
 from ml.metadata import MODEL_TYPES
 from ml.orchestrator import TrainingResult
+from ml.validation import ValidationResult
 
 
 runner = CliRunner()
@@ -74,7 +75,18 @@ class QuickTrainer:
             ae_metrics = {"ae_threshold": 0.5},
             rf_metrics = {},
             if_metrics = {},
-            ensemble_metrics = None,
+            ensemble_metrics = ValidationResult(
+                precision = 0.99,
+                recall = 0.98,
+                f1 = 0.97,
+                pr_auc = 0.96,
+                roc_auc = 0.95,
+                confusion_matrix = [[5,
+                                     0],
+                                    [0,
+                                     3]],
+                passed_gates = True,
+            ),
             passed_gates = True,
             output_dir = self._output_dir,
             mlflow_run_id = None,
@@ -238,15 +250,42 @@ class TestCLIServer:
         assert result.exit_code == 0
         assert (run.call_args.kwargs["host"], run.call_args.kwargs["port"]) == address
 
-    def test_health_asks_the_configured_server(self) -> None:
+    @pytest.mark.parametrize(
+        ("host",
+         "address"),
+        [
+            ("127.0.0.1",
+             "127.0.0.1"),
+            ("10.0.0.5",
+             "10.0.0.5"),
+            ("vigil.internal",
+             "vigil.internal"),
+            ("::1",
+             "[::1]"),
+            ("0.0.0.0",
+             "localhost"),
+            ("::",
+             "localhost"),
+            ("",
+             "localhost"),
+        ],
+    )
+    def test_health_asks_the_configured_server(
+        self,
+        host: str,
+        address: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """
-        The server on this machine is the one that serve starts
+        It asks where serve would listen. A server that listens on every
+        address of this machine is reached at localhost
         """
+        monkeypatch.setattr(settings, "host", host)
         with mock.patch("httpx.get", side_effect = httpx.ConnectError("")) as get:
             result = runner.invoke(app, ["health"])
 
         assert result.exit_code == 1
-        assert get.call_args.args[0] == "http://localhost:36969/health"
+        assert get.call_args.args[0] == f"http://{address}:36969/health"
 
     @pytest.mark.parametrize(
         ("answer",
@@ -268,10 +307,30 @@ class TestCLIServer:
                 "Error: server returned 502"
             ),
             (
+                [
+                    httpx.Response(
+                        502,
+                        request = SITE_REQUEST,
+                        html = "<h1>Bad Gateway</h1>"
+                    )
+                ],
+                "Error: server returned 502"
+            ),
+            (
+                [
+                    httpx.Response(
+                        421,
+                        request = SITE_REQUEST,
+                        text = "not an address of the dashboard\n"
+                    )
+                ],
+                "Error: server returned 421: not an address of the dashboard"
+            ),
+            (
                 [httpx.Response(200,
                                 request = SITE_REQUEST,
                                 text = "ok")],
-                "Error: http://localhost:36969 is not the address of a backend"
+                "Error: http://127.0.0.1:36969 is not the address of a backend"
             ),
         ],
     )
@@ -318,6 +377,8 @@ class TestCLITrain:
         result = _train()
 
         assert result.exit_code == 0
+        assert "Ensemble F1: 0.9700" in result.output
+        assert "Ensemble PR-AUC: 0.9600" in result.output
         assert "Model metadata saved to database" in result.output
         assert {path.name for path in models.iterdir()} == MODEL_TYPES.keys()
         assert _active_models(tmp_path / "site.db") == {
