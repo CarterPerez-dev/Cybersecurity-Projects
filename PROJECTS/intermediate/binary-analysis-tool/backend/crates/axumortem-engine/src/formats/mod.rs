@@ -3,49 +3,35 @@
 //
 // Binary format parsing dispatcher and shared format types
 //
-// detect_format recognizes ELF, PE, and Mach-O files by
-// their magic bytes. with_object parses the file through
-// goblin::Object::parse and hands the object to a reader;
-// when that fails it tries once more without the tables the
-// operating system does not load, because a program with a
-// corrupt one still runs. parse_format dispatches the object
-// to the ELF, PE, or Mach-O parser and returns a unified
-// FormatResult. Defines all shared format types: SectionInfo
-// and SegmentInfo with permissions and SHA-256 hashes,
-// FormatAnomaly enum (entry point outside text, RWX
-// sections, suspicious section names, empty names,
-// virtual/raw size mismatches, overlay data, TLS callbacks,
-// missing import tables, suspicious timestamps, malformed
-// tables), format-specific info structs (PeInfo with DLL
-// characteristics, ElfInfo with RELRO/BIND_NOW/stack
-// executable flags, MachOInfo with code signature and dylib
-// list). A section that is not mapped at run time contains no
-// address, although its header says 0. analysis_regions
-// falls back to the loaded segments when the sections do not
-// describe the running program. SectionHasher and
-// stored_text keep the size of a file in charge of how much
-// is read and stored, whatever its headers claim.
-// stored_text cuts names, and also error messages, because
-// goblin can quote a whole table in one. It ends a text at
-// the first NUL, which a JSONB column cannot contain.
-// PACKER_SECTION_NAMES maps 19 section names to the packers
-// that write them, and packer_of_section looks a name up for
-// the anomalies here and for the entropy pass.
-// detect_common_anomalies runs cross-format structural
-// checks on entry point placement, RWX permissions, section
-// naming, and size ratios. An entry point of 0 means that
-// the file has none, which is normal for a library.
+// detect_format recognizes ELF, PE, and Mach-O files by their magic bytes. with_object parses the
+// file through goblin::Object::parse and hands the object to a reader; when that fails it tries an
+// ELF or a PE once more without the tables the operating system does not load, because a program
+// with a corrupt one still runs. parse_format dispatches the object to the ELF, PE, or Mach-O
+// parser and returns a unified FormatResult. Defines all shared format types: SectionInfo and
+// SegmentInfo with permissions, SectionInfo also with a SHA-256 hash, FormatAnomaly enum (entry
+// point outside text, RWX sections, suspicious section names, empty names, virtual/raw size
+// mismatches, overlay data, TLS callbacks, missing import tables, suspicious timestamps, malformed
+// tables, and more), format-specific info structs (PeInfo with DLL characteristics, ElfInfo with
+// RELRO/BIND_NOW/stack executable flags, MachOInfo with code signature and dylib list). A section
+// that is not mapped at run time contains no address, although its header says 0. analysis_regions
+// adds the loaded segments when the sections do not describe the running program. SectionHasher and
+// stored_text keep the size of a file in charge of how much is read and stored, whatever its
+// headers claim. stored_text cuts names, and also error messages, because goblin can quote a whole
+// table in one. It ends a text at the first NUL, which a JSONB column cannot contain.
+// PACKER_SECTION_NAMES maps 19 section names to the packers that write them, and packer_of_section
+// looks a name up for the anomalies here and for the entropy pass. detect_common_anomalies runs
+// cross-format structural checks on entry point placement, RWX permissions, section naming, and
+// size ratios. An entry point of 0 means that the file has none, which is normal for a library.
 //
 // Connects to:
 //   address.rs        - JSON form of every address
 //   formats/elf.rs    - parse_elf
 //   formats/pe.rs     - parse_pe
-//   formats/macho.rs  - parse_macho, open_image
+//   formats/macho.rs  - parse_macho
 //   formats/dyld.rs   - Mach-O import and export readers
 //   passes/entropy.rs - packer_of_section, entry_section
 //   pass.rs           - stored_text for error messages
-//   types.rs          - Architecture, BinaryFormat, Endianness,
-//                        SectionPermissions
+//   types.rs          - Architecture, BinaryFormat, Endianness, SectionPermissions
 //   error.rs          - EngineError
 
 pub(crate) mod dyld;

@@ -3,13 +3,14 @@
 //
 // Tests of the built server on a PostgreSQL database
 //
-// sqlx::test gives each test an empty database, and Server
-// runs the binary on it at a free port until the test ends.
-// Requests go over a plain socket, so a test can stop in the
-// middle of one. TWINS are two endings that give hello_elf
-// SHA-256 hashes with the same first twelve digits. All of
-// these tests are ignored unless they are asked for, because
-// they need a PostgreSQL server in DATABASE_URL.
+// sqlx::test gives each test a new database with the
+// migrations already applied, and Server runs the binary on
+// it at a free port until the test ends. Requests go over a
+// plain socket, so a test can stop in the middle of one.
+// TWINS are two endings that give hello_elf SHA-256 hashes
+// with the same first twelve digits. All of these tests are
+// ignored unless they are asked for, because they need a
+// PostgreSQL server in DATABASE_URL.
 //
 // Connects to:
 //   src/main.rs   - start, health check, shutdown

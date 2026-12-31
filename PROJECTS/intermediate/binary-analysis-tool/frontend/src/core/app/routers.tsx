@@ -9,8 +9,8 @@
 // parent: ROUTES.HOME loads the landing page, ROUTES
 // .ANALYSIS loads the analysis results page, and a
 // wildcard catch-all falls back to landing. Both page
-// components use React.lazy via react-router-dom's
-// lazy() convention for code-split chunk loading
+// components are loaded by the lazy() function of their
+// route, and each of them has a chunk of its own
 //
 // Connects to:
 //   config.ts       - ROUTES path constants

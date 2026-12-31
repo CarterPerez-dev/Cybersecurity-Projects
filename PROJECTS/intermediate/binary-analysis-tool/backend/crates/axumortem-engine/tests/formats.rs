@@ -3,8 +3,8 @@
 //
 // Engine tests against small real ELF, PE, and Mach-O files
 //
-// All fixtures but hello_elf are built from the sources in
-// tests/fixtures/src by build.sh. The Mach-O tests wrap a
+// All fixtures but hello_elf and its stripped copy are made
+// by build.sh in tests/fixtures/src. The Mach-O tests wrap a
 // thin file in a universal header and expect the same result,
 // and expect the same imports from bind opcodes, chained
 // fixups, and the symbol table of an object file. The ELF

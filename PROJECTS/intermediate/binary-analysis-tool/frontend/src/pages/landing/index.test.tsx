@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // index.test.tsx
+//
+// Tests for an upload on the landing page, from the picked file to the outcome
+//
+// Only the server is replaced, so its answers pass through the app as usual. The
+// proxy in front of it refuses a large file with a web page instead of JSON, and
+// then the app shows a text of its own.
+//
+// Tests:
+//   The analysis opens under the name of the file, also if it was cached
+//   A new analysis replaces an outdated one that was open before
+//   A refusal is explained, and only once
+//
+// Connects to:
+//   index.tsx - the page under test
+//   testing/app.tsx - has serve, openPage, and the sample analysis
 // ===================
 // @vitest-environment jsdom
 

@@ -5,7 +5,7 @@
 // Inferred TypeScript types derived from Zod schemas
 // via z.infer
 //
-// Exports ~45 types covering every domain model in the
+// Exports ~50 types covering every domain model in the
 // analysis pipeline: enums (BinaryFormat, Architecture,
 // Endianness, RiskLevel, Severity, StringEncoding,
 // StringCategory, EntropyClassification, EntropyFlag,

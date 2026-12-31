@@ -15,8 +15,9 @@
 // and overlay data beyond the last section. detect_rich_header
 // scans for the "Rich" signature in the DOS stub. Function
 // hints are the RVAs of all exports that are not forwarded
-// to another DLL. Every address in a PE FormatResult is an
-// RVA, including the entry point and the sections.
+// to another DLL. Every address in a PE FormatResult except
+// image_base is an RVA, including the entry point and the
+// sections.
 //
 // Connects to:
 //   formats/mod.rs - FormatResult, PeInfo,

@@ -3,8 +3,18 @@
 # AngelaMos | 2026
 # init.sh
 # =============================================================================
-# Run once after copying the template.
-# Prompts for a project name, randomizes ports, updates all the right files.
+#
+# Names a fresh copy of the project template and gives it random ports
+#
+# Run once after copying the template. Prompts for a project name, randomizes
+# ports, and writes the name, a title, and the ports into .env,
+# .env.development, .env.example, the compose files, and the frontend. sed fails
+# on a file that is missing, and the script ends there.
+#
+# It does not fit this project: it looks for the frontend in react-scss, which
+# is called frontend here, and the .env and compose files have no APP_NAME or
+# VITE_APP_TITLE to fill in. So it changes the ports and then ends with an
+# error. For new ports there is randomize-ports.sh.
 
 set -euo pipefail
 

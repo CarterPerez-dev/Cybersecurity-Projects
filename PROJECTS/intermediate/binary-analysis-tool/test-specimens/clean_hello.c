@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // clean_hello.c
+//
+// Specimen for the analyzer: an ordinary program that sorts records
+//
+// Sorts five records by score, the highest first, and prints
+// them with their average. Nothing in it is meant to look
+// suspicious, so its result is the baseline for the other
+// specimens.
+//
+// Connects to:
+//   clean_hello_debug    - built with gcc -g
+//   clean_hello_static   - built with gcc -O2 -static
+//   clean_hello_stripped - built with gcc -O2 -s
 
 #include <stdio.h>
 #include <stdlib.h>

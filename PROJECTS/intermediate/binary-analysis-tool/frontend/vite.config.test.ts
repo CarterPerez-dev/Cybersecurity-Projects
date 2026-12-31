@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // vite.config.test.ts
+//
+// Test that the development server passes API requests on unchanged
+//
+// Starts Vite with the real configuration in front of a small HTTP server that
+// answers with the path it was asked for. The backend has its routes under /api,
+// so it could not answer a request that lost this prefix on the way.
+//
+// Tests:
+//   vite.config.ts - the proxy for /api, with VITE_API_TARGET as its target
+//
+// Connects to:
+//   vite.config.ts - loaded by createVite
 // ===================
 
 import { createServer as createBackend } from 'node:http'

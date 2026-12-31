@@ -1,5 +1,16 @@
 // ©AngelaMos | 2026
 // many_imports.c
+//
+// Specimen for the analyzer: a program with a long import table
+//
+// Maps its own file, loads libm at run time, lists /tmp,
+// connects to port 80 on localhost without sending anything,
+// and lets three threads compute for a second. It does all
+// this only to import functions from many parts of the C
+// library.
+//
+// Connects to:
+//   many_imports - built with gcc -O2 and -lm
 
 #include <stdio.h>
 #include <stdlib.h>

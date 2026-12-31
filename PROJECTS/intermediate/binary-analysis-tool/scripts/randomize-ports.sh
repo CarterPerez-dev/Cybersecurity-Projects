@@ -3,11 +3,15 @@
 # AngelaMos | 2026
 # randomize-ports.sh
 # =============================================================================
+#
 # Picks 4 unique random ports (10000-65000) and updates:
 #   .env              -> prod nginx + frontend ports
 #   .env.development  -> dev nginx + frontend ports
 #   compose.yml       -> prod default fallbacks
 #   dev.compose.yml   -> dev default fallbacks
+#
+# Both .env files have to be there already, copied from .env.example. sed fails
+# on a missing one, and the script ends there.
 
 set -euo pipefail
 

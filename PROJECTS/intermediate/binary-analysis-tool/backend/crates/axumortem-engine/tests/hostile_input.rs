@@ -8,9 +8,11 @@
 // or time the analysis takes. macho() builds a minimal
 // executable around bind opcodes, an export trie, and a symbol
 // count. dynamic_elf() builds an ELF whose dynamic symbols all
-// point at one very long name. The other tests stretch
-// hello_elf with overlapping section headers and with data
-// that is nothing but strings.
+// point at one name, which can be very long. The other tests
+// stretch hello_elf with overlapping section headers and with
+// data that is nothing but strings, or point the imports of
+// exports.dll at a name that is in none of its sections, so
+// that the error of the parser quotes the whole section table.
 //
 // Connects to:
 //   common/mod.rs   - fixture loading, engine run

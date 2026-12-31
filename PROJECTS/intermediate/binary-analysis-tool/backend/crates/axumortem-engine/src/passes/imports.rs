@@ -3,40 +3,25 @@
 //
 // Import/export table analysis pass
 //
-// ImportPass depends on format and extracts import tables,
-// export tables, and linked library lists from ELF, PE,
-// and Mach-O binaries via goblin. TECHNIQUES holds the name
-// and tactics of every MITRE ATT&CK technique in use, worded
-// as in ATT&CK v20.1. SUSPICIOUS_APIS defines 22 APIs tagged
-// with the IDs of those techniques, covering
-// injection (T1055), process hollowing (T1055.012), APC
-// injection (T1055.004), anti-debug (T1622), token
-// manipulation (T1134), persistence (T1547.001,
-// T1543.003), download (T1105), network (T1071),
-// deobfuscation (T1140), and Linux-specific APIs (ptrace,
-// mprotect, dlopen, dlsym, execve, process_vm_readv/
-// writev). SUSPICIOUS_COMBINATIONS defines 17 multi-API
-// chain detections under 15 names, including Process
-// Injection Chain, Process Hollowing, Credential Theft,
-// APC/DLL Injection, Download and Execute, Registry/Service
-// Persistence, and Linux-specific chains (ptrace injection,
-// RWX memory, C2 connection, reverse shell, network
-// listener, dynamic loading, process injection). matches_api
-// accepts the Windows A/W suffix and the underscore that
-// Mach-O puts in front of every C symbol. extract_elf,
-// extract_pe, and extract_mach dispatch to format-specific
-// importers that populate ImportEntry with library,
-// function, address, ordinal, and threat tags. Every import
-// is kept because the score depends on it; of the exports,
-// at most MAX_STORED_EXPORTS are listed and all are counted.
-// detect_combinations matches import function names against
-// CombinationDef patterns with deduplication.
-// collect_mitre_mappings emits per-API MITRE technique
-// mappings. Unit tests verify ELF import extraction,
-// suspicious API flagging, combination detection for
-// injection chains, reverse shells, and A/W suffixes, false
-// positive rejection, MITRE mapping collection, and context
-// population.
+// ImportPass depends on format and extracts import tables, export tables, and linked library lists
+// from ELF, PE, and Mach-O binaries. TECHNIQUES holds the name and tactics of every MITRE ATT&CK
+// technique in use, worded as in ATT&CK v20.1. SUSPICIOUS_APIS defines 22 APIs, all but mprotect
+// tagged with the IDs of those techniques, covering injection (T1055), process hollowing
+// (T1055.012), APC injection (T1055.004), anti-debug (T1622), token manipulation (T1134),
+// persistence (T1547.001, T1543.003), download (T1105), network (T1071), deobfuscation (T1140), and
+// Linux-specific APIs (ptrace, mprotect, dlopen, dlsym, execve, process_vm_readv/writev).
+// SUSPICIOUS_COMBINATIONS defines 17 detections under 15 names, mostly multi-API chains, including
+// Process Injection Chain, Process Hollowing, Credential Theft, APC/DLL Injection, Download and
+// Execute, Registry/Service Persistence, and Linux-specific chains (ptrace injection, RWX memory,
+// C2 connection, reverse shell, network listener, dynamic loading, process injection). matches_api
+// accepts the Windows A/W suffix and the underscore that Mach-O puts in front of every C symbol.
+// extract_elf, extract_pe, and extract_mach populate ImportEntry with library, function, address,
+// ordinal, and threat tags. Every import is kept because the score depends on it; of the exports,
+// at most MAX_STORED_EXPORTS are listed and all are counted. detect_combinations matches import
+// function names against CombinationDef patterns with deduplication. collect_mitre_mappings emits
+// per-API MITRE technique mappings. Unit tests verify ELF import extraction, suspicious API
+// flagging, combination detection for injection chains, reverse shells, and A/W suffixes, false
+// positive rejection, MITRE mapping collection, and context population.
 //
 // Connects to:
 //   address.rs        - JSON form of every address

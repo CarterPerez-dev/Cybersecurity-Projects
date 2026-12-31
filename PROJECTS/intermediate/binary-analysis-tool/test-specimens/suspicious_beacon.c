@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // suspicious_beacon.c
+//
+// Specimen for the analyzer: a harmless lookalike of a malware beacon
+//
+// Quits when a debugger is attached, reads /etc/hostname,
+// /etc/passwd, and /proc/self/maps, and tries up to five times
+// to connect to 185.234.72.19 on port 8443. It sends no data,
+// but that is a public address, so a run shows up on the
+// network. No code reads the last four tables of strings, so
+// gcc drops them as soon as it optimizes.
+//
+// Connects to:
+//   suspicious_beacon          - built with gcc -g
+//   suspicious_beacon_stripped - built with gcc -O2 -s
+//   01-CONCEPTS.md             - explains the score it gets
 
 #include <stdio.h>
 #include <stdlib.h>

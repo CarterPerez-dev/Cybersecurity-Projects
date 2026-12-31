@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // api.config.test.ts
+//
+// Test that the client can read the answers of an API on another origin
+//
+// A small HTTP server stands in for the API and allows every origin with a *, as
+// the backend does by default. jsdom applies CORS like a browser, so the test
+// fails if the client starts to send credentials.
+//
+// Tests:
+//   apiClient - reads a JSON answer from another origin
+//
+// Connects to:
+//   api.config.ts - imported after VITE_API_URL is set to the server
 // ===================
 // @vitest-environment jsdom
 /// <reference types="node" />

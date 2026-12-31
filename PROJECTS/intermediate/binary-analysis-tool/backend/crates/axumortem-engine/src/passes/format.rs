@@ -8,10 +8,12 @@
 // dispatches to the ELF, PE, or Mach-O parser and stores the
 // resulting FormatResult in the context. All subsequent passes
 // depend on this pass for section layout, architecture, and
-// entry point information. Unit tests verify ELF metadata
-// extraction, section and segment presence, stripped binary
-// detection, ELF info population, section hash computation,
-// invalid binary rejection, and context population.
+// entry point information, except for imports, which names it
+// as a dependency but parses the file again. Unit tests verify
+// ELF metadata extraction, section and segment presence,
+// stripped binary detection, ELF info population, section hash
+// computation, invalid binary rejection, and context
+// population.
 //
 // Connects to:
 //   formats/mod.rs - parse_format, FormatResult

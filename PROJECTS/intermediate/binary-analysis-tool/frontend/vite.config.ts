@@ -3,27 +3,27 @@
  * vite.config.ts
  *
  * Vite build configuration with React plugin, path
- * aliases, dev proxy, SCSS preprocessing, and manual
- * chunk splitting
+ * aliases, dev proxy, and manual chunk splitting
  *
  * Configures @vitejs/plugin-react and vite-tsconfig-paths
- * plugins, resolves @ alias to ./src, enables SCSS
- * preprocessing, and sets up a dev server on port 5173
- * with /api proxy to VITE_API_TARGET (fallback localhost
- * :36968, where dev.compose.yml publishes the backend).
- * The backend serves its routes under /api, so the proxy
- * keeps the path. Production builds target esnext with oxc
- * minification, hidden sourcemaps, and manual chunks
- * splitting react-dom/react-router into vendor-react,
+ * plugins, resolves @ alias to ./src, and sets up a dev
+ * server on port 5173 with /api proxy to VITE_API_TARGET
+ * (fallback localhost:36968, where dev.compose.yml
+ * publishes the backend). The backend serves its routes
+ * under /api, so the proxy keeps the path. Production
+ * builds target esnext with oxc minification, hidden
+ * sourcemaps, and manual chunks splitting
+ * react-dom/react-router into vendor-react,
  * @tanstack/react-query into vendor-query, and zustand
  * into vendor-state. Environment variables are loaded from
- * the parent directory via loadEnv
+ * the parent directory via loadEnv, but only for this file.
+ * The app gets VITE_API_URL from the environment that Vite
+ * runs in, where Docker sets it
  *
  * Connects to:
- *   src/App.tsx     - root application component
- *   src/core/api    - VITE_API_URL consumed at runtime
- *   dev.compose.yml - sets VITE_API_TARGET
- *   tsconfig.json   - path aliases resolved by plugin
+ *   src/core/api      - VITE_API_URL inserted by Vite
+ *   dev.compose.yml   - sets VITE_API_TARGET
+ *   tsconfig.app.json - path aliases resolved by plugin
  */
 
 import path from 'node:path'

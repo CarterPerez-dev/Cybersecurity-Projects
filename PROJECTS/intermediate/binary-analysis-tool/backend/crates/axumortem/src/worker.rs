@@ -3,32 +3,23 @@
 //
 // Runs each analysis in a process of its own
 //
-// The parsers trust the counts and offsets in the file, so a
-// crafted upload can make them allocate without end, overflow
-// the stack, or loop for hours. A thread that does this
-// cannot be stopped and takes the server down with it, while
-// a process can simply be killed. analyze() starts this
-// binary again with COMMAND as its first argument, and
-// supervise() writes the upload to its standard input and
-// reads a Report from its standard output. run() is the
-// other end, which logs to standard error. The child gets no
-// environment besides RUST_LOG, so the database password
-// stays out of the process that handles hostile input, and
-// it dies with the request that started it. confine() limits
-// its memory, and makes it the one the kernel kills if the
-// container runs out. A crash must not reach the core dump
-// handler of the host, which can hold it up for many
-// seconds. Only Linux has these limits.
+// The parsers trust the counts and offsets in the file, so a crafted upload can make them allocate
+// without end, overflow the stack, or loop for hours. A thread that does this cannot be stopped and
+// takes the server down with it, while a process can simply be killed. analyze() starts this binary
+// again with COMMAND as its first argument, and supervise() writes the upload to its standard input
+// and reads a Report from its standard output. run() is the other end, which logs to standard
+// error. The child gets no environment besides RUST_LOG, so the database password stays out of the
+// process that handles hostile input, and it dies with the request that started it. confine()
+// limits its memory, and makes it the one the kernel kills if the container runs out. A crash must
+// not reach the core dump handler of the host, which can hold it up for many seconds. Only Linux
+// has these limits.
 //
-// Report carries each pass result as JSON text that goes to
-// the database unparsed. PASS_NAME_MAP renames "disasm" to
-// "disassembly" for the API. PostgreSQL needs about six
-// times the size of a result to store it, and the server
-// keeps two copies of a whole analysis to send it. A result
-// above MAX_RESULT_BYTES therefore counts as failed. So do
-// the largest ones when all of them together are above
-// MAX_ANALYSIS_BYTES, because a file must not be able to
-// push out its own verdict, which is small.
+// Report carries each pass result as JSON text that goes to the database unparsed. PASS_NAME_MAP
+// renames "disasm" to "disassembly" for the API. PostgreSQL needs about six times the size of a
+// result to store it, and the server keeps two copies of a whole analysis to send it. A result
+// above MAX_RESULT_BYTES therefore counts as failed. So do the largest ones when all of them
+// together are above MAX_ANALYSIS_BYTES, because a file must not be able to push out its own
+// verdict, which is small.
 //
 // Connects to:
 //   main.rs          - dispatches to run()

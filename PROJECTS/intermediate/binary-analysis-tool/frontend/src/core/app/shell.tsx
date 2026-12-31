@@ -8,11 +8,13 @@
 // Shell renders a full-page layout container with an
 // ErrorBoundary (ShellErrorFallback displays the error
 // message) wrapping a Suspense boundary (ShellLoading
-// shows a spinner placeholder) around the react-router
-// Outlet. All lazy-loaded page components resolve
-// through this boundary pair, ensuring both loading
-// states and uncaught render errors are handled at the
-// top level
+// shows a line of text) around the react-router Outlet.
+// ShellErrorFallback gets the errors that a page throws
+// while it renders. The router loads the code of a page
+// before it renders it, so ShellLoading is only for a
+// page that suspends, and none does yet. A page whose
+// code cannot be loaded gets the error screen of
+// react-router
 //
 // Connects to:
 //   routers.tsx        - mounted as parent route element

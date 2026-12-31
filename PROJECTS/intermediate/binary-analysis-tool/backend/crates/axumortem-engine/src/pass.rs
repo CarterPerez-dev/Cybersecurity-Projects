@@ -17,8 +17,8 @@
 // PassReport aggregates outcomes with all_succeeded() and
 // failed_passes() query methods. Includes unit tests using
 // MockPass to verify topological ordering, diamond
-// dependencies, failure and panic continuation, cycle
-// detection, and duration tracking.
+// dependencies, failure and panic continuation, and cycle
+// detection.
 //
 // Connects to:
 //   context.rs     - AnalysisContext (passed to each pass)

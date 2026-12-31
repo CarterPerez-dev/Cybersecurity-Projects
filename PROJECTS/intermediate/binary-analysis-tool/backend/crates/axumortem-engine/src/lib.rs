@@ -12,8 +12,8 @@
 // computes a SHA-256 digest, constructs an AnalysisContext
 // backed by an Arc'd buffer, runs all passes sequentially,
 // and returns the populated context alongside a PassReport of
-// per-pass outcomes. sha256_hex is re-exported for callers
-// that need hashing without a full analysis run.
+// per-pass outcomes. sha256_hex is public for callers that
+// need hashing without a full analysis run.
 // ENGINE_VERSION has to go up with every change that gives
 // some file a different result, because the server keeps
 // results and replaces only those of another version.
