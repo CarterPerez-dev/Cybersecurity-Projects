@@ -4,11 +4,10 @@ constants.py
 
 Encoding format definitions, scoring weights, and shared constants
 
-Defines the EncodingFormat and ExitCode enums, numeric thresholds
-used by the detector (confidence, printable ratio, min input length),
-character set frozensets for charset membership tests, and the
-ScoreWeight class that holds every per-format confidence score
-contribution. All values shared across the package live here.
+Defines the EncodingFormat enum, the ExitCode class, numeric thresholds used by the
+detector (confidence, printable ratio, min input length), character set frozensets for
+charset membership tests, and the ScoreWeight class that holds every per-format
+confidence score contribution. All values shared across the package live here.
 
 Two values are not free to tune. MAX_IDENTIFIER_LENGTH is the length of a
 SHA-512 digest in hex, the longest value that peel() returns as text
@@ -31,8 +30,7 @@ Key exports:
 Connects to:
   encoders.py - imports EncodingFormat, block sizes, HEX_SEPARATORS
   detector.py - imports EncodingFormat, ScoreWeight, charsets, block sizes, thresholds
-  peeler.py - imports EncodingFormat, PEEL_MAX_DEPTH, MAX_IDENTIFIER_LENGTH,
-              CONFIDENCE_THRESHOLD
+  peeler.py - imports EncodingFormat, PEEL_MAX_DEPTH, MAX_IDENTIFIER_LENGTH, CONFIDENCE_THRESHOLD
   formatter.py - imports EncodingFormat, CONFIDENCE_THRESHOLD, OUTPUT_PREVIEW_LENGTH
   utils.py - imports INVISIBLE_CHARS, PREVIEW_LENGTH, PRINTABLE_RATIO_THRESHOLD
   cli.py - imports EncodingFormat, ExitCode, PEEL_MAX_DEPTH, PEEL_MIN_DEPTH
@@ -43,6 +41,9 @@ from typing import Final
 
 
 class EncodingFormat(StrEnum):
+    """
+    The formats that b64tool can encode, decode, and detect
+    """
     BASE64 = "base64"
     BASE64URL = "base64url"
     BASE32 = "base32"
@@ -51,6 +52,9 @@ class EncodingFormat(StrEnum):
 
 
 class ExitCode:
+    """
+    What the exit codes of b64tool mean
+    """
     SUCCESS: Final[int] = 0
     ERROR: Final[int] = 1
     INVALID_INPUT: Final[int] = 2
@@ -82,6 +86,9 @@ BASE32_BLOCK_SIZE: Final[int] = 8
 
 
 class ScoreWeight:
+    """
+    How much each sign of a format adds to its confidence score, or takes away
+    """
     DECODE_SUCCESS: Final[float] = 0.15
     PRINTABLE_RESULT: Final[float] = 0.15
     LONGER_INPUT: Final[float] = 0.05

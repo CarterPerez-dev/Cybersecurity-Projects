@@ -8,7 +8,7 @@ Generates arbitrary binary and text inputs to verify that every
 encode/decode pair is lossless and that encoded output meets format
 constraints: ASCII-only, correct length multiples, correct character
 sets, and URL form-encoding symmetry. Cross-format roundtrips are
-verified in a single parametrized test. Detection is tested on text whose
+verified in a loop over all formats. Detection is tested on text whose
 third character is >, ?, or ~, the ones that base64url writes as - or _,
 and on strings that come close to being encoded. One of their alphabets
 contains the long s (U+017F), whose capital is the base32 letter S.

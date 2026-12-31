@@ -4,33 +4,21 @@ detector.py
 
 Format detection via per-format confidence scoring
 
-Runs each input string through five scoring functions (one per
-supported format) that check charset membership, structural constraints
-like padding alignment, and whether the decoded result is printable
-text. Scores are clamped to [0.0, 1.0] and rounded to two decimals, so
-that the number compared with the threshold is the one shown to the
-user. Results that reach it are returned as DetectionResult instances,
-sorted by confidence descending. Equal scores keep the order of
-_SCORERS, which lists the format with the smaller alphabet first.
+Runs each input string through five scoring functions (one per supported format) that
+check charset membership, structural constraints like padding alignment, and whether the
+decoded result is printable text. Scores are clamped to [0.0, 1.0] and rounded to two
+decimals, so that the number compared with the threshold is the one shown to the user.
+Results that reach it are returned as DetectionResult instances, sorted by confidence
+descending. Equal scores keep the order of _SCORERS, which lists the format with the
+smaller alphabet first. A score of 0.0 rules a format out, whatever the threshold is.
+Above 0.0 a format is reported together with what the text decodes to, so every scorer
+has to decode the text as it was given and not its cleaned copy.
 
-A score of 0.0 rules a format out, whatever the threshold is. Above 0.0
-a format is reported together with what the text decodes to, so every
-scorer has to decode the text as it was given and not its cleaned copy.
-
-Fitting an alphabet proves little, because words, numbers, and names fit
-it too. A scorer therefore also looks for a signal that plain text lacks:
-  base64 - padding, or a capital after a lowercase letter like the G in SGVsbG8
-  base64url - the same kind of capital, which Header-Names do not have
-  base32 - padding, or a digit in a string that is not hex
-  hex - a letter from a to f
-Without that signal the score stays below the threshold unless the decode
-is readable. base64url that contains neither - nor _ needs both, because
-nothing else tells it apart from a word. In base64 and base64url a readable
-decode does not count if the text has no letters: numbers like 0644 and
-150-151 often decode to printable characters. Line breaks, and the
-separators in hex and base32, have to split the input into groups of equal
-width, of which only the last may be shorter. Wrapped output is split that
-way, sentences and dates are not.
+Fitting an alphabet proves little, because words, numbers, and names fit it too. A
+scorer therefore looks for a signal that plain text lacks, such as padding in base64 and
+base32, or a capital after a lowercase letter in base64 and base64url. Without that
+signal the score stays below the threshold unless the decode is readable. base64url that
+contains neither - nor _ needs both, because nothing else tells it apart from a word.
 
 Key exports:
   DetectionResult - Frozen dataclass with format, confidence, and decoded bytes
@@ -73,6 +61,9 @@ from base64_tool.utils import is_printable_text
 
 @dataclass(frozen = True, slots = True)
 class DetectionResult:
+    """
+    A format that a text may be in, with its score and the decoded data
+    """
     format: EncodingFormat
     confidence: float
     decoded: bytes | None
@@ -82,6 +73,10 @@ _INNER_CAPITAL = re.compile(r"[a-z][0-9]*[A-Z]")
 
 
 def _join_groups(groups: list[str]) -> str:
+    """
+    Joins groups of equal width, of which only the last may be shorter, and returns
+    an empty string for any others
+    """
     if not groups:
         return ""
     width = len(groups[0])
@@ -90,19 +85,31 @@ def _join_groups(groups: list[str]) -> str:
 
 
 def _join_lines(data: str) -> str:
+    """
+    Joins the lines of a wrapped block, without the whitespace around them
+    """
     return _join_groups([line.strip() for line in data.splitlines()])
 
 
 def _is_plain_text(decoded: bytes) -> bool:
+    """
+    Checks whether decoded data has only ASCII letters, digits, and whitespace in it
+    """
     return b"".join(decoded.split()).isalnum()
 
 
 def _is_readable(encoded: str, decoded: bytes) -> bool:
+    """
+    Checks whether a text has letters in it and decodes to printable characters only
+    """
     has_letters = any(c.isalpha() for c in encoded)
     return has_letters and is_printable_text(decoded, FULLY_PRINTABLE)
 
 
 def _score_base64(data: str) -> float:
+    """
+    Rates how likely a text is base64, from 0.0 to 1.0
+    """
     stripped = _join_lines(data)
     if len(stripped) < MIN_INPUT_LENGTH:
         return 0.0
@@ -138,6 +145,9 @@ def _score_base64(data: str) -> float:
 
 
 def _score_base64url(data: str) -> float:
+    """
+    Rates how likely a text is base64url, from 0.0 to 1.0
+    """
     stripped = _join_lines(data)
     if len(stripped) < MIN_INPUT_LENGTH:
         return 0.0
@@ -174,6 +184,9 @@ def _score_base64url(data: str) -> float:
 
 
 def _score_base32(data: str) -> float:
+    """
+    Rates how likely a text is base32, from 0.0 to 1.0
+    """
     stripped = _join_groups(data.split()).upper()
     if len(stripped) < BASE32_BLOCK_SIZE:
         return 0.0
@@ -208,6 +221,9 @@ def _score_base32(data: str) -> float:
 
 
 def _score_hex(data: str) -> float:
+    """
+    Rates how likely a text is hex, from 0.0 to 1.0
+    """
     spaced = data
     for sep in HEX_SEPARATORS:
         spaced = spaced.replace(sep, " ")
@@ -253,6 +269,9 @@ _URL_PATTERN = re.compile(r"%[0-9a-fA-F]{2}")
 
 
 def _score_url(data: str) -> float:
+    """
+    Rates how likely a text is percent-encoded, from 0.0 to 1.0
+    """
     if len(data) < MIN_INPUT_LENGTH:
         return 0.0
 
@@ -291,6 +310,9 @@ _SCORERS: dict[EncodingFormat,
 
 
 def score_all_formats(data: str) -> dict[EncodingFormat, float]:
+    """
+    Returns the score of every format for a text, rounded to two decimals
+    """
     return {fmt: round(scorer(data), 2) for fmt, scorer in _SCORERS.items()}
 
 
@@ -299,6 +321,9 @@ def detect_encoding(
     *,
     threshold: float = CONFIDENCE_THRESHOLD,
 ) -> list[DetectionResult]:
+    """
+    Returns the formats whose score reaches the threshold, best first
+    """
     results: list[DetectionResult] = []
 
     for fmt, confidence in score_all_formats(data).items():
@@ -321,5 +346,8 @@ def detect_best(
     *,
     threshold: float = CONFIDENCE_THRESHOLD,
 ) -> DetectionResult | None:
+    """
+    Returns the format with the best score, or None if no score reaches the threshold
+    """
     results = detect_encoding(data, threshold = threshold)
     return results[0] if results else None
