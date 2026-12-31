@@ -4,10 +4,11 @@
 //
 // Query client of the dashboard, with its rules for retries, toasts and renewal
 //
-// A failed query is tried again after 1, 2 and 4 seconds, unless its code is in
-// NO_RETRY_ERROR_CODES. It shows a toast only if there is older data, because
-// otherwise the page itself says what is wrong. The rules for mutations and the
-// strategy named dashboard are unused so far.
+// A failed query is tried again after 1, 2 and 4 seconds and then every 10, so a
+// page comes back by itself. If its code is in NO_RETRY_ERROR_CODES, it is not. It
+// shows a toast only if there is older data, because otherwise the page itself says
+// what is wrong. The rules for mutations and the strategy named dashboard are unused
+// so far.
 //
 // Key exports:
 //   queryClient - The client, with the defaults for every query
@@ -30,14 +31,18 @@ const NO_RETRY_ERROR_CODES: readonly ApiErrorCode[] = [
   ApiErrorCode.VALIDATION_ERROR,
 ] as const
 
-const shouldRetryQuery = (failureCount: number, error: Error): boolean => {
-  if (error instanceof ApiError) {
-    if (NO_RETRY_ERROR_CODES.includes(error.code)) {
-      return false
-    }
-  }
-  return failureCount < QUERY_CONFIG.RETRY.DEFAULT
-}
+const canPass = (error: Error): boolean =>
+  !(error instanceof ApiError && NO_RETRY_ERROR_CODES.includes(error.code))
+
+const shouldRetryQuery = (failureCount: number, error: Error): boolean =>
+  canPass(error) && failureCount < QUERY_CONFIG.RETRY.DEFAULT
+
+const askAgainAfterAFailure = (query: {
+  state: { error: Error | null }
+}): number | false =>
+  query.state.error !== null &&
+  canPass(query.state.error) &&
+  QUERY_CONFIG.REFETCH.AFTER_A_FAILURE
 
 const calculateRetryDelay = (attemptIndex: number): number => {
   const baseDelay = 1000
@@ -54,7 +59,7 @@ const handleQueryCacheError = (
       error instanceof ApiError
         ? error.getUserMessage()
         : 'Background update failed'
-    toast.error(message)
+    toast.error(message, { id: message })
   }
 }
 
@@ -108,6 +113,7 @@ export const queryClient = new QueryClient({
       gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
       retry: shouldRetryQuery,
       retryDelay: calculateRetryDelay,
+      refetchInterval: askAgainAfterAFailure,
       refetchOnWindowFocus: true,
       refetchOnMount: true,
       refetchOnReconnect: true,

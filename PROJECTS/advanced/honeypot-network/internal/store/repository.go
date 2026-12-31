@@ -155,5 +155,6 @@ type Store interface {
 	FileRepository
 	IOCRepository
 	MITRERepository
+	Ping(ctx context.Context) error
 	Close()
 }

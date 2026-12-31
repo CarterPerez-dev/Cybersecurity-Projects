@@ -5,15 +5,18 @@ middleware.go
 HTTP middleware chain for the dashboard REST API
 
 Provides request logging with structured JSON output, panic
-recovery that returns 500 without crashing the process, and CORS
-handling for browser-based dashboard clients. Each middleware is
-a standard func(http.Handler) http.Handler closure.
+recovery that returns 500 without crashing the process, CORS
+handling for browser-based dashboard clients, and a deadline for
+everything that a request asks of the database, waiting for a free
+connection included. Each middleware is a standard
+func(http.Handler) http.Handler closure.
 */
 
 package api
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -108,6 +111,23 @@ func recoverer(
 					}
 				}()
 				next.ServeHTTP(w, r)
+			},
+		)
+	}
+}
+
+func answerWithin(
+	limit time.Duration,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(
+			func(
+				w http.ResponseWriter,
+				r *http.Request,
+			) {
+				ctx, cancel := context.WithTimeout(r.Context(), limit)
+				defer cancel()
+				next.ServeHTTP(w, r.WithContext(ctx))
 			},
 		)
 	}

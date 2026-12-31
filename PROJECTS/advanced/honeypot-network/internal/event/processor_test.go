@@ -54,54 +54,21 @@ type memoryStore struct {
 	iocs        []*types.IOC
 }
 
-func (s *memoryStore) InsertEvent(
-	_ context.Context, ev *types.Event,
+func (s *memoryStore) SaveRecord(
+	_ context.Context, record *types.Record,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.events = append(s.events, ev)
-	return nil
-}
 
-func (s *memoryStore) UpsertAttacker(
-	_ context.Context, a *types.Attacker,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.attackers = append(s.attackers, a)
-	return nil
-}
-
-func (s *memoryStore) InsertFile(
-	_ context.Context, f *types.CapturedFile,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.files = append(s.files, f)
-	return nil
-}
-
-func (s *memoryStore) UpsertIOCs(
-	_ context.Context, iocs []*types.IOC,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.iocs = append(s.iocs, iocs...)
-	return nil
-}
-
-func (s *memoryStore) InsertCredential(
-	_ context.Context, c *types.Credential,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.credentials = append(s.credentials, c)
-	return nil
-}
-
-func (*memoryStore) InsertDetection(
-	context.Context, *types.MITREDetection,
-) error {
+	s.events = append(s.events, record.Event)
+	s.attackers = append(s.attackers, record.Attacker)
+	s.iocs = append(s.iocs, record.IOCs...)
+	if record.Credential != nil {
+		s.credentials = append(s.credentials, record.Credential)
+	}
+	if record.Event.File != nil {
+		s.files = append(s.files, record.Event.File)
+	}
 	return nil
 }
 
@@ -171,18 +138,20 @@ func processLocated(
 ) (*memoryStore, <-chan *types.Event) {
 	t.Helper()
 
-	bus, feed := NewBus(), NewBus()
+	bus, feed, records := NewBus(), NewBus(), NewBus()
 	processed := feed.Subscribe(len(events), config.TopicAll)
 	stored := &memoryStore{}
-	proc := NewProcessor(
-		1, bus, feed, stored, geo, nil,
-		intel.NewExtractor(), zerolog.Nop(),
+	processor := NewProcessor(1, bus, feed, records, geo, nil, zerolog.Nop())
+	storage := NewStorage(
+		1, records, stored, intel.NewExtractor(), zerolog.Nop(),
 	)
 	for _, ev := range events {
 		bus.Publish(config.TopicAll, ev)
 	}
 	bus.Shutdown()
-	require.NoError(t, proc.Start(t.Context()))
+	require.NoError(t, processor.Start(t.Context()))
+	records.Shutdown()
+	require.NoError(t, storage.Start(t.Context()))
 	return stored, processed
 }
 
@@ -191,8 +160,8 @@ func TestProcessedEventsReachTheFeed(t *testing.T) {
 	other := bus.Subscribe(1, config.TopicAll)
 	processed := feed.Subscribe(1, config.TopicAll)
 	start(t, NewProcessor(
-		1, bus, feed, &memoryStore{}, nil,
-		singleTechnique("T1105"), nil, zerolog.Nop(),
+		1, bus, feed, NewBus(), nil,
+		singleTechnique("T1105"), zerolog.Nop(),
 	).Start)
 
 	published := testEvent(config.TopicCommand)
@@ -208,11 +177,14 @@ func TestProcessedEventsReachTheFeed(t *testing.T) {
 }
 
 func TestBlockedStreamDoesNotHoldUpStorage(t *testing.T) {
-	bus, feed := NewBus(), NewBus()
+	bus, feed, records := NewBus(), NewBus(), NewBus()
 	stored := &memoryStore{}
 	stream := &blockedStream{release: make(chan struct{})}
 	start(t, NewProcessor(
-		2, bus, feed, stored, nil, nil, nil, zerolog.Nop(),
+		2, bus, feed, records, nil, nil, zerolog.Nop(),
+	).Start)
+	start(t, NewStorage(
+		2, records, stored, nil, zerolog.Nop(),
 	).Start)
 	start(t, NewForwarder(feed, stream, zerolog.Nop()).Start)
 

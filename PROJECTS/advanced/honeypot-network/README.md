@@ -81,24 +81,23 @@ There the dashboard is on port 7119, and everybody who can reach the host can re
   └──────┘         │     │         │                             │
                    │     ▼         ▼                             │
                    │  ┌─────────────────┐                        │
-                   │  │    Event Bus    │  (fan-out pub/sub)      │
+                   │  │    Event Bus    │  (fan-out pub/sub)     │
                    │  └────────┬────────┘                        │
                    │           │                                 │
                    │     ┌─────┴─────┐                           │
                    │     │ Processor │  (4 worker goroutines)    │
                    │     │  GeoIP    │                           │
                    │     │  MITRE    │                           │
-                   │     │  IOCs     │                           │
-                   │     │  Store    │                           │
-                   │     └─────┬─────┘                           │
-                   │           │                                 │
-                   │  ┌────────┴────────┐                        │
-                   │  │      Feed       │  (processed events)    │
-                   │  └───┬─────────┬───┘                        │
-                   │      │         │                            │
-                   │      │   ┌─────┴─────┐                      │
-                   │      │   │ Forwarder │  (Redis stream)      │
-                   │      │   └───────────┘                      │
+                   │     └──┬─────┬──┘                           │
+                   │        │     └────────────────┐             │
+                   │  ┌─────┴───────────┐  ┌───────┴────────┐    │
+                   │  │      Feed       │  │    Records     │    │
+                   │  └───┬─────────┬───┘  └───────┬────────┘    │
+                   │      │         │        ┌─────┴─────┐       │
+                   │      │   ┌─────┴─────┐  │  Storage  │       │
+                   │      │   │ Forwarder │  │   IOCs    │       │
+                   │      │   │ to Redis  │  │   Store   │       │
+                   │      │   └───────────┘  └───────────┘       │
                    │  ┌───┴─────────────┐                        │
                    │  │   WebSocket     │  /ws/events            │
                    │  │   REST API      │  Chi router :8000      │
@@ -136,7 +135,7 @@ There the dashboard is on port 7119, and everybody who can reach the host can re
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/health` | Health check with version and sensor ID |
+| `GET /api/health` | Health check with version, sensor ID, and whether the database answers |
 | `GET /api/stats/overview` | Total events, events by service, active sessions |
 | `GET /api/stats/countries` | Event counts by country |
 | `GET /api/stats/credentials` | Top captured username/password pairs |

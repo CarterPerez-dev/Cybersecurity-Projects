@@ -2,25 +2,24 @@
 ©AngelaMos | 2026
 processor.go
 
-Event processing pipeline with bounded worker pool
+Enriches events with a bounded pool of workers
 
-Consumes events from the event bus and runs them through an enrichment
-pipeline: GeoIP resolution, MITRE ATT&CK technique detection, IOC
-extraction, and persistence to PostgreSQL. Workers are managed via an
-errgroup. They finish once the bus is shut down and everything queued
-on it is stored, or when the context ends.
+Consumes events from the event bus and adds what is known about them:
+the location by GeoIP and the MITRE ATT&CK techniques. The workers
+finish once the bus is shut down and everything queued on it is
+enriched, or when the context ends.
 
 The bus hands the same event to every subscriber, so a worker enriches
-its own copy and publishes that on the feed, a second bus from which
-the dashboard and the Redis stream read at their own pace. Captured
-files go to the store only.
+its own copy. It goes to two more buses. The dashboard and the Redis
+stream read the feed at their own pace, and Storage reads the records.
+So a database that is slow or away holds up neither of the other two.
+Captured files are part of the records only.
 */
 
 package event
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -39,27 +38,12 @@ type TechniqueDetector interface {
 	Detect(ev *types.Event) []*types.MITREDetection
 }
 
-type Intelligence interface {
-	Extract(ev *types.Event) []*types.IOC
-	ToolFamily(ev *types.Event) string
-}
-
-type DataStore interface {
-	InsertEvent(ctx context.Context, ev *types.Event) error
-	InsertCredential(ctx context.Context, c *types.Credential) error
-	InsertDetection(ctx context.Context, d *types.MITREDetection) error
-	InsertFile(ctx context.Context, f *types.CapturedFile) error
-	UpsertAttacker(ctx context.Context, a *types.Attacker) error
-	UpsertIOCs(ctx context.Context, iocs []*types.IOC) error
-}
-
 type Processor struct {
 	workers  int
 	feed     *Bus
-	store    DataStore
+	records  *Bus
 	geo      GeoResolver
 	detector TechniqueDetector
-	intel    Intelligence
 	logger   zerolog.Logger
 	eventCh  <-chan *types.Event
 }
@@ -68,69 +52,67 @@ func NewProcessor(
 	workers int,
 	bus *Bus,
 	feed *Bus,
-	store DataStore,
+	records *Bus,
 	geo GeoResolver,
 	detector TechniqueDetector,
-	intel Intelligence,
 	logger zerolog.Logger,
 ) *Processor {
-	ch := bus.Subscribe(
-		config.DefaultEventBusBuffer,
-		config.TopicAll,
-	)
-
 	return &Processor{
 		workers:  workers,
 		feed:     feed,
-		store:    store,
+		records:  records,
 		geo:      geo,
 		detector: detector,
-		intel:    intel,
 		logger:   logger,
-		eventCh:  ch,
+		eventCh: bus.Subscribe(
+			config.DefaultEventBusBuffer, config.TopicAll,
+		),
 	}
 }
 
 func (p *Processor) Start(ctx context.Context) error {
+	return consume(ctx, p.workers, p.eventCh, p.process)
+}
+
+func consume(
+	ctx context.Context,
+	workers int,
+	events <-chan *types.Event,
+	handle func(ctx context.Context, ev *types.Event),
+) error {
 	g, ctx := errgroup.WithContext(ctx)
 
-	for range p.workers {
+	for range workers {
 		g.Go(func() error {
-			return p.work(ctx)
+			for ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+				case ev, ok := <-events:
+					if !ok {
+						return nil
+					}
+					handle(ctx, ev)
+				}
+			}
+			return ctx.Err()
 		})
 	}
 
 	return g.Wait()
 }
 
-func (p *Processor) work(ctx context.Context) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
+func (p *Processor) process(_ context.Context, published *types.Event) {
+	record := *published
+	record.Tags = slices.Clone(published.Tags)
+	record.ReceivedAt = time.Now().UTC()
 
-		case ev, ok := <-p.eventCh:
-			if !ok {
-				return nil
-			}
-			p.process(ctx, ev)
-		}
-	}
-}
+	p.enrichGeo(&record)
+	p.detectTechniques(&record)
 
-func (p *Processor) process(
-	ctx context.Context, published *types.Event,
-) {
-	ev := *published
-	ev.File = nil
-	ev.Tags = slices.Clone(published.Tags)
-	ev.ReceivedAt = time.Now().UTC()
-
-	p.enrichGeo(&ev)
-	detections := p.detectTechniques(&ev)
-
-	p.feed.Publish(config.TopicAll, &ev)
-	p.persist(ctx, &ev, published.File, detections)
+	public := record
+	public.File = nil
+	p.feed.Publish(config.TopicAll, &public)
+	p.records.Publish(config.TopicAll, &record)
 }
 
 func (p *Processor) enrichGeo(ev *types.Event) {
@@ -150,107 +132,13 @@ func (p *Processor) enrichGeo(ev *types.Event) {
 	ev.Geo = geo
 }
 
-func (p *Processor) detectTechniques(
-	ev *types.Event,
-) []*types.MITREDetection {
+func (p *Processor) detectTechniques(ev *types.Event) {
 	if p.detector == nil {
-		return nil
+		return
 	}
 
-	detections := p.detector.Detect(ev)
-	for _, d := range detections {
+	ev.Detections = p.detector.Detect(ev)
+	for _, d := range ev.Detections {
 		ev.Tags = append(ev.Tags, d.TechniqueID)
 	}
-	return detections
-}
-
-func (p *Processor) persist(
-	ctx context.Context,
-	ev *types.Event,
-	file *types.CapturedFile,
-	detections []*types.MITREDetection,
-) {
-	if p.store == nil {
-		return
-	}
-
-	p.report(ev, "event", p.store.InsertEvent(ctx, ev))
-
-	for _, d := range detections {
-		p.report(ev, "detection", p.store.InsertDetection(ctx, d))
-	}
-
-	if cred := extractCredential(ev); cred != nil {
-		p.report(ev, "credential", p.store.InsertCredential(ctx, cred))
-	}
-
-	if file != nil {
-		p.report(ev, "file", p.store.InsertFile(ctx, file))
-	}
-
-	attacker := buildAttacker(ev)
-	if p.intel != nil {
-		attacker.ToolFamily = p.intel.ToolFamily(ev)
-		if iocs := p.intel.Extract(ev); len(iocs) > 0 {
-			p.report(ev, "iocs", p.store.UpsertIOCs(ctx, iocs))
-		}
-	}
-	p.report(ev, "attacker", p.store.UpsertAttacker(ctx, attacker))
-}
-
-func (p *Processor) report(ev *types.Event, record string, err error) {
-	if err == nil {
-		return
-	}
-
-	p.logger.Error().
-		Err(err).
-		Str("record", record).
-		Str("event_id", ev.ID).
-		Str("session_id", ev.SessionID).
-		Msg("failed to persist")
-}
-
-func extractCredential(ev *types.Event) *types.Credential {
-	if ev.EventType != types.EventLoginSuccess &&
-		ev.EventType != types.EventLoginFailed {
-		return nil
-	}
-
-	var login struct {
-		Username   string  `json:"username"`
-		Password   *string `json:"password"`
-		PublicKey  string  `json:"public_key"`
-		AuthMethod string  `json:"auth_method"`
-	}
-	if json.Unmarshal(ev.ServiceData, &login) != nil {
-		return nil
-	}
-	return &types.Credential{
-		SessionID:   ev.SessionID,
-		Timestamp:   ev.Timestamp,
-		ServiceType: ev.ServiceType,
-		SourceIP:    ev.SourceIP,
-		Username:    login.Username,
-		Password:    login.Password,
-		PublicKey:   login.PublicKey,
-		AuthMethod:  login.AuthMethod,
-		Success:     ev.EventType == types.EventLoginSuccess,
-	}
-}
-
-func buildAttacker(ev *types.Event) *types.Attacker {
-	a := &types.Attacker{
-		IP:          ev.SourceIP,
-		FirstSeen:   ev.Timestamp,
-		LastSeen:    ev.Timestamp,
-		TotalEvents: 1,
-	}
-	if ev.EventType.OpensSession() {
-		a.TotalSessions = 1
-	}
-	if ev.Geo != nil {
-		a.Geo = *ev.Geo
-	}
-	return a
 }

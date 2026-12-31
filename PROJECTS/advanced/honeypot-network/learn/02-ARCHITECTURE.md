@@ -16,7 +16,7 @@
   └──────┘         │     │         │                             │
                    │     ▼         ▼                             │
                    │  ┌─────────────────┐                        │
-                   │  │    Event Bus    │  (fan-out pub/sub)      │
+                   │  │    Event Bus    │  (fan-out pub/sub)     │
                    │  │  topic: all     │                        │
                    │  └────────┬────────┘                        │
                    │           │                                 │
@@ -25,18 +25,17 @@
                    │     │ ┌───────┐ │                           │
                    │     │ │GeoIP  │ │  enrich with location     │
                    │     │ │MITRE  │ │  detect techniques        │
-                   │     │ │IOCs   │ │  extract URLs and tools   │
-                   │     │ │Store  │ │  persist to PostgreSQL    │
                    │     │ └───────┘ │                           │
-                   │     └─────┬─────┘                           │
-                   │           │                                 │
-                   │  ┌────────┴────────┐                        │
-                   │  │      Feed       │  (processed events)    │
-                   │  └───┬─────────┬───┘                        │
-                   │      │         │                            │
-                   │      │   ┌─────┴─────┐                      │
-                   │      │   │ Forwarder │  copy to Redis stream│
-                   │      │   └───────────┘                      │
+                   │     └──┬─────┬──┘                           │
+                   │        │     └────────────────┐             │
+                   │  ┌─────┴───────────┐  ┌───────┴────────┐    │
+                   │  │      Feed       │  │    Records     │    │
+                   │  └───┬─────────┬───┘  └───────┬────────┘    │
+                   │      │         │        ┌─────┴─────┐       │
+                   │      │   ┌─────┴─────┐  │  Storage  │       │
+                   │      │   │ Forwarder │  │   IOCs    │       │
+                   │      │   │ to Redis  │  │   Store   │       │
+                   │      │   └───────────┘  └───────────┘       │
                    │  ┌───┴─────────────┐                        │
                    │  │   WebSocket     │  /ws/events            │
                    │  │   REST API      │  Chi router :8000      │
@@ -86,19 +85,27 @@ This design means a slow WebSocket client or a backed-up database writer can nev
 
 ### Event Processor (`internal/event/processor.go`)
 
-A pool of worker goroutines consumes events from the bus and runs them through an enrichment pipeline:
+A pool of worker goroutines consumes events from the bus and adds what is known about them:
 
 1. GeoIP lookup adds country, city, ASN, and coordinates to each event's source IP, unless the address is a private one or the databases are missing
 2. MITRE technique detector evaluates both single-event rules (event types and command patterns) and multi-event sliding windows (brute force detection), returning fully populated `MITREDetection` objects with tactic, confidence, and evidence already filled in
-3. The enriched event is published on the feed, described below
-4. The IOC extractor finds indicators in the event and names the attacker's tool
-5. PostgreSQL store persists up to six things per event: the event itself, one `mitre_detections` row per detected technique, a `credentials` row for auth events (username, password, auth method extracted from `ServiceData`), a `captured_files` row for an upload, the extracted `iocs`, and an `attackers` upsert (incrementing the event count, updating last-seen, the tool family, and the location)
+3. The enriched event is published on two more buses, the feed and the records, both described below
 
-The bus hands the same event to every subscriber, so a worker enriches its own copy. The content of an upload is not part of that copy. It goes to the store only, never to the dashboard or the Redis stream.
+The bus hands the same event to every subscriber, so a worker enriches its own copy. The content of an upload is part of the records only. It never goes to the dashboard or the Redis stream.
 
 ### Event Feed (`internal/event/forwarder.go`)
 
 The feed is a second `event.Bus` that carries processed events. Every WebSocket client subscribes to it, and so does the forwarder, which copies events to the Redis stream. Each subscriber has its own queue. When Redis is slow or down, only the forwarder's queue fills up, while storage and the dashboard carry on.
+
+### Event Storage (`internal/event/storage.go`)
+
+The records are a third `event.Bus`, with one subscriber. Its four workers can wait for the database for as long as it takes, and nobody else has to. For every event, the IOC extractor finds the indicators in it and names the attacker's tool. Then up to six things are stored: the event itself, one `mitre_detections` row per detected technique, a `credentials` row for auth events (username, password, auth method extracted from `ServiceData`), a `captured_files` row for an upload, the extracted `iocs`, and an `attackers` upsert (incrementing the event count, updating last-seen, the tool family, and the location).
+
+`SaveRecord` in `internal/store/record.go` writes all of them in one transaction, which begins with the event. If an event with its ID is there already, the whole record was stored before, and nothing happens. So a record can be sent again whenever nobody knows whether it arrived.
+
+If the network cuts a connection without a word, PostgreSQL keeps the transaction open, and with it the lock on the event. The next try waits for that lock. With `tcp_keepalives_idle` and its two siblings, the server asks the other side whether it is still there, and ends the session when three questions got no answer, 25 seconds after the last sign of life. A proxy in between can answer for a client that is gone. For that case, `idle_in_transaction_session_timeout` ends a transaction that has been silent for 30 seconds. If the server gives up a living one by mistake, it is sent again.
+
+The parts travel together, which saves a round trip for each. Attackers choose most of what they hold, though, and one part that PostgreSQL refuses must not take the others along. In that case the record is written again with a savepoint for each part, the refused one is logged, and the others are kept.
 
 ### Storage Layer (`internal/store/`)
 
@@ -134,6 +141,8 @@ Both suppliers ask for a credit on every page that shows their data. The files i
 
 A Chi-based HTTP server exposes REST endpoints for the frontend and a WebSocket endpoint for real-time streaming. The WebSocket handler subscribes to the feed and forwards events as JSON frames. The REST endpoints query PostgreSQL through the store interface.
 
+A database can be stopped, and it can also hang, which looks like a query that never ends. So `answerWithin` gives every REST request ten seconds for all that it asks of the database, waiting for a free connection included. `Explains` in `internal/outage` tells an outage from a mistake in a query, and the answer to an outage is a 503 with `the database does not answer`. `/api/health` names an outage too, but stays a 200: the honeypots themselves are up, and restarting them would not bring the database back.
+
 ## Data Flow
 
 A complete data flow from attacker action to dashboard display:
@@ -151,15 +160,17 @@ A complete data flow from attacker action to dashboard display:
 4. Processor pipeline:
    a. GeoIP: resolves source IP to country/city/ASN
    b. MITRE detector: classifyCommand() finds the program "wget" -> T1059.004 (Unix Shell) and T1105 (Ingress Tool Transfer), each returned as a full MITREDetection object
-   c. Feed: publishes the enriched event
-   d. IOC extractor: source IP, URL http://evil.com/bot.sh, domain evil.com
-   e. Store: INSERT events; INSERT mitre_detections (two rows); UPSERT iocs (three rows); UPSERT attackers (increment event count)
+   c. Publishes the enriched event on the feed and on the records
 
-5. Feed fans out to its subscribers
+5. Storage takes it from the records:
+   a. IOC extractor: source IP, URL http://evil.com/bot.sh, domain evil.com
+   b. One transaction: INSERT events; INSERT mitre_detections (two rows); UPSERT iocs (three rows); UPSERT attackers (increment event count)
+
+6. Feed fans out to its subscribers
    - WebSocket handler pushes a JSON event to each connected dashboard client
    - Forwarder runs XADD on the honeypot:events stream
 
-6. Dashboard updates
+7. Dashboard updates
    - React frontend receives via zustand WebSocket store
    - Event appears in live feed component
    - Stats auto-refresh via TanStack Query polling
@@ -173,9 +184,11 @@ The event bus uses fan-out: every published event goes to every subscriber whose
 
 Trade-off: dropped events under load. The budget per address keeps a single client from filling a buffer, but many clients together, or a slow disk, still can. Then the bus drops events for that subscriber. It counts them, and a warning in the log says every ten seconds how many were lost, so that a gap in the data is never silent.
 
+An outage of PostgreSQL does not make a gap by itself. `Outlast` in `internal/outage` repeats a write until the server takes it. The first try gets 30 seconds, and one that runs out of time gives the next twice as much, so a captured file also gets through a slow line. Everything behind it waits in memory: up to 10,000 events, and the start and end of up to 5,000 sessions. Meanwhile the live view and the Redis stream go on, because they have queues of their own. So a restart of the database costs nothing. If it stays away for longer, the queue fills up, and then the same warning counts what is lost.
+
 ### Interface-based Dependency Injection
 
-The processor depends on interfaces (`GeoResolver`, `TechniqueDetector`, `Intelligence`, `DataStore`), and the forwarder on `EventStreamer`, not concrete types. `DataStore` is broader than a single-method interface: it covers `InsertEvent`, `InsertCredential`, `InsertDetection`, `InsertFile`, `UpsertAttacker`, and `UpsertIOCs`. Each component can be tested independently with mock implementations, and each interface is defined in the consuming package (`internal/event/`) so the dependency arrow points inward — concrete store types in `internal/store/` satisfy the interface without importing the event package.
+The processor depends on interfaces (`GeoResolver`, `TechniqueDetector`), and so do storage (`Intelligence`, `DataStore`) and the forwarder (`EventStreamer`), not on concrete types. Most of them have a single method, such as `SaveRecord` of `DataStore`. Each component can be tested independently with mock implementations, and each interface is defined in the consuming package (`internal/event/`) so the dependency arrow points inward — concrete store types in `internal/store/` satisfy the interface without importing the event package.
 
 ### Service Interface Pattern
 

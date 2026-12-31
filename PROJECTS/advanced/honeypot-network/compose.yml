@@ -39,7 +39,7 @@ services:
       context: .
       dockerfile: infra/docker/go.prod.dockerfile
     restart: unless-stopped
-    stop_grace_period: 15s
+    stop_grace_period: 20s
     deploy:
       resources:
         limits:

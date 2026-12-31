@@ -2,7 +2,7 @@
 ©AngelaMos | 2026
 handlers_test.go
 
-Tests for the status codes of the API and for the credits of the locations
+Tests for the status codes of the API, its time limits and the credits it owes
 
 The requests go straight to the router, without a network. Each stub embeds
 store.Store and has only the methods that its requests need. For a missing row
@@ -12,6 +12,9 @@ sql.ErrNoRows that this error wraps.
 Tests:
   A missing session, attacker or recording is 404, and an ID like NaN is 400
   Any other failure is 500, and only then the log says why
+  A database that is away is a 503, with one line a minute in the log
+  Every answer but the live view has a limit, and every question to the database
+  The health answer says whether the database answers, and stays a 200
   Every source of the stored locations is credited with its text and link
 
 Connects to:
@@ -26,12 +29,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -122,6 +130,145 @@ func TestOnlyMissingRecordsAreReportedAsNotFound(t *testing.T) {
 		} else {
 			assert.Contains(t, log.String(), tt.logged, tt.path)
 		}
+	}
+}
+
+func apiOver(db store.Store) http.Handler {
+	logger := zerolog.Nop()
+	return New(
+		db, event.NewBus(), mitre.NewIndex(),
+		session.NewTracker(), config.Default(), &logger,
+	).router
+}
+
+func get(api http.Handler, path string) *httptest.ResponseRecorder {
+	answer := httptest.NewRecorder()
+	api.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, path, nil))
+	return answer
+}
+
+func TestAnOutageOfTheDatabaseIsNamedAsOne(t *testing.T) {
+	db := &failingStore{}
+	api := apiOver(db)
+
+	for name, tt := range map[string]struct {
+		err    error
+		status int
+		says   string
+	}{
+		"it hangs": {
+			fmt.Errorf("counting: %w", context.DeadlineExceeded),
+			http.StatusServiceUnavailable, databaseIsAway,
+		},
+		"a query is wrong": {
+			errors.New("no such column"),
+			http.StatusInternalServerError, "failed to read session",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db.err = tt.err
+			answer := get(api, "/api/sessions/abc")
+			assert.Equal(t, tt.status, answer.Code)
+			assert.JSONEq(
+				t, `{"error": "`+tt.says+`"}`, answer.Body.String(),
+			)
+		})
+	}
+}
+
+func TestAnOutageIsOneLineAMinuteInTheLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		logger := zerolog.New(&log)
+		api := New(
+			&failingStore{err: context.DeadlineExceeded}, event.NewBus(),
+			mitre.NewIndex(), session.NewTracker(), config.Default(), &logger,
+		).router
+
+		for want := range 3 {
+			for range 5 {
+				get(api, "/api/sessions/abc")
+			}
+			assert.Equal(t, want+1, strings.Count(
+				log.String(), databaseIsAway,
+			))
+			time.Sleep(config.DefaultAPIOutageLog)
+		}
+	})
+}
+
+type patientStore struct {
+	store.Store
+	left time.Duration
+}
+
+func (s *patientStore) GeoSources(ctx context.Context) ([]string, error) {
+	deadline, _ := ctx.Deadline()
+	s.left = time.Until(deadline)
+	return nil, nil
+}
+
+func (s *patientStore) Ping(ctx context.Context) error {
+	_, err := s.GeoSources(ctx)
+	return err
+}
+
+func TestEveryQuestionToTheDatabaseHasALimit(t *testing.T) {
+	db := &patientStore{}
+	api := apiOver(db)
+
+	for path, limit := range map[string]time.Duration{
+		"/api/geo/credits": config.DefaultAPIAnswerLimit,
+		"/api/health":      config.DefaultAPIHealthLimit,
+	} {
+		assert.Equal(t, http.StatusOK, get(api, path).Code)
+		assert.Positive(t, db.left, path)
+		assert.LessOrEqual(t, db.left, limit, path)
+	}
+}
+
+func TestEveryAnswerButTheLiveViewHasALimit(t *testing.T) {
+	router, ok := apiOver(nil).(chi.Routes)
+	require.True(t, ok)
+
+	routes := 0
+	require.NoError(t, chi.Walk(router, func(
+		_, route string, _ http.Handler,
+		middlewares ...func(http.Handler) http.Handler,
+	) error {
+		var hasLimit bool
+		chi.Chain(middlewares...).HandlerFunc(
+			func(_ http.ResponseWriter, r *http.Request) {
+				_, hasLimit = r.Context().Deadline()
+			},
+		).ServeHTTP(
+			httptest.NewRecorder(),
+			httptest.NewRequest(http.MethodGet, "http://localhost", nil),
+		)
+		assert.Equal(t, route != "/ws/events", hasLimit, route)
+		routes++
+		return nil
+	}))
+	assert.Greater(t, routes, 1)
+}
+
+type absentStore struct {
+	store.Store
+	err error
+}
+
+func (s *absentStore) Ping(context.Context) error {
+	return s.err
+}
+
+func TestTheHealthAnswerSaysWhetherTheDatabaseAnswers(t *testing.T) {
+	for says, err := range map[string]error{
+		healthy: nil, unreachable: context.DeadlineExceeded,
+	} {
+		answer := get(apiOver(&absentStore{err: err}), "/api/health")
+		assert.Equal(t, http.StatusOK, answer.Code)
+		assert.Contains(t, answer.Body.String(), `"database":"`+says+`"`)
+		assert.Contains(t, answer.Body.String(), `"status":"ok"`)
 	}
 }
 

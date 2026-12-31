@@ -369,9 +369,9 @@ func TestServePreparesAnEmptyDatabase(t *testing.T) {
 	assert.Contains(t, testkit.Stacks(), "cli.keepPartitions(",
 		"the tables need partitions for later months, too",
 	)
-	assert.Contains(t, testkit.Stacks(), "event.(*Bus).ReportDrops(",
-		"nobody would notice that events are lost",
-	)
+	assert.Equal(t, 2, strings.Count(
+		testkit.Stacks(), "event.(*Bus).ReportDrops(",
+	), "events can be lost before and after they are enriched")
 	assert.Contains(t, testkit.Stacks(), "geo.(*Lookup).KeepCurrent(",
 		"the GeoIP databases would never be downloaded",
 	)
@@ -751,10 +751,12 @@ func TestPublicSourceAppearsInEveryExport(t *testing.T) {
 	pgStore, err := store.NewPgxStore(ctx, database)
 	require.NoError(t, err)
 	defer pgStore.Close()
-	bus := event.NewBus()
-	proc := event.NewProcessor(
-		1, bus, event.NewBus(), pgStore, nil, nil,
-		intel.NewExtractor(), zerolog.Nop(),
+	bus, records := event.NewBus(), event.NewBus()
+	processor := event.NewProcessor(
+		1, bus, event.NewBus(), records, nil, nil, zerolog.Nop(),
+	)
+	recorder := event.NewStorage(
+		1, records, pgStore, intel.NewExtractor(), zerolog.Nop(),
 	)
 	const attacker = "203.0.113.77"
 	bus.Publish(config.TopicConnect, &types.Event{
@@ -763,7 +765,9 @@ func TestPublicSourceAppearsInEveryExport(t *testing.T) {
 		SourceIP:  attacker,
 	})
 	bus.Shutdown()
-	require.NoError(t, proc.Start(ctx))
+	require.NoError(t, processor.Start(ctx))
+	records.Shutdown()
+	require.NoError(t, recorder.Start(ctx))
 
 	assert.Contains(t, s.download("/api/iocs"), `"total":1,`)
 	for _, path := range []string{

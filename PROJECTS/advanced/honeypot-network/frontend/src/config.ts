@@ -139,6 +139,7 @@ export const QUERY_CONFIG = {
   REFETCH: {
     LIVE: 1000 * 10,
     SLOW: 1000 * 60,
+    AFTER_A_FAILURE: 1000 * 10,
   },
 } as const
 
