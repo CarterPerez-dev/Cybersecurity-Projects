@@ -8,13 +8,15 @@ They run in one thread, so they do not notice if SqliteProgress loses the lock
 that it needs behind the API.
 
 Tests:
-  SqliteProgress - sessions, solving twice, the file on disk, and :memory:
+  SqliteProgress - sessions, solving twice, failed commits, disk, and :memory:
   InMemoryProgress - remembers what one session has solved
 
 Connects to:
   store.py - the code under test
 """
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,23 @@ def test_sqlite_persists_across_instances(tmp_path: Path):
     SqliteProgress(db).mark_solved("s1", "05-find-the-gate")
     reopened = SqliteProgress(db)
     assert reopened.solved("s1") == {"05-find-the-gate"}
+
+
+def test_sqlite_rolls_back_a_failed_commit(tmp_path: Path):
+    db = tmp_path / "p.db"
+    progress = SqliteProgress(db)
+    progress._conn.execute("PRAGMA busy_timeout = 0")
+    with closing(sqlite3.connect(db)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM solved").fetchall()
+        with pytest.raises(sqlite3.OperationalError, match = "locked"):
+            progress.mark_solved("s1", "c1")
+
+    assert progress.solved("s1") == set()
+    progress.mark_solved("s2", "c2")
+    reopened = SqliteProgress(db)
+    assert reopened.solved("s1") == set()
+    assert reopened.solved("s2") == {"c2"}
 
 
 def test_sqlite_unknown_session_is_empty(tmp_path: Path):

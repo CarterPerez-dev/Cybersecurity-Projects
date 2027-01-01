@@ -201,9 +201,8 @@ class SqliteProgress:
         """
         Add a row, unless the session has solved the challenge before
         """
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(INSERT_SOLVED, (session, challenge_id))
-            self._conn.commit()
 
     def solved(self, session: str) -> set[str]:
         """
