@@ -71,7 +71,7 @@ The output is colored on a terminal and plain text in a file or a pipe. Set `NO_
 |------|---------|
 | 0 | Done |
 | 1 | The input is not a ruleset `fwrule` can parse |
-| 2 | The input cannot be read |
+| 2 | The input cannot be read, or `harden` or `export` cannot write the ruleset |
 | 3 | `analyze` found a CRITICAL conflict, or `export` refused a rule |
 | 64 | Wrong usage |
 

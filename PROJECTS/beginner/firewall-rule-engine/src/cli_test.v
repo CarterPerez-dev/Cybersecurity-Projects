@@ -234,3 +234,15 @@ fn test_load_shows_every_condition_of_a_rule() {
 		assert output.contains(expected), expected
 	}
 }
+
+fn test_a_failed_ruleset_write_exits_with_2() {
+	if !os.exists('/dev/full') {
+		return
+	}
+	input := fixture_path('iptables_basic')
+	for args in ['harden -s ssh,https -f nftables', 'export ${input} -f nftables'] {
+		result := run('${args} > /dev/full')
+		assert result.exit_code == 2, result.output
+		assert result.output.contains('cannot write'), result.output
+	}
+}

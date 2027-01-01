@@ -138,6 +138,18 @@ fn cmd_optimize(args []string) {
 	display.print_findings(findings)
 }
 
+fn write_ruleset(output string) {
+	mut out := os.stdout()
+	out.writeln(output) or {
+		eprintln('cannot write ruleset: ${err}')
+		exit(config.exit_file_error)
+	}
+	if C.fflush(C.stdout) != 0 {
+		eprintln('cannot write ruleset: ${os.last_error()}')
+		exit(config.exit_file_error)
+	}
+}
+
 fn cmd_harden(args []string) {
 	mut fp := flag.new_flag_parser(args)
 	fp.application(config.app_name)
@@ -171,7 +183,7 @@ fn cmd_harden(args []string) {
 		eprintln('${err}')
 		exit(config.exit_usage_error)
 	}
-	println(output)
+	write_ruleset(output)
 }
 
 fn cmd_export(args []string) {
@@ -211,7 +223,7 @@ fn cmd_export(args []string) {
 	for note in generator.export_notes(rs, out_format) {
 		eprintln('note: ${note}')
 	}
-	println(output)
+	write_ruleset(output)
 }
 
 fn cmd_diff(args []string) {
