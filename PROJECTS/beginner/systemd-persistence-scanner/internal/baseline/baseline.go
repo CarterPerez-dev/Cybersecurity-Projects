@@ -21,8 +21,10 @@ package baseline
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
 )
@@ -51,13 +53,40 @@ func Save(
 		return fmt.Errorf("marshaling baseline: %w", err)
 	}
 
-	if err := os.WriteFile(
-		path, data, 0o600,
-	); err != nil {
-		return fmt.Errorf("writing baseline: %w", err)
+	if err := replaceSnapshot(path, data); err != nil {
+		return fmt.Errorf("writing baseline %s: %w", path, err)
 	}
 
 	return nil
+}
+
+func replaceSnapshot(path string, data []byte) error {
+	info, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular file")
+	}
+
+	file, err := os.CreateTemp(filepath.Dir(path), ".sentinel-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func Load(path string) (Snapshot, error) {

@@ -21,6 +21,7 @@ Connects to:
 package baseline
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,5 +205,45 @@ func TestDiff_SecondFindingInAKnownFile(t *testing.T) {
 	)
 	if len(got) != 1 || got[0] != added {
 		t.Errorf("diff = %+v, want only %+v", got, added)
+	}
+}
+
+func TestSaveKeepsTheSnapshotOpenReadersStartedWith(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := Save(path, nil, "first"); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := Save(path, nil, "second"); err != nil {
+		t.Fatal(err)
+	}
+	var original Snapshot
+	if err := json.NewDecoder(reader).Decode(&original); err != nil {
+		t.Fatal(err)
+	}
+	current, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.Hostname != "first" || current.Hostname != "second" {
+		t.Errorf("open reader saw %q, new reader saw %q", original.Hostname, current.Hostname)
+	}
+}
+
+func TestSaveDoesNotReplaceASymbolicLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(dir, "target"), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(path, nil, "new"); err == nil {
+		t.Fatal("saved over a symbolic link")
+	}
+	if _, err := os.Readlink(path); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -63,6 +63,8 @@ With `--root /mnt/target`, a file inside the image keeps its own name, such as `
 | `sentinel baseline save` | Save current state as a clean baseline |
 | `sentinel baseline diff` | Show only new findings since baseline |
 
+`baseline save` writes a temporary file in the destination directory and replaces the previous snapshot only after the write succeeds. The directory must be writable. Use a regular file as the destination. A symbolic link or device is refused.
+
 ## Example Output
 
 ```
