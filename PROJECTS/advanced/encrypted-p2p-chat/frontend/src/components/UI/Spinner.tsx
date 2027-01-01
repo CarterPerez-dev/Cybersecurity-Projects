@@ -5,12 +5,9 @@
 // 8-bit styled spinner component
 //
 // Eight orange squares in a ring that turns. Screen readers get the word Loading.
-// LoadingOverlay covers the whole window with a large one, and nothing uses it
-// yet.
 //
 // Key components:
 //   Spinner - Takes size, which is optional
-//   LoadingOverlay - Takes nothing
 //
 // Connects to:
 //   components.ts - SpinnerProps and Size
@@ -113,18 +110,5 @@ export function Spinner(props: SpinnerProps): JSX.Element {
         />
       </svg>
     </output>
-  )
-}
-
-export function LoadingOverlay(): JSX.Element {
-  return (
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/90">
-      <div class="flex flex-col items-center gap-4">
-        <Spinner size="xl" />
-        <span class="font-pixel text-xs text-orange animate-pulse">
-          LOADING...
-        </span>
-      </div>
-    </div>
   )
 }

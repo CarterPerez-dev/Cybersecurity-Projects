@@ -5,9 +5,15 @@
 // HTTP client for the REST API of the backend
 //
 // Every function of api makes one request, with JSON in both directions and the
-// session cookie. A response that is not ok is thrown as an ApiError. A GET that
-// gets a 429, because requests came too fast, waits a second and is sent again,
-// with ten attempts at most. Other requests are never repeated.
+// session cookie. A response that is not ok is thrown as an ApiError. If it is not
+// from the backend, it is named after its status, and the phrase for the status is
+// only there with HTTP/1.1. A GET that gets a 429, because requests came too fast,
+// waits a second and is sent again, with ten attempts at most. Other requests are
+// never repeated.
+//
+// Nothing goes through the cache of the browser. In there, a question would wait
+// for the answer to an earlier one with the same address, for up to 20 seconds,
+// even if the page that asked it has been left.
 //
 // Key exports:
 //   api - All requests, grouped into users, auth, encryption and rooms
@@ -61,6 +67,10 @@ async function withPatience(ask: () => Promise<Response>): Promise<Response> {
   }
 }
 
+function nameOf({ status, statusText }: Response): string {
+  return statusText === '' ? `HTTP ${status}` : `HTTP ${status}: ${statusText}`
+}
+
 async function request<T>(
   method: 'GET' | 'POST' | 'DELETE',
   path: string,
@@ -71,6 +81,7 @@ async function request<T>(
       method,
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       credentials: 'include',
+      cache: 'no-store',
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   const response = await (method === 'GET' ? withPatience(ask) : ask())
@@ -80,7 +91,7 @@ async function request<T>(
     const detail =
       isObject(data) && typeof data.detail === 'string'
         ? data.detail
-        : `HTTP ${response.status}: ${response.statusText}`
+        : nameOf(response)
     throw new ApiError(response.status, data, detail)
   }
 
@@ -133,9 +144,13 @@ export const api = {
     create: (participantId: string) =>
       request<Room>('POST', '/rooms', { participant_id: participantId }),
 
-    getMessages: (roomId: string, page: { limit: number; before?: string }) => {
+    getMessages: (
+      roomId: string,
+      page: { limit: number; before?: string; unread?: true }
+    ) => {
       const query = new URLSearchParams({ limit: String(page.limit) })
       if (page.before !== undefined) query.set('before', page.before)
+      if (page.unread !== undefined) query.set('unread', 'true')
       return request<MessagePage>('GET', `${roomPath(roomId)}/messages?${query}`)
     },
   },

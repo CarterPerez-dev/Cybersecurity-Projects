@@ -4,15 +4,17 @@ message_service.py
 
 Stores encrypted messages and delivers them to open sockets
 
-send() stores a message and confirms it to its sender. The recipient gets it
-from deliver_forever(), one task that follows a live query on all new messages.
-After a lost connection it replays what was stored in the meantime and skips the
-messages it remembers as delivered. mark_read() sends a receipt to the sender.
+send() stores a message and confirms it to its sender. A client that missed the
+confirmation sends the message again, and gets it from confirm_again(). The
+recipient gets a message from deliver_forever(), one task that follows a live
+query on all new messages. After a lost connection it replays what was stored in
+the meantime and skips the messages it remembers as delivered. mark_read() sends
+a receipt to the sender.
 
 Connects to:
   surreal_manager.py - stores messages and yields the new ones
   websocket_manager.py - queues messages for the sockets of a user
-  websocket_service.py - calls send() and mark_read()
+  websocket_service.py - calls send(), confirm_again() and mark_read()
   factory.py - runs deliver_forever() while the app is up
 """
 
@@ -64,10 +66,27 @@ class MessageService:
             sender_username,
             message,
         )
+        self._confirm(sender_id, stored)
+
+    async def confirm_again(self, sender_id: UUID, temp_id: str) -> bool:
+        """
+        Confirm a message that was stored before, and say whether there is one
+        """
+        stored = await surreal_db.find_attempt(str(sender_id), temp_id)
+        if stored is None:
+            return False
+        self._confirm(sender_id, stored)
+        return True
+
+    @staticmethod
+    def _confirm(sender_id: UUID, stored: MessageResponse) -> None:
+        """
+        Tell every open tab of the sender that a message is stored
+        """
         connection_manager.send_to_user(
             sender_id,
             MessageSentWS(
-                temp_id = message.temp_id,
+                temp_id = stored.temp_id,
                 message_id = stored.id,
                 room_id = stored.room_id,
                 created_at = stored.created_at,

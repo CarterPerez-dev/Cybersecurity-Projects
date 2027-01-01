@@ -11,6 +11,7 @@
 export { cryptoService } from './crypto-service'
 export { TooFarAheadError } from './double-ratchet'
 export {
+  deleteStoredMessage,
   getStoredMessage,
   getStoredMessages,
   storeMessage,

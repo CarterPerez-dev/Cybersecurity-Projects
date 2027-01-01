@@ -11,7 +11,7 @@
 //   OnlineStatus - Takes status, and optionally size and showLabel
 //
 // Connects to:
-//   ChatHeader.tsx, ConversationItem.tsx - put it on the initials of a person
+//   ChatHeader.tsx - puts it on the initials of the other person
 //   chat.ts - PresenceStatus
 // ===================
 

@@ -7,7 +7,8 @@
 // The dev server runs in a container and passes /api and /ws on to the backend.
 // That only matters on its own port, because nginx in front of it sends both to
 // the backend by itself. The build puts SolidJS, the router and solid-query into
-// chunks of their own. Tests run in Node, without a browser. The alias ~ stands
+// chunks of their own. Tests run in Node, without a browser, and those that
+// render a component ask for happy-dom in a line of their own. The alias ~ stands
 // for src, here and in tsconfig.json, but no import uses it yet.
 //
 // Connects to:
@@ -58,6 +59,6 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 })

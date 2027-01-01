@@ -178,5 +178,4 @@ class MessageSentWS(BaseWSMessage):
     temp_id: str
     message_id: str
     room_id: str
-    status: str = "sent"
     created_at: datetime

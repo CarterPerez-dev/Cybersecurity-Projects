@@ -40,7 +40,6 @@ function user(id: string, username: string): User {
     username,
     display_name: username,
     is_active: true,
-    is_verified: false,
     created_at: '2026-01-01T00:00:00Z',
   }
 }
@@ -60,7 +59,9 @@ const server = vi.hoisted((): { me: () => Promise<User> } => ({
 
 const PUBLISHED: PublishedKeys = {
   identity_key: null,
+  identity_key_ed25519: null,
   signed_prekey: null,
+  signed_prekey_signature: null,
   one_time_prekeys_left: MIN_ONE_TIME_PREKEY_COUNT,
 }
 

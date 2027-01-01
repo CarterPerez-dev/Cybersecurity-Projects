@@ -13,6 +13,7 @@
 //   PreKeyBundle, PublishedKeys - Public keys from the server
 //   X3DHHeader, DoubleRatchetState, PeerSession - A handshake and a session
 //   WireMessage, OutgoingCiphertext - An encrypted message with a readable header
+//   Seal - Encrypts for one identity, and returns null if the contact has another
 //
 // Connects to:
 //   x3dh.ts, double-ratchet.ts, crypto-service.ts - do the encryption
@@ -33,7 +34,9 @@ export interface PreKeyBundle extends PublicIdentity {
 
 export interface PublishedKeys {
   identity_key: string | null
+  identity_key_ed25519: string | null
   signed_prekey: string | null
+  signed_prekey_signature: string | null
   one_time_prekeys_left: number
 }
 
@@ -110,8 +113,11 @@ export interface WireMessage {
 
 export interface OutgoingCiphertext extends WireMessage {
   sender_identity: string
+  recipient_id: string
   recipient_identity: string
 }
+
+export type Seal = (text: string) => Promise<OutgoingCiphertext | null>
 
 export interface PeerSession extends PublicIdentity {
   id: string
@@ -138,6 +144,7 @@ export interface SignedPreKey {
   signature: string
   created_at: string
   expires_at: string
+  replaced_at?: string
 }
 
 export interface OneTimePreKey {

@@ -6,14 +6,14 @@
 //
 // Own messages stand on the right and have a status icon, from a clock while
 // they are sent to a green double check once they were read. A failed one has a
-// button to try again. A message that came with other keys than the contact was
-// using has a warning below the text.
+// button to try again and one to discard it. A message that came with other keys
+// than the contact was using has a warning below the text.
 //
 // Key components:
-//   MessageBubble - Takes message, isOwnMessage, showSender and onRetry
+//   MessageBubble - Takes message, isOwnMessage, showSender, onRetry and onDiscard
 //
 // Connects to:
-//   MessageList.tsx - draws one for each message
+//   MessageList.tsx - draws one for each message, and finds it again by its id
 //   chat.ts - Message and MessageStatus
 //   date.ts - formatTime()
 //   EncryptionBadge.tsx - the lock in every bubble
@@ -30,6 +30,7 @@ interface MessageBubbleProps {
   isOwnMessage: boolean
   showSender?: boolean
   onRetry?: () => void
+  onDiscard?: () => void
   class?: string
 }
 
@@ -45,6 +46,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
   return (
     <div
       class={`flex px-4 ${props.isOwnMessage ? 'justify-end' : 'justify-start'} ${props.class ?? ''}`}
+      data-message-id={props.message.id}
       data-message-status={props.message.status}
     >
       <div class={bubbleClasses()}>
@@ -69,7 +71,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
           </p>
         </Show>
 
-        <div class="flex items-center justify-end gap-2 mt-2">
+        <div class="flex flex-wrap items-center justify-end gap-x-2 gap-y-3 mt-2">
           <Show when={props.message.status === 'failed'}>
             <button
               type="button"
@@ -77,6 +79,13 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
               onClick={() => props.onRetry?.()}
             >
               NOT SENT. TRY AGAIN
+            </button>
+            <button
+              type="button"
+              class="font-pixel text-[8px] underline mx-2"
+              onClick={() => props.onDiscard?.()}
+            >
+              DISCARD
             </button>
           </Show>
           <EncryptionBadge isEncrypted size="sm" />

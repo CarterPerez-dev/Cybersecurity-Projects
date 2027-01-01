@@ -4,16 +4,18 @@
 //
 // 8-bit styled toast notification component
 //
-// ToastContainer stacks the toasts of the store in the lower right corner. The
-// store decides how long each one stays, and the cross removes it earlier. The
-// button for an action never appears, because showToast() has no way to set one.
+// ToastContainer stacks the toasts of the store in the lower right corner. On small
+// screens they stand higher while the message field is in sight, or they would lie on
+// it and on the line about messages that were not sent. The store decides how long
+// each one stays, and the cross removes it earlier. The button for an action never
+// appears, because showToast() has no way to set one.
 //
 // Key components:
 //   ToastContainer - Shows everything that is in $toasts
 //   Toast - A single one, with the icon and the color of its variant
 //
 // Connects to:
-//   ui.store.ts - $toasts and dismissToast()
+//   ui.store.ts - $toasts and dismissToast(), and $isFieldInSight
 //   index.tsx - renders ToastContainer for the whole app
 //   components.ts - ToastProps
 //   IconButton.tsx - the cross
@@ -22,7 +24,7 @@
 import type { JSX } from 'solid-js'
 import { For, Show } from 'solid-js'
 import { useStore } from '../../lib/use-store'
-import { $toasts, dismissToast } from '../../stores'
+import { $isFieldInSight, $toasts, dismissToast } from '../../stores'
 import type { ToastProps } from '../../types'
 import { IconButton } from './IconButton'
 
@@ -91,9 +93,12 @@ export function Toast(props: ToastProps): JSX.Element {
 
 export function ToastContainer(): JSX.Element {
   const toasts = useStore($toasts)
+  const isFieldInSight = useStore($isFieldInSight)
 
   return (
-    <div class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+    <div
+      class={`fixed right-4 z-50 flex flex-col gap-2 max-w-sm ${isFieldInSight() ? 'bottom-48 lg:bottom-4' : 'bottom-4'}`}
+    >
       <For each={toasts()}>{(toast) => <Toast {...toast} />}</For>
     </div>
   )

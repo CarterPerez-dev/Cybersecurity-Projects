@@ -4,9 +4,10 @@
 //
 // Checks at runtime for data that comes from outside the app
 //
-// isWSMessage() accepts a message if its type is known and the fields listed for
-// that type hold a string, a boolean or an object as expected. It does not look
-// at fields that are not listed or at what is inside an object.
+// isWSMessage() accepts a message if its type is known and every field of that
+// type holds text, a yes or no, a list or an object as expected. A field without
+// a check here does not compile. What is inside a list or an object is not
+// looked at.
 //
 // Key exports:
 //   isWSMessage - Whether something is a message that the app understands
@@ -20,42 +21,50 @@
 // ===================
 import type { WSMessage } from './websocket'
 
-type FieldType = 'string' | 'boolean' | 'object'
-type Shape = Record<string, FieldType>
+type Check = (value: unknown) => boolean
 
-const WS_MESSAGE_SHAPES: Record<WSMessage['type'], Shape> = {
+type Shapes = {
+  [Message in WSMessage as Message['type']]: Record<
+    Exclude<keyof Message, 'type'>,
+    Check
+  >
+}
+
+const text: Check = (value) => typeof value === 'string'
+const yesOrNo: Check = (value) => typeof value === 'boolean'
+const list: Check = (value) => Array.isArray(value)
+const objectOrNull: Check = (value) => value === null || isObject(value)
+
+const WS_MESSAGE_SHAPES: Shapes = {
   encrypted_message: {
-    message_id: 'string',
-    sender_id: 'string',
-    room_id: 'string',
-    ciphertext: 'string',
-    nonce: 'string',
-    header: 'string',
-    sender_username: 'string',
-    timestamp: 'string',
+    message_id: text,
+    sender_id: text,
+    recipient_id: text,
+    room_id: text,
+    ciphertext: text,
+    nonce: text,
+    header: text,
+    sender_username: text,
+    timestamp: text,
   },
-  typing: {
-    user_id: 'string',
-    username: 'string',
-    room_id: 'string',
-    is_typing: 'boolean',
-  },
-  presence: { user_id: 'string', status: 'string', last_seen: 'string' },
-  receipt: { message_id: 'string', room_id: 'string', user_id: 'string' },
+  typing: { user_id: text, username: text, room_id: text, is_typing: yesOrNo },
+  presence: { user_id: text, status: text, last_seen: text },
+  receipt: { message_id: text, room_id: text, user_id: text, read_at: text },
   heartbeat: {},
-  error: { error_code: 'string', error_message: 'string' },
+  error: { error_code: text, error_message: text, details: objectOrNull },
   room_created: {
-    room_id: 'string',
-    room_type: 'string',
-    participants: 'object',
-    created_at: 'string',
-    updated_at: 'string',
+    room_id: text,
+    room_type: text,
+    participants: list,
+    is_encrypted: yesOrNo,
+    created_at: text,
+    updated_at: text,
   },
   message_sent: {
-    temp_id: 'string',
-    message_id: 'string',
-    room_id: 'string',
-    created_at: 'string',
+    temp_id: text,
+    message_id: text,
+    room_id: text,
+    created_at: text,
   },
 }
 
@@ -67,10 +76,9 @@ export function isWSMessage(value: unknown): value is WSMessage {
   if (!isObject(value) || typeof value.type !== 'string') return false
   if (!Object.hasOwn(WS_MESSAGE_SHAPES, value.type)) return false
 
-  const shape = WS_MESSAGE_SHAPES[value.type as WSMessage['type']]
-  return Object.entries(shape).every(
-    ([field, type]) => value[field] !== null && typeof value[field] === type
-  )
+  const shape: Record<string, Check> =
+    WS_MESSAGE_SHAPES[value.type as WSMessage['type']]
+  return Object.entries(shape).every(([field, isFine]) => isFine(value[field]))
 }
 
 export function isPublicKeyCredential(

@@ -4,10 +4,18 @@ surreal_manager.py
 
 The connection to SurrealDB, and every query for rooms, messages and presence
 
-All requests share one connection, which is replaced when it was lost. Opening
-it also creates the tables and indexes that are missing. Every statement is
-checked, and a failed one raises a DatabaseError. new_messages() is the live
-query that tells the server about each message as it is stored.
+All requests share one connection, which is replaced when it was lost. Whoever
+needs it then waits for the same attempt. Opening it also creates the tables and
+indexes that are missing. That may take long, because an index is made from the
+whole history. Everything else is given up after a few seconds without an answer.
+For a moment after that, no query is tried at all. So the messages that a socket
+has sent meanwhile are answered at once, and do not wait one after the other.
+
+Every statement is checked, and a failed one raises a DatabaseError. The messages
+of a room are stored one after the other. Each of them also changes the room, and
+of two such changes at the same moment, the database would refuse one.
+new_messages() is the live query that tells the server about each message as it
+is stored.
 
 Key exports:
   surreal_db - The SurrealDBManager that the whole app shares
@@ -16,11 +24,13 @@ Connects to:
   message_service.py - stores messages and delivers what new_messages() yields
   presence_service.py, websocket_service.py, rooms.py (api) - run queries here
   surreal.py, websocket.py (schemas) - models of the records and of a new message
+  outage.py - the Pause after a query that was not answered
   factory.py - opens the connection and marks everybody offline
 """
 
 import asyncio
 import logging
+from collections import defaultdict
 from collections.abc import AsyncGenerator, Iterable
 from datetime import UTC, datetime
 from typing import Any
@@ -30,9 +40,14 @@ from surrealdb import RecordID
 from surrealdb import AsyncSurreal as open_connection
 from surrealdb.connections.async_ws import AsyncWsSurrealConnection
 
-from app.config import DEFAULT_MESSAGE_LIMIT, settings
+from app.config import (
+    DATABASE_STEP_TIMEOUT_SECONDS,
+    DEFAULT_MESSAGE_LIMIT,
+    settings,
+)
 from app.core.enums import ParticipantRole, PresenceStatus, RoomType
-from app.core.exceptions import DatabaseError
+from app.core.exceptions import DatabaseError, DatabaseUnavailableError
+from app.core.outage import Pause
 from app.schemas.surreal import (
     MessageResponse,
     PresenceResponse,
@@ -98,13 +113,21 @@ WHERE user_id != $user_id AND room_id IN (
 
 HISTORY = """
 SELECT * FROM messages
-WHERE room_id = $room_id AND ($before IS NONE OR created_at < $before)
+WHERE room_id = $room_id AND created_at < $before
+ORDER BY created_at DESC
+LIMIT $limit
+"""
+
+UNREAD_HISTORY = """
+SELECT * FROM messages
+WHERE room_id = $room_id AND created_at < $before
+    AND recipient_id = $reader_id AND read_at IS NONE
 ORDER BY created_at DESC
 LIMIT $limit
 """
 
 UNREAD_COUNTS = """
-SELECT room_id, count() AS unread FROM messages
+SELECT room_id, count(created_at <= $updated_at[room_id]) AS unread FROM messages
 WHERE recipient_id = $user_id AND read_at IS NONE
 GROUP BY room_id
 """
@@ -118,6 +141,8 @@ RETURN AFTER
 NEW_MESSAGES = "LIVE SELECT * FROM messages WHERE $event = 'CREATE'"
 
 MESSAGES_SINCE = "SELECT * FROM messages WHERE created_at > $since ORDER BY created_at"
+
+AFTER_ANY_MESSAGE = datetime.max.replace(tzinfo = UTC)
 
 
 def _record(table: str, record_id: str) -> RecordID:
@@ -141,6 +166,14 @@ def _with_string_id(row: dict[str, Any]) -> dict[str, Any]:
     return {**row, "id": str(row["id"])}
 
 
+def _take_note(attempt: asyncio.Task[Any]) -> None:
+    """
+    Look at an outcome that everybody may have stopped waiting for
+    """
+    if not attempt.cancelled():
+        attempt.exception()
+
+
 class SurrealDBManager:
     """
     Owns the SurrealDB connection and every query the application runs
@@ -153,8 +186,10 @@ class SurrealDBManager:
         Start disconnected, so importing the module opens no socket
         """
         self.db: AsyncWsSurrealConnection | None = None
-        self._connecting = asyncio.Lock()
+        self._connecting: asyncio.Task[AsyncWsSurrealConnection] | None = None
+        self._pause = Pause()
         self._opening_room = asyncio.Lock()
+        self._storing_in_room = defaultdict[str, asyncio.Lock](asyncio.Lock)
 
     @property
     def is_connected(self) -> bool:
@@ -173,14 +208,25 @@ class SurrealDBManager:
         """
         Return a live connection, replacing one that was lost
         """
-        async with self._connecting:
-            if self.db is not None and self.is_connected:
-                return self.db
+        if self.db is not None and self.is_connected:
+            return self.db
 
-            db = open_connection(str(settings.SURREAL_URL))
-            if not isinstance(db, AsyncWsSurrealConnection):
-                raise DatabaseError("SURREAL_URL must start with ws:// or wss://")
-            try:
+        if self._connecting is None or self._connecting.done():
+            self._connecting = asyncio.create_task(self._open())
+            self._connecting.add_done_callback(_take_note)
+        attempt = self._connecting
+        await asyncio.wait([attempt])
+        return attempt.result()
+
+    async def _open(self) -> AsyncWsSurrealConnection:
+        """
+        Open a connection, sign in, and create the tables that are missing
+        """
+        db = open_connection(str(settings.SURREAL_URL))
+        if not isinstance(db, AsyncWsSurrealConnection):
+            raise DatabaseError("SURREAL_URL must start with ws:// or wss://")
+        try:
+            async with asyncio.timeout(DATABASE_STEP_TIMEOUT_SECONDS):
                 await db.connect()
                 await db.signin(
                     {
@@ -189,19 +235,22 @@ class SurrealDBManager:
                     }
                 )
                 await db.use(settings.SURREAL_NAMESPACE, settings.SURREAL_DATABASE)
-                await self._run(db, SCHEMA, {})
-            except Exception as exc:
-                await db.close()
-                raise DatabaseError(f"SurrealDB is unavailable: {exc}") from exc
+            await self._run(db, SCHEMA, {})
+        except Exception as exc:
+            await db.close()
+            raise DatabaseUnavailableError(f"SurrealDB: {exc!r}") from exc
 
-            self.db = db
-            logger.info("Connected to SurrealDB")
-            return db
+        self.db = db
+        logger.info("Connected to SurrealDB")
+        return db
 
     async def disconnect(self) -> None:
         """
         Close SurrealDB connection
         """
+        if self._connecting is not None:
+            self._connecting.cancel()
+            self._connecting = None
         if self.db is not None:
             await self.db.close()
             self.db = None
@@ -223,7 +272,7 @@ class SurrealDBManager:
         try:
             response = await db.query_raw(sql, params)
         except Exception as exc:
-            raise DatabaseError(f"SurrealDB query failed: {exc}") from exc
+            raise DatabaseUnavailableError(f"SurrealDB query lost: {exc!r}") from exc
 
         if response.get("error"):
             raise DatabaseError(f"SurrealDB refused a query: {response['error']}")
@@ -237,7 +286,12 @@ class SurrealDBManager:
         """
         Run SurrealQL on the shared connection, opening a new one if it was lost
         """
-        return await self._run(await self.connect(), sql, params)
+        async with self._pause.respected():
+            try:
+                async with asyncio.timeout(DATABASE_STEP_TIMEOUT_SECONDS):
+                    return await self._run(await self.connect(), sql, params)
+            except TimeoutError as exc:
+                raise DatabaseUnavailableError("SurrealDB: no answer in time") from exc
 
     async def is_healthy(self) -> bool:
         """
@@ -261,53 +315,69 @@ class SurrealDBManager:
         Storing the same attempt again returns the first result, so a
         client that missed the confirmation can safely repeat itself
         """
-        stored = await self._query(
+        async with self._storing_in_room[message.room_id]:
+            now = datetime.now(UTC).isoformat()
+            record = _new_record("messages")
+            content = {
+                **message.model_dump(
+                    mode = "json",
+                    exclude = {"sender_identity",
+                               "recipient_identity"},
+                ),
+                "sender_id":
+                sender_id,
+                "sender_username":
+                sender_username,
+                "created_at":
+                now,
+            }
+            try:
+                await self._query(
+                    CREATE_MESSAGE,
+                    message = record,
+                    content = content,
+                    room = _record("rooms",
+                                   message.room_id),
+                    now = now,
+                )
+            except DatabaseError:
+                stored = await self.find_attempt(sender_id, message.temp_id)
+                if stored is None:
+                    raise
+                return stored
+        return MessageResponse.model_validate({"id": str(record), **content})
+
+    async def find_attempt(
+        self,
+        sender_id: str,
+        temp_id: str,
+    ) -> MessageResponse | None:
+        """
+        The message a sender has stored under a temp_id, if there is one
+        """
+        rows = await self._query(
             "SELECT * FROM messages WHERE sender_id = $sender_id AND temp_id = $temp_id",
             sender_id = sender_id,
-            temp_id = message.temp_id,
+            temp_id = temp_id,
         )
-        if stored:
-            return MessageResponse(**_with_string_id(stored[0]))
-
-        now = datetime.now(UTC).isoformat()
-        record = _new_record("messages")
-        content = {
-            **message.model_dump(
-                mode = "json",
-                exclude = {"sender_identity",
-                           "recipient_identity"},
-            ),
-            "sender_id":
-            sender_id,
-            "sender_username":
-            sender_username,
-            "created_at":
-            now,
-        }
-        await self._query(
-            CREATE_MESSAGE,
-            message = record,
-            content = content,
-            room = _record("rooms",
-                           message.room_id),
-            now = now,
-        )
-        return MessageResponse.model_validate({"id": str(record), **content})
+        return MessageResponse(**_with_string_id(rows[0])) if rows else None
 
     async def get_room_messages(
         self,
         room_id: str,
         limit: int = DEFAULT_MESSAGE_LIMIT,
         before: datetime | None = None,
+        unread_by: str | None = None,
     ) -> list[MessageResponse]:
         """
-        Newest messages of a room, optionally older than a point in time
+        Newest messages of a room, optionally only older or unread ones
         """
         rows = await self._query(
-            HISTORY,
+            HISTORY if unread_by is None else UNREAD_HISTORY,
             room_id = room_id,
             limit = limit,
-            before = before.astimezone(UTC).isoformat() if before else None,
+            before = (before or AFTER_ANY_MESSAGE).astimezone(UTC).isoformat(),
+            reader_id = unread_by,
         )
         return [MessageResponse(**_with_string_id(row)) for row in rows]
 
@@ -331,11 +401,21 @@ class SurrealDBManager:
         )
         return MessageResponse(**_with_string_id(rows[0])) if rows else None
 
-    async def get_unread_counts(self, user_id: str) -> dict[str, int]:
+    async def get_unread_counts(
+        self,
+        user_id: str,
+        rooms: Iterable[RoomResponse],
+    ) -> dict[str,
+              int]:
         """
-        Number of unread messages waiting for a user, by room
+        Number of messages in each room that were unread at the date of the room
         """
-        rows = await self._query(UNREAD_COUNTS, user_id = user_id)
+        rows = await self._query(
+            UNREAD_COUNTS,
+            user_id = user_id,
+            updated_at = {room.id: room.updated_at.isoformat()
+                          for room in rooms},
+        )
         return {row["room_id"]: row["unread"] for row in rows}
 
     async def create_room(self, owner_id: str, member_id: str) -> RoomResponse:

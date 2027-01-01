@@ -5,16 +5,26 @@
 // Keeps one WebSocket to the server open and sends through it
 //
 // A lost connection is made again after one second, and after twice as long each
-// time that fails, up to 30 seconds. Until then, messages and read receipts wait
-// in memory, while typing and presence are dropped. It does not try again when
-// the session has ended or when the account has too many tabs open.
+// time that fails, up to 30 seconds. An attempt has failed if the connection is
+// lost before the server has said anything. The server accepts it first and looks
+// for the session then, so an open connection alone does not mean that it works.
+//
+// A message is kept until the server has confirmed or refused it, and every new
+// connection sends it again. The server recognizes it by its temp_id and stores
+// it once. Receipts, typing and presence are dropped while there is no
+// connection. Messages that will not be sent any more are reported.
+//
+// It does not try again when the session has ended. If the account has too many
+// connections already, it tries again every 30 seconds, and at once with the next
+// message, because one of them may have ended. The app hears of that once, and
+// again when a message is lost with it.
 //
 // Key exports:
 //   wsManager - start(), stop() and send() for the connection of this tab
 //   $connectionStatus - Whether it is connected, but no screen shows it yet
 //
 // Connects to:
-//   chat.service.ts - starts and stops it, and is told what arrives
+//   chat.service.ts - starts and stops it, and hears what arrives or was not sent
 //   message.service.ts, ChatInput.tsx - send messages, receipts and typing
 //   guards.ts - isWSMessage() decides what is understood
 //   config.ts - the address, the heartbeat and the pauses
@@ -40,7 +50,14 @@ const TOO_MANY_CONNECTIONS = 'max_connections'
 interface ConnectionEvents {
   onConnected: () => void
   onMessage: (message: WSMessage) => void
+  onNotSent: (tempId: string) => void
   onSessionEnded: () => void
+}
+
+function answeredTempId(message: WSMessage): string | undefined {
+  if (message.type === 'message_sent') return message.temp_id
+  if (message.type === 'error') return message.details?.temp_id
+  return undefined
 }
 
 class WebSocketManager {
@@ -49,7 +66,8 @@ class WebSocketManager {
   private heartbeat: ReturnType<typeof setInterval> | undefined
   private reconnect: ReturnType<typeof setTimeout> | undefined
   private failedAttempts = 0
-  private unsent: WSOutgoingMessage[] = []
+  private isTurnedAway = false
+  private readonly unanswered = new Map<string, WSOutgoingMessage>()
 
   start(events: ConnectionEvents): void {
     this.stop()
@@ -58,9 +76,30 @@ class WebSocketManager {
   }
 
   stop(): void {
+    this.disconnect()
     this.events = null
     this.failedAttempts = 0
-    this.unsent = []
+    this.isTurnedAway = false
+  }
+
+  send(message: WSOutgoingMessage): boolean {
+    if (this.events === null) return false
+
+    if (message.type === 'encrypted_message') {
+      this.unanswered.set(message.temp_id, message)
+      if (this.isTurnedAway && this.socket === null) this.connect()
+    }
+    this.transmit(message)
+    return true
+  }
+
+  private transmit(message: WSOutgoingMessage): void {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify(message))
+    }
+  }
+
+  private disconnect(): void {
     clearInterval(this.heartbeat)
     clearTimeout(this.reconnect)
 
@@ -68,20 +107,18 @@ class WebSocketManager {
     this.socket = null
     socket?.close()
     $connectionStatus.set('disconnected')
+
+    const notSent = [...this.unanswered.keys()]
+    this.unanswered.clear()
+    for (const tempId of notSent) this.events?.onNotSent(tempId)
   }
 
-  send(message: WSOutgoingMessage): void {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(message))
-    } else if (
-      message.type === 'encrypted_message' ||
-      message.type === 'receipt'
-    ) {
-      this.unsent.push(message)
-    }
+  private connectAfter(delay: number): void {
+    this.reconnect = setTimeout(() => this.connect(), delay)
   }
 
   private connect(): void {
+    clearTimeout(this.reconnect)
     $connectionStatus.set('connecting')
     const socket = new WebSocket(webSocketUrl())
     this.socket = socket
@@ -95,50 +132,60 @@ class WebSocketManager {
   }
 
   private handleOpen(): void {
-    this.failedAttempts = 0
     $connectionStatus.set('connected')
     this.heartbeat = setInterval(
       () => this.send({ type: 'heartbeat' }),
       WS_HEARTBEAT_INTERVAL
     )
 
-    const waiting = this.unsent
-    this.unsent = []
-    for (const message of waiting) this.send(message)
+    for (const message of this.unanswered.values()) this.transmit(message)
     this.events?.onConnected()
   }
 
   private handleMessage(data: string): void {
+    this.failedAttempts = 0
     const message: unknown = JSON.parse(data)
     if (!isWSMessage(message)) {
       console.warn('Ignored a message this version does not understand')
       return
     }
-    this.events?.onMessage(message)
     if (message.type === 'error' && message.error_code === TOO_MANY_CONNECTIONS) {
-      this.stop()
+      this.handleTurnedAway(message)
+      return
     }
+
+    this.isTurnedAway = false
+    const tempId = answeredTempId(message)
+    if (tempId !== undefined) this.unanswered.delete(tempId)
+    this.events?.onMessage(message)
+  }
+
+  private handleTurnedAway(refusal: WSMessage): void {
+    const isNews = !this.isTurnedAway || this.unanswered.size > 0
+    this.isTurnedAway = true
+    this.disconnect()
+    this.connectAfter(WS_MAX_RECONNECT_DELAY)
+    if (isNews) this.events?.onMessage(refusal)
   }
 
   private handleClose(code: number): void {
-    const events = this.events
+    if (code === SESSION_ENDED_CODE) {
+      const events = this.events
+      this.stop()
+      events?.onSessionEnded()
+      return
+    }
+
     clearInterval(this.heartbeat)
     this.socket = null
     $connectionStatus.set('disconnected')
-    if (events === null) return
-
-    if (code === SESSION_ENDED_CODE) {
-      this.stop()
-      events.onSessionEnded()
-      return
-    }
 
     const delay = Math.min(
       WS_RECONNECT_DELAY * 2 ** this.failedAttempts,
       WS_MAX_RECONNECT_DELAY
     )
     this.failedAttempts++
-    this.reconnect = setTimeout(() => this.connect(), delay)
+    this.connectAfter(delay)
   }
 }
 

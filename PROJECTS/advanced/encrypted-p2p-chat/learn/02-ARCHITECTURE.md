@@ -81,9 +81,9 @@ The application uses the factory pattern. `create_app` builds the FastAPI instan
 ```
 create_app (factory.py)
   ├── FastAPI(
-  │     title    = settings.APP_NAME,
-  │     docs_url = "/docs" in development, otherwise None,
-  │     lifespan = lifespan,
+  │     title       = settings.APP_NAME,
+  │     lifespan    = lifespan,
+  │     openapi_url = "/openapi.json" in development, otherwise None,
   │   )
   ├── app.state.limiter (slowapi)
   ├── CORSMiddleware
@@ -92,11 +92,15 @@ create_app (factory.py)
   ├── Root endpoint "/"
   ├── Health endpoint "/health"
   └── Routers:
-      ├── auth_router        /auth/*
-      ├── rooms_router       /rooms/*
-      ├── encryption_router  /encryption/*
+      ├── auth_router        /auth/*         with give_up_in_time
+      ├── rooms_router       /rooms/*        with give_up_in_time
+      ├── encryption_router  /encryption/*   with give_up_in_time
       └── websocket_router   /ws
 ```
+
+`give_up_in_time` ends a request that a database does not answer. "When a Database Is Away" below has the details.
+
+FastAPI writes a description of every route and serves it at `openapi_url`, and `/docs` and `/redoc` are pages that read it. Without that address, none of the three exists. The site itself never asks for the description, so production does not hand it out.
 
 The lifespan manager connects to the stores on startup and disconnects on shutdown:
 
@@ -116,7 +120,7 @@ lifespan(app) (factory.py)
 
 If Redis or SurrealDB cannot be reached, the application does not start. PostgreSQL is not opened here. SQLAlchemy connects when the first query runs, and by then the tables exist, because the container runs `alembic upgrade head` before it starts uvicorn.
 
-`/health` asks each of the three databases for an answer right now and returns 503 if any of them is unreachable. In production, Docker uses it to decide whether the backend is ready.
+`/health` asks each of the three databases for an answer right now and returns 503 if any of them is unreachable. It asks all of them at the same time, and one that has not answered after 2.5 seconds (`HEALTH_TIMEOUT_SECONDS`) counts as unreachable. So a database that hangs does not make the check hang, and the answer names it. In production, Docker uses it to decide whether the backend is ready.
 
 **Interfaces:**
 
@@ -145,7 +149,9 @@ The `ConnectionManager` class (`websocket_manager.py`) is the center of the real
         self.connections: dict[UUID, list[Connection]] = {}
 ```
 
-A `Connection` keeps the socket together with the user, the session token that opened it, whether its tab is visible, a queue of messages that are waiting to go out (`outbox`), and a `throttle` for the ones that come in. Each user can have up to 5 simultaneous connections (`WS_MAX_CONNECTIONS_PER_USER`). This supports several open tabs without letting one account exhaust server resources. A sixth connection is answered with a `max_connections` error and closed.
+A `Connection` keeps the socket together with the user, the session token that opened it, whether its tab is visible, a queue of messages that are waiting to go out (`outbox`), and a `throttle` for the ones that come in. Each user can have up to 5 simultaneous connections (`WS_MAX_CONNECTIONS_PER_USER`). This supports several open tabs without letting one account exhaust server resources. A sixth connection is answered with a `max_connections` error and closed. The tab says so once and tries again every 30 seconds, or at once when its user writes a message.
+
+It must not give up, because five connections are not always five tabs. When a network drops without a goodbye, the server only notices after up to 40 seconds, when a ping stays unanswered. Until then it counts connections that are long gone, and somebody with three tabs can reach the limit. Something similar would happen when somebody leaves the chat for another page. The browser may keep the old page for a while, in case they go back, and its connection stays open with it. So `chat.service.ts` closes the connection when the page is left (`pagehide`) and makes a new one if the browser brings the page back (`pageshow`).
 
 **Connection lifecycle:**
 
@@ -153,7 +159,8 @@ A `Connection` keeps the socket together with the user, the session token that o
 websocket_endpoint(websocket) (api/websocket.py)
   1. Origin not in settings.allowed_origins?   Refuse (4403), never accept
   2. Accept
-  3. No valid session for the cookie?          Close with 4401
+  3. The session cannot be looked up?          Close with 1013
+     No valid session for the cookie?          Close with 4401
   4. connection_manager.connect
        Already 5 sockets?                      Error max_connections, close
   5. _serve starts two tasks for this socket:
@@ -172,9 +179,9 @@ websocket_endpoint(websocket) (api/websocket.py)
                                                another tab, or nobody
 ```
 
-The Origin check comes first for a reason. Browsers attach cookies to a WebSocket opened by any page, and CORS does not apply to WebSockets. Without the check, a malicious website could open a socket with the visitor's session and receive their messages. The session check comes after accepting, because a browser only learns the close code of a connection that was accepted. 4401 is what tells the client to show the login page instead of reconnecting forever.
+The Origin check comes first for a reason. Browsers attach cookies to a WebSocket opened by any page, and CORS does not apply to WebSockets. Without the check, a malicious website could open a socket with the visitor's session and receive their messages. The session check comes after accepting, because a browser only learns the close code of a connection that was accepted. 4401 is what tells the client to show the login page instead of reconnecting forever. If PostgreSQL or Redis is away, nobody can say whether the session is valid, so the client gets 1013 and tries again later.
 
-**Heartbeat:** The `keep_alive` method (`websocket_manager.py`) runs once per connection and wakes up every `WS_HEARTBEAT_INTERVAL` seconds (30 by default). It looks the session up again. If the session has expired, was signed out, or belongs to a deactivated account, the socket is closed with 4401. Otherwise a `heartbeat` message goes out, which also keeps proxies from dropping an idle connection.
+**Heartbeat:** The `keep_alive` method (`websocket_manager.py`) runs once per connection and wakes up every `WS_HEARTBEAT_INTERVAL` seconds (30 by default). It looks the session up again. If the session has expired, was signed out, or belongs to a deactivated account, the socket is closed with 4401. Otherwise a `heartbeat` message goes out, which also keeps proxies from dropping an idle connection. After that, the presence service makes up for what it could not do before (`catch_up`, see "When a Database Is Away").
 
 **Delivery:** One background task per process, `deliver_forever` in `message_service.py`, delivers every message to its recipient. It reads from `new_messages` in `surreal_manager.py`, which runs a single SurrealDB live query for all messages:
 
@@ -214,9 +221,11 @@ route_message(connection, message) (services/websocket_service.py)
 
 A refused message is always answered, and the answer names the client's `temp_id`. A sender who is never told would believe the message was delivered.
 
+The first thing `_send_message` does is look for that `temp_id` among the messages of the sender. If it is there, this is a repeat, and the server only confirms the stored message once more (`confirm_again` in `message_service.py`). Checking it again would be wrong. It was accepted before, and by now the sender may be over the limit, or the recipient may have new keys.
+
 **Dead connection cleanup:** Nobody who sends has to deal with a socket that is already gone. `transmit` ends when the socket is closed, gone, or stalled. `_listen` ends when the client hangs up, or when `transmit` has ended. Either way the endpoint reaches its `finally` block, which does the cleanup. There is one place where a connection ends, and it always runs.
 
-**Presence:** Each tab reports whether it is visible, and the server keeps that per connection. `presence_of` in `websocket_manager.py` turns it into one answer per user: online if any of their tabs is in front of them, away if all of them are hidden, offline if there are none.
+**Presence:** Each tab reports whether it is visible, and the server keeps that per connection. `presence_of` in `websocket_manager.py` turns it into one answer per user: online if any of their tabs is in front of them, away if all of them are hidden, offline if there are none. `announce` in `presence_service.py` stores that answer and sends it to their contacts. Somebody who closes a browser closes all tabs in it at once, and each of them is announced. So the announcements about one user take turns. If they overtook each other in SurrealDB, the last word might be that a tab is still open.
 
 **What lives in memory:** Open sockets do, and with them everything that is passed along without being stored: typing, presence changes, and read receipts travel straight from one socket to another inside the process. That is why production runs exactly one backend process. A second one would deliver messages just fine, because it would run its own live query, but a typing event that arrives in one process could never reach a socket in the other.
 
@@ -331,7 +340,7 @@ On the receiving side, `decryptMessage` works on a copy of the state. Which key 
 - `hmacSha256`, `sha512`
 - Importing and exporting keys, always as SPKI (public) or PKCS#8 (private)
 
-**The crypto service** (`crypto-service.ts`) is what the rest of the app talks to. `encrypt` and `open` are the two everyday operations. A contact's record holds a list of sessions, and each session has its own ratchet, the identity it belongs to, and, until the other side has answered, the handshake data that goes out with every message. Why a list and not a single session? Because two people can write to each other for the first time at the same moment and create two sessions, and because a contact can get new keys while messages from the old ones are still on their way. The session a contact used last is the one used to answer. A late message from an identity they have since replaced is the exception. It can be read, but it does not change where the answer goes. Every message that was sent with other keys than the contact was using when it was opened carries a mark.
+**The crypto service** (`crypto-service.ts`) is what the rest of the app talks to. `sealFor` and `open` are the two everyday operations. `open` reads what a contact has sent. `sealFor` returns a function that encrypts for the keys the contact has right now, and for no others. A contact's record holds a list of sessions, and each session has its own ratchet, the identity it belongs to, and, until the other side has answered, the handshake data that goes out with every message. Why a list and not a single session? Because two people can write to each other for the first time at the same moment and create two sessions, and because a contact can get new keys while messages from the old ones are still on their way. The session a contact used last is the one used to answer. A late message from an identity they have since replaced is the exception. It can be read, but it does not change where the answer goes. Every message that was sent with other keys than the contact was using when it was opened carries a mark.
 
 **The server is opaque by design.** `MessageService` (`backend/app/services/message_service.py`) receives `ciphertext`, `nonce`, and `header` as strings and stores them. The server has no decryption helper and no ratchet state. It cannot read messages because it never has the keys.
 
@@ -433,25 +442,30 @@ The authentication flow is similar but uses `generate_authentication_options` an
 
 **PostgreSQL via SQLModel/SQLAlchemy async:** Handles all relational data with ACID guarantees.
 
-The engine is configured in `models/Base.py`:
+The engine is made by `open_pool` in `models/Base.py`:
 
 ```python
-engine = create_async_engine(
-    str(settings.DATABASE_URL),
-    echo = settings.DEBUG,
-    pool_size = settings.DB_POOL_SIZE,
-    max_overflow = settings.DB_MAX_OVERFLOW,
-    pool_pre_ping = True,
-)
+    return create_async_engine(
+        url,
+        echo = settings.DEBUG,
+        pool_size = settings.DB_POOL_SIZE,
+        max_overflow = settings.DB_MAX_OVERFLOW,
+        pool_pre_ping = True,
+        pool_timeout = DATABASE_STEP_TIMEOUT_SECONDS,
+        connect_args = {
+            "timeout": DATABASE_STEP_TIMEOUT_SECONDS,
+            "command_timeout": DATABASE_STEP_TIMEOUT_SECONDS,
+        },
+    )
 ```
 
-`echo` logs every SQL statement in development. `pool_pre_ping` tests a pooled connection before using it, so a restarted database does not cause failed requests. The session factory in the same file creates `AsyncSession` instances with `expire_on_commit = False` so that objects remain usable after commit without requiring a refresh.
+`echo` logs every SQL statement in development. `pool_pre_ping` tests a pooled connection before using it, so a restarted database does not cause failed requests. The three timeouts end the wait for a free connection, for a new one, and for a query, each after 5 seconds. By default, the first two would take 30 and 60 seconds, and the third would never end. The session factory in the same file creates `AsyncSession` instances with `expire_on_commit = False` so that objects remain usable after commit without requiring a refresh.
 
 The schema is managed by Alembic (`backend/alembic/versions/`). A test compares the migrations with the models and fails if they disagree.
 
-**SurrealDB via AsyncSurreal:** Handles real-time messaging data. `SurrealDBManager` (`surreal_manager.py`) owns the connection and every query the application runs: messages, rooms, participants, presence, unread counts, and the live query. The live query feature is the primary reason SurrealDB was chosen: it pushes new records to subscribers in real-time, eliminating the need for polling. Two details of the SDK shape this file. It returns a failed statement as if it were data, so `_run` checks the status of every statement and raises. And it keeps a dead socket around, so `is_connected` looks at the task that reads from it, and `connect` replaces a connection that was lost.
+**SurrealDB via AsyncSurreal:** Handles real-time messaging data. `SurrealDBManager` (`surreal_manager.py`) owns the connection and every query the application runs: messages, rooms, participants, presence, unread counts, and the live query. The live query feature is the primary reason SurrealDB was chosen: it pushes new records to subscribers in real-time, eliminating the need for polling. Three details of the SDK shape this file. It returns a failed statement as if it were data, so `_run` checks the status of every statement and raises. It keeps a dead socket around, so `is_connected` looks at the task that reads from it, and `connect` replaces a connection that was lost. And it waits for an answer without end, so `_query` gives up after 5 seconds.
 
-**Redis via redis.asyncio:** Handles short-lived data. The `RedisManager` (`redis_manager.py`) uses a connection pool of 50 connections (`REDIS_MAX_CONNECTIONS`) and stores everything with an expiry time.
+**Redis via redis.asyncio:** Handles short-lived data. The `RedisManager` (`redis_manager.py`) uses a connection pool of 50 connections (`REDIS_MAX_CONNECTIONS`), gives up a command after 5 seconds, and stores everything with an expiry time.
 
 ---
 
@@ -479,12 +493,14 @@ This is the most important flow in the system. Here is what happens step by step
              │                                 │                                │
 ┌────────────┴─────────────┐                   │                                │
 │ 3. crypto-service.ts     │                   │                                │
-│    encrypt, under a lock │                   │                                │
-│    a. HMAC the chain key │                   │                                │
+│    sealFor, under a lock │                   │                                │
+│    a. Still the keys Bob │                   │                                │
+│       had in step 1?     │                   │                                │
+│    b. HMAC the chain key │                   │                                │
 │       into a message key │                   │                                │
-│    b. AES-256-GCM with   │                   │                                │
+│    c. AES-256-GCM with   │                   │                                │
 │       a random nonce     │                   │                                │
-│    c. Save the advanced  │                   │                                │
+│    d. Save the advanced  │                   │                                │
 │       ratchet            │                   │                                │
 └────────────┬─────────────┘                   │                                │
              │                                 │                                │
@@ -499,6 +515,7 @@ This is the most important flow in the system. Here is what happens step by step
              │                ┌────────────────┴───────────────┐                │
              │                │ 5. websocket_service.py        │                │
              │                │    _send_message               │                │
+             │                │    A repeat? Only confirm it.  │                │
              │                │    Rate limit. Both people in  │                │
              │                │    the room? Both identities   │                │
              │                │    still the published ones?   │                │
@@ -558,17 +575,29 @@ This is the most important flow in the system. Here is what happens step by step
 
 The server never sees the plaintext. It acts purely as a relay that stores and forwards ciphertext blobs. The confirmation (7) and the delivery (8 to 10) are independent of each other: the first says the message is stored, and the second happens whenever Bob has a socket open.
 
-The confirmation includes the `temp_id`, so the client can match it to the message it is already showing and swap the temporary id for the real one. The same id makes sending repeatable. If Alice's client never saw the confirmation and sends the message again, `create_message` finds the stored one by sender and `temp_id` and returns it instead of storing a second.
+The confirmation includes the `temp_id`, so the client can match it to the message it is already showing and swap the temporary id for the real one. The same id makes sending repeatable, and that is why no message is lost together with a connection. `websocket-manager.ts` keeps each one until the server has confirmed or refused it, and sends it again, exactly as it was, whenever a new connection is made. If only the confirmation got lost, the server recognizes the repeat. If two attempts arrive at the same moment, a unique index lets SurrealDB store one of them, and `create_message` answers both with it. When a message will not be sent any more, because Alice leaves the chat or her account has too many connections, it is marked as not sent, and TRY AGAIN appears next to it.
 
 Both ids reach the client from the server, so it does not take them at face value. `confirm` in `message.service.ts` only accepts them for a message of Alice's own that is still waiting in this room, and only if the new id does not belong to a stored message already. Checking and writing happen in one transaction, so two answers at the same moment cannot both succeed. A message is confirmed once, keeps its id and its date from then on, and never replaces another one. In the same way, `open` returns a stored message only for the room and the sender it was stored with.
 
-If Bob is offline, nothing happens at step 10. The message waits in SurrealDB. When he connects, the list of conversations comes with unread counts, and opening one loads its newest page through `GET /rooms/{room_id}/messages`. Older pages are requested with `before`, the time of the oldest message he has loaded, which keeps pages stable while new messages arrive. If he missed more than a page, the messages his browser saved from before stay hidden until he scrolls back to them, so the chat never shows a gap as if it were complete.
+If Alice has the chat open in several tabs, each of them gets the confirmation, and later the receipt. They share one database, so the first tab to handle an answer writes it down for all. The others find the message under its new id already and only bring their own screen up to date. While a tab is sending a message, it holds a lock for it, which the browser frees when the tab closes or crashes. That is how the other tabs know whether a message that says `sending` is still on its way or was left behind. "Several Answers About One Message" in `03-IMPLEMENTATION.md` has the code.
 
-If he missed more than 1,000 messages in a row, his ratchet refuses to jump that far ahead (`MAX_SKIP_MESSAGE_KEYS`), and the newest page cannot be decrypted yet. `catchUp` in `message.service.ts` then goes back page by page. After each page it tries everything that is still waiting again, from the oldest message to the newest, until nothing is waiting anymore. What it opens on the way is stored, and only then does the newest page appear. The rest appears as he scrolls back. While this is going on, the chat says LOADING WHAT YOU MISSED.
+The server does not tell every tab everything. Bob hears of a chat that Alice starts, but her other tabs do not. A receipt goes to the person who wrote the message, not to the other tabs of the one who read it. And a message that a sixth tab could not send never got to the server at all. That is why the tabs of an account also talk to each other, over a `BroadcastChannel` in `tabs.ts`. The news only says which chat it is about, and until when somebody has read it. The messages are in the database that all tabs share, and a tab that does not know the chat yet asks the server for it.
+
+If Bob is offline, nothing happens at step 10. The message waits in SurrealDB. When he connects, the list of conversations comes with unread counts, and opening one loads its newest page through `GET /rooms/{room_id}/messages`. Until the answer is there, he sees the newest page that his browser has stored, or everything it has stored if the server cannot be reached. Older pages are requested with `before`, the time of the oldest message he has loaded, which keeps pages stable while new messages arrive. If he missed more than a page, the messages his browser saved from before stay hidden until he scrolls back to them, so the chat does not show a gap as if it were complete. There is one exception. What he was already reading without the server stays on the screen when the first answer continues it. If something was missing further up, for example because he wrote it in another browser, it appears when he scrolls back. What he wrote himself and could not send is always shown, right behind the newest message that was there when he wrote it. His browser notes the date of that one (`written_after`), which comes from the server, because the clock of his computer may be wrong. What he wrote just before may not have arrived by then, and has no such date yet. So his browser notes its id (`written_behind`), and as soon as it arrives, its date counts as well. That way, messages that he wrote in a row stay in that order, even if only the first of them arrives. His message may be far back, so a line above the message field says how many were not sent, and its button sends all of them again, the oldest first. Each waits until the one before has arrived, and the first that does not arrive ends it. In the message itself, he can send it again or discard it.
+
+His browser does not wait for him to open a conversation. With every connection, `loadEverything` in `chat.service.ts` asks for what is unread in each of them (`?unread=true`), first in the one that is open. `openUnreadMessages` in `message.service.ts` opens it from the oldest message to the newest and saves the text, without showing it or telling Alice that he read it. Two things depend on this. Old prekeys can be deleted afterwards, because no message is left that needs one. And a lost receipt gets repeated. If a message comes back as unread although Bob has read it here, the receipt never arrived, and he sends it again.
+
+The number next to a chat has two sources, and they must not count the same message twice. The list says how many messages were unread, and up to which date (`updated_at`). What comes later is counted in the browser (`room-list.store.ts`), among the messages that it has. So it does not matter whether a message or the list that counts it arrives first. `openUnreadMessages` corrects the number at the end, because the receipts of a chat may be on their way while the server counts, or another tab may have repeated them already.
+
+Opening a chat marks what is on the screen as read, and that is one page of 50 messages. So if Bob has missed 120, the number goes from 120 to 70, in every tab, and gets lower as he scrolls back. The server counts the same, and nothing jumps when his connection comes back. A tab only does this when the newest page is really there. If the list arrives and the messages do not, the badge stays. The number also stays the one from the list until everything is loaded that the list has counted in this chat, because only then the browser can count what is left.
+
+Messages can stay unread for a long time, because Bob only acknowledges what he has seen, and he may never scroll back through everything he missed. Loading all of them again with every connection would be a waste. The list of conversations says how many messages are unread in each. `loadUnread` compares that number with the messages that are stored here and not read yet. If the two are equal, nothing is missing, and it asks for nothing. Otherwise it loads page by page, from the newest message back, until the numbers agree on what is left. A number cannot say which messages it stands for, so `loadUnread` also says that there are older ones it has not looked at (`has_more`). If a message turns out to need one of them, `catchUp` goes back and finds it, and does not give the message up.
+
+If he missed more than 1,000 messages in a row and opens the conversation before his browser has got that far, his ratchet refuses to jump ahead (`MAX_SKIP_MESSAGE_KEYS`), and the newest page cannot be decrypted yet. `catchUp` in `message.service.ts` then goes back page by page. After each page it tries everything that is still waiting again, from the oldest message to the newest, until nothing is waiting anymore. What it opens on the way is stored, and only then does the newest page appear. The rest appears as he scrolls back. While this is going on, the chat says LOADING WHAT YOU MISSED.
 
 If a message is still too far ahead when there are no earlier pages left, nobody could have reached its number, and it is stored as unreadable. That also shows later searches how far this one got. Everything before such a message has been tried, so they can stop at its page.
 
-A message that arrives live in the meantime is too far ahead as well. `receiveMessage` then has the open room loaded again. `loadLatestMessages` runs only once per room at a time, and everything that asks for it during a run shares a single run afterwards.
+A message that arrives live in the meantime is too far ahead as well. `receiveMessage` then has the open room loaded again. `loadLatestMessages` runs only once per room at a time, and everything that asks for it during a run shares a single run afterwards. Bob may also scroll back while his browser is still catching up. If the loaded history begins somewhere else by the time his older page arrives, `loadOlderMessages` asks again from there.
 
 All of this can take more requests than nginx allows in production. It answers 429 when they come too fast, and `withPatience` in `frontend/src/lib/api-client.ts` takes that for what it is, a request to slow down. It waits a second and asks again, and gives up after 10 tries. That goes for every request that only reads (`GET`). A request that changes something is not repeated and fails at once.
 
@@ -615,9 +644,11 @@ Step 6: GET /encryption/keys, then POST /encryption/keys
         -> Client asks what the server has, and uploads what is missing
         -> Only PUBLIC keys are sent, for the user the session belongs to
         -> store_client_keys (backend/app/services/prekey_service.py)
+           refuses a prekey that the signing key in the same upload
+           did not sign
 ```
 
-Steps 4 to 6 run every time the app loads, and not only after registration. On later visits the keys already exist, so step 5 only replaces a signed prekey that has expired, and step 6 only uploads what the server does not have: a new signed prekey, or more one-time prekeys when fewer than 50 are left. An upload that got lost is repaired the same way, because the client compares and does not assume.
+Steps 4 to 6 run every time the app loads, and not only after registration. On later visits the keys already exist, so step 5 only replaces a signed prekey that has expired, and step 6 only uploads what the server does not have: a new signed prekey, or more one-time prekeys when fewer than 50 are left. An upload that got lost is repaired the same way, because the client compares and does not assume. The answer names both identity keys, the signed prekey, and its signature, and all four have to match.
 
 If the identity in this browser is not the one the server has, the client publishes its own. The server then stops handing out the one-time prekeys of the old identity. This is how a second browser takes over an account. From that moment on, messages from the first one are refused (see "The Same Person in Two Browsers" below).
 
@@ -675,6 +706,8 @@ The OPK single-use guarantee is enforced at the database level. `_spend_one_time
 
 When there is none left, Alice's first message comes without one. The record from step 6 is then what keeps the server from delivering it a second time. It is an object store of its own (`answered_handshakes`), and adding the same ephemeral key again fails, which undoes the whole transaction. A copy in which the key is written differently does not even get that far, because the handshake is part of the associated data and the tag no longer matches.
 
+A session that Bob never answers is not used forever. Step 5 goes on naming the same signed prekey, and 30 days after the server got a newer one, Bob's browser deletes the private half (see `signed_prekeys` below). So if there is no answer 30 days after step 2, `reachablePeer` in `crypto-service.ts` starts from step 1 again before Alice's next message. Should the new bundle name another identity, it changes nothing by itself. That case needs a warning first, and the next section is about it.
+
 ---
 
 ### Secondary Flow: A Contact Has New Keys
@@ -704,6 +737,10 @@ Step 5: Alice presses TRY AGAIN
 ```
 
 Without step 2, Alice's message would be stored, delivered, and unreadable, and neither of them would know why. Step 5 waits for Alice because the new keys were named by the server. If the client sent the text again by itself, a malicious server could name keys of its own and receive it before Alice has seen the warning.
+
+Other messages of hers may be waiting for their turn while this happens, for example because she has just pressed the button that sends everything again. They must not go to the new keys either, because she pressed it before she could know about them. So `sealFor` in `crypto-service.ts` notes Bob's identity at the moment of the press, and compares it under the lock under which it encrypts. If there is another one by then, the message is marked as not sent and never leaves the browser. It makes no difference whether the new keys came with a refusal or with a message from Bob. Only a first message to somebody whose keys Alice does not have yet takes those that the server names.
+
+The warning stays until Alice dismisses it. If Bob's keys change once more before that, it goes and comes in again (`announceIdentityChange` in `chat.service.ts`). She may have compared the safety number after the first change, and nothing else on her screen would tell her that it is a different one by now.
 
 A late message from the old identity does not undo any of this. Alice's client can read it, but keeps answering the new one. It compares the date of the message with the time it last saw the new identity in use (`identity_seen_at` in the contact's record). Both dates, and the one on the prekey bundle, come from the server.
 
@@ -752,7 +789,8 @@ Who the other person in a room is, is something the client hears from the server
 
 ```
 Step 1: Alice's client learns about a room
-        -> loadRooms, openRoomWith, or the room_created event
+        -> loadRooms, findRoom, openRoomWith, or the room_created
+           event
 
 Step 2: isTrusted (frontend/src/services/room.service.ts)
         isUsername (frontend/src/lib/people.ts)
@@ -825,7 +863,7 @@ Step 3 is for people who share a computer. If a session runs out, the keys and m
 
 **Where:** `backend/app/factory.py`
 
-**Why:** The `create_app` function builds and returns a fully configured FastAPI instance. This separates app creation from app execution: the containers run `uvicorn app.factory:create_app --factory`, and `main.py` does the same from Python. The practical benefit is testability. The test suite calls `create_app` for every test that needs the application and replaces the databases with in-memory ones (`backend/tests/conftest.py`), without starting a server.
+**Why:** The `create_app` function builds and returns a fully configured FastAPI instance. This separates app creation from app execution: the containers run `uvicorn app.factory:create_app --factory`, and `main.py` does the same from Python. The practical benefit is testability. The test suite calls `create_app` for every test that needs the application and gives it databases that need no server (`backend/tests/conftest.py`): an SQLite file, the engine inside the SurrealDB SDK, and a dictionary instead of Redis.
 
 ### Service Layer Pattern
 
@@ -956,7 +994,6 @@ All PostgreSQL models inherit from `BaseDBModel` (`models/Base.py`), which provi
 │ username               │ VARCHAR(50)      │ UNIQUE, INDEX      │
 │ display_name           │ VARCHAR(100)     │ NOT NULL           │
 │ is_active              │ BOOLEAN          │ default True       │
-│ is_verified            │ BOOLEAN          │ default False      │
 │ webauthn_user_handle   │ BYTEA            │ NOT NULL           │
 │ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
 │ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
@@ -985,7 +1022,6 @@ Usernames are stored in lower case, so "Alice" and "alice" are the same name. Di
 │ backup_state           │ BOOLEAN          │ default False      │
 │ attestation_type       │ VARCHAR(50)      │ nullable           │
 │ transports             │ VARCHAR(200)     │ nullable           │
-│ device_name            │ VARCHAR(100)     │ nullable           │
 │ last_used_at           │ TIMESTAMP(tz)    │ nullable           │
 │ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
 │ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
@@ -1030,13 +1066,16 @@ Public keys only. The server never stores identity private keys. Those live excl
 │ public_key             │ VARCHAR(64)      │ NOT NULL (X25519)  │
 │ signature              │ VARCHAR(128)     │ NOT NULL (Ed25519) │
 │ is_active              │ BOOLEAN          │ default True       │
-│ expires_at             │ TIMESTAMP(tz)    │ nullable           │
 │ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
 │ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
 └────────────────────────┴──────────────────┴────────────────────┘
 ```
 
 Rotation: the client looks at the current signed prekey when it loads and every hour after that. When the key is older than 48 hours (`SIGNED_PREKEY_ROTATION_HOURS`), it generates a new one and publishes the new public key and signature. `store_client_keys` marks the previous one `is_active = False`, so the bundle endpoint always serves the latest. If the owner has not opened the app for a while, the server keeps handing out the last one it has. An expired prekey is better than nobody being able to write to them.
+
+For that to work, the browser must not delete a private half because of its age. It keeps the one that the server hands out, however old it is, and every earlier one for 30 days after the server got the next (`SIGNED_PREKEY_RETENTION_DAYS`). Even then it first opens everything unread. So a message that somebody writes to an owner who was away for months can still be opened, and the private half of a key that nobody can be using anymore does not lie around.
+
+Before anything is stored, `store_client_keys` checks that the Ed25519 key in the upload made the signature in it. If it did not, the upload is refused with 400 and changes nothing, because every sender would reject a bundle made of these keys. If the prekey is the one that is stored already, its row gets the signature from the upload, so that it always fits the signing key next to it.
 
 **one_time_prekeys** (`models/OneTimePrekey.py`)
 
@@ -1126,6 +1165,8 @@ The room and both seats are created in one transaction, or not at all. Whoever o
 
 Two people can open a conversation with each other at the same moment. `open_direct_room` lets such requests take turns: the second one finds the room the first one made and returns it. The lock behind that lives in one process. The unique index on `pair` holds even without it, but would answer the slower request with an error.
 
+Messages take turns as well, one room at a time. `create_message` stores the message and moves the `updated_at` of its room in one transaction. If both people write at the same moment, two transactions change the same room, and SurrealDB accepts only one of them. It repeats a single statement by itself after such a conflict, but not a whole transaction.
+
 ### Redis Keys
 
 ```
@@ -1142,7 +1183,8 @@ The first two exist between the "begin" and "complete" half of a passkey ceremon
 
 ```
 identity            both identity keypairs, public and private
-signed_prekeys      the current keypair and retired ones, by public key
+signed_prekeys      the current keypair and earlier ones, by public key, with
+                    the time at which the server got the next one
 one_time_prekeys    keypairs nobody has used yet, by public key
 answered_handshakes the ephemeral key of every handshake this browser has
                     answered, so that none is answered twice
@@ -1163,6 +1205,8 @@ The records in `answered_handshakes` are never removed. They are a few dozen byt
 
 This database holds the only copy of the keys and of the readable history, and a browser that runs out of space may delete what a site has stored. So `openAccount` asks it for persistent storage (`askToKeepStorage`). Nothing waits for the answer. Some browsers ask the user first, others decide by themselves, and the app works the same if the answer is no.
 
+A tab holds a lock while it opens the database (`connectUnderLock`). When somebody leaves a page, the browser may keep it frozen in memory, so that it is back at once if they return. A page that is frozen while it creates a database never finishes, and every other page that opens the same one waits for it, without an error. Browsers do not freeze a page that holds a lock.
+
 A few things have to be known before an account is open, so they are in localStorage: the user id of the session (`chat:user_id`), and for each passkey the account it opened first (`chat:passkey:<credential id>`). The settings are there as well (`settings.store.ts`).
 
 Signing out deletes the whole database of that account and forgets its passkeys. Keys, readable history, and the remembered people are gone from this browser. The ciphertext is still on the server, and nothing can open it anymore. The databases listed as `UNUSED_DATABASES` are deleted along with it. Nothing opens them, but if they exist, they hold keys and readable messages that are not separated by account.
@@ -1180,7 +1224,7 @@ Signing out deletes the whole database of that account and forgets its passkeys.
 | Compromised server reads messages | E2E encryption | Server stores ciphertext, never has keys |
 | Compromised server swaps identity keys | Safety numbers | The numbers on the two screens stop matching, whether the X25519 or the Ed25519 key was swapped. Detection only works if people compare them. |
 | Compromised server writes in a contact's name | Mark and warning | It needs keys of its own for that. The first message sent with them is marked, whatever date the server gives it. If the date makes them the contact's current keys, there is a warning as well. "Limitations" says where the mark ends. |
-| Compromised server asks for a message again, for keys it names | Held-back messages | A refused message is never encrypted for new keys by itself. The sender sees the warning and decides. |
+| Compromised server asks for a message again, for keys it names | Held-back messages | A refused message is never encrypted for new keys by itself, and neither is one that was waiting behind it. The sender sees the warning and decides. |
 | Compromised server hands out one contact's keys as another's | Usernames in the associated data | Each side adds the names it sees. What was written to one person does not open for another. |
 | Compromised server puts somebody else behind a chat | Remembered people | The browser knows which person belongs to each room, each username, and each account. If the server names another one, or a username that no account can have, the chat is closed with a warning. |
 | Compromised server turns you into somebody else | Remembered passkeys | The browser knows which account a passkey opened first. A different answer is refused at sign-in, and so is another username than the one you typed. During a session, a different answer signs you out with a warning. A new account under a username the browser knows is let in, but with a warning as well. |
@@ -1259,7 +1303,8 @@ Layer 5: Key Lifecycle Management
    │  Protects: Limits blast radius of any single key compromise
    │  Mechanism: SPK rotation every 48h, OPK single-use, old keys deleted
    │  Key files: frontend/src/crypto/crypto-service.ts
-   │             (currentSignedPreKey, publishKeys, maintainKeys)
+   │             (currentSignedPreKey, publishKeys, maintainKeys,
+   │             forgetOldPreKeys)
    │  Constants: SIGNED_PREKEY_ROTATION_HOURS  = 48
    │             SIGNED_PREKEY_RETENTION_DAYS  = 30
    │             DEFAULT_ONE_TIME_PREKEY_COUNT = 100
@@ -1367,7 +1412,7 @@ The `RP_ID` must match the domain the browser sees. For a real deployment this w
 | `RATE_LIMIT_MESSAGES_PER_MINUTE` | `60` | Per-user message rate limit |
 | `CORS_ORIGINS` | `[]` | Additional origins that may call the API and open sockets |
 
-`CORS_ORIGINS` is empty because the site and the API share one origin. The limits on sign-in, search, and prekey bundles are constants in `config.py`, not settings: 5 registrations started per minute, 10 sign-ins, 30 searches, and 30 prekey bundles, each counted per client address. So are the limits of a single socket: how far it may fall behind (`WS_SEND_TIMEOUT_SECONDS`, 30 seconds), and how fast it may talk (`WS_BURST`, 100 messages, then `WS_MESSAGES_PER_SECOND`, 20).
+`CORS_ORIGINS` is empty because the site and the API share one origin. The limits on sign-in, search, and prekey bundles are constants in `config.py`, not settings: 5 registrations started per minute, 10 sign-ins, 30 searches, and 30 prekey bundles, each counted per client address. So are the limits of a single socket: how far it may fall behind (`WS_SEND_TIMEOUT_SECONDS`, 30 seconds), and how fast it may talk (`WS_BURST`, 100 messages, then `WS_MESSAGES_PER_SECOND`, 20). The limits for a database that does not answer are constants, too, and listed under "When a Database Is Away".
 
 ---
 
@@ -1458,6 +1503,8 @@ The tradeoff is ecosystem size. React has far more libraries, tutorials, and Sta
 It would be convenient to have some. The server could offer an endpoint that encrypts on behalf of a client without keys, or keep a copy of the ratchet state so that a second browser could pick it up.
 
 The problem is that any such feature needs the private keys, or the ratchet state, in a place the server can read. From that moment on the server has the technical capability to read messages, and whether it does is only a matter of promises. The one honest way to claim end-to-end encryption is to make it impossible for the server to take part. So the tables have no column for a private key, the backend has no code that encrypts or decrypts a message, and the message service passes `ciphertext`, `nonce`, and `header` through to SurrealDB.
+
+Checking a signature is something else, because it only takes public keys. The server does that for passkeys, and for every signed prekey that is uploaded (`_is_signed` in `prekey_service.py`). The second check protects nobody from the server, and the sender's browser still does its own. It keeps a broken client from publishing keys that no contact would accept.
 
 The price is real, and you can see it in the limitations below: no history on a new device, one browser at a time, and no way to recover anything once the browser's data is gone.
 
@@ -1557,7 +1604,7 @@ AppException (base)
   ├── CredentialVerificationError  401 Unauthorized
   ├── ChallengeExpiredError        400 Bad Request
   ├── DatabaseError                500 Internal Server Error
-  ├── AuthenticationError          401 Unauthorized
+  │     └── DatabaseUnavailableError  503 Service Unavailable
   └── InvalidDataError             400 Bad Request
 ```
 
@@ -1570,6 +1617,30 @@ Registered in `backend/app/core/exception_handlers.py` via `register_exception_h
 For security-sensitive errors (`DatabaseError`), the response body contains a generic message ("Internal server error") rather than the actual error detail. The detail is logged server-side but not exposed to the client.
 
 A room that does not exist and a room you are not a member of give the same 404 (`_room_for_member` in `rooms.py`). A different answer would tell an outsider which room ids are real.
+
+### When a Database Is Away
+
+A database can be gone, and it can take a question and never answer. The second is worse, because nothing fails. Whoever asked just waits, until nginx gives up after 30 seconds and shows a page of its own. So everything that somebody waits for has a limit, and the smaller ones come first:
+
+| Limit | Seconds | What it ends |
+|---|---|---|
+| `HEALTH_TIMEOUT_SECONDS` | 2.5 | The questions behind `/health` |
+| `DATABASE_STEP_TIMEOUT_SECONDS` | 5 | A single step: a connection, a query, a command |
+| `DATABASE_REQUEST_TIMEOUT_SECONDS` | 10 | Everything that one request, or one message on a socket, asks of the three databases |
+
+The last one is `answered_in_time` in `core/outage.py`. It also tells an outage from a mistake. What the drivers raise when a database is away becomes a `DatabaseUnavailableError`, and every other error stays what it is. The client gets a 503 with one sentence, "The server cannot reach one of its databases right now". It does not say which one, because that is nobody's business outside. The log does, in a single line without a traceback, since there is no mistake in the code to look for.
+
+The page puts that sentence in front of what follows from it (`withReason` in `types/api.ts`): the chats will be loaded again until it works, or somebody has to try again themselves. All requests go past the cache of the browser (`cache: 'no-store'` in `lib/api-client.ts`). In there, two questions with the same address take turns, and the second would start its own wait only after the first has been given up.
+
+SurrealDB needs a little more, because all requests share one connection. If it is lost, everybody who needs it waits for the same attempt to connect, instead of making one each.
+
+An open socket stays open during an outage, and `keep_alive` looks the session up again the next time. A new socket is closed with 1013, and the browser comes back after a pause that grows. What happens to the things that are on their way depends on what they are:
+
+- **A message** is refused with `processing_error` and the same sentence, so it says NOT SENT. TRY AGAIN. Sometimes the database has stored it and only the answer is missing. That does no harm, because the next attempt has the same `temp_id` and is recognized. If you discard such a message instead, it comes back with the history as one that cannot be read, because only your browser had the text.
+- **The messages behind it** would each wait for 5 seconds of their own, because those of one socket are handled one after the other. So after a failure, nothing at all is asked for a chat message for half a second (`DATABASE_PAUSE_SECONDS`), whichever database was away. Whatever has piled up by then is refused at once, and does not count for the limit of 60 messages a minute. This is the `Pause` from `core/outage.py`, and `route_message` in `websocket_service.py` puts it in front of the first question. In front of PostgreSQL alone, it would be of no use when SurrealDB is slow. A message asks SurrealDB first, and by the time it got to PostgreSQL, the half second would be over. If PostgreSQL is frozen, six messages that were written together are all refused after about 7 seconds, 5 for the question that gets no answer and 2 for closing its connection.
+- **The first messages to a new contact** already wait for each other in the browser. Each of them needs the prekey bundle, and only one at a time can ask for it, because that happens under the lock of this contact. If each of them asked again, all these waits would add up. So `meetingWith` in `crypto-service.ts` remembers the last failure for a contact, and a message that was written before it fails with it. However many there are, the server is asked once, and they all say NOT SENT at the same moment. A pause on the server would not do here. The next request only comes when the answer to the one before has crossed the network, and on a slow connection the half second is over by then. Other HTTP requests do not wait for each other.
+- **A receipt or a typing notice** has no message that could say NOT SENT. The `processing_error` for it has no `temp_id`, so the browser only knows that something was lost. It treats that like a request that failed. After a pause of one second, or longer if it happens again and again, it loads everything once more, which repeats the receipts that the server does not have. It also announces again whether somebody is looking (`makeUpForLoss` in `chat.service.ts`). However long that goes on, the page says it only once. Every query to SurrealDB has the half second of pause as well, so here, too, whatever waits behind a failure is refused at once. One gap remains. If SurrealDB has stored a receipt and only the answer is missing, the server has it, so nobody repeats it, but nobody has told the sender either. That can happen to every receipt that SurrealDB is asked to store while it hangs. For each reader, that is about one every 5 seconds, so there can be several in a longer outage. The senders see that these messages were read when their page loads the chat again, at the latest with the next connection.
+- **Presence** may be about somebody who has left. If Bob closes his last tab while SurrealDB hangs, he cannot say so a second time. So the server remembers what it could not announce, and does it after the next heartbeat of any open socket (`catch_up` in `presence_service.py`). Alice sees Bob as offline about 30 seconds after SurrealDB is back at the latest. The same goes for a tab that was opened during the outage and does not know yet who else is there.
 
 ### WebSocket Error Format
 
@@ -1585,7 +1656,7 @@ WebSocket errors are sent as JSON to the client:
 }
 ```
 
-`details` is `null` when the refused message had no `temp_id`. The error codes are:
+`details` is `null` when what was refused had no `temp_id`, as with receipts and typing notices. The error codes are:
 
 | Code | Meaning |
 |---|---|
@@ -1595,10 +1666,10 @@ WebSocket errors are sent as JSON to the client:
 | `rate_limited` | More than 60 messages in a minute |
 | `replaced_identity` | The sender has opened the account in another browser since. This one has to be reloaded before it can send again. |
 | `stale_identity` | The recipient has published a new identity key. The client fetches it and warns, but does not send the text again by itself. |
-| `processing_error` | Something failed on the server, for example the database |
+| `processing_error` | Something failed on the server. If one of its databases is away, the message says so. |
 | `max_connections` | This account already has 5 sockets open |
 
-Two close codes from the range reserved for applications complete the picture: 4401 when there is no valid session, and 4403 when the page's origin is not allowed. The second is decided before the connection is accepted, so the browser only sees its request answered with HTTP 403.
+Two close codes from the range reserved for applications complete the picture: 4401 when there is no valid session, and 4403 when the page's origin is not allowed. The second is decided before the connection is accepted, so the browser only sees its request answered with HTTP 403. The third, 1013, is a standard one and means "try again later". It is used when a database is away and the session cannot be looked up.
 
 ---
 
@@ -1633,13 +1704,13 @@ These are known architectural limitations, not bugs:
 
 6. **Trust on first use.** The first identity the server hands out for a contact is accepted. So is the first person it names for a room, a username, or an account, and the first account it names for a passkey. If the keys change later, there is a warning, and a message that was on its way is held back, but nobody has to compare numbers before going on. If the person changes later, the chat is closed. If the account of the user changes, the session ends. But nothing checks the first time. There is one for every new contact and every new passkey, and for everybody again after signing out, in another browser, and in a browser that cleared the site's data. The app asks for persistent storage, but the browser decides. One that says no may clear it when the disk is nearly full, and Safari also when a site was not used for seven days of browsing. The history is gone then, too, but there is no warning. Comparing safety numbers is the only way to rule out that the first answer was already wrong.
 
-7. **Honest messages can carry the mark, too.** Every message sent with other keys than the contact was using when it was opened is marked, because the client cannot tell a late one from a forged one. People will notice it in one case. They were away for more than one page of messages (50), and the contact changed browsers in that time. The newest page is opened first, so everything from before the change is marked when they scroll up to it. In the other direction, only the first message after a change is marked. Those that follow with the same keys are not, and whether these keys are right is for the warning and the safety number to settle.
+7. **Honest messages can carry the mark, too.** Every message sent with other keys than the contact was using when it was opened is marked, because the client cannot tell a late one from a forged one. What was missed is normally opened in the order in which it was written, and then only the first message after a change is marked. Those that follow with the same keys are not, and whether these keys are right is for the warning and the safety number to settle. People will notice the mark in one case. They missed more than one page of messages (50), the contact changed browsers in that time, and they open the chat before their own browser has caught up with it. Then the newest page is opened first, and everything from before the change that is not on it is marked.
 
 8. **Names are not proof.** Everybody can choose any display name, so the client shows the username next to it. A stranger can open a new chat as "Bob", but the username beside it is theirs. The client refuses usernames that no account can have, such as "Bob" with a capital letter or one with a letter from another alphabet. Look-alikes made of allowed characters are up to the reader. "b0b" and "bobb" are proper usernames, and anybody can register them. The safety number is the check. It is made of user ids and keys, and no name goes into it.
 
 9. **Signals are the server's word.** The check marks for stored and read, typing notices, and who is online come from the server, and nothing proves them. A dishonest server can claim that Bob has read a message he never got.
 
-10. **Unreadable messages stay unread.** A message that cannot be opened is never acknowledged, because a read receipt would tell the sender something that is not true. It keeps counting on the server, so the unread badge is back after every start until the chat is opened.
+10. **Unreadable messages stay unread.** A message that cannot be opened is never acknowledged, because a read receipt would tell the sender something that is not true. It keeps counting on the server, so the unread badge is back with every new connection until the chat is opened. Every start also loads such messages once more, in case they open this time. That takes a request for every 50 of them.
 
 11. **One process, one machine.** Open sockets live in the memory of a single backend process, and the Docker Compose setup assumes all services run on one host. Scaling out means passing typing, presence, and receipts between processes first, for example through Redis.
 
@@ -1663,6 +1734,7 @@ These are known architectural limitations, not bugs:
 | Pace of a single socket | `backend/app/core/throttle.py` |
 | Exception types | `backend/app/core/exceptions.py` |
 | Exception handlers | `backend/app/core/exception_handlers.py` |
+| Limits for a database that does not answer | `backend/app/core/outage.py` |
 | Storing and delivering messages | `backend/app/services/message_service.py` (`send`, `deliver_forever`) |
 | Public prekey storage + bundle lookup | `backend/app/services/prekey_service.py` |
 | Auth service | `backend/app/services/auth_service.py` |
@@ -1692,7 +1764,10 @@ These are known architectural limitations, not bugs:
 | Who is signed in, and what leaves the memory with them | `frontend/src/services/session.service.ts` |
 | Stores on the screen | `frontend/src/lib/use-store.ts` |
 | Protocol constants | `frontend/src/types/encryption.ts` |
+| What happens with every connection, and in which order | `frontend/src/services/chat.service.ts` (`loadEverything`) |
 | Sending, receiving, history | `frontend/src/services/message.service.ts` |
+| What is unread in which chat | `frontend/src/stores/room-list.store.ts` |
+| What the tabs of an account tell each other | `frontend/src/services/tabs.ts` |
 | Client WebSocket | `frontend/src/websocket/websocket-manager.ts` |
 | nginx | `conf/nginx/` |
 | Production compose | `compose.yml` |

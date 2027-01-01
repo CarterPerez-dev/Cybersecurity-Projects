@@ -6,8 +6,9 @@ Routes for conversations and their encrypted history
 
 A room belongs to two people and exists once per pair, so opening it again
 returns the same one. Anybody else gets the same 404 as for a room that does
-not exist. The history comes one page at a time, the newest messages first.
-Only the person who opened a room can delete it.
+not exist. The history comes one page at a time, the newest messages first, and
+somebody can ask for only what they have not read yet. Only the person who opened
+a room can delete it.
 
 Connects to:
   surreal_manager.py - stores the rooms and messages
@@ -78,7 +79,7 @@ async def _describe_rooms(
     """
     seats = await surreal_db.get_participants(room.id for room in rooms)
     users = await _users_by_id(session, (seat.user_id for seat in seats))
-    unread = await surreal_db.get_unread_counts(str(viewer_id))
+    unread = await surreal_db.get_unread_counts(str(viewer_id), rooms)
 
     members: dict[str, list[ParticipantResponse]] = {room.id: [] for room in rooms}
     for seat in seats:
@@ -232,6 +233,7 @@ async def get_room_messages(
                      Query(ge = 1,
                            le = MAX_MESSAGE_LIMIT)] = DEFAULT_MESSAGE_LIMIT,
     before: datetime | None = None,
+    unread: bool = False,
 ) -> MessagePage:
     """
     Return ciphertext messages for a room, newest first
@@ -240,7 +242,12 @@ async def get_room_messages(
     messages arrive
     """
     room = await _room_for_member(room_id, user)
-    messages = await surreal_db.get_room_messages(room.id, limit + 1, before)
+    messages = await surreal_db.get_room_messages(
+        room.id,
+        limit + 1,
+        before,
+        unread_by = str(user.id) if unread else None,
+    )
     return MessagePage(messages = messages[: limit], has_more = len(messages) > limit)
 
 

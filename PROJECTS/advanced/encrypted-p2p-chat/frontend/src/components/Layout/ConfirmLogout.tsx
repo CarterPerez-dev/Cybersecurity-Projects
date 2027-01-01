@@ -5,8 +5,8 @@
 // Dialog that says what signing out erases, and then does it
 //
 // Signing out removes the keys and the messages of the account from this browser.
-// If the server cannot be reached, that happens all the same, and a toast says
-// that the session there ends within a day. If erasing fails, the dialog stays
+// If the server does not end the session, that happens all the same, and a toast
+// says that it ends by itself within a day. If erasing fails, the dialog stays
 // open and a toast asks to close the other tabs.
 //
 // Key components:
@@ -42,7 +42,7 @@ export function ConfirmLogout(props: ConfirmLogoutProps): JSX.Element {
         showToast(
           'warning',
           'SIGNED OUT ON THIS DEVICE ONLY',
-          'THE SERVER COULD NOT BE REACHED. THE SESSION ENDS WITHIN A DAY'
+          'THE SERVER DID NOT END THE SESSION. IT ENDS BY ITSELF WITHIN A DAY'
         )
       }
       props.onClose()
@@ -64,7 +64,7 @@ export function ConfirmLogout(props: ConfirmLogoutProps): JSX.Element {
       <div class="space-y-4">
         <p class="font-pixel text-[10px] text-white">
           THIS REMOVES YOUR ENCRYPTION KEYS AND YOUR MESSAGES FROM THIS BROWSER.
-          THE SERVER ONLY HAS CIPHERTEXT, SO THEY CANNOT BE BROUGHT BACK
+          THE SERVER CANNOT READ THEM, SO THEY CANNOT BE BROUGHT BACK
         </p>
         <div class="flex items-center gap-3 pt-4 border-t-2 border-dark-gray">
           <Button

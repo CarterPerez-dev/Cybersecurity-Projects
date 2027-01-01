@@ -8,7 +8,13 @@ route_message() checks a message against the schema for its type and calls the
 handler. A refusal is answered with a code, a reason and the temp_id of the
 client, so a sender knows what did not arrive. A chat message only goes through
 if both people are in the room, the X25519 identity keys it names for them are
-the published ones, and the sender stays below the limit per minute.
+the published ones, and the sender stays below the limit per minute. One that is
+stored already is confirmed once more, and none of that is checked again.
+
+If a database is away, the client is told that as well. The chat messages that wait
+behind this one are told the same before anything is asked for them, and do not
+count for the limit. The database may have stored the message all the same, and then
+the next attempt with this temp_id is the repeat that is only confirmed.
 
 Key exports:
   websocket_service - The instance that the endpoint uses
@@ -19,12 +25,15 @@ Connects to:
   websocket.py (schemas) - models for the four types of messages
   message_service.py, presence_service.py - do what a message asks for
   prekey_service.py - looks up the published X25519 identity keys
+  outage.py - ends what takes too long because a database does not answer, and the
+    Pause for chat messages after that
 """
 
 import logging
 import time
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import Any
 from uuid import UUID
 
@@ -40,6 +49,8 @@ from app.config import (
     WS_MESSAGE_TYPE_TYPING,
     settings,
 )
+from app.core.exceptions import DatabaseUnavailableError
+from app.core.outage import answered_in_time, Pause
 from app.core.surreal_manager import surreal_db
 from app.core.websocket_manager import Connection, connection_manager
 from app.models.Base import async_session_maker
@@ -82,6 +93,7 @@ class WebSocketService:
         Start with no send history
         """
         self._sent_at: defaultdict[UUID, deque[float]] = defaultdict(deque)
+        self._chat_pause = Pause()
         self._handlers: dict[str,
                              tuple[type[BaseModel],
                                    Handler]] = {
@@ -116,11 +128,17 @@ class WebSocketService:
         if not isinstance(temp_id, str) or len(temp_id) > TEMP_ID_MAX_LENGTH:
             temp_id = None
 
+        is_chat_message = kind == WS_MESSAGE_TYPE_ENCRYPTED
+        pause = self._chat_pause.respected() if is_chat_message else nullcontext()
         try:
-            await self._dispatch(connection, kind, message)
+            async with pause, answered_in_time():
+                await self._dispatch(connection, kind, message)
         except RejectedMessageError as refusal:
             logger.warning("Refused a message from %s: %s", connection.user_id, refusal)
             connection.send_error(refusal.code, refusal.reason, temp_id)
+        except DatabaseUnavailableError as exc:
+            logger.error("Failed on a message from %s: %s", connection.user_id, exc)
+            connection.send_error("processing_error", exc.public_message, temp_id)
         except Exception:
             logger.exception("Failed on a message from %s", connection.user_id)
             connection.send_error(
@@ -191,6 +209,8 @@ class WebSocketService:
         """
         Check the rate, the room and both X25519 identity keys, then store the message
         """
+        if await message_service.confirm_again(connection.user_id, message.temp_id):
+            return
         if not self._take_send_slot(connection.user_id):
             raise RejectedMessageError("rate_limited", "Sending too fast")
         await self._members_including(

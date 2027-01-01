@@ -95,7 +95,6 @@ export type WSMessage =
 
 export interface WSOutgoingEncryptedMessage extends OutgoingCiphertext {
   type: 'encrypted_message'
-  recipient_id: string
   room_id: string
   temp_id: string
 }

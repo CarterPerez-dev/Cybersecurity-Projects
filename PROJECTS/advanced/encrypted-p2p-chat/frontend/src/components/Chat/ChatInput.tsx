@@ -5,9 +5,11 @@
 // Line for writing a message, with a send button and a character counter
 //
 // Enter or the button sends the text without the blanks around it. The other
-// person is told when somebody starts typing, and that they stopped after two
-// seconds without input, after sending, or when the chat is left. A text over the
-// limit cannot be sent.
+// person is told when somebody starts typing, and again every two seconds, since
+// their screen forgets a notice after five. They are told that it stopped after
+// two seconds without input, after sending, or when the chat is left. A text over
+// the limit cannot be sent. One that could not be kept comes back into the line, in
+// front of what was typed since.
 //
 // Key components:
 //   ChatInput - Takes roomId, and optionally onSend and disabled
@@ -15,29 +17,27 @@
 // Connects to:
 //   Chat.tsx - hands the text from onSend to sendMessage()
 //   websocket-manager.ts - wsManager sends the typing messages
-//   config.ts - MESSAGE_MAX_LENGTH
+//   config.ts - MESSAGE_MAX_LENGTH, and the times for typing
 //   Button.tsx - the send button
 // ===================
 
 import type { JSX } from 'solid-js'
 import { createSignal, onCleanup, Show } from 'solid-js'
-import { MESSAGE_MAX_LENGTH } from '../../config'
+import { MESSAGE_MAX_LENGTH, TYPING_PAUSE, TYPING_REPEAT } from '../../config'
 import { wsManager } from '../../websocket'
 import { Button } from '../UI/Button'
 
 interface ChatInputProps {
   roomId: string
   disabled?: boolean
-  onSend?: (content: string) => void
+  onSend?: (content: string) => Promise<boolean>
   class?: string
 }
 
-const TYPING_PAUSE_MS = 2000
-
 export function ChatInput(props: ChatInputProps): JSX.Element {
   const [message, setMessage] = createSignal('')
-  const [isTyping, setIsTyping] = createSignal(false)
-  let typingTimeout: ReturnType<typeof setTimeout> | undefined
+  let typingPause: ReturnType<typeof setTimeout> | undefined
+  let typingNotices: ReturnType<typeof setInterval> | undefined
   let inputRef: HTMLInputElement | undefined
 
   const charCount = (): number => message().length
@@ -45,9 +45,7 @@ export function ChatInput(props: ChatInputProps): JSX.Element {
   const canSend = (): boolean =>
     message().trim().length > 0 && !isOverLimit() && props.disabled !== true
 
-  const reportTyping = (typing: boolean): void => {
-    if (isTyping() === typing) return
-    setIsTyping(typing)
+  const notify = (typing: boolean): void => {
     wsManager.send({
       type: 'typing',
       room_id: props.roomId,
@@ -55,33 +53,46 @@ export function ChatInput(props: ChatInputProps): JSX.Element {
     })
   }
 
+  const reportTyping = (typing: boolean): void => {
+    const isReported = typingNotices !== undefined
+    if (isReported === typing) return
+    clearInterval(typingNotices)
+    typingNotices = typing
+      ? setInterval(() => notify(true), TYPING_REPEAT)
+      : undefined
+    notify(typing)
+  }
+
   const handleInput = (e: Event): void => {
     const target = e.target as HTMLInputElement
     setMessage(target.value)
     reportTyping(true)
-    clearTimeout(typingTimeout)
-    typingTimeout = setTimeout(() => reportTyping(false), TYPING_PAUSE_MS)
+    clearTimeout(typingPause)
+    typingPause = setTimeout(() => reportTyping(false), TYPING_PAUSE)
   }
 
-  const handleSend = (): void => {
+  const handleSend = async (): Promise<void> => {
     if (!canSend()) return
 
     const content = message().trim()
-    props.onSend?.(content)
+    const answer = props.onSend?.(content)
     setMessage('')
     reportTyping(false)
     inputRef?.focus()
+    if ((await answer) === false) {
+      setMessage((typed) => `${content} ${typed}`.trim())
+    }
   }
 
   const handleKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      handleSend()
+      void handleSend()
     }
   }
 
   onCleanup(() => {
-    clearTimeout(typingTimeout)
+    clearTimeout(typingPause)
     reportTyping(false)
   })
 
@@ -109,7 +120,7 @@ export function ChatInput(props: ChatInputProps): JSX.Element {
         <Button
           variant="primary"
           size="md"
-          onClick={handleSend}
+          onClick={() => void handleSend()}
           disabled={!canSend()}
           leftIcon={<SendIcon />}
         >

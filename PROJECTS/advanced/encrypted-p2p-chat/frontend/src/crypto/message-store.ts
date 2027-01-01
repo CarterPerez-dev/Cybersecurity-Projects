@@ -13,6 +13,7 @@
 //   storeReceivedMessage - Saves an opened message together with its contact
 //   storeMessage, storeUnlessKnown - Write one message, or only if it is new
 //   updateStoredMessage - Changes a message, and can give it another id
+//   deleteStoredMessage - Takes one away for good
 //   getStoredMessage, getStoredMessages - One message, or a whole room by time
 //
 // Connects to:
@@ -62,6 +63,12 @@ export async function storeUnlessKnown(message: Message): Promise<void> {
     }
     return known
   })
+}
+
+export async function deleteStoredMessage(id: string): Promise<void> {
+  await transact([STORES.MESSAGES], 'readwrite', (tx) =>
+    tx.objectStore(STORES.MESSAGES).delete(id)
+  )
 }
 
 export async function updateStoredMessage(

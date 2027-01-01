@@ -123,9 +123,10 @@ exactly as they came. The server is a passthrough. It writes what it
 receives and reads what it wrote. There is no decryption function
 anywhere in the backend that it could call.
 
-On the client side, `encrypt` in `frontend/src/crypto/crypto-service.ts`
-calls `encryptMessage` from `double-ratchet.ts`, receives ciphertext and
-nonce, and returns them as base64url-encoded strings for the server. The
+On the client side, `sealFor` in `frontend/src/crypto/crypto-service.ts`
+returns a function that encrypts for one contact. It calls
+`encryptMessage` from `double-ratchet.ts`, receives ciphertext and nonce,
+and returns them as base64url-encoded strings for the server. The
 plaintext never leaves the device. The only readable copy besides the
 recipient's is the one in your own browser's IndexedDB, which is where
 your history comes from. The actual symmetric encryption happens in
@@ -282,12 +283,28 @@ management operations. The X3DH specification suggests once a week or
 once a month. Signal's own Android app uses two days, and so does this
 project.
 
-The private half of an old SPK has to live a little longer than that. A
-message Alice sent just before the rotation may reach Bob days later, and
-he needs the old private key to open it. The client keeps retired signed
-prekeys for another 30 days (`SIGNED_PREKEY_RETENTION_DAYS`) and then
-deletes them (`currentSignedPreKey` in `crypto-service.ts`). The server
-only marks the public half as inactive.
+The private half of an SPK has to live longer than that. Only Bob's client
+can make the next one, so while he is away the server goes on handing out
+the last one, however old it is. An old prekey is better than nobody being
+able to write to him. When Bob returns after two months, he may find a
+first message that was written an hour ago and needs that key. So the
+client never deletes the private half of an SPK that the server still
+hands out.
+
+When the server has the next one, the client writes down that the old one
+was replaced (`datePreKeysReplacedBy` in `crypto-service.ts`). From then on
+it is kept for another 30 days (`SIGNED_PREKEY_RETENTION_DAYS`), because
+Alice may have fetched it just before. Then `forgetOldPreKeys` deletes it,
+and only after everything unread has been opened. The server marks the
+public half as inactive. So if Bob opens the app every day, an SPK lives
+for about 32 days. If he does not, it lives for as long as he is away, and
+30 days more.
+
+Alice keeps to the same 30 days. Until Bob answers, every one of her
+messages needs the SPK that their session started with, unless he has
+opened an earlier one. If he has not answered for 30 days, her client
+fetches a new bundle and starts a new session before it encrypts the next
+message (`reachablePeer` in `crypto-service.ts`).
 
 **One-Time Prekey (OPK): single use, consumed and deleted**
 
@@ -526,10 +543,10 @@ could hand out prekeys of its own and perform a man-in-the-middle attack.
 **DH3: EK_A x SPK_B provides forward secrecy**
 
 This operation uses Alice's ephemeral key (generated fresh, never stored)
-and Bob's signed prekey (rotated every 48 hours, deleted 30 days after
-that). Because EK_A_private is discarded immediately and SPK_B_private is
-eventually deleted, this DH output becomes unrecoverable after both keys
-are gone. Even if both Alice and Bob's identity keys are later
+and Bob's signed prekey (rotated every 48 hours, deleted 30 days after the
+next one took its place). Because EK_A_private is discarded immediately and
+SPK_B_private is eventually deleted, this DH output becomes unrecoverable
+after both keys are gone. Even if both Alice and Bob's identity keys are later
 compromised, past session keys derived partly from DH3 cannot be
 recomputed. This is the core forward secrecy guarantee.
 
@@ -539,9 +556,9 @@ This operation uses Bob's one-time prekey, whose private half is deleted
 as soon as Bob has opened the message that used it. Without DH4, an
 attacker who recorded Alice's first messages and later stole Bob's
 identity key and an SPK that had not been deleted yet could go back and
-decrypt them. That window is about a month long. DH4 ensures that even
-both of those keys are not enough, because OPK_private was deleted the
-moment it was used.
+decrypt them. That window is about a month long, and longer if Bob was
+away. DH4 ensures that even both of those keys are not enough, because
+OPK_private was deleted the moment it was used.
 
 DH4 also prevents replay attacks on the initial handshake. An attacker
 who records Alice's first message cannot make Bob accept it a second time
@@ -674,6 +691,15 @@ the text. The warning would appear after the damage was done. So the
 server may say that the keys have changed, but only Alice decides that her
 text goes to them (`rejectMessage` in
 `frontend/src/services/message.service.ts`).
+
+The same has to hold for what is still waiting. Suppose twelve messages
+could not be sent during an outage, and Alice presses the button that
+sends all of them again. The first one comes back with `stale_identity`.
+When she pressed it, she could not know about the new keys, so the other
+eleven must not go to them either. That is why a press only counts for the
+keys that Bob had at that moment (`sealFor` in
+`frontend/src/crypto/crypto-service.ts`). Whatever is still waiting when
+he gets other ones is held back until she presses again.
 
 **2017: Should WhatsApp have waited?** This is not a made-up question. On
 January 13, 2017, the Guardian reported that WhatsApp answers it the other
@@ -1346,9 +1372,9 @@ browser this takes some care. Two tabs that encrypt at the same moment
 could both read the same chain key from storage. So every ratchet
 operation runs under a lock that all tabs of the browser share
 (`exclusively` in `crypto-service.ts`, built on the Web Locks API). And
-`encrypt` saves the advanced ratchet before it returns the ciphertext, so
-a crash at the wrong moment wastes a message number instead of using a
-key twice.
+the advanced ratchet is saved before the ciphertext is handed out
+(`sealFor` in the same file), so a crash at the wrong moment wastes a
+message number instead of using a key twice.
 
 
 ## WebAuthn / Passkeys
@@ -1787,11 +1813,13 @@ backend for WebAuthn challenges, user handles, and session tokens. Both
 draw from the operating system's cryptographically secure generator.
 
 **CWE-311: Missing Encryption of Sensitive Data.** All message content
-is encrypted at rest on the server (SurrealDB stores only ciphertext) and
+is encrypted at rest on the server (SurrealDB gets it as ciphertext) and
 in transit (the WebSocket carries AES-256-GCM ciphertext, with TLS around
-it when the site is served over https). In the browser, message text and
-keys are stored in IndexedDB as they are. They are protected by the
-device's own login and disk encryption, and by nothing in this project.
+it when the site is served over https). Who wrote to whom and when is not
+content, and SurrealDB stores that in the clear. In the browser, message
+text and keys are stored in IndexedDB as they are. They are protected by
+the device's own login and disk encryption, and by nothing in this
+project.
 
 **CWE-1385: Missing Origin Validation in WebSockets.** Browsers attach
 cookies to a WebSocket opened by any page. `websocket_endpoint` in

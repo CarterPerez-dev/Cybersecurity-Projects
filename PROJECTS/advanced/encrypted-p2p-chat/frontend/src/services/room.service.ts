@@ -11,14 +11,20 @@
 // warning stays until somebody dismisses it.
 //
 // Key exports:
-//   loadRooms - Replaces the list with the rooms that pass
+//   loadRooms - Replaces the list with the rooms that pass, but keeps those that
+//     were added while the answer was on its way. Notes which rooms have unread
+//     messages that may not be here. Returns what the server said about the rooms
+//     that pass, whatever has happened in them since
+//   findRoom - Adds a room that turned up, and leaves all others as they are
 //   openRoomWith - Opens the chat with a user, or throws if it does not pass
+//   UntrustedRoomError - Thrown then, after the warning was shown
 //   admitRoom - Adds one room, and returns whether it passed
 //
 // Connects to:
 //   people-store.ts, people.ts - findReplaced() and isUsername()
 //   api-client.ts - lists the rooms and creates new ones
 //   rooms.store.ts, ui.store.ts - the list of rooms, and the warning
+//   tabs.ts - tells the other tabs of a chat that was opened
 //   chat.service.ts, message.service.ts, message-handlers.ts, Chat.tsx - call it
 // ===================
 
@@ -28,6 +34,7 @@ import { isUsername } from '../lib/people'
 import {
   $activeRoomId,
   $rooms,
+  $upToDate,
   addRoom,
   getOtherParticipant,
   setActiveRoom,
@@ -35,19 +42,41 @@ import {
   showToast,
 } from '../stores'
 import type { Room } from '../types'
+import { tellOtherTabs } from './tabs'
 
-export async function loadRooms(): Promise<void> {
+export async function loadRooms(): Promise<Room[]> {
+  const known = $rooms.get()
+  const upToDate = $upToDate.get()
   const { rooms } = await api.rooms.list()
-  const trusted = await Promise.all(rooms.map(isTrusted))
-  setRooms(rooms.filter((_room, index) => trusted[index]))
+  const passes = await Promise.all(rooms.map(isTrusted))
+  const trusted = rooms.filter((_room, n) => passes[n])
+  const listed = new Set(rooms.map(({ id }) => id))
+  const addedMeanwhile = Object.values($rooms.get()).filter(
+    ({ id }) => known[id] === undefined && !listed.has(id)
+  )
+  setRooms([...trusted, ...addedMeanwhile], upToDate)
+  const unread = trusted.filter(({ unread_count }) => unread_count > 0)
+  upToDate.behind = new Set(unread.map(({ id }) => id))
 
   const active = $activeRoomId.get()
   if (active !== null && $rooms.get()[active] === undefined) setActiveRoom(null)
+  return trusted
 }
+
+export async function findRoom(roomId: string): Promise<void> {
+  const { rooms } = await api.rooms.list()
+  const room = rooms.find(({ id }) => id === roomId)
+  if (room !== undefined) await admitRoom(room)
+}
+
+export class UntrustedRoomError extends Error {}
 
 export async function openRoomWith(userId: string): Promise<Room> {
   const room = await api.rooms.create(userId)
-  if (!(await admitRoom(room))) throw new Error('This is someone else')
+  if (!(await admitRoom(room))) {
+    throw new UntrustedRoomError('The chat was closed with a warning')
+  }
+  tellOtherTabs({ type: 'changed', room_id: room.id })
   return room
 }
 

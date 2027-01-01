@@ -4,6 +4,9 @@
 //
 // Frame of the chat page, with the header and the sidebar around the content
 //
+// It is as high as what the browser shows of the page, so that the bars of a phone
+// do not cover the message field at its lower end.
+//
 // On small screens the sidebar lies on top of the content. It closes when a
 // room is picked or becomes active, so that the chat is not left covered, and
 // also with a click next to it. On wider screens it stands beside the content.
@@ -48,7 +51,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
   })
 
   return (
-    <div class="flex flex-col h-screen w-screen overflow-hidden bg-black">
+    <div class="flex flex-col h-dvh w-screen overflow-hidden bg-black">
       <Show when={showHeader()}>
         <Header />
       </Show>

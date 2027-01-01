@@ -10,7 +10,8 @@
 // keys of the contact follows.
 //
 // Connects to:
-//   chat.service.ts - calls handleWSMessage() for everything that arrives
+//   chat.service.ts - calls handleWSMessage() for what arrives, but not for an error
+//     that only repeats that something got lost, and makes up for the loss
 //   message.service.ts - messages, confirmations, receipts and refusals
 //   room.service.ts - admitRoom() for a new room
 //   typing.store.ts, presence.store.ts - who is typing, and who is there

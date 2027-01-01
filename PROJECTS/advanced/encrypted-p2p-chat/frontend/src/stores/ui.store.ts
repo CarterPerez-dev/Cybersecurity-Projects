@@ -11,13 +11,15 @@
 // Key exports:
 //   $sidebarOpen, toggleSidebar, closeSidebar - The sidebar
 //   $activeModal, openModal, closeModal - The dialog, by its name
+//   $isFieldInSight, setFieldInSight - Whether somebody can write a message, so that
+//     no toast may lie on the field
 //   $toasts, showToast, dismissToast - The toasts
 //
 // Connects to:
 //   Header.tsx, AppShell.tsx - open and close the sidebar
-//   Chat.tsx - renders the dialog that is open
+//   Chat.tsx - renders the dialog that is open, and says whether the field is in sight
 //   Toast.tsx - renders the toasts
-//   message.service.ts, room.service.ts and seven more - report with showToast()
+//   message.service.ts, room.service.ts and six more - report with showToast()
 // ===================
 
 import { atom } from 'nanostores'
@@ -38,6 +40,8 @@ export const $sidebarOpen = atom<boolean>(true)
 
 export const $activeModal = atom<ModalType>(null)
 
+export const $isFieldInSight = atom<boolean>(false)
+
 export const $toasts = atom<ToastNotification[]>([])
 
 let toastIdCounter = 0
@@ -56,6 +60,10 @@ export function openModal(type: ModalType): void {
 
 export function closeModal(): void {
   $activeModal.set(null)
+}
+
+export function setFieldInSight(isInSight: boolean): void {
+  $isFieldInSight.set(isInSight)
 }
 
 export function showToast(

@@ -7,15 +7,13 @@
 // Runs next to Biome and uses the types of the project, so it also finds a
 // promise that nobody waits for. It takes the strict and the stylistic rules of
 // typescript-eslint, changes some of them, and adds those for SolidJS and for
-// accessible JSX. The Prettier config comes last and turns off rules that are
-// only about layout.
+// accessible JSX. Layout is up to Biome alone.
 //
 // Connects to:
 //   package.json - the scripts lint:eslint and lint:eslint:fix
 //   tsconfig.json - where the types come from
 // ===================
 import js from '@eslint/js'
-import prettierConfig from 'eslint-config-prettier'
 import jsxA11y from 'eslint-plugin-jsx-a11y'
 import solid from 'eslint-plugin-solid/configs/typescript'
 import globals from 'globals'
@@ -152,12 +150,10 @@ export default tseslint.config(
   },
 
   {
-    files: ['src/**/*.test.ts'],
+    files: ['src/**/*.test.{ts,tsx}'],
     rules: {
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/require-await': 'off',
     },
-  },
-
-  prettierConfig
+  }
 )

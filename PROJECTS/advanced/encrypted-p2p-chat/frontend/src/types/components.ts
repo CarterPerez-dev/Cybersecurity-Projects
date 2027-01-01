@@ -5,15 +5,14 @@
 // Props of the UI components, and the sizes and variants they come in
 //
 // ButtonProps belongs to Button.tsx, InputProps to Input.tsx, and so on for every
-// component in the UI folder. The last four, from MessageBubbleProps on, are not
-// used. The chat components of these names define their own props.
+// component in the UI folder. The other components define their own props.
 //
 // Connects to:
 //   components/UI - each component takes its props from here
-//   chat.ts - MessageStatus and PresenceStatus
+//   chat.ts - PresenceStatus
 // ===================
 import type { JSX } from 'solid-js'
-import type { MessageStatus, PresenceStatus } from './chat'
+import type { PresenceStatus } from './chat'
 
 export type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
 
@@ -158,40 +157,4 @@ export interface IconButtonProps {
   disabled?: boolean
   loading?: boolean
   class?: string
-}
-
-export interface MessageBubbleProps {
-  content: string
-  timestamp: string
-  isSent: boolean
-  status?: MessageStatus
-  senderName?: string
-  senderAvatar?: string
-  isEncrypted?: boolean
-  showTail?: boolean
-  isGrouped?: boolean
-}
-
-export interface ConversationItemProps {
-  id: string
-  name: string
-  avatar?: string
-  lastMessage?: string
-  lastMessageTime?: string
-  unreadCount?: number
-  isOnline?: boolean
-  isSelected?: boolean
-  isTyping?: boolean
-  isGroup?: boolean
-  onClick?: () => void
-}
-
-export interface OnlineStatusProps {
-  status: PresenceStatus
-  showLabel?: boolean
-  size?: Size
-}
-
-export interface TypingIndicatorProps {
-  users: string[]
 }

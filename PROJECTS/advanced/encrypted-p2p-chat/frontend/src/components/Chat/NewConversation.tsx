@@ -6,13 +6,14 @@
 //
 // The person picked in the search is shown again before the chat starts, with the
 // username. The dialog closes once the room exists. If that fails, it stays open
-// and a toast says so.
+// and a toast says why, unless the chat was refused, which has its own warning.
 //
 // Key components:
 //   NewConversation - Takes isOpen, onClose and onCreateRoom
 //
 // Connects to:
 //   Chat.tsx - opens the room with openRoomWith() in onCreateRoom
+//   room.service.ts - UntrustedRoomError, if the chat was refused
 //   UserSearch.tsx - finds people by name
 //   Modal.tsx, Button.tsx - what the dialog is built from
 //   ui.store.ts - showToast()
@@ -20,8 +21,9 @@
 
 import type { JSX } from 'solid-js'
 import { createSignal, Show } from 'solid-js'
+import { UntrustedRoomError } from '../../services'
 import { showToast } from '../../stores'
-import type { User } from '../../types'
+import { ApiError, type User } from '../../types'
 import { Button } from '../UI/Button'
 import { Modal } from '../UI/Modal'
 import { UserSearch } from './UserSearch'
@@ -30,6 +32,14 @@ interface NewConversationProps {
   isOpen: boolean
   onClose: () => void
   onCreateRoom: (userId: string) => Promise<void>
+}
+
+function reasonOf(error: unknown): string {
+  if (error instanceof ApiError) return error.message.toUpperCase()
+  if (error instanceof TypeError) {
+    return 'THE SERVER COULD NOT BE REACHED. PLEASE TRY AGAIN'
+  }
+  return 'PLEASE TRY AGAIN'
 }
 
 export function NewConversation(props: NewConversationProps): JSX.Element {
@@ -54,8 +64,11 @@ export function NewConversation(props: NewConversationProps): JSX.Element {
         `STARTED CONVERSATION WITH ${user.display_name.toUpperCase()}`
       )
       handleClose()
-    } catch (_error: unknown) {
-      showToast('error', 'FAILED TO CREATE CHAT', 'PLEASE TRY AGAIN')
+    } catch (error) {
+      console.warn('Could not start a chat', error)
+      if (!(error instanceof UntrustedRoomError)) {
+        showToast('error', 'FAILED TO CREATE CHAT', reasonOf(error))
+      }
     } finally {
       setLoading(false)
     }

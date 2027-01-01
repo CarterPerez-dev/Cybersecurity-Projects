@@ -6,7 +6,8 @@ Redis client for sessions and for passkey requests that are in progress
 
 Sessions expire after 24 hours, pending registrations and sign-in challenges
 after 10 minutes. A challenge is deleted by the same command that looks it up,
-so it can only be answered once.
+so it can only be answered once. A Redis that hangs is given up after a few
+seconds.
 
 Key exports:
   redis_manager - The instance that the app shares
@@ -16,6 +17,7 @@ Connects to:
   dependencies.py - creates, reads and deletes sessions
   auth_service.py - stores and takes challenges
   factory.py - opens and closes the connection and asks for its health
+  outage.py - tells what the client raises from a mistake
   conftest.py - gives it a client that keeps everything in memory
 """
 
@@ -29,6 +31,7 @@ from redis.exceptions import RedisError
 from webauthn.helpers import bytes_to_base64url, base64url_to_bytes
 
 from app.config import (
+    DATABASE_STEP_TIMEOUT_SECONDS,
     REDIS_MAX_CONNECTIONS,
     settings,
     SESSION_TTL_SECONDS,
@@ -74,6 +77,7 @@ class RedisManager:
             str(settings.REDIS_URL),
             max_connections = REDIS_MAX_CONNECTIONS,
             decode_responses = False,
+            socket_timeout = DATABASE_STEP_TIMEOUT_SECONDS,
         )
         self.client = redis.Redis(connection_pool = self.pool)
 

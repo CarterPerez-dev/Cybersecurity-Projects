@@ -27,7 +27,6 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from webauthn.helpers.structs import AuthenticatorTransport
 
 from app.config import (
-    DEVICE_NAME_MAX_LENGTH,
     DISPLAY_NAME_MAX_LENGTH,
     DISPLAY_NAME_MIN_LENGTH,
     DISPLAY_NAME_PATTERN,
@@ -115,10 +114,6 @@ class RegistrationCompleteRequest(BaseModel):
     """
     username: Username
     credential: dict[str, Any]
-    device_name: str | None = Field(
-        default = None,
-        max_length = DEVICE_NAME_MAX_LENGTH,
-    )
 
 
 class AuthenticationBeginRequest(BaseModel):
@@ -145,7 +140,6 @@ class UserResponse(BaseModel):
     username: str
     display_name: str
     is_active: bool
-    is_verified: bool
     created_at: datetime
 
 

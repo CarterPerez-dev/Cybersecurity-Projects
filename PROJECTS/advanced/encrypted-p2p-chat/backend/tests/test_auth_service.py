@@ -5,7 +5,7 @@ test_auth_service.py
 Tests for creating and finding users with AuthService
 
 Tests:
-  A new user is active and not verified
+  A new user is active
   A username that is taken is refused
   A user is found by name and by id
 
@@ -24,9 +24,7 @@ from app.services.auth_service import auth_service
 from app.core.exceptions import UserExistsError
 
 
-async def test_a_new_user_starts_active_and_unverified(
-    db_session: AsyncSession,
-) -> None:
+async def test_a_new_user_starts_active(db_session: AsyncSession) -> None:
     user = await auth_service.create_user(
         session = db_session,
         username = "newuser",
@@ -35,7 +33,7 @@ async def test_a_new_user_starts_active_and_unverified(
     )
 
     assert user.id is not None
-    assert (user.is_active, user.is_verified) == (True, False)
+    assert user.is_active
 
 
 async def test_a_taken_username_is_refused(
