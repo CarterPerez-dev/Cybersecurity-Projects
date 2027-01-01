@@ -9,6 +9,10 @@ said twice that it is ready, because the image starts it once to set it up and
 then again. It needs Docker, so every file that calls it has the build tag
 integration.
 
+Docker gives a container one port for IPv4 and another one for IPv6, and the
+library returns the first of them. On IPv6 the same number can belong to the
+container of another test, so localhost would lead to the wrong database.
+
 Connects to:
   migrations.go - RunMigrations() creates the tables
   integration_test.go (canary), repository_test.go (event) - two of its callers
@@ -19,6 +23,7 @@ package testutil
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +64,7 @@ func NewTestDB(t *testing.T) *sql.DB {
 	connStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
 
-	db, err := sql.Open("pgx", connStr)
+	db, err := sql.Open("pgx", overIPv4(connStr))
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
@@ -72,4 +77,8 @@ func NewTestDB(t *testing.T) *sql.DB {
 	require.NoError(t, core.RunMigrations(db))
 
 	return db
+}
+
+func overIPv4(connStr string) string {
+	return strings.Replace(connStr, "@localhost:", "@127.0.0.1:", 1)
 }
