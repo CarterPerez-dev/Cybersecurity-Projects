@@ -498,7 +498,7 @@ func (s *PgxStore) ListSessions(
 	if service != "" {
 		countQuery += ` WHERE service_type = $1`
 		listQuery += ` WHERE service_type = $1
-			ORDER BY started_at DESC LIMIT $2 OFFSET $3`
+			ORDER BY started_at DESC, id DESC LIMIT $2 OFFSET $3`
 
 		if err := s.pool.QueryRow(
 			ctx, countQuery, service,
@@ -521,7 +521,7 @@ func (s *PgxStore) ListSessions(
 		return sessions, total, err
 	}
 
-	listQuery += ` ORDER BY started_at DESC LIMIT $1 OFFSET $2`
+	listQuery += ` ORDER BY started_at DESC, id DESC LIMIT $1 OFFSET $2`
 
 	if err := s.pool.QueryRow(
 		ctx, countQuery,
@@ -829,7 +829,7 @@ func (s *PgxStore) ListIOCs(
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+iocColumns+`
 		FROM iocs
-		ORDER BY last_seen DESC
+		ORDER BY last_seen DESC, id DESC
 		LIMIT $1 OFFSET $2`,
 		limit, offset,
 	)

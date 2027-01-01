@@ -655,3 +655,49 @@ func TestAttackersAreCountedBeyondOnePage(t *testing.T) {
 	assert.Len(t, attackers, 2)
 	assert.EqualValues(t, 3, total)
 }
+
+func TestSessionsAndIndicatorsHaveStablePages(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+	at := time.Now().UTC()
+	const stored, pageSize = 30, 5
+	var wantIDs, wantValues []string
+	for i := range stored {
+		when := at.Add(time.Duration(i%3) * time.Second)
+		session := newSession(fmt.Sprintf("%02d", i))
+		session.StartedAt = when
+		wantIDs = append(wantIDs, session.ID)
+		wantValues = append(wantValues, fmt.Sprintf("192.0.2.%d", i))
+		require.NoError(t, s.SaveSession(ctx, session))
+		require.NoError(t, s.UpsertIOCs(ctx, []*types.IOC{{
+			Type: types.IOCIPv4, Value: wantValues[i],
+			FirstSeen: when, LastSeen: when, SightCount: 1,
+		}}))
+	}
+
+	_, err := s.pool.Exec(ctx, "ANALYZE sessions; ANALYZE iocs")
+	require.NoError(t, err)
+	for _, service := range []string{"", "ssh"} {
+		var ids []string
+		for offset := 0; offset < stored; offset += pageSize {
+			page, total, err := s.ListSessions(ctx, service, pageSize, offset)
+			require.NoError(t, err)
+			require.EqualValues(t, stored, total)
+			for _, session := range page {
+				ids = append(ids, session.ID)
+			}
+		}
+		assert.ElementsMatch(t, wantIDs, ids, service)
+	}
+
+	var values []string
+	for offset := 0; offset < stored; offset += pageSize {
+		page, total, err := s.ListIOCs(ctx, pageSize, offset)
+		require.NoError(t, err)
+		require.EqualValues(t, stored, total)
+		for _, indicator := range page {
+			values = append(values, indicator.Value)
+		}
+	}
+	assert.ElementsMatch(t, wantValues, values)
+}
