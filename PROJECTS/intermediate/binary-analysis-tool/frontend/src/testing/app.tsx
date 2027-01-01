@@ -44,10 +44,10 @@ export interface ApiReply {
 }
 
 export const serve = (
-  answer: (request: InternalAxiosRequestConfig) => ApiReply
+  answer: (request: InternalAxiosRequestConfig) => ApiReply | Promise<ApiReply>
 ): void => {
   apiClient.defaults.adapter = async (config) => {
-    const { status = HTTP_STATUS.OK, data } = answer(config)
+    const { status = HTTP_STATUS.OK, data } = await answer(config)
     const response = { config, status, data, statusText: '', headers: {} }
     if (status < HTTP_STATUS.BAD_REQUEST) return response
     throw new AxiosError('refused', undefined, config, null, response)

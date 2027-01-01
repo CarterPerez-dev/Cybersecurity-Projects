@@ -11,6 +11,7 @@
 // Tests:
 //   The analysis opens under the name of the file, also if it was cached
 //   A new analysis replaces an outdated one that was open before
+//   A second drop cannot change the name of an upload in progress
 //   A refusal is explained, and only once
 //
 // Connects to:
@@ -60,6 +61,34 @@ describe('upload', () => {
       await screen.findByRole('heading', { name: FILE_NAME })
     }
   )
+
+  it('keeps the submitted file on screen if another is dropped while waiting', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    serve(async ({ url }) => {
+      if (url !== API_ENDPOINTS.UPLOAD) return { data: createAnalysis() }
+      await pending
+      return { data: { slug: SLUG, cached: false } }
+    })
+    await openPage(ROUTES.HOME)
+    const zone = await screen.findByLabelText('File drop zone')
+    const drop = (name: string) =>
+      fireEvent.drop(zone, { dataTransfer: { files: [new File(['x'], name)] } })
+    drop(FILE_NAME)
+    fireEvent.click(await screen.findByRole('button', { name: 'SUBMIT SUBJECT' }))
+
+    try {
+      await screen.findByRole('button', { name: 'ANALYZING…' })
+      drop('other.bin')
+      expect(screen.queryByText(FILE_NAME)).not.toBeNull()
+      expect(screen.queryByText('other.bin')).toBeNull()
+    } finally {
+      finish()
+    }
+    await screen.findByRole('heading', { name: FILE_NAME })
+  })
 
   it('replaces an outdated analysis that was open before', async () => {
     let is_outdated = true

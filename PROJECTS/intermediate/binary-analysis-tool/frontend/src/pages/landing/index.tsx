@@ -15,8 +15,9 @@
 // selected. On submit, useUpload posts the binary as
 // multipart/form-data and navigates to /analysis/:slug
 // on success, with the name of the file for the title of
-// that page. The mutation cache shows why an upload
-// failed. A six-step pipeline visualization shows the
+// that page. A drop cannot replace a pending upload.
+// The mutation cache shows why an upload failed.
+// A six-step pipeline visualization shows the
 // FORMAT through THREAT analysis passes. The Component
 // is lazy-loaded via react-router and exported with
 // displayName "Landing"
@@ -57,16 +58,23 @@ export function Component(): React.ReactElement {
   const inputRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
   const upload = useUpload()
+  const { isPending } = upload
 
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    e.dataTransfer.dropEffect = 'copy'
-  }, [])
+  const handleDragOver = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      e.dataTransfer.dropEffect = isPending ? 'none' : 'copy'
+    },
+    [isPending]
+  )
 
-  const handleDragEnter = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragging(true)
-  }, [])
+  const handleDragEnter = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      setIsDragging(!isPending)
+    },
+    [isPending]
+  )
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     const related = e.relatedTarget as Node | null
@@ -74,12 +82,16 @@ export function Component(): React.ReactElement {
     setIsDragging(false)
   }, [])
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    setIsDragging(false)
-    const droppedFile = e.dataTransfer.files[0]
-    if (droppedFile) setFile(droppedFile)
-  }, [])
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      setIsDragging(false)
+      if (isPending) return
+      const droppedFile = e.dataTransfer.files[0]
+      if (droppedFile) setFile(droppedFile)
+    },
+    [isPending]
+  )
 
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -186,7 +198,13 @@ export function Component(): React.ReactElement {
           onDrop={handleDrop}
           aria-label="File drop zone"
         >
-          <input ref={inputRef} type="file" hidden onChange={handleFileSelect} />
+          <input
+            ref={inputRef}
+            type="file"
+            hidden
+            disabled={isPending}
+            onChange={handleFileSelect}
+          />
 
           {file ? (
             <div className={styles.fileInfo}>
@@ -226,9 +244,9 @@ export function Component(): React.ReactElement {
             type="button"
             className={styles.submitBtn}
             onClick={handleSubmit}
-            disabled={upload.isPending}
+            disabled={isPending}
           >
-            {upload.isPending ? 'ANALYZING\u2026' : 'SUBMIT SUBJECT'}
+            {isPending ? 'ANALYZING\u2026' : 'SUBMIT SUBJECT'}
           </button>
         )}
       </section>
