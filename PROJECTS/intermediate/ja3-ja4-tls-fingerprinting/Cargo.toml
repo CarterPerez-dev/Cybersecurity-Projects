@@ -27,7 +27,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-etherparse = "0.18"
+etherparse = "0.21"
 pcap-parser = "0.16"
 pcap = "2"
 
