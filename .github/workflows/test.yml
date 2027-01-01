@@ -81,7 +81,7 @@ jobs:
 
     - name: Install uv
       if: matrix.tool == 'uv'
-      uses: astral-sh/setup-uv@v10.4.0
+      uses: astral-sh/setup-uv@v10.4.2
 
     # Tests of a justfile skip themselves where just is missing
     - name: Install just
