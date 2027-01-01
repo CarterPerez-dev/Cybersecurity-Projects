@@ -6,12 +6,13 @@ Tests that a port counts as free only if it is free on every address
 
 127.0.0.2 stands in for the gateway of the Docker bridge, so no Docker is
 needed. 192.0.2.1 is reserved for documentation and belongs to no machine, so
-no port can be free there.
+no port can be free there. A port that was picked is not tried again here: any
+other program, such as the test of another package, may have taken it by then.
 
 Tests:
   A port that is taken on one of the addresses is not free
-  FreePort() really tries the addresses it gets, and needs none
-  14 of the 18 ports from FreePorts() are checked to be free, high and different
+  FreePort() and FreePorts() really try the addresses they get, and need none
+  FreePorts() gives each field of Ports a high port of its own
 
 Connects to:
   rangelab.go - has FreePort(), FreePorts() and freeOn(), the code under test
@@ -21,6 +22,7 @@ package rangelab
 
 import (
 	"net"
+	"reflect"
 	"testing"
 )
 
@@ -71,42 +73,42 @@ func TestFreePortActuallyTestsTheAddressesItIsGiven(t *testing.T) {
 		)
 	}
 
+	if chosen, err := FreePorts(unbindable); err == nil {
+		t.Fatalf(
+			"FreePorts returned %+v while checking an address it cannot bind any port on, so it is not passing the addresses on",
+			chosen,
+		)
+	}
+
 	if _, err := FreePort(); err != nil {
 		t.Fatalf("FreePort with no extra addresses failed: %v", err)
 	}
 }
 
-func TestFreePortsStillAnswersWithEveryPortDistinct(t *testing.T) {
-	const other = "127.0.0.2"
-
-	chosen, err := FreePorts(other)
+func TestFreePortsFillsEveryFieldWithAPortOfItsOwn(t *testing.T) {
+	chosen, err := FreePorts()
 	if err != nil {
 		t.Fatalf("FreePorts: %v", err)
 	}
 
-	seen := map[int]bool{}
+	ports := reflect.ValueOf(chosen)
+	owner := map[int64]string{}
 
-	for _, port := range []int{
-		chosen.Gateway, chosen.Proxied, chosen.Proxy, chosen.Verifier,
-		chosen.IdP, chosen.TLS, chosen.Authority, chosen.Dependency,
-		chosen.DNS, chosen.DBGateway, chosen.Secret, chosen.Env,
-		chosen.Authz, chosen.AuthzDep,
-	} {
+	for i := range ports.NumField() {
+		name, port := ports.Type().Field(i).Name, ports.Field(i).Int()
+
 		if port < portFloor || port >= portCeil {
-			t.Fatalf("port %d is outside the high range khaos picks from", port)
-		}
-
-		if seen[port] {
-			t.Fatalf("port %d was handed out twice", port)
-		}
-
-		seen[port] = true
-
-		if !freeOn(port, []string{loopback, other}) {
 			t.Fatalf(
-				"port %d was handed out while taken on one of the addresses it was checked against",
+				"%s got port %d, which is outside the high range khaos picks from",
+				name,
 				port,
 			)
 		}
+
+		if other, taken := owner[port]; taken {
+			t.Fatalf("%s and %s both got port %d", other, name, port)
+		}
+
+		owner[port] = name
 	}
 }
