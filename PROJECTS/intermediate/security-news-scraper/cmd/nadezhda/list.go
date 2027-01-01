@@ -16,6 +16,7 @@ Connects to:
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"time"
 
@@ -87,13 +88,13 @@ func runList(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	out := cmd.OutOrStdout()
+	out := bufio.NewWriter(cmd.OutOrStdout())
 	fmt.Fprintf(out, "%-10s  %-16s  %s\n", "DATE", "SOURCE", "TITLE")
 	for _, a := range articles {
 		fmt.Fprintf(out, "%-10s  %-16s  %s\n", formatDate(a.PublishedAt), a.SourceName, a.Title)
 	}
 	fmt.Fprintf(out, "\n%d article(s)\n", len(articles))
-	return nil
+	return out.Flush()
 }
 
 func formatDate(unix int64) string {

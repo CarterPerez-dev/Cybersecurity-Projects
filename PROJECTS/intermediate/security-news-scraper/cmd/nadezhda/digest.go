@@ -107,9 +107,9 @@ func runDigest(cmd *cobra.Command, args []string) error {
 		if err := os.WriteFile(digestOut, []byte(rendered), outFilePerm); err != nil {
 			return fmt.Errorf("write digest to %s: %w", digestOut, err)
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "wrote %d clusters to %s\n", shown, digestOut)
-		return nil
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "wrote %d clusters to %s\n", shown, digestOut)
+		return err
 	}
-	fmt.Fprint(cmd.OutOrStdout(), rendered)
-	return nil
+	_, err = fmt.Fprint(cmd.OutOrStdout(), rendered)
+	return err
 }
