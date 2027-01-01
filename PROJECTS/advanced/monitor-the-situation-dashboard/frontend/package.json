@@ -45,7 +45,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "@vitest/ui": "^4.1.5",
     "happy-dom": "^21.0.4",
-    "sass": "^1.108.2",
+    "sass": "^2.1.0",
     "stylelint": "^16.26.1",
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^16.0.0",

@@ -68,13 +68,13 @@ importers:
         version: 19.3.0(@types/react@19.3.4)
       '@vitejs/plugin-react':
         specifier: ^5.2.0
-        version: 5.2.0(vite@6.4.6(@types/node@26.6.12)(sass@1.109.0))
+        version: 5.2.0(vite@6.4.6(@types/node@26.6.12)(sass@2.1.0))
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
       sass:
-        specifier: ^1.108.2
-        version: 1.109.0
+        specifier: ^2.1.0
+        version: 2.1.0
       stylelint:
         specifier: ^17.16.0
         version: 17.16.0(typescript@7.1.2)
@@ -89,10 +89,10 @@ importers:
         version: 7.1.2
       vite:
         specifier: ^6.4.6
-        version: 6.4.6(@types/node@26.6.12)(sass@1.109.0)
+        version: 6.4.6(@types/node@26.6.12)(sass@2.1.0)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@26.6.12)(happy-dom@21.0.4)(vite@6.4.6(@types/node@26.6.12)(sass@1.109.0))
+        version: 5.1.2(@types/node@26.6.12)(happy-dom@21.0.4)(vite@6.4.6(@types/node@26.6.12)(sass@2.1.0))
 
 packages:
 
@@ -1676,8 +1676,8 @@ packages:
   run-parallel@1.2.0:
     resolution: {integrity: sha512-5l4VyZR86LZ/lDxZTR6jqL8AFE2S0IFLMP26AbjsLVADxHdhB/c0GUsH+y39UfCi3dzz8OlQuPmnaJOMoDHQBA==}
 
-  sass@1.109.0:
-    resolution: {integrity: sha512-tjCm9Z8mutJQqosjpjrupwdUNo47XyH7l4oqvURS/Gyz1WlBeEV+Jo0ZOyhlIZrmFi+2Zz196Sa/bkX8l1lPRw==}
+  sass@2.1.0:
+    resolution: {integrity: sha512-H7D6hisn2FtUX4w4wWIuhphVdr9ApcPD6Cn1K6ts/leVtOSUtnT03ZcBGhTHTEy3F6nkF6hQiLWSyP5Slx1l1Q==}
     engines: {node: '>=20.19.0'}
     hasBin: true
 
@@ -2593,7 +2593,7 @@ snapshots:
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
 
-  '@vitejs/plugin-react@5.2.0(vite@6.4.6(@types/node@26.6.12)(sass@1.109.0))':
+  '@vitejs/plugin-react@5.2.0(vite@6.4.6(@types/node@26.6.12)(sass@2.1.0))':
     dependencies:
       '@babel/core': 7.29.21
       '@babel/plugin-transform-react-jsx-self': 7.29.7(@babel/core@7.29.21)
@@ -2601,18 +2601,18 @@ snapshots:
       '@rolldown/pluginutils': 1.0.0-rc.3
       '@types/babel__core': 7.20.5
       react-refresh: 0.18.0
-      vite: 6.4.6(@types/node@26.6.12)(sass@1.109.0)
+      vite: 6.4.6(@types/node@26.6.12)(sass@2.1.0)
     transitivePeerDependencies:
       - supports-color
 
-  '@vitest/mocker@5.1.2(vite@6.4.6(@types/node@26.6.12)(sass@1.109.0))':
+  '@vitest/mocker@5.1.2(vite@6.4.6(@types/node@26.6.12)(sass@2.1.0))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.3
     optionalDependencies:
-      vite: 6.4.6(@types/node@26.6.12)(sass@1.109.0)
+      vite: 6.4.6(@types/node@26.6.12)(sass@2.1.0)
 
   '@vitest/spy@5.1.2': {}
 
@@ -3289,7 +3289,7 @@ snapshots:
     dependencies:
       queue-microtask: 1.2.3
 
-  sass@1.109.0:
+  sass@2.1.0:
     dependencies:
       chokidar: 5.0.0
       immutable: 5.2.1
@@ -3513,7 +3513,7 @@ snapshots:
       d3-time: 3.1.1
       d3-timer: 3.0.2
 
-  vite@6.4.6(@types/node@26.6.12)(sass@1.109.0):
+  vite@6.4.6(@types/node@26.6.12)(sass@2.1.0):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.7)
@@ -3524,12 +3524,12 @@ snapshots:
     optionalDependencies:
       '@types/node': 26.6.12
       fsevents: 2.3.3
-      sass: 1.109.0
+      sass: 2.1.0
 
-  vitest@5.1.2(@types/node@26.6.12)(happy-dom@21.0.4)(vite@6.4.6(@types/node@26.6.12)(sass@1.109.0)):
+  vitest@5.1.2(@types/node@26.6.12)(happy-dom@21.0.4)(vite@6.4.6(@types/node@26.6.12)(sass@2.1.0)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@6.4.6(@types/node@26.6.12)(sass@1.109.0))
+      '@vitest/mocker': 5.1.2(vite@6.4.6(@types/node@26.6.12)(sass@2.1.0))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -3540,7 +3540,7 @@ snapshots:
       tinybench: 6.2.6
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 6.4.6(@types/node@26.6.12)(sass@1.109.0)
+      vite: 6.4.6(@types/node@26.6.12)(sass@2.1.0)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 26.6.12
