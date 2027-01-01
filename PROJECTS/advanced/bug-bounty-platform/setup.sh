@@ -9,7 +9,7 @@
 #
 # Compose also reads "export NAME=", "NAME =" and "NAME:" in .env, so the
 # patterns have to know all of them. A line that they miss gets a new secret
-# below it, which replaces the password in use. No test has a line with a colon.
+# below it, which replaces the password in use.
 #
 # Connects to:
 #   justfile - just setup runs this script

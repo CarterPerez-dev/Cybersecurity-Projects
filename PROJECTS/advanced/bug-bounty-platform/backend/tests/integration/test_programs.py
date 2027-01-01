@@ -13,6 +13,7 @@ Tests:
   Lists show the start of the description, and a slug can be taken once
   Other users cannot change a program, nor an asset through their own program
   A severity has one bounty range in USD, and saving replaces all of them
+  A range never ends below its minimum, also if its maximum was left out
 
 Connects to:
   program/routes.py - the routes under test
@@ -273,10 +274,29 @@ async def test_asset_cannot_be_changed_through_another_program(
             **TIERS[0],
             "currency": ""
         }],
+        [{
+            "severity": "low",
+            "min_bounty": 5000,
+            "max_bounty": 4999
+        }],
+        [{
+            "severity": "low",
+            "min_bounty": 5000
+        }],
+        [{
+            "severity": "low",
+            "min_bounty": 49.99,
+            "max_bounty": 100
+        }],
     ],
-    ids = ["one severity twice",
-           "another currency",
-           "no currency"],
+    ids = [
+        "one severity twice",
+        "another currency",
+        "no currency",
+        "maximum below the minimum",
+        "minimum without a maximum",
+        "part of a cent",
+    ],
 )
 async def test_reward_tiers_leave_no_doubt_about_the_bounty(
     client: AsyncClient,
@@ -286,7 +306,7 @@ async def test_reward_tiers_leave_no_doubt_about_the_bounty(
                        Any]],
 ):
     """
-    A severity has one range, in the currency that bounties are recorded in
+    A severity has one range from low to high, in the currency that bounties have
     """
     url = f"{URL_PROGRAMS}/{program.id}/rewards"
     await client.put(url, headers = bearer(owner), json = TIERS)
@@ -297,6 +317,55 @@ async def test_reward_tiers_leave_no_doubt_about_the_bounty(
     assert refused.status_code == 422
     assert len(stored.json()) == len(TIERS)
     assert {tier["currency"] for tier in stored.json()} == {"USD"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sent",
+     "stored"),
+    [
+        ({
+            "min_bounty": 5000,
+            "max_bounty": 5000
+        },
+         (5000,
+          5000)),
+        ({
+            "max_bounty": 9950
+        },
+         (0,
+          9950)),
+        ({},
+         (0,
+          0)),
+    ],
+    ids = ["one amount",
+           "no minimum",
+           "neither"],
+)
+async def test_bounty_that_is_left_out_counts_as_nothing(
+    client: AsyncClient,
+    owner: User,
+    program: Program,
+    sent: dict[str,
+               int],
+    stored: tuple[int,
+                  int],
+):
+    """
+    Amounts come back to the cent
+    """
+    response = await client.put(
+        f"{URL_PROGRAMS}/{program.id}/rewards",
+        headers = bearer(owner),
+        json = [{
+            "severity": "low",
+            **sent
+        }],
+    )
+
+    [tier] = response.json()
+    assert (tier["min_bounty"], tier["max_bounty"]) == stored
 
 
 @pytest.mark.asyncio

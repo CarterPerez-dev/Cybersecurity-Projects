@@ -5,17 +5,19 @@ service.py
 Business logic for programs, their scope and their rewards
 
 Changes are for the owner alone, admins have a service of their own.
-Readers pass require_visible, which answers the same for a hidden
-program as for a missing one. get_program_by_id, which nothing calls
-yet, has no such check.
+Every program passes require_visible or require_owner, which answer the
+same for a hidden program as for a missing one. The limit of assets and
+the replacement of all tiers lock the program.
 
 Key exports:
   ProgramService - programs, assets and reward tiers
   require_visible - returns a program if the viewer may see it
+  require_owner - returns a program if it belongs to the user
 
 Connects to:
   repository.py - queries for the three models
   Program.py - is_visible_to holds the rule
+  report/service.py - calls both for the reports to a program
   dependencies.py - creates the service for a route
 """
 
@@ -70,6 +72,20 @@ def require_visible(
     if viewer is None:
         raise AuthenticationError("Sign in to view this program")
     raise ProgramNotFound(identifier)
+
+
+def require_owner(
+    program: Program | None,
+    user: User,
+    program_id: UUID,
+) -> Program:
+    """
+    Return the program if it belongs to the user, a hidden one looks like a missing one
+    """
+    program = require_visible(program, user, str(program_id))
+    if program.company_id != user.id:
+        raise NotProgramOwner()
+    return program
 
 
 class ProgramService:
@@ -135,18 +151,6 @@ class ProgramService:
             ],
         )
 
-    async def get_program_by_id(
-        self,
-        program_id: UUID,
-    ) -> ProgramResponse:
-        """
-        Get program by ID
-        """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-        return ProgramResponse.model_validate(program)
-
     async def list_public_programs(
         self,
         page: int,
@@ -202,12 +206,12 @@ class ProgramService:
         """
         Update program details
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
+        program = require_owner(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            user,
+            program_id,
+        )
 
         update_dict = program_data.model_dump(exclude_unset = True)
         updated = await ProgramRepository.update(
@@ -225,13 +229,12 @@ class ProgramService:
         """
         Delete a program
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
-
+        program = require_owner(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            user,
+            program_id,
+        )
         await ProgramRepository.delete(self.session, program)
 
     async def add_asset(
@@ -241,14 +244,14 @@ class ProgramService:
         asset_data: AssetCreate,
     ) -> AssetResponse:
         """
-        Add asset to program scope
+        Add asset to program scope, with the program locked while its assets are counted
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
+        require_owner(
+            await ProgramRepository.lock(self.session,
+                                         program_id),
+            user,
+            program_id,
+        )
 
         count = await AssetRepository.count_by_program(self.session, program_id)
         if count >= PROGRAM_ASSETS_MAX:
@@ -274,12 +277,12 @@ class ProgramService:
         """
         Update an asset
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
+        require_owner(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            user,
+            program_id,
+        )
 
         asset = await AssetRepository.get_by_id(self.session, asset_id)
         if not asset or asset.program_id != program_id:
@@ -302,12 +305,12 @@ class ProgramService:
         """
         Delete an asset
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
+        require_owner(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            user,
+            program_id,
+        )
 
         asset = await AssetRepository.get_by_id(self.session, asset_id)
         if not asset or asset.program_id != program_id:
@@ -344,12 +347,12 @@ class ProgramService:
 
         The program is locked, so that of two simultaneous saves one replaces the other
         """
-        program = await ProgramRepository.lock(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
+        require_owner(
+            await ProgramRepository.lock(self.session,
+                                         program_id),
+            user,
+            program_id,
+        )
 
         await RewardTierRepository.delete_by_program(self.session, program_id)
 

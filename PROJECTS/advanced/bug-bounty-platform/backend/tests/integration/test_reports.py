@@ -9,10 +9,10 @@ program. Nobody else can open it, admins included. The company's decisions
 about a report are in test_triage.py.
 
 Tests:
-  A paused program takes no report, and nobody can report to their own
+  A paused or closed program takes no report, and nobody can report to their own
   The researcher never sees internal notes and cannot write any
   Comments start with the newest, and the inbox covers all own programs
-  The researcher can edit the text until the report is closed
+  The researcher can edit the text until the report is closed, and is told so then
 
 Connects to:
   report/routes.py - the routes under test
@@ -75,19 +75,18 @@ async def test_report_needs_an_active_program_of_somebody_else(
     program: Program,
 ):
     """
-    A paused program takes no reports, and nobody reports to their own
+    A paused or closed program takes no reports, and nobody reports to their own
     """
-    paused = await ProgramFactory.create(
-        db_session,
-        owner,
-        slug = "paused",
-        status = ProgramStatus.PAUSED,
-    )
+    paused, closed = [
+        await ProgramFactory.create(db_session, owner, slug = status, status = status)
+        for status in (ProgramStatus.PAUSED, ProgramStatus.CLOSED)
+    ]
 
     for reporter, target, expected in (
-        (test_user, program, 201),
-        (test_user, paused, 422),
-        (owner, program, 422),
+        (test_user, program, (201, None)),
+        (test_user, paused, (422, "ProgramNotActive")),
+        (test_user, closed, (422, "ProgramNotActive")),
+        (owner, program, (422, "CannotSubmitToOwnProgram")),
     ):
         response = await client.post(
             URL_REPORTS,
@@ -98,7 +97,7 @@ async def test_report_needs_an_active_program_of_somebody_else(
                 "description": "The comment field is not escaped",
             },
         )
-        assert response.status_code == expected
+        assert (response.status_code, response.json().get("type")) == expected
 
 
 @pytest.mark.asyncio
@@ -321,9 +320,12 @@ async def test_researcher_can_edit_a_report_until_it_is_closed(
     refused = await client.patch(url, headers = bearer(owner), json = change)
     report.move_to(ReportStatus.ACCEPTED)
     await db_session.flush()
-    closed = await client.patch(url, headers = bearer(test_user), json = change)
+    too_late = {"title": "Reflected XSS"}
+    closed = await client.patch(url, headers = bearer(test_user), json = too_late)
+    stored = await client.get(url, headers = bearer(test_user))
 
     assert edited.status_code == 200
     assert edited.json()["title"] == change["title"]
     assert refused.status_code == 403
-    assert closed.status_code == 404
+    assert (closed.status_code, closed.json()["type"]) == (409, "ReportClosed")
+    assert stored.json()["title"] == change["title"]

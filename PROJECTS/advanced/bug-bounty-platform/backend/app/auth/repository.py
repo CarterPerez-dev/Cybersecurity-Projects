@@ -2,11 +2,12 @@
 ⒸAngelaMos | 2025
 repository.py
 
-Queries for refresh tokens
+Queries for refresh tokens, and the end of all sessions of a user
 
 The queries take hashes and never see a token itself. Storing a new
 token deletes the expired ones of the same user, which stands in for a
-cleanup job.
+cleanup job. end_all_sessions is the only way to raise a token version,
+because a refresh token that is left would buy new access tokens.
 
 Key exports:
   RefreshTokenRepository - finds, creates and revokes tokens, locks their owner
@@ -68,24 +69,6 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
         """
         result = await session.execute(
             select(RefreshToken).where(RefreshToken.token_hash == token_hash)
-        )
-        return result.scalars().first()
-
-    @classmethod
-    async def get_valid_by_hash(
-        cls,
-        session: AsyncSession,
-        token_hash: str,
-    ) -> RefreshToken | None:
-        """
-        Get valid (not revoked, not expired) refresh token by hash
-        """
-        result = await session.execute(
-            select(RefreshToken).where(
-                RefreshToken.token_hash == token_hash,
-                RefreshToken.is_revoked == False,
-                RefreshToken.expires_at > datetime.now(UTC),
-            )
         )
         return result.scalars().first()
 
@@ -163,16 +146,19 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
         return result.rowcount or 0
 
     @classmethod
-    async def revoke_all_user_tokens(
+    async def end_all_sessions(
         cls,
         session: AsyncSession,
         user_id: UUID,
     ) -> int:
         """
-        Revoke all tokens for a user (logout all devices)
-
-        Returns count of revoked tokens
+        End every session of a user, access tokens included, and count the sessions
         """
+        user = await UserRepository.lock(session, user_id)
+        if user is None:
+            return 0
+
+        user.token_version += 1
         result = await session.execute(
             update(RefreshToken).where(
                 RefreshToken.user_id == user_id,
@@ -181,22 +167,5 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
                      revoked_at = datetime.now(UTC))
         )
         await session.flush()
+        await session.refresh(user)
         return result.rowcount or 0
-
-    @classmethod
-    async def get_user_active_sessions(
-        cls,
-        session: AsyncSession,
-        user_id: UUID,
-    ) -> list[RefreshToken]:
-        """
-        Get all active sessions for a user
-        """
-        result = await session.execute(
-            select(RefreshToken).where(
-                RefreshToken.user_id == user_id,
-                RefreshToken.is_revoked == False,
-                RefreshToken.expires_at > datetime.now(UTC),
-            )
-        )
-        return list(result.scalars().all())

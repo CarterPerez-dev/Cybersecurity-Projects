@@ -26,7 +26,8 @@
 - Earnings and a reputation score for researchers, calculated from their accepted reports
 - Short-lived JWT access tokens and rotating refresh tokens, with one session per login and a way to end all of them at once
 - Admin panel for users, programs, and reports, and ownership checks everywhere else
-- Input validation and rate limits on every endpoint, with stricter limits for login, sign-up, and password changes
+- Drafts for the texts of programs, assets, reports, and comments, which survive a reload and a session that ends
+- Input validation and rate limits on every route except the API documentation, with stricter limits for login, sign-up, and password changes
 - Layered backend (routes, services, repositories) with strict type checks across ~7,000 lines of code
 
 ## Quick Start

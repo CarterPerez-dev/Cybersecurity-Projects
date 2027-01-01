@@ -3,7 +3,7 @@
 // comments.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .title {
   font-size: $font-size-base;

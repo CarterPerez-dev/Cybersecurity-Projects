@@ -11,10 +11,13 @@
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
+//   AssetsSection, RewardsSection - what may be tested, and what it is worth
 //
 // Connects to:
 //   usePrograms.ts - useProgram loads the program behind the slug
 //   program.types.ts - ProgramDetail, and the labels that are shown
+//   money.ts - formatMoney, for the rewards
+//   load-error.tsx - says why there is nothing to show
 //   submit.tsx - the report form, opened by the link
 //   routers.tsx - loads the page for signed-in users
 // ===================
@@ -23,20 +26,28 @@ import { Link, useParams } from 'react-router-dom'
 import { useProgram } from '@/api/hooks'
 import {
   ASSET_TYPE_LABELS,
+  type Asset,
   type ProgramDetail,
   SEVERITY_LABELS,
   STATUS_LABELS,
 } from '@/api/types'
 import { ROUTES } from '@/config'
+import { LoadError } from '@/core/app/load-error'
+import { formatMoney } from '@/core/lib'
 import styles from './detail.module.scss'
 
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
+function AssetRow({ asset }: { asset: Asset }): React.ReactElement {
+  return (
+    <div className={asset.in_scope ? styles.asset : styles.assetOut}>
+      <span className={styles.assetType}>
+        {ASSET_TYPE_LABELS[asset.asset_type]}
+      </span>
+      <span className={styles.assetIdentifier}>{asset.identifier}</span>
+      {asset.description && (
+        <span className={styles.assetDescription}>{asset.description}</span>
+      )}
+    </div>
+  )
 }
 
 function AssetsSection({
@@ -56,17 +67,7 @@ function AssetsSection({
           <h3 className={styles.scopeLabel}>In Scope</h3>
           <div className={styles.assetList}>
             {inScope.map((asset) => (
-              <div key={asset.id} className={styles.asset}>
-                <span className={styles.assetType}>
-                  {ASSET_TYPE_LABELS[asset.asset_type]}
-                </span>
-                <span className={styles.assetIdentifier}>{asset.identifier}</span>
-                {asset.description && (
-                  <span className={styles.assetDescription}>
-                    {asset.description}
-                  </span>
-                )}
-              </div>
+              <AssetRow key={asset.id} asset={asset} />
             ))}
           </div>
         </div>
@@ -77,12 +78,7 @@ function AssetsSection({
           <h3 className={styles.scopeLabelOut}>Out of Scope</h3>
           <div className={styles.assetList}>
             {outOfScope.map((asset) => (
-              <div key={asset.id} className={styles.assetOut}>
-                <span className={styles.assetType}>
-                  {ASSET_TYPE_LABELS[asset.asset_type]}
-                </span>
-                <span className={styles.assetIdentifier}>{asset.identifier}</span>
-              </div>
+              <AssetRow key={asset.id} asset={asset} />
             ))}
           </div>
         </div>
@@ -117,8 +113,7 @@ function RewardsSection({
                 {SEVERITY_LABELS[tier.severity]}
               </span>
               <span className={styles.rewardRange}>
-                {formatCurrency(tier.min_bounty)} -{' '}
-                {formatCurrency(tier.max_bounty)}
+                {formatMoney(tier.min_bounty)} - {formatMoney(tier.max_bounty)}
               </span>
             </div>
           ))}
@@ -132,23 +127,17 @@ function RewardsSection({
 
 export function Component(): React.ReactElement {
   const { slug } = useParams<{ slug: string }>()
-  const { data: program, isLoading, error } = useProgram(slug ?? '')
+  const { data: program, error, refetch } = useProgram(slug ?? '')
 
-  if (isLoading) {
+  if (!program) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.loading}>Loading program...</div>
-        </div>
-      </div>
-    )
-  }
-
-  if (error || !program) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.error}>Program not found</div>
+          {error ? (
+            <LoadError subject="program" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading program...</div>
+          )}
         </div>
       </div>
     )

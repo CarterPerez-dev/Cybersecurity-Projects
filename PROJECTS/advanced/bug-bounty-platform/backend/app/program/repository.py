@@ -53,18 +53,6 @@ class ProgramRepository(BaseRepository[Program]):
         ]
 
     @classmethod
-    async def get_by_slug(
-        cls,
-        session: AsyncSession,
-        slug: str,
-    ) -> Program | None:
-        """
-        Get program by slug
-        """
-        result = await session.execute(select(Program).where(Program.slug == slug))
-        return result.scalars().first()
-
-    @classmethod
     async def get_by_slug_with_details(
         cls,
         session: AsyncSession,
@@ -75,23 +63,6 @@ class ProgramRepository(BaseRepository[Program]):
         """
         result = await session.execute(
             select(Program).where(Program.slug == slug).options(
-                selectinload(Program.assets),
-                selectinload(Program.reward_tiers),
-            )
-        )
-        return result.scalars().first()
-
-    @classmethod
-    async def get_by_id_with_details(
-        cls,
-        session: AsyncSession,
-        program_id: UUID,
-    ) -> Program | None:
-        """
-        Get program by ID with assets and reward tiers
-        """
-        result = await session.execute(
-            select(Program).where(Program.id == program_id).options(
                 selectinload(Program.assets),
                 selectinload(Program.reward_tiers),
             )
@@ -235,24 +206,6 @@ class RewardTierRepository(BaseRepository[RewardTier]):
             select(RewardTier).where(RewardTier.program_id == program_id)
         )
         return result.scalars().all()
-
-    @classmethod
-    async def get_by_program_and_severity(
-        cls,
-        session: AsyncSession,
-        program_id: UUID,
-        severity: str,
-    ) -> RewardTier | None:
-        """
-        Get reward tier by program and severity
-        """
-        result = await session.execute(
-            select(RewardTier).where(
-                RewardTier.program_id == program_id,
-                RewardTier.severity == severity,
-            )
-        )
-        return result.scalars().first()
 
     @classmethod
     async def delete_by_program(

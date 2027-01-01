@@ -3,7 +3,7 @@
 // admin.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   padding: $space-6;
@@ -241,74 +241,6 @@
   color: $text-muted;
 }
 
-.error {
-  @include flex-center;
-  padding: $space-12;
-  color: $error-default;
-  font-size: $font-size-sm;
-}
-
-.modal {
-  position: fixed;
-  inset: 0;
-  z-index: $z-modal;
-  @include flex-center;
-}
-
-.modalOverlay {
-  @include absolute-fill;
-  background: rgb(0, 0, 0, 70%);
-}
-
-.modalContent {
-  position: relative;
-  width: 100%;
-  max-width: 400px;
-  margin: $space-4;
-  background: $bg-surface-100;
-  border: 1px solid $border-default;
-  border-radius: $radius-lg;
-  padding: $space-6;
-}
-
-.modalHeader {
-  @include flex-between;
-  margin-bottom: $space-5;
-}
-
-.modalTitle {
-  font-size: $font-size-lg;
-  font-weight: $font-weight-semibold;
-  color: $text-default;
-}
-
-.modalClose {
-  width: 32px;
-  height: 32px;
-  @include flex-center;
-  border: none;
-  border-radius: $radius-md;
-  background: transparent;
-  color: $text-light;
-  cursor: pointer;
-  @include transition-fast;
-
-  @include hover {
-    background: $bg-surface-200;
-    color: $text-default;
-  }
-
-  svg {
-    width: 20px;
-    height: 20px;
-  }
-}
-
-.form {
-  @include flex-column;
-  gap: $space-4;
-}
-
 .field {
   @include flex-column;
   gap: $space-2;
@@ -387,59 +319,6 @@
   }
 }
 
-.formActions {
-  display: flex;
-  gap: $space-3;
-  margin-top: $space-2;
-}
-
-.submitBtn {
-  flex: 1;
-  height: 44px;
-  @include flex-center;
-  background: $white;
-  border: none;
-  border-radius: $radius-md;
-  font-size: $font-size-sm;
-  font-weight: $font-weight-medium;
-  color: $black;
-  cursor: pointer;
-  @include transition-fast;
-
-  @include hover {
-    filter: brightness(0.9);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
-
-.cancelBtn {
-  flex: 1;
-  height: 44px;
-  @include flex-center;
-  background: transparent;
-  border: 1px solid $border-default;
-  border-radius: $radius-md;
-  font-size: $font-size-sm;
-  font-weight: $font-weight-medium;
-  color: $text-light;
-  cursor: pointer;
-  @include transition-fast;
-
-  @include hover {
-    background: $bg-surface-200;
-    color: $text-default;
-  }
-}
-
-.deleteConfirm {
-  @include flex-column;
-  gap: $space-4;
-}
-
 .deleteText {
   font-size: $font-size-sm;
   color: $text-light;
@@ -449,27 +328,4 @@
 .deleteEmail {
   font-weight: $font-weight-medium;
   color: $text-default;
-}
-
-.deleteBtn {
-  flex: 1;
-  height: 44px;
-  @include flex-center;
-  background: $error-default;
-  border: none;
-  border-radius: $radius-md;
-  font-size: $font-size-sm;
-  font-weight: $font-weight-medium;
-  color: $white;
-  cursor: pointer;
-  @include transition-fast;
-
-  @include hover {
-    filter: brightness(0.9);
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
 }

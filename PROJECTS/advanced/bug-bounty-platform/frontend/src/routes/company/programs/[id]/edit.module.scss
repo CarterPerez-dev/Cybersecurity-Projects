@@ -3,7 +3,7 @@
 // edit.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -50,6 +50,7 @@
 
 .sectionHeader {
   @include flex-between;
+  gap: $space-3;
   margin-bottom: $space-4;
 }
 
@@ -91,14 +92,8 @@
     border-color: $border-strong;
   }
 
-  &::-webkit-outer-spin-button,
-  &::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-
-  &[type='number'] {
-    -moz-appearance: textfield;
+  &[aria-invalid='true'] {
+    border-color: $error-default;
   }
 }
 
@@ -188,6 +183,40 @@
   }
 }
 
+.unsaved {
+  font-size: $font-size-sm;
+  color: $text-lighter;
+  text-align: right;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space-3;
+}
+
+.discardBtn {
+  height: 40px;
+  padding: 0 $space-5;
+  background: transparent;
+  border: 1px solid $border-default;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $text-light;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
 .addBtn {
   height: 36px;
   padding: 0 $space-4;
@@ -222,6 +251,7 @@
 
 .assetItem {
   @include flex-between;
+  gap: $space-3;
   padding: $space-3;
   background: $bg-surface-75;
   border: 1px solid $border-muted;
@@ -247,6 +277,12 @@
   font-size: $font-size-sm;
   font-family: $font-mono;
   color: $text-default;
+}
+
+.assetDescription {
+  font-size: $font-size-sm;
+  color: $text-light;
+  flex-basis: 100%;
 }
 
 .scopeBadge {
@@ -318,6 +354,11 @@
   flex-shrink: 0;
 }
 
+.rewardFields {
+  @include flex-column;
+  gap: $space-2;
+}
+
 .rewardInputs {
   display: flex;
   align-items: center;
@@ -345,14 +386,8 @@
     border-color: $border-strong;
   }
 
-  &::-webkit-outer-spin-button,
-  &::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-
-  &[type='number'] {
-    -moz-appearance: textfield;
+  &[aria-invalid='true'] {
+    border-color: $error-default;
   }
 }
 
@@ -360,16 +395,37 @@
   color: $text-muted;
 }
 
+.deleteText {
+  font-size: $font-size-sm;
+  color: $text-lighter;
+  line-height: $line-height-relaxed;
+}
+
+.deleteProgramBtn {
+  height: 36px;
+  padding: 0 $space-4;
+  background: transparent;
+  border: 1px solid $border-strong;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $error-light;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-selection;
+    border-color: $error-default;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
 .loading {
   @include flex-center;
   padding: $space-12;
   color: $text-muted;
-  font-size: $font-size-sm;
-}
-
-.error {
-  @include flex-center;
-  padding: $space-12;
-  color: $error-default;
   font-size: $font-size-sm;
 }

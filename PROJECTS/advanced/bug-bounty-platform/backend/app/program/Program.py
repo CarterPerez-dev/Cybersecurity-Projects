@@ -4,10 +4,10 @@ Program.py
 
 Database model of a bug bounty program
 
-is_visible_to decides who may see a program. is_public compares the
-visibility alone and is true for a draft too, so it cannot replace that
-check. excerpt is calculated by the database, which lets a list show the
-start of a description without loading all of it.
+is_visible_to decides who may see a program. The visibility alone does
+not, because a draft can be public and still nobody else may see it.
+excerpt is calculated by the database, which lets a list show the start
+of a description without loading all of it.
 
 Connects to:
   User.py - the owner, called company whatever its role is
@@ -35,6 +35,7 @@ from config import (
     PROGRAM_SLUG_MAX_LENGTH,
     ProgramStatus,
     ProgramVisibility,
+    RESPONSE_SLA_HOURS_DEFAULT,
     SafeEnum,
     UserRole,
 )
@@ -85,7 +86,9 @@ class Program(Base, UUIDMixin, TimestampMixin):
                     PROGRAM_EXCERPT_LENGTH)
     )
 
-    response_sla_hours: Mapped[int] = mapped_column(default = 72)
+    response_sla_hours: Mapped[int] = mapped_column(
+        default = RESPONSE_SLA_HOURS_DEFAULT
+    )
 
     status: Mapped[ProgramStatus] = mapped_column(
         SafeEnum(ProgramStatus),
@@ -129,13 +132,6 @@ class Program(Base, UUIDMixin, TimestampMixin):
         Check if program is accepting submissions
         """
         return self.status == ProgramStatus.ACTIVE
-
-    @property
-    def is_public(self) -> bool:
-        """
-        Check if the visibility is public, whatever the status is
-        """
-        return self.visibility == ProgramVisibility.PUBLIC
 
     def is_visible_to(self, viewer: User | None) -> bool:
         """

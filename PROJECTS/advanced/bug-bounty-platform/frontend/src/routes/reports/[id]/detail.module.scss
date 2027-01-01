@@ -3,7 +3,7 @@
 // detail.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -33,10 +33,34 @@
   }
 }
 
+.titleRow {
+  @include flex-between;
+  gap: $space-4;
+  flex-wrap: wrap;
+}
+
 .title {
   font-size: $font-size-2xl;
   font-weight: $font-weight-semibold;
   color: $text-default;
+}
+
+.editBtn {
+  height: 40px;
+  padding: 0 $space-4;
+  background: transparent;
+  border: 1px solid $border-default;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $text-light;
+  flex-shrink: 0;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
 }
 
 .layout {
@@ -209,12 +233,5 @@
   @include flex-center;
   padding: $space-12;
   color: $text-muted;
-  font-size: $font-size-sm;
-}
-
-.error {
-  @include flex-center;
-  padding: $space-12;
-  color: $error-default;
   font-size: $font-size-sm;
 }

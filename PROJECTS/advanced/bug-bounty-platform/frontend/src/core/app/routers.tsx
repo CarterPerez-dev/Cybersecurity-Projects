@@ -7,7 +7,11 @@
 // The router does not look at the folders in routes/, so a new page needs an
 // entry here. A page is downloaded when somebody opens it, and its file has to
 // export it as Component. ProtectedRoute asks for a login or the admin role.
-// /unauthorized and unknown addresses show the landing page.
+// Between the Shell and its pages is a route without a path. If a page crashes,
+// PageError takes its place there, so the menu keeps working, and the router
+// clears the error when another page is opened. The outermost route does the same
+// for everything outside of the Shell. /unauthorized and unknown addresses show
+// the landing page.
 //
 // Connects to:
 //   config.ts - ROUTES, only addresses with a slug or an ID are written out here
@@ -20,27 +24,41 @@ import { createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { UserRole } from '@/api/types'
 import { ROUTES } from '@/config'
 import { ProtectedRoute } from './protected-route'
-import { Shell } from './shell'
+import { PageError, PageLoading, Shell } from './shell'
+
+const inShell = (pages: RouteObject[]): RouteObject[] => [
+  {
+    element: <Shell />,
+    children: [
+      {
+        hydrateFallbackElement: <PageLoading />,
+        errorElement: <PageError />,
+        children: pages,
+      },
+    ],
+  },
+]
 
 const routes: RouteObject[] = [
   {
-    path: ROUTES.HOME,
-    lazy: () => import('@/routes/landing'),
-  },
-  {
-    path: ROUTES.LOGIN,
-    lazy: () => import('@/routes/login'),
-  },
-  {
-    path: ROUTES.REGISTER,
-    lazy: () => import('@/routes/register'),
-  },
-  {
-    element: <ProtectedRoute />,
+    hydrateFallbackElement: <PageLoading />,
+    errorElement: <PageError />,
     children: [
       {
-        element: <Shell />,
-        children: [
+        path: ROUTES.HOME,
+        lazy: () => import('@/routes/landing'),
+      },
+      {
+        path: ROUTES.LOGIN,
+        lazy: () => import('@/routes/login'),
+      },
+      {
+        path: ROUTES.REGISTER,
+        lazy: () => import('@/routes/register'),
+      },
+      {
+        element: <ProtectedRoute />,
+        children: inShell([
           {
             path: ROUTES.DASHBOARD,
             lazy: () => import('@/routes/dashboard'),
@@ -89,16 +107,11 @@ const routes: RouteObject[] = [
             path: '/company/reports/:id',
             lazy: () => import('@/routes/company/reports/[id]'),
           },
-        ],
+        ]),
       },
-    ],
-  },
-  {
-    element: <ProtectedRoute allowedRoles={[UserRole.ADMIN]} />,
-    children: [
       {
-        element: <Shell />,
-        children: [
+        element: <ProtectedRoute allowedRoles={[UserRole.ADMIN]} />,
+        children: inShell([
           {
             path: ROUTES.ADMIN.DASHBOARD,
             lazy: () => import('@/routes/admin/stats'),
@@ -115,17 +128,17 @@ const routes: RouteObject[] = [
             path: ROUTES.ADMIN.REPORTS,
             lazy: () => import('@/routes/admin/reports'),
           },
-        ],
+        ]),
+      },
+      {
+        path: ROUTES.UNAUTHORIZED,
+        lazy: () => import('@/routes/landing'),
+      },
+      {
+        path: '*',
+        lazy: () => import('@/routes/landing'),
       },
     ],
-  },
-  {
-    path: ROUTES.UNAUTHORIZED,
-    lazy: () => import('@/routes/landing'),
-  },
-  {
-    path: '*',
-    lazy: () => import('@/routes/landing'),
   },
 ]
 

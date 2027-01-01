@@ -8,16 +8,19 @@ They read the compose files, the Dockerfiles and the nginx configuration,
 and run setup.sh on a copy. No container is started.
 
 Tests:
-  setup.sh generates missing secrets and keeps every value that is set with =
+  setup.sh generates missing secrets and keeps every value that is set
   No stack starts without its secrets, and all parts agree on the passwords
+  Every setting is read and changes something, the dev server finds the backend
   Production publishes nginx alone, and every port is on 127.0.0.1
   Connection pools and password hashes of all workers fit into their limits
+  A container is healthy without the ones behind it, and nginx waits longest
   nginx forwards the real address, sends its headers and limits the body
 
 Connects to:
-  config.py, security.py - Settings, limits of a report and DUMMY_HASH
+  config.py, security.py - Settings, deadlines, limits of a report, DUMMY_HASH
   setup.sh, justfile, .env.example - copied into a folder of the test
   compose.yml, dev.compose.yml, cloudflared.compose.yml - under test
+  vite.config.ts, api.config.ts - read two of the settings
 """
 
 import os
@@ -35,14 +38,19 @@ import yaml
 from dotenv import dotenv_values
 
 from config import (
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
+    DATABASE_POOL_TIMEOUT_SECONDS,
+    DATABASE_STATEMENT_TIMEOUT_SECONDS,
+    HEALTH_CHECK_TIMEOUT_SECONDS,
     PASSWORD_HASHING_THREADS,
+    REDIS_TIMEOUT_SECONDS,
     REPORT_DESCRIPTION_MAX_LENGTH,
     REPORT_IMPACT_MAX_LENGTH,
     REPORT_STEPS_MAX_LENGTH,
     REPORT_TITLE_MAX_LENGTH,
-    ROOT_PATH,
     Settings,
 )
+from conftest import ROOT_PATH
 from core.security import DUMMY_HASH
 
 
@@ -72,6 +80,11 @@ WITH_A_VALUE = [
     "POSTGRES_PASSWORD = mine",
     "export POSTGRES_PASSWORD=mine",
 ]
+WITH_A_COLON = [
+    "{name}: {value}",
+    "{name}:{value}",
+    "  export {name} : {value}",
+]
 
 FIRST_REVISION = "801b86be184b"
 MIGRATION_RECIPES = [
@@ -89,6 +102,11 @@ POSTGRES_MAX_CONNECTIONS = 100
 POSTGRES_RESERVED_CONNECTIONS = 3
 
 IDLE_BACKEND_MIB = 400
+
+CLOSING_SECONDS = 2
+
+READ_VITE = ["vite.config.ts", "src/core/api/api.config.ts"]
+READ_BY_UVICORN = {"FORWARDED_ALLOW_IPS"}
 
 ESCAPED_CHARACTER = r"\u4e2d"
 MAX_BODY_BYTES = 1024**2
@@ -248,6 +266,31 @@ def test_setup_keeps_a_secret_however_it_is_written(checkout: Path, line: str):
     )
 
     assert run_setup(checkout) == {**first, "POSTGRES_PASSWORD": "mine"}
+
+
+@pytest.mark.parametrize("name", SECRETS)
+@pytest.mark.parametrize("line", WITH_A_COLON)
+def test_setup_reads_a_colon_like_an_equals_sign(
+    checkout: Path,
+    name: str,
+    line: str,
+):
+    """
+    Compose does, and a second line for the same name would replace the password in use
+    """
+    first = run_setup(checkout)
+    env_file = checkout / ".env"
+    filled, blank = [line.format(name = name, value = value) for value in ("mine", "")]
+
+    env_file.write_text(env_file.read_text().replace(f"{name}={first[name]}", filled))
+    subprocess.run([BASH, "setup.sh"], cwd = checkout, check = True)
+    kept = env_file.read_text()
+    env_file.write_text(kept.replace(filled, blank))
+    second = run_setup(checkout)
+
+    assert [text for text in kept.splitlines() if name in text] == [filled]
+    assert re.fullmatch(r"[0-9a-f]{64}", second[name])
+    assert second == {**first, name: second[name]}
 
 
 def test_setup_fails_if_it_cannot_generate_a_secret(checkout: Path):
@@ -423,6 +466,103 @@ def test_dev_frontend_installs_new_packages_when_it_starts():
 
     assert "frontend_modules:/app/node_modules" in volumes
     assert "pnpm install && exec pnpm dev" in start
+
+
+def test_dev_frontend_reaches_the_backend_without_nginx():
+    """
+    Its own port shows the same pages, and inside of its container nothing is on localhost
+    """
+    stack = services("dev.compose.yml")
+    frontend, backend = stack["frontend"], stack["backend"]
+    port = backend["ports"][0].split(":")[-1]
+
+    assert environment(frontend, {})["VITE_API_TARGET"] == f"http://backend:{port}"
+    assert set(frontend["networks"]) & set(backend["networks"])
+
+
+def test_vite_on_the_host_finds_the_backend_of_the_dev_stack():
+    """
+    Whoever runs only the frontend outside of Docker needs nothing but the sample file
+    """
+    example = dotenv_values(PROJECT_ROOT / ".env.example")
+
+    assert example["VITE_API_TARGET"] == (
+        f"http://localhost:{example['BACKEND_HOST_PORT']}"
+    )
+
+
+def test_every_setting_is_read_by_something():
+    """
+    A setting that does nothing lets somebody look for the mistake in the wrong place
+    """
+    app = "".join(
+        path.read_text() for path in (PROJECT_ROOT / "backend" / "app").rglob("*.py")
+    )
+    compose = "".join(path.read_text() for path in PROJECT_ROOT.glob("*compose.yml"))
+    vite = "".join((PROJECT_ROOT / "frontend" / name).read_text() for name in READ_VITE)
+    read_by_the_app = set(re.findall(r"(?:settings|self)\.([A-Z_]+)\b", app))
+    read_by_vite = set(re.findall(r"env\.(\w+)", vite))
+    read_by_compose = {name for name, *_ in VARIABLE.findall(compose)}
+    read = read_by_the_app | read_by_vite | read_by_compose | READ_BY_UVICORN
+    set_by_compose = {
+        entry.split("=")[0]
+        for name in COMPOSE_FILES
+        for entry in services(name)["backend"]["environment"]
+    }
+
+    assert Settings.model_fields.keys() <= read_by_the_app
+    assert dotenv_values(PROJECT_ROOT / ".env.example").keys() <= read
+    assert set_by_compose <= read
+
+
+def test_every_setting_of_the_sample_file_changes_something():
+    """
+    What compose gives the backend as a fixed value wins over the same name in .env
+    """
+    fixed = [
+        {
+            entry.split("=")[0]
+            for entry in services(name)["backend"]["environment"]
+            if not VARIABLE.search(entry)
+        }
+        for name in COMPOSE_FILES
+    ]
+    example = dotenv_values(PROJECT_ROOT / ".env.example")
+
+    assert example.keys() & set.intersection(*fixed) == set()
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_health_of_the_backend_container_depends_on_the_app_alone(compose_file: str):
+    """
+    A database that is away for a moment is no reason to call every backend unhealthy
+    """
+    checks = [str(services(compose_file)["backend"]["healthcheck"]["test"])]
+    dockerfile = PROJECT_ROOT / "infra" / "docker" / "fastapi.prod.dockerfile"
+    checks += re.findall(r"^HEALTHCHECK .+\n.+$", dockerfile.read_text(), re.MULTILINE)
+
+    assert len(checks) == 2
+    for check in checks:
+        assert re.findall(r"http://localhost:8000(/[^']*)'", check) == ["/health"]
+
+
+@pytest.mark.parametrize("config", ["dev.nginx", "prod.nginx"])
+def test_backend_gives_up_on_the_database_before_nginx_gives_up_on_the_backend(
+    config: str,
+):
+    """
+    A request can wait for the limiter, for a free connection and for an answer on it
+    """
+    text = (PROJECT_ROOT / "infra" / "nginx" / config).read_text()
+    api = re.search(r"location /api/ \{.*?\n    \}", text, re.DOTALL)[0]
+    patience = int(re.search(r"proxy_read_timeout (\d+)s;", api)[1])
+
+    longest = REDIS_TIMEOUT_SECONDS + DATABASE_POOL_TIMEOUT_SECONDS + max(
+        DATABASE_CONNECT_TIMEOUT_SECONDS,
+        DATABASE_STATEMENT_TIMEOUT_SECONDS + CLOSING_SECONDS,
+    )
+    assert longest < patience
+    assert HEALTH_CHECK_TIMEOUT_SECONDS < DATABASE_STATEMENT_TIMEOUT_SECONDS
 
 
 def test_production_publishes_nginx_only():

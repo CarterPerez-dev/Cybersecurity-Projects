@@ -5,24 +5,28 @@
 // Form for creating a program
 //
 // The slug follows the name until it is changed by hand, and it is fixed once
-// the program exists. What is typed survives a reload. If the API refuses the
-// program, useCreateProgram shows the reason and the text stays in the form, so
-// the catch block has nothing to do.
+// the program exists. What is typed survives a reload. A response time that is
+// no whole number of hours is not sent, and the field says what it takes. If the
+// API refuses the program, useCreateProgram shows the reason and the text stays
+// in the form.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
 //
 // Connects to:
-//   usePrograms.ts - useCreateProgram sends the program
+//   usePrograms.ts - useCreateProgram sends the program and clears the draft
 //   program.form.store.ts - keeps the draft until it is sent, or until a logout
+//   program.types.ts, field-error.tsx - read the response time, or say so
 //   edit.tsx - opens next, for the scope and the rewards
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useCreateProgram } from '@/api/hooks'
-import { ProgramVisibility } from '@/api/types'
-import { ROUTES } from '@/config'
+import { ProgramVisibility, parseSlaHours } from '@/api/types'
+import { PROGRAM_CONSTRAINTS, ROUTES, SLA_HINT } from '@/config'
+import { FieldError } from '@/core/app/field-error'
 import { useProgramFormStore } from '@/core/lib'
 import styles from './new.module.scss'
 
@@ -32,12 +36,13 @@ function generateSlug(name: string): string {
     .replace(/[^a-z0-9\s-]/g, '')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
-    .slice(0, 100)
+    .slice(0, PROGRAM_CONSTRAINTS.SLUG_MAX_LENGTH)
 }
 
 export function Component(): React.ReactElement {
   const navigate = useNavigate()
   const createProgram = useCreateProgram()
+  const [hasTriedToSend, setHasTriedToSend] = useState(false)
 
   const {
     name,
@@ -52,7 +57,6 @@ export function Component(): React.ReactElement {
     setRules,
     setResponseSlaHours,
     setVisibility,
-    clearForm,
   } = useProgramFormStore()
 
   const handleNameChange = (value: string): void => {
@@ -62,21 +66,28 @@ export function Component(): React.ReactElement {
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
+  const slaHours = parseSlaHours(responseSlaHours)
+  const slaError = hasTriedToSend && slaHours === undefined ? SLA_HINT : undefined
 
-    try {
-      const program = await createProgram.mutateAsync({
+  const handleSubmit = (e: React.FormEvent): void => {
+    e.preventDefault()
+    setHasTriedToSend(true)
+    if (slaHours === undefined) return
+
+    createProgram.mutate(
+      {
         name,
         slug,
         description: description || undefined,
         rules: rules || undefined,
-        response_sla_hours: responseSlaHours,
+        response_sla_hours: slaHours,
         visibility,
-      })
-      clearForm()
-      navigate(ROUTES.COMPANY.EDIT_PROGRAM(program.slug))
-    } catch {}
+      },
+      {
+        onSuccess: (program) =>
+          navigate(ROUTES.COMPANY.EDIT_PROGRAM(program.slug)),
+      }
+    )
   }
 
   return (
@@ -106,7 +117,7 @@ export function Component(): React.ReactElement {
               className={styles.input}
               placeholder="My Company Security"
               required
-              maxLength={255}
+              maxLength={PROGRAM_CONSTRAINTS.NAME_MAX_LENGTH}
               autoComplete="off"
             />
           </div>
@@ -125,7 +136,7 @@ export function Component(): React.ReactElement {
                 className={styles.slugInput}
                 placeholder="my-company"
                 required
-                maxLength={100}
+                maxLength={PROGRAM_CONSTRAINTS.SLUG_MAX_LENGTH}
                 pattern="[a-z0-9\-]+"
               />
             </div>
@@ -145,7 +156,7 @@ export function Component(): React.ReactElement {
               className={styles.textarea}
               placeholder="Brief description of your program..."
               rows={4}
-              maxLength={10000}
+              maxLength={PROGRAM_CONSTRAINTS.DESCRIPTION_MAX_LENGTH}
             />
           </div>
 
@@ -160,7 +171,7 @@ export function Component(): React.ReactElement {
               className={styles.textarea}
               placeholder="Disclosure policy, testing guidelines, out of bounds activities..."
               rows={6}
-              maxLength={50000}
+              maxLength={PROGRAM_CONSTRAINTS.RULES_MAX_LENGTH}
             />
             <span className={styles.hint}>
               Define what researchers can and cannot do
@@ -177,19 +188,14 @@ export function Component(): React.ReactElement {
                 type="text"
                 inputMode="numeric"
                 value={responseSlaHours}
-                onChange={(e) => {
-                  const val = e.target.value.replace(/[^0-9]/g, '')
-                  if (val) {
-                    const num = Number(val)
-                    if (num >= 1 && num <= 720) {
-                      setResponseSlaHours(num)
-                    }
-                  }
-                }}
+                onChange={(e) => setResponseSlaHours(e.target.value)}
                 className={styles.input}
-                placeholder="72"
+                placeholder={String(PROGRAM_CONSTRAINTS.SLA_HOURS_DEFAULT)}
+                aria-invalid={slaError !== undefined}
+                aria-describedby={slaError && 'sla-error'}
               />
               <span className={styles.hint}>Expected time to first response</span>
+              <FieldError id="sla-error" message={slaError} />
             </div>
 
             <div className={styles.field}>

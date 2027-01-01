@@ -6,13 +6,13 @@ Tests for sign-up, for one's own account and for the list of users
 
 An account can be read by its owner and by admins. Everybody else gets the
 404 of an account that does not exist, because lists of programs show the
-IDs of their owners.
+IDs of their owners. The pages of the list are in test_pagination.py.
 
 Tests:
   Sign-up refuses a taken address and a weak password
   Users can change their name and clear it
   The account of somebody else is not found, except by an admin
-  The list of users is for admins
+  The list of users is for admins, who can filter it by role
 
 Connects to:
   user/routes.py, admin/routes.py - the routes under test
@@ -35,13 +35,6 @@ def url_user_by_id(user_id: str) -> str:
     Path of one account under /v1/users
     """
     return f"{URL_USERS}/{user_id}"
-
-
-def url_admin_user_by_id(user_id: str) -> str:
-    """
-    Path of one account under /v1/admin/users
-    """
-    return f"{URL_ADMIN_USERS}/{user_id}"
 
 
 @pytest.mark.asyncio
@@ -249,46 +242,29 @@ async def test_list_users_admin_only(
 async def test_list_users_as_admin(
     client: AsyncClient,
     admin_user: User,
+    test_user: User,
     admin_auth_headers: dict[str,
                              str],
 ):
     """
-    Admin can list users with pagination
+    Admin sees every account, and the filter leaves those with one role
     """
-    response = await client.get(
-        URL_ADMIN_USERS,
-        headers = admin_auth_headers,
-    )
+    found = {}
+    for role in (None, "user", "admin", "company"):
+        response = await client.get(
+            URL_ADMIN_USERS,
+            headers = admin_auth_headers,
+            params = {"role": role} if role else {},
+        )
+        page = response.json()
+        found[role] = {item["email"] for item in page["items"]}
+        assert response.status_code == 200
+        assert page["total"] == len(page["items"])
 
-    assert response.status_code == 200
-    data = response.json()
-    assert "items" in data
-    assert "total" in data
-    assert "page" in data
-    assert "size" in data
-    assert isinstance(data["items"], list)
-
-
-@pytest.mark.asyncio
-async def test_list_users_pagination(
-    client: AsyncClient,
-    admin_user: User,
-    admin_auth_headers: dict[str,
-                             str],
-):
-    """
-    The response repeats the page and the size that were asked for
-    """
-    response = await client.get(
-        URL_ADMIN_USERS,
-        headers = admin_auth_headers,
-        params = {
-            "page": 1,
-            "size": 5
-        },
-    )
-
-    assert response.status_code == 200
-    data = response.json()
-    assert data["page"] == 1
-    assert data["size"] == 5
+    assert found == {
+        None: {admin_user.email,
+               test_user.email},
+        "user": {test_user.email},
+        "admin": {admin_user.email},
+        "company": set(),
+    }

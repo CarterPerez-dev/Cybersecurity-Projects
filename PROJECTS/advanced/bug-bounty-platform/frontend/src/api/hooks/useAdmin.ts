@@ -4,10 +4,12 @@
 //
 // Hooks for the admin panel: accounts, programs, reports and statistics
 //
-// Every answer is checked with a zod schema before a page gets it. After a
-// change the hooks edit the lists in the cache and do not load them again.
-// useAdminUsersWithStats asks for the same list as useAdminUsers, but also
-// checks the counts and the reputation in it. No page uses it or useAdminUser.
+// Every answer is checked with a zod schema before a page gets it. After a change
+// query.config.ts loads everything again that is on the screen. An account takes its
+// programs and reports along when it is deleted, the statistics count all of them,
+// and a filter or a page can have to give up an entry, so the browser cannot know
+// what a list looks like afterwards. A deletion also takes all copies that are not
+// on the screen out of the cache, because some of them have nothing left to load.
 //
 // Key exports:
 //   useAdminUsers, usePlatformStats and the others - load what the pages show
@@ -16,6 +18,7 @@
 // Connects to:
 //   admin.types.ts, user.types.ts - types, messages and checks for the answers
 //   api.config.ts, errors.ts - the client, and the texts for errors
+//   query.config.ts - what happens to all copies after a change
 //   index.tsx of each admin page - uses the hooks
 // ===================
 
@@ -38,13 +41,11 @@ import {
   type AdminReportUpdate,
   AdminResponseError,
   type AdminUserCreateRequest,
-  type AdminUserListResponse,
   type AdminUserUpdateRequest,
   isValidAdminProgramListResponse,
   isValidAdminProgramResponse,
   isValidAdminReportListResponse,
   isValidAdminReportResponse,
-  isValidAdminUserListResponse,
   isValidPlatformStatsResponse,
   isValidUserListResponse,
   isValidUserResponse,
@@ -56,28 +57,15 @@ import {
   UserResponseError,
 } from '@/api/types'
 import { API_ENDPOINTS, PAGINATION, QUERY_KEYS } from '@/config'
-import { apiClient, getErrorMessage, QUERY_STRATEGIES } from '@/core/api'
+import { apiClient, getErrorMessage } from '@/core/api'
 
 export const adminQueries = {
-  all: () => QUERY_KEYS.ADMIN.ALL,
   stats: () => QUERY_KEYS.ADMIN.STATS(),
-  users: {
-    all: () => QUERY_KEYS.ADMIN.USERS.ALL(),
-    lists: () => QUERY_KEYS.ADMIN.USERS.LISTS(),
-    list: (page: number, size: number, role?: string) =>
-      QUERY_KEYS.ADMIN.USERS.LIST(page, size, role),
-    byId: (id: string) => QUERY_KEYS.ADMIN.USERS.BY_ID(id),
-  },
-  programs: {
-    all: () => QUERY_KEYS.ADMIN.PROGRAMS.ALL(),
-    list: (page: number, size: number, status?: string) =>
-      QUERY_KEYS.ADMIN.PROGRAMS.LIST(page, size, status),
-  },
-  reports: {
-    all: () => QUERY_KEYS.ADMIN.REPORTS.ALL(),
-    list: (page: number, size: number, status?: string, severity?: string) =>
-      QUERY_KEYS.ADMIN.REPORTS.LIST(page, size, status, severity),
-  },
+  users: (page: number, size: number) => QUERY_KEYS.ADMIN.USERS(page, size),
+  programs: (page: number, size: number, status?: string) =>
+    QUERY_KEYS.ADMIN.PROGRAMS(page, size, status),
+  reports: (page: number, size: number, status?: string, severity?: string) =>
+    QUERY_KEYS.ADMIN.REPORTS(page, size, status, severity),
 } as const
 
 interface UseAdminUsersParams {
@@ -111,34 +99,8 @@ export const useAdminUsers = (
   const size = params.size ?? PAGINATION.DEFAULT_SIZE
 
   return useQuery({
-    queryKey: adminQueries.users.list(page, size),
+    queryKey: adminQueries.users(page, size),
     queryFn: () => fetchAdminUsers(page, size),
-    ...QUERY_STRATEGIES.standard,
-  })
-}
-
-const fetchAdminUserById = async (id: string): Promise<UserResponse> => {
-  const response = await apiClient.get<unknown>(
-    API_ENDPOINTS.ADMIN.USERS.BY_ID(id)
-  )
-  const data: unknown = response.data
-
-  if (!isValidUserResponse(data)) {
-    throw new UserResponseError(
-      USER_ERROR_MESSAGES.INVALID_USER_RESPONSE,
-      API_ENDPOINTS.ADMIN.USERS.BY_ID(id)
-    )
-  }
-
-  return data
-}
-
-export const useAdminUser = (id: string): UseQueryResult<UserResponse, Error> => {
-  return useQuery({
-    queryKey: adminQueries.users.byId(id),
-    queryFn: () => fetchAdminUserById(id),
-    enabled: id.length > 0,
-    ...QUERY_STRATEGIES.standard,
   })
 }
 
@@ -166,22 +128,9 @@ export const useAdminCreateUser = (): UseMutationResult<
   Error,
   AdminUserCreateRequest
 > => {
-  const queryClient = useQueryClient()
-
   return useMutation({
     mutationFn: performAdminCreateUser,
-    onSuccess: (newUser: UserResponse): void => {
-      queryClient.setQueriesData<UserListResponse>(
-        { queryKey: adminQueries.users.lists() },
-        (oldData) => {
-          if (!oldData) return oldData
-          return {
-            ...oldData,
-            items: [newUser, ...oldData.items],
-            total: oldData.total + 1,
-          }
-        }
-      )
+    onSuccess: (): void => {
       toast.success(USER_SUCCESS_MESSAGES.CREATED)
     },
     onError: (error: Error): void => {
@@ -223,27 +172,9 @@ export const useAdminUpdateUser = (): UseMutationResult<
   Error,
   AdminUpdateUserParams
 > => {
-  const queryClient = useQueryClient()
-
   return useMutation({
     mutationFn: performAdminUpdateUser,
-    onSuccess: (
-      updatedUser: UserResponse,
-      variables: AdminUpdateUserParams
-    ): void => {
-      queryClient.setQueryData(adminQueries.users.byId(variables.id), updatedUser)
-      queryClient.setQueriesData<UserListResponse>(
-        { queryKey: adminQueries.users.lists() },
-        (oldData) => {
-          if (!oldData) return oldData
-          return {
-            ...oldData,
-            items: oldData.items.map((user) =>
-              user.id === updatedUser.id ? updatedUser : user
-            ),
-          }
-        }
-      )
+    onSuccess: (): void => {
       toast.success(USER_SUCCESS_MESSAGES.UPDATED)
     },
     onError: (error: Error): void => {
@@ -265,27 +196,12 @@ export const useAdminDeleteUser = (): UseMutationResult<void, Error, string> => 
 
   return useMutation({
     mutationFn: performAdminDeleteUser,
-    onSuccess: (_, deletedId: string): void => {
-      queryClient.removeQueries({ queryKey: adminQueries.users.byId(deletedId) })
-      queryClient.setQueriesData<UserListResponse>(
-        { queryKey: adminQueries.users.lists() },
-        (oldData) => {
-          if (!oldData) return oldData
-          return {
-            ...oldData,
-            items: oldData.items.filter((user) => user.id !== deletedId),
-            total: oldData.total - 1,
-          }
-        }
-      )
+    onSuccess: (): void => {
+      queryClient.removeQueries({ type: 'inactive' })
       toast.success(USER_SUCCESS_MESSAGES.DELETED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof UserResponseError
-          ? error.message
-          : getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_DELETE)
-      toast.error(message)
+      toast.error(getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_DELETE))
     },
   })
 }
@@ -311,7 +227,6 @@ export const usePlatformStats = (): UseQueryResult<
   return useQuery({
     queryKey: adminQueries.stats(),
     queryFn: fetchPlatformStats,
-    ...QUERY_STRATEGIES.standard,
   })
 }
 
@@ -356,9 +271,8 @@ export const useAdminPrograms = (
   const size = params.size ?? PAGINATION.DEFAULT_SIZE
 
   return useQuery({
-    queryKey: adminQueries.programs.list(page, size, params.status),
+    queryKey: adminQueries.programs(page, size, params.status),
     queryFn: () => fetchAdminPrograms(page, size, params.status),
-    ...QUERY_STRATEGIES.standard,
   })
 }
 
@@ -391,23 +305,9 @@ export const useAdminUpdateProgram = (): UseMutationResult<
   Error,
   AdminUpdateProgramParams
 > => {
-  const queryClient = useQueryClient()
-
   return useMutation({
     mutationFn: performAdminUpdateProgram,
-    onSuccess: (updatedProgram: AdminProgramResponse): void => {
-      queryClient.setQueriesData<AdminProgramListResponse>(
-        { queryKey: adminQueries.programs.all() },
-        (oldData) => {
-          if (!oldData) return oldData
-          return {
-            ...oldData,
-            items: oldData.items.map((program) =>
-              program.id === updatedProgram.id ? updatedProgram : program
-            ),
-          }
-        }
-      )
+    onSuccess: (): void => {
       toast.success(ADMIN_SUCCESS_MESSAGES.PROGRAM_UPDATED)
     },
     onError: (error: Error): void => {
@@ -433,26 +333,14 @@ export const useAdminDeleteProgram = (): UseMutationResult<
 
   return useMutation({
     mutationFn: performAdminDeleteProgram,
-    onSuccess: (_, deletedId: string): void => {
-      queryClient.setQueriesData<AdminProgramListResponse>(
-        { queryKey: adminQueries.programs.all() },
-        (oldData) => {
-          if (!oldData) return oldData
-          return {
-            ...oldData,
-            items: oldData.items.filter((program) => program.id !== deletedId),
-            total: oldData.total - 1,
-          }
-        }
-      )
+    onSuccess: (): void => {
+      queryClient.removeQueries({ type: 'inactive' })
       toast.success(ADMIN_SUCCESS_MESSAGES.PROGRAM_DELETED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof AdminResponseError
-          ? error.message
-          : getErrorMessage(error, ADMIN_ERROR_MESSAGES.FAILED_TO_DELETE_PROGRAM)
-      toast.error(message)
+      toast.error(
+        getErrorMessage(error, ADMIN_ERROR_MESSAGES.FAILED_TO_DELETE_PROGRAM)
+      )
     },
   })
 }
@@ -503,14 +391,8 @@ export const useAdminReports = (
   const size = params.size ?? PAGINATION.DEFAULT_SIZE
 
   return useQuery({
-    queryKey: adminQueries.reports.list(
-      page,
-      size,
-      params.status,
-      params.severity
-    ),
+    queryKey: adminQueries.reports(page, size, params.status, params.severity),
     queryFn: () => fetchAdminReports(page, size, params.status, params.severity),
-    ...QUERY_STRATEGIES.standard,
   })
 }
 
@@ -543,23 +425,9 @@ export const useAdminUpdateReport = (): UseMutationResult<
   Error,
   AdminUpdateReportParams
 > => {
-  const queryClient = useQueryClient()
-
   return useMutation({
     mutationFn: performAdminUpdateReport,
-    onSuccess: (updatedReport: AdminReportResponse): void => {
-      queryClient.setQueriesData<AdminReportListResponse>(
-        { queryKey: adminQueries.reports.all() },
-        (oldData) => {
-          if (!oldData) return oldData
-          return {
-            ...oldData,
-            items: oldData.items.map((report) =>
-              report.id === updatedReport.id ? updatedReport : report
-            ),
-          }
-        }
-      )
+    onSuccess: (): void => {
       toast.success(ADMIN_SUCCESS_MESSAGES.REPORT_UPDATED)
     },
     onError: (error: Error): void => {
@@ -569,49 +437,5 @@ export const useAdminUpdateReport = (): UseMutationResult<
           : getErrorMessage(error, ADMIN_ERROR_MESSAGES.FAILED_TO_UPDATE_REPORT)
       toast.error(message)
     },
-  })
-}
-
-interface UseAdminUsersWithStatsParams {
-  page?: number
-  size?: number
-  role?: string
-}
-
-const fetchAdminUsersWithStats = async (
-  page: number,
-  size: number,
-  role?: string
-): Promise<AdminUserListResponse> => {
-  const params: Record<string, unknown> = { page, size }
-  if (role) {
-    params.role = role
-  }
-
-  const response = await apiClient.get<unknown>(API_ENDPOINTS.ADMIN.USERS.LIST, {
-    params,
-  })
-  const data: unknown = response.data
-
-  if (!isValidAdminUserListResponse(data)) {
-    throw new AdminResponseError(
-      ADMIN_ERROR_MESSAGES.INVALID_USER_LIST_RESPONSE,
-      API_ENDPOINTS.ADMIN.USERS.LIST
-    )
-  }
-
-  return data
-}
-
-export const useAdminUsersWithStats = (
-  params: UseAdminUsersWithStatsParams = {}
-): UseQueryResult<AdminUserListResponse, Error> => {
-  const page = params.page ?? PAGINATION.DEFAULT_PAGE
-  const size = params.size ?? PAGINATION.DEFAULT_SIZE
-
-  return useQuery({
-    queryKey: adminQueries.users.list(page, size, params.role),
-    queryFn: () => fetchAdminUsersWithStats(page, size, params.role),
-    ...QUERY_STRATEGIES.standard,
   })
 }

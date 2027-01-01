@@ -1,0 +1,53 @@
+// ===================
+// © AngelaMos | 2026
+// overtaken.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.overtaken {
+  @include flex-column;
+  gap: $space-3;
+  padding: $space-3;
+  background: $bg-surface-75;
+  border: 1px solid $border-strong;
+  border-radius: $radius-md;
+}
+
+.message {
+  font-size: $font-size-sm;
+  color: $accent-orange;
+}
+
+.text {
+  max-height: 200px;
+  overflow-y: auto;
+  font-size: $font-size-sm;
+  color: $text-light;
+  line-height: $line-height-relaxed;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space-2;
+}
+
+.button {
+  height: 36px;
+  padding: 0 $space-4;
+  background: transparent;
+  border: 1px solid $border-default;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $text-light;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
+}

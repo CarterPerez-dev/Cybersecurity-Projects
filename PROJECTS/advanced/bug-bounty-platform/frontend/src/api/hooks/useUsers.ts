@@ -2,21 +2,25 @@
 // © AngelaMos | 2025
 // useUsers.ts
 //
-// Hooks for sign-up, your own profile and an account by its ID
+// Hooks for sign-up and for the signed-in user
 //
-// Two hooks are called useUser. This one asks the server for an account, and
-// no page uses it. The one that the pages use is in auth.store.ts and returns
-// the signed-in user without a request.
+// A login brings the user along, and auth.store.ts keeps it. That is a copy as well,
+// and an admin or another browser can change the account behind it. So it is loaded
+// like all others, and the Shell puts what has arrived into the store. The key has
+// the ID of the account, so nobody gets the copy of the one before. As long as
+// nothing is loaded, the store has the last user that is known.
 //
 // Key exports:
 //   useRegister - creates an account, without logging in
+//   useCurrentUser - loads the signed-in user, once it is enabled
 //   useUpdateProfile - changes the name of the signed-in user
-//   useUser - an account, for its owner and for admins
 //
 // Connects to:
 //   user.types.ts, auth.types.ts - types, messages and the check of an answer
-//   auth.store.ts, useAuth.ts - updateUser and authQueries, for a changed profile
-//   register/index.tsx, settings/index.tsx - use the hooks
+//   auth.store.ts - who is signed in
+//   query.config.ts - NOT_LOADED, and what happens to all copies after a change
+//   shell.tsx - keeps the user in the store up to date
+//   register/index.tsx, settings/index.tsx - send the forms
 // ===================
 
 import {
@@ -37,38 +41,8 @@ import {
   type UserUpdateRequest,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient, getErrorMessage, QUERY_STRATEGIES } from '@/core/api'
-import { useAuthStore } from '@/core/lib'
-import { authQueries } from './useAuth'
-
-export const userQueries = {
-  all: () => QUERY_KEYS.USERS.ALL,
-  byId: (id: string) => QUERY_KEYS.USERS.BY_ID(id),
-  me: () => QUERY_KEYS.USERS.ME(),
-} as const
-
-const fetchUserById = async (id: string): Promise<UserResponse> => {
-  const response = await apiClient.get<unknown>(API_ENDPOINTS.USERS.BY_ID(id))
-  const data: unknown = response.data
-
-  if (!isValidUserResponse(data)) {
-    throw new UserResponseError(
-      USER_ERROR_MESSAGES.INVALID_USER_RESPONSE,
-      API_ENDPOINTS.USERS.BY_ID(id)
-    )
-  }
-
-  return data
-}
-
-export const useUser = (id: string): UseQueryResult<UserResponse, Error> => {
-  return useQuery({
-    queryKey: userQueries.byId(id),
-    queryFn: () => fetchUserById(id),
-    enabled: id.length > 0,
-    ...QUERY_STRATEGIES.standard,
-  })
-}
+import { apiClient, getErrorMessage, NOT_LOADED } from '@/core/api'
+import { useAuthStore, useUser } from '@/core/lib'
 
 const performRegister = async (
   data: UserCreateRequest
@@ -109,6 +83,32 @@ export const useRegister = (): UseMutationResult<
   })
 }
 
+const fetchCurrentUser = async (): Promise<UserResponse> => {
+  const response = await apiClient.get<unknown>(API_ENDPOINTS.AUTH.ME)
+  const responseData: unknown = response.data
+
+  if (!isValidUserResponse(responseData)) {
+    throw new UserResponseError(
+      USER_ERROR_MESSAGES.INVALID_USER_RESPONSE,
+      API_ENDPOINTS.AUTH.ME
+    )
+  }
+
+  return responseData
+}
+
+export const useCurrentUser = (
+  enabled = true
+): UseQueryResult<UserResponse, Error> => {
+  const user = useUser()
+
+  return useQuery({
+    queryKey: QUERY_KEYS.USERS.ME(user?.id),
+    queryFn: fetchCurrentUser,
+    enabled,
+  })
+}
+
 const performUpdateProfile = async (
   data: UserUpdateRequest
 ): Promise<UserResponse> => {
@@ -135,11 +135,13 @@ export const useUpdateProfile = (): UseMutationResult<
 
   return useMutation({
     mutationFn: performUpdateProfile,
-    onSuccess: (data: UserResponse): void => {
-      updateUser(data)
-
-      queryClient.setQueryData(authQueries.me(), data)
-      queryClient.setQueryData(userQueries.me(), data)
+    onSuccess: ({ id }: UserResponse, changes: UserUpdateRequest): void => {
+      queryClient.setQueryData<UserResponse>(
+        QUERY_KEYS.USERS.ME(id),
+        (copy) => copy && { ...copy, ...changes },
+        NOT_LOADED
+      )
+      updateUser(changes)
 
       toast.success(USER_SUCCESS_MESSAGES.PROFILE_UPDATED)
     },

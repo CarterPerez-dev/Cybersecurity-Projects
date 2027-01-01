@@ -13,37 +13,34 @@
 //
 // Connects to:
 //   useAdmin.ts - usePlatformStats loads the numbers
+//   report.types.ts, money.ts - names of the states, and formatMoney
+//   load-error.tsx - says why there is nothing to show
 //   routers.tsx - loads the page for admins
 // ===================
 
 import { usePlatformStats } from '@/api/hooks'
+import { REPORT_STATUS_LABELS, type ReportStatus } from '@/api/types'
+import { LoadError } from '@/core/app/load-error'
+import { formatMoney } from '@/core/lib'
 import styles from './stats.module.scss'
 
 export function Component(): React.ReactElement {
-  const { data: stats, isLoading } = usePlatformStats()
-
-  if (isLoading) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.loading}>Loading stats...</div>
-      </div>
-    )
-  }
+  const { data: stats, error, refetch } = usePlatformStats()
 
   if (!stats) {
     return (
       <div className={styles.page}>
-        <div className={styles.error}>Failed to load platform statistics</div>
+        {error ? (
+          <LoadError
+            subject="platform statistics"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : (
+          <div className={styles.loading}>Loading stats...</div>
+        )}
       </div>
     )
-  }
-
-  const formatCurrency = (cents: number): string => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-    }).format(cents / 100)
   }
 
   return (
@@ -95,7 +92,7 @@ export function Component(): React.ReactElement {
       <div className={styles.section}>
         <h2 className={styles.sectionTitle}>Total Bounties Paid</h2>
         <div className={styles.bountyTotal}>
-          {formatCurrency(stats.total_bounties_paid)}
+          {formatMoney(stats.total_bounties_paid)}
         </div>
       </div>
 
@@ -104,7 +101,9 @@ export function Component(): React.ReactElement {
         <div className={styles.statusGrid}>
           {Object.entries(stats.reports_by_status).map(([status, count]) => (
             <div key={status} className={styles.statusItem}>
-              <span className={styles.statusLabel}>{status}</span>
+              <span className={styles.statusLabel}>
+                {REPORT_STATUS_LABELS[status as ReportStatus] ?? status}
+              </span>
               <span className={styles.statusCount}>{count}</span>
             </div>
           ))}

@@ -5,16 +5,20 @@
 // Settings page for the name, the password and the sessions of a user
 //
 // Both forms are checked before they are sent, and a toast names the first
-// mistake. An empty name is sent as null, which clears it. Logging out of
-// all devices includes this one and leads to the login page.
+// mistake. The name is sent if somebody has typed one. An empty one is sent as null,
+// which clears it. An admin can change the name as well. Once that is loaded, the
+// form shows it and says so. Logging out of all devices includes this one and leads
+// to the login page.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
 //
 // Connects to:
-//   useUsers.ts - useUpdateProfile saves the name
+//   useUsers.ts - useCurrentUser loads the name, useUpdateProfile saves it
 //   useAuth.ts - useChangePassword and useLogoutAll
-//   auth.store.ts - useUser has the name and the address shown at first
+//   auth.store.ts - useUser, for what is shown until the user is loaded
+//   edits.ts, changed.fields.ts - what the form shows, and what is sent
+//   overtaken.tsx - says that the name was changed by somebody else
 //   user.types.ts, auth.types.ts - the schemas that check the forms
 //   routers.tsx - loads the page for signed-in users
 // ===================
@@ -23,19 +27,41 @@ import { useState } from 'react'
 import { LuEye, LuEyeOff } from 'react-icons/lu'
 import { toast } from 'sonner'
 import { useChangePassword, useLogoutAll } from '@/api/hooks/useAuth'
-import { useUpdateProfile } from '@/api/hooks/useUsers'
+import { useCurrentUser, useUpdateProfile } from '@/api/hooks/useUsers'
 import { passwordChangeRequestSchema, userUpdateRequestSchema } from '@/api/types'
-import { PASSWORD_HINT } from '@/config'
-import { useUser } from '@/core/lib'
+import { PASSWORD_HINT, USER_CONSTRAINTS } from '@/config'
+import { OvertakenFields } from '@/core/app/overtaken'
+import {
+  changedFields,
+  type Edits,
+  fieldsOf,
+  useEdits,
+  useUser,
+} from '@/core/lib'
 import styles from './settings.module.scss'
 
+interface Profile {
+  fullName: string
+}
+
+const LABELS: Record<keyof Profile, string> = { fullName: 'Full Name' }
+
 export function Component(): React.ReactElement {
-  const user = useUser()
+  const knownUser = useUser()
+  const { data: user = knownUser, dataUpdatedAt: loadedAt } = useCurrentUser()
   const updateProfile = useUpdateProfile()
   const changePassword = useChangePassword()
   const logoutAll = useLogoutAll()
 
-  const [fullName, setFullName] = useState(user?.full_name ?? '')
+  const [edits, setEdits] = useState<Edits<Profile>>({})
+  const { values, overtaken, edit, send } = useEdits({
+    saved: { fullName: user?.full_name ?? '' },
+    loadedAt,
+    edits,
+    changeEdits: setEdits,
+  })
+  const replaced = fieldsOf(overtaken)
+
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -46,9 +72,10 @@ export function Component(): React.ReactElement {
   const handleProfileUpdate = (e: React.FormEvent): void => {
     e.preventDefault()
 
-    const result = userUpdateRequestSchema.safeParse({
-      full_name: fullName.trim() || null,
-    })
+    const fullName = values.fullName.trim()
+    const result = userUpdateRequestSchema.safeParse(
+      changedFields({ full_name: fullName || null }, { ...user })
+    )
 
     if (!result.success) {
       const firstError = result.error.issues[0]
@@ -56,7 +83,7 @@ export function Component(): React.ReactElement {
       return
     }
 
-    updateProfile.mutate(result.data)
+    send({ fullName }, updateProfile.mutateAsync(result.data), replaced)
   }
 
   const handlePasswordChange = (e: React.FormEvent): void => {
@@ -134,17 +161,18 @@ export function Component(): React.ReactElement {
 
             <div className={styles.field}>
               <label className={styles.label} htmlFor="fullName">
-                Full Name
+                {LABELS.fullName}
               </label>
               <input
                 id="fullName"
                 type="text"
                 className={styles.input}
                 placeholder="Enter your full name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                maxLength={255}
+                value={values.fullName}
+                onChange={(e) => edit({ fullName: e.target.value })}
+                maxLength={USER_CONSTRAINTS.FULL_NAME_MAX_LENGTH}
               />
+              <OvertakenFields labels={replaced.map((field) => LABELS[field])} />
             </div>
 
             <button

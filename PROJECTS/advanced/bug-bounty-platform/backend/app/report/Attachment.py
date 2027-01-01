@@ -56,6 +56,7 @@ class Attachment(Base, UUIDMixin, TimestampMixin):
         ForeignKey("comments.id",
                    ondelete = "SET NULL"),
         default = None,
+        index = True,
     )
 
     filename: Mapped[str] = mapped_column(

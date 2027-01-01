@@ -1,0 +1,43 @@
+// ===================
+// © AngelaMos | 2026
+// load-error.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.error {
+  @include flex-column-center;
+  gap: $space-2;
+  padding: $space-8 $space-4;
+  text-align: center;
+}
+
+.message {
+  font-size: $font-size-sm;
+  color: $error-default;
+}
+
+.reason {
+  max-width: 100%;
+  font-size: $font-size-sm;
+  color: $text-lighter;
+  overflow-wrap: anywhere;
+}
+
+.retryBtn {
+  height: 36px;
+  margin-top: $space-2;
+  padding: 0 $space-4;
+  background: transparent;
+  border: 1px solid $border-default;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $text-light;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
+}

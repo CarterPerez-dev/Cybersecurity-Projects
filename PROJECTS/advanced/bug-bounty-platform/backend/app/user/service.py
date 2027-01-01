@@ -6,15 +6,14 @@ Business logic for accounts
 
 Whoever signs up with ADMIN_EMAIL becomes an admin as long as there is
 none. A password change ends every session of the user. Admins cannot
-delete, suspend or demote the last active admin. deactivate_user, which
-nothing calls yet, does not check that.
+delete, suspend or demote the last active admin.
 
 Key exports:
   UserService - accounts, for users and for admins
 
 Connects to:
   repository.py - queries for accounts
-  auth/repository.py - revokes refresh tokens at a password change
+  auth/repository.py - ends all sessions at a password change
   security.py - hashes and checks passwords
   dependencies.py - creates the service for a route
 """
@@ -40,7 +39,6 @@ from core.security import (
 from .schemas import (
     AdminUserCreate,
     UserCreate,
-    UserListResponse,
     UserResponse,
     UserUpdate,
     UserUpdateAdmin,
@@ -109,18 +107,6 @@ class UserService:
             raise UserNotFound(str(user_id))
         return await self.get_user_by_id(user_id)
 
-    async def get_user_model_by_id(
-        self,
-        user_id: UUID,
-    ) -> User:
-        """
-        Get user model by ID (for internal use)
-        """
-        user = await UserRepository.get_by_id(self.session, user_id)
-        if not user:
-            raise UserNotFound(str(user_id))
-        return user
-
     async def update_user(
         self,
         user: User,
@@ -160,35 +146,7 @@ class UserService:
             raise TokenRevokedError()
 
         await UserRepository.update_password(self.session, current, hashed)
-        await RefreshTokenRepository.revoke_all_user_tokens(self.session, current.id)
-
-    async def deactivate_user(
-        self,
-        user: User,
-    ) -> UserResponse:
-        """
-        Deactivate user account
-        """
-        updated = await UserRepository.update(self.session, user, is_active = False)
-        return UserResponse.model_validate(updated)
-
-    async def list_users(
-        self,
-        page: int,
-        size: int,
-    ) -> UserListResponse:
-        """
-        List users with pagination
-        """
-        skip = (page - 1) * size
-        users = await UserRepository.get_multi(self.session, skip = skip, limit = size)
-        total = await UserRepository.count(self.session)
-        return UserListResponse(
-            items = [UserResponse.model_validate(u) for u in users],
-            total = total,
-            page = page,
-            size = size,
-        )
+        await RefreshTokenRepository.end_all_sessions(self.session, current.id)
 
     async def admin_create_user(
         self,

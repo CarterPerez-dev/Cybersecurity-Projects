@@ -189,6 +189,7 @@ CREATE TABLE reports (
 CREATE INDEX ix_reports_program_id ON reports (program_id);
 CREATE INDEX ix_reports_researcher_id ON reports (researcher_id);
 CREATE INDEX ix_reports_status ON reports (status);
+CREATE INDEX ix_reports_duplicate_of_id ON reports (duplicate_of_id);
 ```
 
 **Key Fields:**
@@ -220,10 +221,12 @@ CREATE INDEX ix_reports_status ON reports (status);
 
    - `NEXT_STATUSES` in `backend/app/report/Report.py` holds these steps. Triage answers every other step with a 422, and the triage page offers only the steps that are possible
    - An admin can set any status, for example to reopen a report that was closed by mistake
+   - The researcher can change the text while the report is `new`, `triaging` or `needs_more_info`. Later it is what the decision was based on, and the answer is a 409
    - `Report.move_to` changes the status and the three timestamps together. A report that goes back loses the times of the stages it has left
 
 3. **Duplicates link to the original** - `duplicate_of_id`
    - The original must be another report of the same program and must not be a duplicate itself, so links cannot form a circle (`Report.can_duplicate`). [Locks](#requests-at-the-same-time) make this true for two links at the same moment as well
+   - The triage page asks for the address or the ID of the original once the status is `duplicate`. The link is optional, because the original may have come from somewhere else
 
 4. **CVSS and CWE** - Industry-standard classification
    - CVSS says how bad it is (4.0 to 6.9 is medium), CWE says what kind of mistake it is
@@ -338,18 +341,21 @@ CREATE TABLE reward_tiers (
 );
 
 ALTER TABLE reward_tiers ADD CONSTRAINT uq_reward_tiers_program_id UNIQUE (program_id, severity);
+ALTER TABLE reward_tiers ADD CONSTRAINT ck_reward_tiers_bounty_range CHECK (max_bounty >= min_bounty);
 
 CREATE INDEX ix_reward_tiers_program_id ON reward_tiers (program_id);
 ```
 
 **Key Fields:**
 
-- `min_bounty`, `max_bounty` - In cents, so 50000 is $500.00
+- `min_bounty`, `max_bounty` - In cents, so 50000 is $500.00. Both are 0 unless the request says otherwise. A maximum below the minimum is refused with a 422, and the check constraint refuses what does not come through the API
 - `currency` - Always `USD`
 
 **Design Decisions:**
 
-1. **Cents, not dollars** - `0.1 + 0.2` is not `0.3` for a computer that calculates with fractions. Integers have no such surprises, and only the page that shows an amount divides it by 100
+1. **Cents, not dollars** - `0.1 + 0.2` is not `0.3` for a computer that calculates with fractions. Integers have no such surprises
+   - Only `frontend/src/core/lib/money.ts` knows dollars. `formatMoney` writes them for a page, and `parseMoney` reads what somebody types into a field, with a point or a comma before the cents
+   - `parseMoney` puts the digits together and never multiplies a fraction, because `1.15 * 100` is `114.99999999999999`. What could mean two things, such as `1,000`, is refused at the field
 
 2. **One tier per severity** - The unique constraint and the request schema both refuse a second range for the same severity. Otherwise a program could promise two different amounts for one finding
 
@@ -397,6 +403,7 @@ CREATE TABLE attachments (
 );
 
 CREATE INDEX ix_attachments_report_id ON attachments (report_id);
+CREATE INDEX ix_attachments_comment_id ON attachments (comment_id);
 ```
 
 The table is prepared for uploads, and the details of a report already contain an `attachments` list. The route that accepts files is still missing, so the list is always empty.
@@ -457,7 +464,7 @@ status: Mapped[ReportStatus] = mapped_column(SafeEnum(ReportStatus))
 
 Now the name can change and the data stays valid.
 
-`SafeEnum` also takes an `unknown_value`. If a newer version of the app adds a role and an older one reads the row, the older one gets `UserRole.UNKNOWN` instead of an error. Such an account can do what every account can, and never what only an admin can.
+`SafeEnum` also takes an `unknown_value`. If a newer version of the app adds a role and an older one reads the row, the older one gets `UserRole.UNKNOWN` instead of an error. On PostgreSQL, SQLAlchemy reads the column with a type of the driver, and `SafeEnum.adapt` hands the value on to that one. Such an account can do what every account can, and never what only an admin can. The value is only for reading: no request schema accepts it, and changing the name of the account leaves the stored role as it is.
 
 ### Cascade Deletes
 
@@ -527,7 +534,7 @@ except Exception as error:
 - A row that the request refers to or changes has just been deleted
 - Two transactions wait for each other, and PostgreSQL has ended this one to let the other go on (a deadlock)
 
-Any other error is a mistake in the app and stays a 500, so that it gets noticed.
+A database that is gone or hangs is another matter. `is_outage` recognizes it, and the visitor gets a 503 that asks to try again later. Any other error is a mistake in the app and stays a 500, so that it gets noticed.
 
 **Row locks** make the second request wait. `BaseRepository.lock` reads a row and holds it until the transaction ends:
 
@@ -535,6 +542,7 @@ Any other error is a mistake in the app and stays a 500, so that it gets noticed
 |------|------------|
 | A refresh token works once, and no session survives a password change | The user |
 | Saving reward tiers replaces the previous ones as a whole | The program |
+| A program has no more than 200 assets | The program |
 | Triage follows the workflow, and duplicates never form a circle | The program, then the report |
 | The researcher cannot change a report that is closed | The report |
 | There is always an active admin | All active admins |
@@ -564,10 +572,12 @@ Skip it for columns that are rarely searched and for tables that stay small.
 | Purpose | Indexes |
 |---------|---------|
 | Unique values | `ix_users_email`, `ix_programs_slug`, `ix_refresh_tokens_token_hash` |
-| Foreign keys | `ix_programs_company_id`, `ix_reports_program_id`, `ix_reports_researcher_id`, `ix_comments_report_id` and so on |
+| Foreign keys | All of them: `ix_programs_company_id`, `ix_reports_program_id`, `ix_reports_researcher_id`, `ix_reports_duplicate_of_id`, `ix_comments_report_id` and so on |
 | Filters | `ix_programs_status`, `ix_reports_status`, `ix_refresh_tokens_family_id`, `ix_refresh_tokens_expires_at` |
 
 The names come from `NAMING_CONVENTION` in `backend/app/core/Base.py`. Fixed names matter for migrations, which have to name what they drop.
+
+**A foreign key without an index is easy to overlook,** because everything works as long as the table is small. Hardly any query searches for `duplicate_of_id`. But whenever a report is deleted, PostgreSQL has to find the reports that point to it, and without the index it reads the whole table for each one. Deleting a program with 2,000 of 50,000 reports takes about 17 seconds that way, and the [deadline for a statement](./ARCHITECTURE.md#connection-pooling) ends it before that. With the index it takes a fraction of a second. A test in `backend/tests/postgres/test_migrations.py` fails for every foreign key that has none.
 
 ### Query Performance
 

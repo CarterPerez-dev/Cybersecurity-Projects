@@ -147,6 +147,11 @@ textarea:not([rows]) {
   opacity: 0.5;
 }
 
+[readonly] {
+  cursor: default;
+  opacity: 0.7;
+}
+
 dialog {
   padding: 0;
   border: none;

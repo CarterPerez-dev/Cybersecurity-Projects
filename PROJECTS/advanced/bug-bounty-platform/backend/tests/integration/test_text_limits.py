@@ -9,7 +9,7 @@ one that is too long. LIST_URLS is kept by hand, so a new list of programs
 or reports has to be added there.
 
 Tests:
-  The texts of reports, comments and assets end at their limit
+  The texts of reports, comments, programs and assets end at their limit
   A program takes PROGRAM_ASSETS_MAX assets and no more
   An admin cannot give a program a longer name than its owner can
   Lists of programs and reports leave out the long texts and never load them
@@ -60,6 +60,13 @@ REPORT_FIELDS = [
      REPORT_STEPS_MAX_LENGTH),
     ("impact",
      REPORT_IMPACT_MAX_LENGTH),
+]
+
+PROGRAM_FIELDS = [
+    ("description",
+     PROGRAM_DESCRIPTION_MAX_LENGTH),
+    ("rules",
+     PROGRAM_RULES_MAX_LENGTH),
 ]
 
 LIST_URLS = [
@@ -192,6 +199,40 @@ async def test_comment_text_is_bounded(
         codes.append(response.status_code)
 
     assert codes == [201, 422]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("field", "limit"), PROGRAM_FIELDS)
+async def test_program_text_is_bounded(
+    client: AsyncClient,
+    owner: User,
+    program: Program,
+    field: str,
+    limit: int,
+):
+    """
+    Creating and editing a program apply the same limit
+    """
+    codes = []
+    for length in (limit, limit + 1):
+        text = "a" * length
+        created = await client.post(
+            URL_PROGRAMS,
+            headers = bearer(owner),
+            json = {
+                "name": "Acme",
+                "slug": f"program-{length}",
+                field: text
+            },
+        )
+        edited = await client.patch(
+            f"{URL_PROGRAMS}/{program.id}",
+            headers = bearer(owner),
+            json = {field: text},
+        )
+        codes.append((created.status_code, edited.status_code))
+
+    assert codes == [(201, 200), (422, 422)]
 
 
 @pytest.mark.asyncio

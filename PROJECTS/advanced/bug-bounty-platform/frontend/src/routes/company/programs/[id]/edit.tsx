@@ -4,28 +4,37 @@
 //
 // Page for editing a program: its details, its scope and its rewards
 //
-// Each section saves on its own. The details send only what was changed, so a
-// status that an admin has set in the meantime stays. Saving the rewards
-// replaces all tiers on the server. They are whole dollars here, and a severity
-// with a maximum of 0 gets no tier. The address has the slug of the program,
-// although the folder is called [id].
+// Each section saves on its own and sends only what somebody has changed. A field
+// that somebody else has changed in the meantime shows the newer value and is left
+// alone, so a status that an admin has set stays. The texts and the form for a new
+// asset are in the store and survive a session that ends. The short fields are not.
+// Saving the rewards replaces all tiers on the server. A blank minimum is sent as 0,
+// and one amount that cannot be read keeps the whole list from being sent. The
+// address has the slug of the program, although the folder is called [id].
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
-//   ProgramDetails, AssetsSection, RewardsSection - its three sections
+//   ProgramDetails, AssetsSection, RewardsSection - what can be changed
+//   DeleteSection - deletes the program with all reports to it
 //
 // Connects to:
 //   usePrograms.ts - loads the program and sends the changes
-//   changed.fields.ts - finds the details that were edited
-//   program.types.ts - types, values and labels
+//   program.form.store.ts - keeps the texts and the new asset
+//   edits.ts, changed.fields.ts - what the forms show, and what is sent
+//   money.ts - reads the rewards, and writes them into the fields
+//   program.types.ts - types, values and labels, and parseSlaHours
+//   field-error.tsx, overtaken.tsx - a wrong field, and one that others changed
+//   errors.ts, notice.tsx - whether an asset can be added already, and what then
+//   load-error.tsx - says what is wrong with a program
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
-import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useId, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   useAddAsset,
   useDeleteAsset,
+  useDeleteProgram,
   useProgram,
   useSetRewardTiers,
   useUpdateProgram,
@@ -33,67 +42,228 @@ import {
 import {
   ASSET_TYPE_LABELS,
   type Asset,
-  AssetType,
+  type AssetType,
   type Program,
   type ProgramDetail,
   type ProgramStatus,
-  ProgramVisibility,
+  type ProgramUpdate,
+  type ProgramVisibility,
+  parseSlaHours,
+  type RewardTierCreate,
   SEVERITY_LABELS,
   Severity,
   STATUS_LABELS,
+  VISIBILITY_LABELS,
 } from '@/api/types'
-import { ASSET_CONSTRAINTS, ROUTES } from '@/config'
-import { changedFields } from '@/core/lib'
+import {
+  ASSET_CONSTRAINTS,
+  PROGRAM_CONSTRAINTS,
+  ROUTES,
+  SLA_HINT,
+} from '@/config'
+import { mayBeStored } from '@/core/api'
+import { FieldError } from '@/core/app/field-error'
+import { LoadError } from '@/core/app/load-error'
+import { Notice } from '@/core/app/notice'
+import { OvertakenFields, OvertakenText } from '@/core/app/overtaken'
+import {
+  type AssetDraft,
+  changedFields,
+  type Edits,
+  EMPTY_ASSET,
+  fieldsOf,
+  MONEY_HINT,
+  moneyText,
+  type ProgramTexts,
+  parseMoney,
+  useEdits,
+  useProgramFormStore,
+} from '@/core/lib'
 import styles from './edit.module.scss'
+
+interface ProgramChoices {
+  status: ProgramStatus
+  visibility: ProgramVisibility
+  responseSlaHours: string
+}
+
+type ProgramFields = ProgramTexts & ProgramChoices
+
+const LABELS: Record<keyof ProgramFields, string> = {
+  name: 'Name',
+  status: 'Status',
+  visibility: 'Visibility',
+  responseSlaHours: 'Response SLA (hours)',
+  description: 'Description',
+  rules: 'Rules',
+}
+
+function toTexts(program: Program): ProgramTexts {
+  return {
+    name: program.name,
+    description: program.description ?? '',
+    rules: program.rules ?? '',
+  }
+}
+
+function toChoices(program: Program): ProgramChoices {
+  return {
+    status: program.status,
+    visibility: program.visibility,
+    responseSlaHours: String(program.response_sla_hours),
+  }
+}
+
+function toUpdate(fields: ProgramFields): ProgramUpdate {
+  return {
+    name: fields.name.trim(),
+    description: fields.description.trim() || null,
+    rules: fields.rules.trim() || null,
+    response_sla_hours: parseSlaHours(fields.responseSlaHours),
+    status: fields.status,
+    visibility: fields.visibility,
+  }
+}
+
+interface TextFieldProps {
+  label: string
+  value: string
+  overtakenText: string | undefined
+  maxLength: number
+  rows?: number
+  onChange: (text: string) => void
+}
+
+function TextField({
+  label,
+  value,
+  overtakenText,
+  maxLength,
+  rows,
+  onChange,
+}: TextFieldProps): React.ReactElement {
+  const id = useId()
+  const isOvertaken = overtakenText !== undefined
+  const field = {
+    id,
+    value,
+    maxLength,
+    readOnly: isOvertaken,
+    onChange: (
+      e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
+    ): void => onChange(e.target.value),
+  }
+
+  return (
+    <div className={styles.field}>
+      <label htmlFor={id} className={styles.label}>
+        {label}
+      </label>
+      {rows === undefined ? (
+        <input {...field} type="text" className={styles.input} />
+      ) : (
+        <textarea {...field} rows={rows} className={styles.textarea} />
+      )}
+      {isOvertaken && (
+        <OvertakenText
+          fieldId={id}
+          text={overtakenText}
+          onUse={() => onChange(overtakenText)}
+          onDiscard={() => onChange(value)}
+        />
+      )}
+    </div>
+  )
+}
+
+interface ProgramFormProps {
+  program: ProgramDetail
+  loadedAt: number
+}
 
 function ProgramDetails({
   program,
-}: {
-  program: ProgramDetail
-}): React.ReactElement {
+  loadedAt,
+}: ProgramFormProps): React.ReactElement {
+  const id = useId()
   const updateProgram = useUpdateProgram()
-  const [saved, setSaved] = useState<Program>(program)
-  const [name, setName] = useState(program.name)
-  const [description, setDescription] = useState(program.description ?? '')
-  const [rules, setRules] = useState(program.rules ?? '')
-  const [sla, setSla] = useState(program.response_sla_hours)
-  const [status, setStatus] = useState(program.status)
-  const [visibility, setVisibility] = useState(program.visibility)
+  const { edits, changeEdits } = useProgramFormStore()
+  const [chosen, setChosen] = useState<Edits<ProgramChoices>>({})
+  const [hasTriedToSave, setHasTriedToSave] = useState(false)
 
-  const handleSave = (): void => {
-    const edited = {
-      name,
-      description: description.trim() || null,
-      rules: rules.trim() || null,
-      response_sla_hours: sla,
-      status,
-      visibility,
-    }
-    updateProgram.mutate(
-      { id: program.id, data: changedFields(edited, saved) },
-      { onSuccess: setSaved }
+  const savedTexts = toTexts(program)
+  const savedChoices = toChoices(program)
+  const texts = useEdits({
+    saved: savedTexts,
+    loadedAt,
+    edits: edits[program.id] ?? {},
+    changeEdits: (change) => changeEdits(program.id, change),
+  })
+  const choices = useEdits({
+    saved: savedChoices,
+    loadedAt,
+    edits: chosen,
+    changeEdits: setChosen,
+  })
+
+  const values = { ...texts.values, ...choices.values }
+  const unsaved = fieldsOf(LABELS).filter((field) =>
+    [...texts.unsaved, ...choices.unsaved].includes(field)
+  )
+  const isTimeWrong = parseSlaHours(values.responseSlaHours) === undefined
+  const slaError = hasTriedToSave && isTimeWrong ? SLA_HINT : undefined
+
+  const handleSave = async (): Promise<void> => {
+    setHasTriedToSave(true)
+    if (isTimeWrong) return
+
+    const data = changedFields(
+      toUpdate(values),
+      toUpdate({ ...savedTexts, ...savedChoices })
     )
+    const stored = { ...program, ...data }
+    const answer = updateProgram.mutateAsync({ id: program.id, data })
+    const [isSaved] = await Promise.all([
+      texts.send(toTexts(stored), answer),
+      choices.send(toChoices(stored), answer, fieldsOf(choices.overtaken)),
+    ])
+    if (isSaved) setHasTriedToSave(false)
+  }
+
+  const handleDiscard = (): void => {
+    if (!confirm('Discard your changes to this program?')) return
+
+    changeEdits(program.id, () => ({}))
+    setChosen({})
+    setHasTriedToSave(false)
   }
 
   return (
     <div className={styles.section}>
-      <h2 className={styles.sectionTitle}>Program Details</h2>
+      <div className={styles.sectionHeader}>
+        <h2 className={styles.sectionTitle}>Program Details</h2>
+        {unsaved.length > 0 && (
+          <span className={styles.unsaved}>
+            Unsaved changes: {unsaved.map((field) => LABELS[field]).join(', ')}
+          </span>
+        )}
+      </div>
       <div className={styles.fields}>
-        <label className={styles.field}>
-          <span className={styles.label}>Name</span>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className={styles.input}
-          />
-        </label>
+        <TextField
+          label={LABELS.name}
+          value={values.name}
+          overtakenText={texts.overtaken.name}
+          maxLength={PROGRAM_CONSTRAINTS.NAME_MAX_LENGTH}
+          onChange={(name) => texts.edit({ name })}
+        />
         <div className={styles.row}>
           <label className={styles.field}>
-            <span className={styles.label}>Status</span>
+            <span className={styles.label}>{LABELS.status}</span>
             <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as ProgramStatus)}
+              value={values.status}
+              onChange={(e) =>
+                choices.edit({ status: e.target.value as ProgramStatus })
+              }
               className={styles.select}
             >
               {Object.entries(STATUS_LABELS).map(([value, label]) => (
@@ -104,55 +274,77 @@ function ProgramDetails({
             </select>
           </label>
           <label className={styles.field}>
-            <span className={styles.label}>Visibility</span>
+            <span className={styles.label}>{LABELS.visibility}</span>
             <select
-              value={visibility}
-              onChange={(e) => setVisibility(e.target.value as ProgramVisibility)}
+              value={values.visibility}
+              onChange={(e) =>
+                choices.edit({ visibility: e.target.value as ProgramVisibility })
+              }
               className={styles.select}
             >
-              <option value={ProgramVisibility.PUBLIC}>Public</option>
-              <option value={ProgramVisibility.PRIVATE}>Private</option>
-              <option value={ProgramVisibility.INVITE_ONLY}>Invite Only</option>
+              {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </select>
           </label>
-          <label className={styles.field}>
-            <span className={styles.label}>Response SLA</span>
+          <div className={styles.field}>
+            <label htmlFor={`${id}sla`} className={styles.label}>
+              {LABELS.responseSlaHours}
+            </label>
             <input
-              type="number"
-              value={sla}
-              onChange={(e) => setSla(Number(e.target.value))}
+              id={`${id}sla`}
+              type="text"
+              inputMode="numeric"
+              value={values.responseSlaHours}
+              onChange={(e) => choices.edit({ responseSlaHours: e.target.value })}
               className={styles.input}
-              min={1}
-              max={720}
+              aria-invalid={slaError !== undefined}
+              aria-describedby={slaError && `${id}sla-error`}
             />
-          </label>
+            <FieldError id={`${id}sla-error`} message={slaError} />
+          </div>
         </div>
-        <label className={styles.field}>
-          <span className={styles.label}>Description</span>
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className={styles.textarea}
-            rows={3}
-          />
-        </label>
-        <label className={styles.field}>
-          <span className={styles.label}>Rules</span>
-          <textarea
-            value={rules}
-            onChange={(e) => setRules(e.target.value)}
-            className={styles.textarea}
-            rows={5}
-          />
-        </label>
-        <button
-          type="button"
-          onClick={handleSave}
-          className={styles.saveBtn}
-          disabled={updateProgram.isPending || !name.trim()}
-        >
-          {updateProgram.isPending ? 'Saving...' : 'Save Changes'}
-        </button>
+        <TextField
+          label={LABELS.description}
+          value={values.description}
+          overtakenText={texts.overtaken.description}
+          maxLength={PROGRAM_CONSTRAINTS.DESCRIPTION_MAX_LENGTH}
+          rows={3}
+          onChange={(description) => texts.edit({ description })}
+        />
+        <TextField
+          label={LABELS.rules}
+          value={values.rules}
+          overtakenText={texts.overtaken.rules}
+          maxLength={PROGRAM_CONSTRAINTS.RULES_MAX_LENGTH}
+          rows={5}
+          onChange={(rules) => texts.edit({ rules })}
+        />
+        <OvertakenFields
+          labels={fieldsOf(choices.overtaken).map((field) => LABELS[field])}
+        />
+        <div className={styles.actions}>
+          <button
+            type="button"
+            onClick={handleSave}
+            className={styles.saveBtn}
+            disabled={updateProgram.isPending || !values.name.trim()}
+          >
+            {updateProgram.isPending ? 'Saving...' : 'Save Changes'}
+          </button>
+          {unsaved.length > 0 && (
+            <button
+              type="button"
+              onClick={handleDiscard}
+              className={styles.discardBtn}
+              disabled={updateProgram.isPending}
+            >
+              Discard Changes
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -165,30 +357,26 @@ function AssetsSection({
 }): React.ReactElement {
   const addAsset = useAddAsset()
   const deleteAsset = useDeleteAsset()
-  const [showForm, setShowForm] = useState(false)
-  const [assetType, setAssetType] = useState<AssetType>(AssetType.DOMAIN)
-  const [identifier, setIdentifier] = useState('')
-  const [inScope, setInScope] = useState(true)
-  const [assetDescription, setAssetDescription] = useState('')
+  const { assets, setAsset } = useProgramFormStore()
+  const [emptyForm, setEmptyForm] = useState(EMPTY_ASSET)
+  const form = assets[program.id] ?? emptyForm
+
+  const change = (changes: Partial<AssetDraft>): void =>
+    setAsset(program.id, { ...form, ...changes })
 
   const handleAdd = (): void => {
+    const { type, identifier, isInScope, description } = form
     addAsset.mutate(
       {
         programId: program.id,
         data: {
-          asset_type: assetType,
+          asset_type: type,
           identifier,
-          in_scope: inScope,
-          description: assetDescription || undefined,
+          in_scope: isInScope,
+          description: description || undefined,
         },
       },
-      {
-        onSuccess: () => {
-          setIdentifier('')
-          setAssetDescription('')
-          setShowForm(false)
-        },
-      }
+      { onSuccess: () => setEmptyForm({ ...EMPTY_ASSET, type, isInScope }) }
     )
   }
 
@@ -202,21 +390,21 @@ function AssetsSection({
         <h2 className={styles.sectionTitle}>Assets (Scope)</h2>
         <button
           type="button"
-          onClick={() => setShowForm(!showForm)}
+          onClick={() => change({ isOpen: !form.isOpen })}
           className={styles.addBtn}
         >
-          {showForm ? 'Cancel' : 'Add Asset'}
+          {form.isOpen ? 'Cancel' : 'Add Asset'}
         </button>
       </div>
 
-      {showForm && (
+      {form.isOpen && (
         <div className={styles.addForm}>
           <div className={styles.row}>
             <label className={styles.field}>
               <span className={styles.label}>Type</span>
               <select
-                value={assetType}
-                onChange={(e) => setAssetType(e.target.value as AssetType)}
+                value={form.type}
+                onChange={(e) => change({ type: e.target.value as AssetType })}
                 className={styles.select}
               >
                 {Object.entries(ASSET_TYPE_LABELS).map(([value, label]) => (
@@ -230,8 +418,8 @@ function AssetsSection({
               <span className={styles.label}>Identifier</span>
               <input
                 type="text"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
+                value={form.identifier}
+                onChange={(e) => change({ identifier: e.target.value })}
                 className={styles.input}
                 placeholder="*.example.com"
                 maxLength={ASSET_CONSTRAINTS.IDENTIFIER_MAX_LENGTH}
@@ -243,8 +431,8 @@ function AssetsSection({
               <label className={styles.checkLabel}>
                 <input
                   type="checkbox"
-                  checked={inScope}
-                  onChange={(e) => setInScope(e.target.checked)}
+                  checked={form.isInScope}
+                  onChange={(e) => change({ isInScope: e.target.checked })}
                 />
                 In Scope
               </label>
@@ -254,17 +442,23 @@ function AssetsSection({
             <span className={styles.label}>Description (optional)</span>
             <input
               type="text"
-              value={assetDescription}
-              onChange={(e) => setAssetDescription(e.target.value)}
+              value={form.description}
+              onChange={(e) => change({ description: e.target.value })}
               className={styles.input}
               maxLength={ASSET_CONSTRAINTS.DESCRIPTION_MAX_LENGTH}
             />
           </label>
+          {mayBeStored(addAsset.error) && (
+            <Notice>
+              The asset may have been added anyway. Look at the list below before
+              you add it again.
+            </Notice>
+          )}
           <button
             type="button"
             onClick={handleAdd}
             className={styles.saveBtn}
-            disabled={addAsset.isPending || !identifier.trim()}
+            disabled={addAsset.isPending || !form.identifier.trim()}
           >
             {addAsset.isPending ? 'Adding...' : 'Add Asset'}
           </button>
@@ -288,6 +482,11 @@ function AssetsSection({
                 >
                   {asset.in_scope ? 'In Scope' : 'Out of Scope'}
                 </span>
+                {asset.description && (
+                  <span className={styles.assetDescription}>
+                    {asset.description}
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -304,98 +503,158 @@ function AssetsSection({
   )
 }
 
+type RewardField = `${Severity}.${'min' | 'max'}`
+type RewardTexts = Record<RewardField, string>
+
+interface Reward {
+  severity: Severity
+  min: string
+  max: string
+}
+
+interface RewardProblem {
+  field: 'min' | 'max'
+  message: string
+}
+
+function toRewardTexts(tiers: RewardTierCreate[]): RewardTexts {
+  const texts = Object.values(Severity).flatMap((severity) => {
+    const tier = tiers.find((t) => t.severity === severity)
+    return [
+      [`${severity}.min`, moneyText(tier?.min_bounty ?? null)],
+      [`${severity}.max`, moneyText(tier?.max_bounty ?? null)],
+    ]
+  })
+  return Object.fromEntries(texts)
+}
+
+function getRewardLabel(field: RewardField): string {
+  const [severity, bound] = field.split('.')
+  const label = SEVERITY_LABELS[severity as Severity]
+  return `${label} ${bound === 'min' ? 'minimum' : 'maximum'}`
+}
+
+function findProblem(reward: Reward): RewardProblem | undefined {
+  const min = parseMoney(reward.min)
+  const max = parseMoney(reward.max)
+
+  if (min === undefined) return { field: 'min', message: MONEY_HINT }
+  if (max === undefined) return { field: 'max', message: MONEY_HINT }
+  if (min === null) return undefined
+  if (max === null) {
+    return { field: 'max', message: 'A minimum needs a maximum' }
+  }
+  if (max < min) {
+    return { field: 'max', message: 'The maximum is below the minimum' }
+  }
+  return undefined
+}
+
+interface RewardRowProps {
+  reward: Reward
+  problem: RewardProblem | undefined
+  onChange: (changes: Partial<RewardTexts>) => void
+}
+
+function RewardRow({
+  reward,
+  problem,
+  onChange,
+}: RewardRowProps): React.ReactElement {
+  const errorId = useId()
+  const minField: RewardField = `${reward.severity}.min`
+  const maxField: RewardField = `${reward.severity}.max`
+
+  return (
+    <div className={styles.rewardRow}>
+      <span className={styles.severityLabel}>
+        {SEVERITY_LABELS[reward.severity]}
+      </span>
+      <div className={styles.rewardFields}>
+        <div className={styles.rewardInputs}>
+          <span className={styles.currency}>$</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={reward.min}
+            onChange={(e) => onChange({ [minField]: e.target.value })}
+            className={styles.rewardInput}
+            placeholder="Min"
+            aria-label={getRewardLabel(minField)}
+            aria-invalid={problem?.field === 'min'}
+            aria-describedby={problem && errorId}
+          />
+          <span className={styles.rewardSep}>-</span>
+          <span className={styles.currency}>$</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={reward.max}
+            onChange={(e) => onChange({ [maxField]: e.target.value })}
+            className={styles.rewardInput}
+            placeholder="Max"
+            aria-label={getRewardLabel(maxField)}
+            aria-invalid={problem?.field === 'max'}
+            aria-describedby={problem && errorId}
+          />
+        </div>
+        <FieldError id={errorId} message={problem?.message} />
+      </div>
+    </div>
+  )
+}
+
 function RewardsSection({
   program,
-}: {
-  program: ProgramDetail
-}): React.ReactElement {
+  loadedAt,
+}: ProgramFormProps): React.ReactElement {
   const setRewardTiers = useSetRewardTiers()
-  const severities: Severity[] = [
-    Severity.CRITICAL,
-    Severity.HIGH,
-    Severity.MEDIUM,
-    Severity.LOW,
-    Severity.INFORMATIONAL,
-  ]
+  const [edits, setEdits] = useState<Edits<RewardTexts>>({})
+  const [hasTriedToSave, setHasTriedToSave] = useState(false)
 
-  const [tiers, setTiers] = useState<
-    Record<Severity, { min: string; max: string }>
-  >(() => {
-    const initial: Record<Severity, { min: string; max: string }> = {
-      critical: { min: '0', max: '0' },
-      high: { min: '0', max: '0' },
-      medium: { min: '0', max: '0' },
-      low: { min: '0', max: '0' },
-      informational: { min: '0', max: '0' },
-    }
-    for (const tier of program.reward_tiers) {
-      initial[tier.severity] = {
-        min: String(tier.min_bounty / 100),
-        max: String(tier.max_bounty / 100),
-      }
-    }
-    return initial
+  const { values, overtaken, edit, send } = useEdits({
+    saved: toRewardTexts(program.reward_tiers),
+    loadedAt,
+    edits,
+    changeEdits: setEdits,
   })
+  const replaced = fieldsOf(overtaken)
+  const rewards = Object.values(Severity).map((severity) => ({
+    severity,
+    min: values[`${severity}.min`],
+    max: values[`${severity}.max`],
+  }))
 
-  const handleSave = (): void => {
-    const tierData = severities
-      .filter((s) => Number(tiers[s].max) > 0)
-      .map((severity) => ({
-        severity,
-        min_bounty: Math.round(Number(tiers[severity].min) * 100),
-        max_bounty: Math.round(Number(tiers[severity].max) * 100),
-      }))
-    setRewardTiers.mutate({ programId: program.id, tiers: tierData })
-  }
+  const handleSave = async (): Promise<void> => {
+    setHasTriedToSave(true)
+    if (rewards.some((reward) => findProblem(reward) !== undefined)) return
 
-  const handleInputChange = (
-    severity: Severity,
-    field: 'min' | 'max',
-    value: string
-  ): void => {
-    const sanitized = value.replace(/[^0-9]/g, '')
-    setTiers((t) => ({
-      ...t,
-      [severity]: { ...t[severity], [field]: sanitized },
-    }))
+    const tiers = rewards.flatMap(({ severity, min, max }) => {
+      const maxBounty = parseMoney(max)
+      return typeof maxBounty === 'number'
+        ? [{ severity, min_bounty: parseMoney(min) ?? 0, max_bounty: maxBounty }]
+        : []
+    })
+    const answer = setRewardTiers.mutateAsync({ programId: program.id, tiers })
+    const isSaved = await send(toRewardTexts(tiers), answer, replaced)
+    if (isSaved) setHasTriedToSave(false)
   }
 
   return (
     <div className={styles.section}>
-      <h2 className={styles.sectionTitle}>Reward Tiers</h2>
+      <div className={styles.sectionHeader}>
+        <h2 className={styles.sectionTitle}>Reward Tiers</h2>
+      </div>
       <div className={styles.rewardGrid}>
-        {severities.map((severity) => (
-          <div key={severity} className={styles.rewardRow}>
-            <span className={styles.severityLabel}>
-              {SEVERITY_LABELS[severity]}
-            </span>
-            <div className={styles.rewardInputs}>
-              <span className={styles.currency}>$</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={tiers[severity].min}
-                onChange={(e) =>
-                  handleInputChange(severity, 'min', e.target.value)
-                }
-                className={styles.rewardInput}
-                placeholder="Min"
-              />
-              <span className={styles.rewardSep}>-</span>
-              <span className={styles.currency}>$</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={tiers[severity].max}
-                onChange={(e) =>
-                  handleInputChange(severity, 'max', e.target.value)
-                }
-                className={styles.rewardInput}
-                placeholder="Max"
-              />
-            </div>
-          </div>
+        {rewards.map((reward) => (
+          <RewardRow
+            key={reward.severity}
+            reward={reward}
+            problem={hasTriedToSave ? findProblem(reward) : undefined}
+            onChange={edit}
+          />
         ))}
+        <OvertakenFields labels={replaced.map(getRewardLabel)} />
       </div>
       <button
         type="button"
@@ -409,32 +668,74 @@ function RewardsSection({
   )
 }
 
-export function Component(): React.ReactElement {
-  const { slug } = useParams<{ slug: string }>()
-  const { data: program, isLoading, error } = useProgram(slug ?? '')
+function DeleteSection({
+  program,
+}: {
+  program: ProgramDetail
+}): React.ReactElement {
+  const navigate = useNavigate()
+  const deleteProgram = useDeleteProgram()
 
-  if (isLoading) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.loading}>Loading program...</div>
-        </div>
-      </div>
-    )
+  const handleDelete = (): void => {
+    if (
+      !confirm(
+        `Delete "${program.name}" and all reports to it? This cannot be undone.`
+      )
+    ) {
+      return
+    }
+
+    deleteProgram.mutate(program.id, {
+      onSuccess: () => navigate(ROUTES.COMPANY.PROGRAMS, { replace: true }),
+    })
   }
 
-  if (error || !program) {
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <h2 className={styles.sectionTitle}>Delete Program</h2>
+        <button
+          type="button"
+          onClick={handleDelete}
+          className={styles.deleteProgramBtn}
+          disabled={deleteProgram.isPending}
+        >
+          {deleteProgram.isPending ? 'Deleting...' : 'Delete Program'}
+        </button>
+      </div>
+      <p className={styles.deleteText}>
+        All reports to the program are deleted with it. A program with the status
+        Closed gets no new reports and keeps the old ones.
+      </p>
+    </div>
+  )
+}
+
+export function Component(): React.ReactElement {
+  const { slug } = useParams<{ slug: string }>()
+  const {
+    data: program,
+    dataUpdatedAt: loadedAt,
+    error,
+    refetch,
+  } = useProgram(slug ?? '')
+
+  if (!program) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.error}>Program not found</div>
+          {error ? (
+            <LoadError subject="program" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading program...</div>
+          )}
         </div>
       </div>
     )
   }
 
   return (
-    <div className={styles.page}>
+    <div key={program.id} className={styles.page}>
       <div className={styles.container}>
         <div className={styles.header}>
           <Link to={ROUTES.COMPANY.PROGRAMS} className={styles.backLink}>
@@ -443,12 +744,10 @@ export function Component(): React.ReactElement {
           <h1 className={styles.title}>Edit: {program.name}</h1>
         </div>
 
-        <ProgramDetails program={program} />
+        <ProgramDetails program={program} loadedAt={loadedAt} />
         <AssetsSection program={program} />
-        <RewardsSection
-          key={JSON.stringify(program.reward_tiers)}
-          program={program}
-        />
+        <RewardsSection program={program} loadedAt={loadedAt} />
+        <DeleteSection program={program} />
       </div>
     </div>
   )

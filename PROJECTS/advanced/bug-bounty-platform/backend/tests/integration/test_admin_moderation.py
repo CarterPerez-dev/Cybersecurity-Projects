@@ -13,6 +13,7 @@ Tests:
   The times of a report follow its status, forwards and back
   Fields that are not stored and severities that do not exist are refused
   The severity filter uses the final severity as soon as there is one
+  The status filter of both lists leaves nothing else, and counts the same
 
 Connects to:
   admin/routes.py - the routes under test
@@ -236,6 +237,48 @@ async def test_severity_filter_uses_the_severity_the_table_shows(
         "low": [str(untriaged.id)],
         "high": [],
     }
+
+
+@pytest.mark.asyncio
+async def test_status_filter_leaves_the_entries_with_that_status(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    company: User,
+    test_user: User,
+    admin_auth_headers: dict[str,
+                             str],
+):
+    """
+    The number of entries is counted with the same filter, so the pages fit the list
+    """
+    active = await ProgramFactory.create(db_session, company)
+    closed = await ProgramFactory.create(
+        db_session,
+        company,
+        slug = "closed",
+        status = ProgramStatus.CLOSED,
+    )
+    new = await ReportFactory.create(db_session, active, test_user)
+    resolved = await ReportFactory.create(
+        db_session,
+        active,
+        test_user,
+        status = ReportStatus.RESOLVED,
+    )
+
+    for url, entries in (
+        (URL_ADMIN_PROGRAMS, {"active": active, "closed": closed}),
+        (URL_ADMIN_REPORTS, {"new": new, "resolved": resolved}),
+    ):
+        for status, entry in entries.items():
+            response = await client.get(
+                url,
+                headers = admin_auth_headers,
+                params = {"status": status},
+            )
+            page = response.json()
+            assert [item["id"] for item in page["items"]] == [str(entry.id)]
+            assert page["total"] == 1
 
 
 @pytest.mark.asyncio

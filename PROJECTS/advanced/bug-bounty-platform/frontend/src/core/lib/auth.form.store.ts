@@ -14,6 +14,7 @@
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'
+import { STORAGE_KEYS } from '@/config'
 
 interface AuthFormState {
   loginEmail: string
@@ -44,7 +45,7 @@ export const useAuthFormStore = create<AuthFormState>()(
           set({ registerEmail: '' }, false, 'authForm/clearRegisterForm'),
       }),
       {
-        name: 'auth-form-storage',
+        name: STORAGE_KEYS.AUTH_FORM,
       }
     ),
     { name: 'AuthFormStore' }

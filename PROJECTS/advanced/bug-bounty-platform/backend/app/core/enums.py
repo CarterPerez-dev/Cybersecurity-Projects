@@ -6,9 +6,10 @@ Fixed sets of values, and the column type that stores them
 
 SafeEnum stores the value of a member, where SQLAlchemy would store its
 name, so a member can be renamed without touching the data. A column
-with an unknown_value reads anything it does not know as that member.
-Without one, such a row cannot be loaded. The docstring of an enum that a
-schema uses is shown in the API documentation.
+with an unknown_value reads anything it does not know as that member, on
+PostgreSQL as well, where a type of the driver takes the place of this
+one. Without one, such a row cannot be loaded. The docstring of an enum
+that a schema uses is shown in the API documentation.
 
 Key exports:
   SafeEnum - column type for these enums
@@ -60,6 +61,15 @@ class SafeEnum(sa.Enum):
             if self._unknown_value is not None:
                 return self._unknown_value
             raise
+
+    def adapt(self, cls: type[Any], **kw: Any) -> Any:
+        """
+        Hand the override on, because SQLAlchemy reads the column of a PostgreSQL enum
+        with a type of the driver and not with this one
+        """
+        adapted = super().adapt(cls, **kw)
+        vars(adapted)["_object_value_for_elem"] = self._object_value_for_elem
+        return adapted
 
 
 class Environment(StrEnum):

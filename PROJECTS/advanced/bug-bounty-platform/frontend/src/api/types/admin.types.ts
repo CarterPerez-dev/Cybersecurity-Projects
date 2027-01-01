@@ -6,7 +6,7 @@
 //
 // The schemas describe what the admin routes of the backend send, with amounts
 // in cents. The two update schemas only give their types, no form is checked
-// with them. The requests for accounts are in user.types.ts.
+// with them. The requests and the list of accounts are in user.types.ts.
 //
 // Key exports:
 //   AdminProgramResponse, AdminReportResponse, PlatformStatsResponse - answers
@@ -14,13 +14,12 @@
 //   AdminResponseError - for an answer that fails its check
 //
 // Connects to:
-//   auth.types.ts, program.types.ts, report.types.ts - roles, states, severity
+//   program.types.ts, report.types.ts - states, visibility and severity
 //   useAdmin.ts - checks the answers and shows the messages
 //   admin/programs/index.tsx, admin/reports/index.tsx - types of their rows
 // ===================
 
 import { z } from 'zod'
-import { UserRole } from './auth.types'
 import { ProgramStatus, ProgramVisibility, Severity } from './program.types'
 import { ReportStatus } from './report.types'
 
@@ -82,7 +81,7 @@ export const adminReportUpdateSchema = z.object({
   status: z.nativeEnum(ReportStatus).optional(),
   severity_final: z.nativeEnum(Severity).nullable().optional(),
   cvss_score: z.number().min(0).max(10).nullable().optional(),
-  bounty_amount: z.number().min(0).nullable().optional(),
+  bounty_amount: z.number().int().min(0).nullable().optional(),
 })
 
 export const platformStatsResponseSchema = z.object({
@@ -98,28 +97,6 @@ export const platformStatsResponseSchema = z.object({
   new_users_this_month: z.number(),
 })
 
-export const adminUserResponseSchema = z.object({
-  id: z.string().uuid(),
-  created_at: z.string().datetime(),
-  updated_at: z.string().datetime().nullable(),
-  email: z.string(),
-  full_name: z.string().nullable(),
-  company_name: z.string().nullable(),
-  is_active: z.boolean(),
-  is_verified: z.boolean(),
-  role: z.nativeEnum(UserRole),
-  reputation_score: z.number(),
-  program_count: z.number(),
-  report_count: z.number(),
-})
-
-export const adminUserListResponseSchema = z.object({
-  items: z.array(adminUserResponseSchema),
-  total: z.number(),
-  page: z.number(),
-  size: z.number(),
-})
-
 export type AdminProgramResponse = z.infer<typeof adminProgramResponseSchema>
 export type AdminProgramListResponse = z.infer<
   typeof adminProgramListResponseSchema
@@ -131,8 +108,6 @@ export type AdminReportListResponse = z.infer<
 >
 export type AdminReportUpdate = z.infer<typeof adminReportUpdateSchema>
 export type PlatformStatsResponse = z.infer<typeof platformStatsResponseSchema>
-export type AdminUserResponse = z.infer<typeof adminUserResponseSchema>
-export type AdminUserListResponse = z.infer<typeof adminUserListResponseSchema>
 
 export const isValidAdminProgramListResponse = (
   data: unknown
@@ -150,12 +125,6 @@ export const isValidPlatformStatsResponse = (
   data: unknown
 ): data is PlatformStatsResponse => {
   return platformStatsResponseSchema.safeParse(data).success
-}
-
-export const isValidAdminUserListResponse = (
-  data: unknown
-): data is AdminUserListResponse => {
-  return adminUserListResponseSchema.safeParse(data).success
 }
 
 export const isValidAdminProgramResponse = (
@@ -187,7 +156,6 @@ export const ADMIN_ERROR_MESSAGES = {
   INVALID_REPORT_LIST_RESPONSE: 'Invalid admin report list from server',
   INVALID_REPORT_RESPONSE: 'Invalid admin report data from server',
   INVALID_STATS_RESPONSE: 'Invalid platform stats from server',
-  INVALID_USER_LIST_RESPONSE: 'Invalid admin user list from server',
   FAILED_TO_UPDATE_PROGRAM: 'Failed to update program',
   FAILED_TO_DELETE_PROGRAM: 'Failed to delete program',
   FAILED_TO_UPDATE_REPORT: 'Failed to update report',

@@ -5,9 +5,9 @@ base_repository.py
 Queries that are the same for every model
 
 A subclass names its model and inherits the methods that load, lock,
-count, create, update and delete its records. They keep no state and
-take the session from the caller. Changes are flushed here, and the
-session manager commits them when the request is done.
+create, update and delete its records. They keep no state and take the
+session from the caller. Changes are flushed here, and the session
+manager commits them when the request is done.
 
 Key exports:
   BaseRepository - generic class, typed by the model of the subclass
@@ -17,7 +17,6 @@ Connects to:
   repository.py of user, auth, program and report - inherit from it
 """
 
-from collections.abc import Sequence
 from typing import (
     Any,
     Generic,
@@ -25,7 +24,6 @@ from typing import (
 )
 from uuid import UUID
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .Base import Base
@@ -68,27 +66,6 @@ class BaseRepository(Generic[ModelT]):
             populate_existing = True,
             with_for_update = {"key_share": True},
         )
-
-    @classmethod
-    async def get_multi(
-        cls,
-        session: AsyncSession,
-        skip: int = 0,
-        limit: int = 100,
-    ) -> Sequence[ModelT]:
-        """
-        Get multiple records with pagination
-        """
-        result = await session.execute(select(cls.model).offset(skip).limit(limit))
-        return result.scalars().all()
-
-    @classmethod
-    async def count(cls, session: AsyncSession) -> int:
-        """
-        Count total records
-        """
-        result = await session.execute(select(func.count()).select_from(cls.model))
-        return result.scalar_one()
 
     @classmethod
     async def create(

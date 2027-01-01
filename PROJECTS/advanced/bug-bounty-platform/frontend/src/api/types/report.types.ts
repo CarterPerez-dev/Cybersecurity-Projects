@@ -5,21 +5,25 @@
 // Schemas, types and labels for reports, comments and triage
 //
 // NEXT_REPORT_STATUSES is a copy of NEXT_STATUSES in Report.py of the backend.
-// The server refuses any other step in a triage, and no test compares the two.
-// A comment has the ID of its author and no name, so getCommentAuthor only says
-// which side wrote it. Bounties are in cents.
+// The server refuses any other step in a triage, and a test there compares the
+// two. A comment has the ID of its author and no name, so getCommentAuthor only
+// says which side wrote it. Bounties are in cents.
 //
 // Key exports:
 //   ReportStatus, NEXT_REPORT_STATUSES - the states, and what can follow each
 //   ReportSummary, ReportDetail, Comment - what the server sends
 //   isValidReportList, isValidReportDetail and the others - checks for answers
+//   normalizeReportId - an ID as the server writes it, or undefined for no ID
 //   getCommentAuthor - You, Researcher or Program team
+//   isOpenStatus - whether the researcher can still change the text
 //
 // Connects to:
 //   program.types.ts, config.ts - Severity and REPORT_CONSTRAINTS
-//   useReports.ts - checks what it loads
+//   useReports.ts - checks what it asks for and what it loads
 //   company/reports/[id].tsx - offers the next states
+//   reports/[id]/index.tsx - offers to edit a report while it is open
 //   comments.tsx - shows the author of a comment
+//   test_frontend_limits.py - compares NEXT_REPORT_STATUSES with the backend
 // ===================
 
 import { z } from 'zod'
@@ -133,8 +137,13 @@ export const reportUpdateSchema = z.object({
   steps_to_reproduce: z
     .string()
     .max(REPORT_CONSTRAINTS.STEPS_MAX_LENGTH)
+    .nullable()
     .optional(),
-  impact: z.string().max(REPORT_CONSTRAINTS.IMPACT_MAX_LENGTH).optional(),
+  impact: z
+    .string()
+    .max(REPORT_CONSTRAINTS.IMPACT_MAX_LENGTH)
+    .nullable()
+    .optional(),
   severity_submitted: z.nativeEnum(Severity).optional(),
 })
 
@@ -142,8 +151,12 @@ export const reportTriageSchema = z.object({
   status: z.nativeEnum(ReportStatus).optional(),
   severity_final: z.nativeEnum(Severity).nullable().optional(),
   cvss_score: z.number().min(0).max(10).nullable().optional(),
-  cwe_id: z.string().max(20).nullable().optional(),
-  bounty_amount: z.number().min(0).nullable().optional(),
+  cwe_id: z
+    .string()
+    .max(REPORT_CONSTRAINTS.CWE_ID_MAX_LENGTH)
+    .nullable()
+    .optional(),
+  bounty_amount: z.number().int().min(0).nullable().optional(),
   duplicate_of_id: z.string().uuid().nullable().optional(),
 })
 
@@ -165,9 +178,10 @@ export type ReportUpdate = z.infer<typeof reportUpdateSchema>
 export type ReportTriage = z.infer<typeof reportTriageSchema>
 export type CommentCreate = z.infer<typeof commentCreateSchema>
 
-export const isValidReport = (data: unknown): data is Report => {
-  return reportSchema.safeParse(data).success
-}
+const reportIdSchema = z.string().toLowerCase().uuid()
+
+export const normalizeReportId = (text: string): string | undefined =>
+  reportIdSchema.safeParse(text).data
 
 export const isValidReportDetail = (data: unknown): data is ReportDetail => {
   return reportDetailSchema.safeParse(data).success
@@ -195,18 +209,6 @@ export const REPORT_STATUS_LABELS: Record<ReportStatus, string> = {
   not_applicable: 'N/A',
   resolved: 'Resolved',
   disclosed: 'Disclosed',
-}
-
-export const REPORT_STATUS_COLORS: Record<ReportStatus, string> = {
-  new: '#3b82f6',
-  triaging: '#f59e0b',
-  needs_more_info: '#8b5cf6',
-  accepted: '#22c55e',
-  duplicate: '#6b7280',
-  informative: '#06b6d4',
-  not_applicable: '#6b7280',
-  resolved: '#22c55e',
-  disclosed: '#10b981',
 }
 
 export const NEXT_REPORT_STATUSES: Record<ReportStatus, ReportStatus[]> = {
@@ -245,8 +247,4 @@ export const isOpenStatus = (status: ReportStatus): boolean => {
       ReportStatus.NEEDS_MORE_INFO,
     ] as ReportStatus[]
   ).includes(status)
-}
-
-export const isClosedStatus = (status: ReportStatus): boolean => {
-  return !isOpenStatus(status)
 }

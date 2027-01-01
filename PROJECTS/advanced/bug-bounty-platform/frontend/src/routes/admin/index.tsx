@@ -5,21 +5,27 @@
 // Admin page that lists all accounts and creates, edits and deletes them
 //
 // It is at /admin/users, because /admin shows the statistics. A zod schema
-// checks both forms, and a toast names the first mistake. An edit sends every
-// field of the form, and an empty name clears the old one.
+// checks both forms, and a toast names the first mistake. An edit sends only what
+// was changed, so all other fields stay as another admin has set them since the
+// dialog opened. If the answer is lost, the next save sends the same fields again,
+// because nobody knows if they are stored. An empty name clears the old one, and a
+// role that is not known here stays until somebody picks another.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
+//   CreateUser, EditUser, DeleteUser - the dialogs, each with its own mutation
 //
 // Connects to:
 //   useAdmin.ts - loads the list page by page and sends the changes
+//   changed.fields.ts - finds the fields that a save has to send
 //   user.types.ts - the schemas that check the forms
 //   auth.types.ts - ASSIGNABLE_ROLE_LABELS, the roles that an admin can give
+//   modal.tsx, load-error.tsx - the frame of a dialog, and a list that is missing
 //   routers.tsx - loads the page for admins
 // ===================
 
 import { useState } from 'react'
-import { LuPencil, LuTrash2, LuX } from 'react-icons/lu'
+import { LuPencil, LuTrash2 } from 'react-icons/lu'
 import { toast } from 'sonner'
 import {
   useAdminCreateUser,
@@ -31,10 +37,14 @@ import {
   ASSIGNABLE_ROLE_LABELS,
   adminUserCreateRequestSchema,
   adminUserUpdateRequestSchema,
+  UNKNOWN_ROLE_LABEL,
   type UserResponse,
   UserRole,
 } from '@/api/types'
 import { PAGINATION, PASSWORD_HINT } from '@/config'
+import { LoadError } from '@/core/app/load-error'
+import { Modal } from '@/core/app/modal'
+import { changedFields, useKnownFields } from '@/core/lib'
 import styles from './admin.module.scss'
 
 type ModalState =
@@ -43,17 +53,16 @@ type ModalState =
   | { type: 'edit'; user: UserResponse }
   | { type: 'delete'; user: UserResponse }
 
-export function Component(): React.ReactElement {
-  const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
-  const [modal, setModal] = useState<ModalState>({ type: 'closed' })
+interface DialogProps {
+  onClose: () => void
+}
 
-  const { data, isLoading, error } = useAdminUsers({
-    page,
-    size: PAGINATION.DEFAULT_SIZE,
-  })
+interface UserDialogProps extends DialogProps {
+  user: UserResponse
+}
+
+function CreateUser({ onClose }: DialogProps): React.ReactElement {
   const createUser = useAdminCreateUser()
-  const updateUser = useAdminUpdateUser()
-  const deleteUser = useAdminDeleteUser()
 
   const handleCreate = (formData: FormData): void => {
     const result = adminUserCreateRequestSchema.safeParse({
@@ -69,35 +78,201 @@ export function Component(): React.ReactElement {
       return
     }
 
-    createUser.mutate(result.data, {
-      onSuccess: () => setModal({ type: 'closed' }),
-    })
+    createUser.mutate(result.data, { onSuccess: onClose })
   }
 
-  const handleUpdate = (userId: string, formData: FormData): void => {
-    const result = adminUserUpdateRequestSchema.safeParse({
+  return (
+    <Modal
+      title="Create User"
+      submitLabel="Create"
+      pendingLabel="Creating..."
+      isPending={createUser.isPending}
+      onSubmit={handleCreate}
+      onClose={onClose}
+    >
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="email">
+          Email
+        </label>
+        <input
+          id="email"
+          name="email"
+          type="email"
+          className={styles.input}
+          required
+        />
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="password">
+          Password
+        </label>
+        <input
+          id="password"
+          name="password"
+          type="password"
+          className={styles.input}
+          required
+        />
+        <span className={styles.hint}>{PASSWORD_HINT}</span>
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="fullName">
+          Full Name
+        </label>
+        <input
+          id="fullName"
+          name="fullName"
+          type="text"
+          className={styles.input}
+        />
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="role">
+          Role
+        </label>
+        <select id="role" name="role" className={styles.select}>
+          {Object.entries(ASSIGNABLE_ROLE_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className={styles.checkbox}>
+        <input type="checkbox" name="isActive" defaultChecked />
+        <span>Active</span>
+      </label>
+    </Modal>
+  )
+}
+
+function EditUser({ user, onClose }: UserDialogProps): React.ReactElement {
+  const updateUser = useAdminUpdateUser()
+  const { known, forgetUnlessRefused } = useKnownFields(user)
+
+  const handleUpdate = (formData: FormData): void => {
+    const edited = {
       email: formData.get('email'),
       full_name: String(formData.get('fullName')).trim() || null,
       role: formData.get('role'),
       is_active: formData.get('isActive') === 'on',
-    })
+    }
+    const result = adminUserUpdateRequestSchema.safeParse(
+      changedFields(edited, known)
+    )
 
     if (!result.success) {
       toast.error(result.error.issues[0].message)
       return
     }
 
+    const { data } = result
     updateUser.mutate(
-      { id: userId, data: result.data },
-      { onSuccess: () => setModal({ type: 'closed' }) }
+      { id: user.id, data },
+      { onSuccess: onClose, onError: forgetUnlessRefused(data) }
     )
   }
 
-  const handleDelete = (userId: string): void => {
-    deleteUser.mutate(userId, { onSuccess: () => setModal({ type: 'closed' }) })
-  }
+  return (
+    <Modal
+      title="Edit User"
+      submitLabel="Save"
+      pendingLabel="Saving..."
+      isPending={updateUser.isPending}
+      onSubmit={handleUpdate}
+      onClose={onClose}
+    >
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editEmail">
+          Email
+        </label>
+        <input
+          id="editEmail"
+          name="email"
+          type="email"
+          className={styles.input}
+          defaultValue={user.email}
+          required
+        />
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editFullName">
+          Full Name
+        </label>
+        <input
+          id="editFullName"
+          name="fullName"
+          type="text"
+          className={styles.input}
+          defaultValue={user.full_name ?? ''}
+        />
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editRole">
+          Role
+        </label>
+        <select
+          id="editRole"
+          name="role"
+          className={styles.select}
+          defaultValue={user.role}
+        >
+          {user.role === UserRole.UNKNOWN && (
+            <option value={UserRole.UNKNOWN}>{UNKNOWN_ROLE_LABEL}</option>
+          )}
+          {Object.entries(ASSIGNABLE_ROLE_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className={styles.checkbox}>
+        <input type="checkbox" name="isActive" defaultChecked={user.is_active} />
+        <span>Active</span>
+      </label>
+    </Modal>
+  )
+}
 
-  const totalPages = data ? Math.ceil(data.total / PAGINATION.DEFAULT_SIZE) : 0
+function DeleteUser({ user, onClose }: UserDialogProps): React.ReactElement {
+  const deleteUser = useAdminDeleteUser()
+
+  return (
+    <Modal
+      title="Delete User"
+      submitLabel="Delete"
+      pendingLabel="Deleting..."
+      isPending={deleteUser.isPending}
+      isDeletion
+      onSubmit={() => deleteUser.mutate(user.id, { onSuccess: onClose })}
+      onClose={onClose}
+    >
+      <p className={styles.deleteText}>
+        Are you sure you want to delete{' '}
+        <span className={styles.deleteEmail}>{user.email}</span>? This action
+        cannot be undone.
+      </p>
+    </Modal>
+  )
+}
+
+export function Component(): React.ReactElement {
+  const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
+  const [modal, setModal] = useState<ModalState>({ type: 'closed' })
+
+  const { data, error, refetch } = useAdminUsers({
+    page,
+    size: PAGINATION.DEFAULT_SIZE,
+  })
+
+  const closeModal = (): void => setModal({ type: 'closed' })
+
+  const totalPages = Math.max(
+    Math.ceil((data?.total ?? 0) / PAGINATION.DEFAULT_SIZE),
+    PAGINATION.DEFAULT_PAGE
+  )
+  if (data && page > totalPages) setPage(totalPages)
 
   return (
     <div className={styles.page}>
@@ -122,13 +297,14 @@ export function Component(): React.ReactElement {
         </div>
 
         <div className={styles.tableBody}>
-          {isLoading && <div className={styles.loading}>Loading...</div>}
+          {!data &&
+            (error ? (
+              <LoadError subject="users" error={error} onRetry={refetch} />
+            ) : (
+              <div className={styles.loading}>Loading...</div>
+            ))}
 
-          {error && !data && (
-            <div className={styles.error}>Failed to load users</div>
-          )}
-
-          {!isLoading && data?.items.length === 0 && (
+          {data?.items.length === 0 && (
             <div className={styles.empty}>No users found</div>
           )}
 
@@ -203,256 +379,12 @@ export function Component(): React.ReactElement {
         )}
       </div>
 
-      {modal.type === 'create' && (
-        <div className={styles.modal}>
-          <button
-            type="button"
-            className={styles.modalOverlay}
-            onClick={() => setModal({ type: 'closed' })}
-            onKeyDown={(e) => e.key === 'Escape' && setModal({ type: 'closed' })}
-            aria-label="Close modal"
-          />
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Create User</h2>
-              <button
-                type="button"
-                className={styles.modalClose}
-                onClick={() => setModal({ type: 'closed' })}
-              >
-                <LuX />
-              </button>
-            </div>
-            <form
-              className={styles.form}
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault()
-                handleCreate(new FormData(e.currentTarget))
-              }}
-            >
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="email">
-                  Email
-                </label>
-                <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  className={styles.input}
-                  required
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="password">
-                  Password
-                </label>
-                <input
-                  id="password"
-                  name="password"
-                  type="password"
-                  className={styles.input}
-                  required
-                />
-                <span className={styles.hint}>{PASSWORD_HINT}</span>
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="fullName">
-                  Full Name
-                </label>
-                <input
-                  id="fullName"
-                  name="fullName"
-                  type="text"
-                  className={styles.input}
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="role">
-                  Role
-                </label>
-                <select id="role" name="role" className={styles.select}>
-                  {Object.entries(ASSIGNABLE_ROLE_LABELS).map(
-                    ([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    )
-                  )}
-                </select>
-              </div>
-              <label className={styles.checkbox}>
-                <input type="checkbox" name="isActive" defaultChecked />
-                <span>Active</span>
-              </label>
-              <div className={styles.formActions}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  onClick={() => setModal({ type: 'closed' })}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className={styles.submitBtn}
-                  disabled={createUser.isPending}
-                >
-                  {createUser.isPending ? 'Creating...' : 'Create'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
+      {modal.type === 'create' && <CreateUser onClose={closeModal} />}
       {modal.type === 'edit' && (
-        <div className={styles.modal}>
-          <button
-            type="button"
-            className={styles.modalOverlay}
-            onClick={() => setModal({ type: 'closed' })}
-            onKeyDown={(e) => e.key === 'Escape' && setModal({ type: 'closed' })}
-            aria-label="Close modal"
-          />
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Edit User</h2>
-              <button
-                type="button"
-                className={styles.modalClose}
-                onClick={() => setModal({ type: 'closed' })}
-              >
-                <LuX />
-              </button>
-            </div>
-            <form
-              className={styles.form}
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault()
-                handleUpdate(modal.user.id, new FormData(e.currentTarget))
-              }}
-            >
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editEmail">
-                  Email
-                </label>
-                <input
-                  id="editEmail"
-                  name="email"
-                  type="email"
-                  className={styles.input}
-                  defaultValue={modal.user.email}
-                  required
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editFullName">
-                  Full Name
-                </label>
-                <input
-                  id="editFullName"
-                  name="fullName"
-                  type="text"
-                  className={styles.input}
-                  defaultValue={modal.user.full_name ?? ''}
-                />
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editRole">
-                  Role
-                </label>
-                <select
-                  id="editRole"
-                  name="role"
-                  className={styles.select}
-                  defaultValue={modal.user.role}
-                >
-                  {Object.entries(ASSIGNABLE_ROLE_LABELS).map(
-                    ([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    )
-                  )}
-                </select>
-              </div>
-              <label className={styles.checkbox}>
-                <input
-                  type="checkbox"
-                  name="isActive"
-                  defaultChecked={modal.user.is_active}
-                />
-                <span>Active</span>
-              </label>
-              <div className={styles.formActions}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  onClick={() => setModal({ type: 'closed' })}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className={styles.submitBtn}
-                  disabled={updateUser.isPending}
-                >
-                  {updateUser.isPending ? 'Saving...' : 'Save'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <EditUser key={modal.user.id} user={modal.user} onClose={closeModal} />
       )}
-
       {modal.type === 'delete' && (
-        <div className={styles.modal}>
-          <button
-            type="button"
-            className={styles.modalOverlay}
-            onClick={() => setModal({ type: 'closed' })}
-            onKeyDown={(e) => e.key === 'Escape' && setModal({ type: 'closed' })}
-            aria-label="Close modal"
-          />
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Delete User</h2>
-              <button
-                type="button"
-                className={styles.modalClose}
-                onClick={() => setModal({ type: 'closed' })}
-              >
-                <LuX />
-              </button>
-            </div>
-            <div className={styles.deleteConfirm}>
-              <p className={styles.deleteText}>
-                Are you sure you want to delete{' '}
-                <span className={styles.deleteEmail}>{modal.user.email}</span>?
-                This action cannot be undone.
-              </p>
-              <div className={styles.formActions}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  onClick={() => setModal({ type: 'closed' })}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className={styles.deleteBtn}
-                  onClick={() => handleDelete(modal.user.id)}
-                  disabled={deleteUser.isPending}
-                >
-                  {deleteUser.isPending ? 'Deleting...' : 'Delete'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <DeleteUser key={modal.user.id} user={modal.user} onClose={closeModal} />
       )}
     </div>
   )

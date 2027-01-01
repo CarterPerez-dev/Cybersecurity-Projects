@@ -3,10 +3,6 @@
 // styles.scss
 // ===================
 
-@forward 'styles/tokens';
-@forward 'styles/fonts';
-@forward 'styles/mixins';
-
 @use 'styles/reset';
 @use 'styles/tokens' as *;
 @use 'styles/fonts' as *;

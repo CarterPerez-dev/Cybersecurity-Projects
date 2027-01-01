@@ -5,8 +5,9 @@
 // Page that lists the reports of the signed-in user, with their numbers
 //
 // The API sends the newest report first. The severity in the table is the one
-// that the researcher chose, also after a triage has set another one. If the
-// numbers cannot be loaded, their card keeps saying that they are loading.
+// that the researcher chose, also after a triage has set another one. The numbers
+// and the list are loaded on their own, so one of them can fail without the
+// other.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
@@ -14,8 +15,9 @@
 //
 // Connects to:
 //   useReports.ts - useMyReports loads the list, useReportStats the numbers
+//   money.ts - formatMoney, for the bounties
 //   reports/[id]/index.tsx - opens when a row is clicked
-//   pagination.tsx - the buttons below the table
+//   pagination.tsx, load-error.tsx - the buttons, and what could not be loaded
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
@@ -28,7 +30,9 @@ import {
   SEVERITY_LABELS,
 } from '@/api/types'
 import { PAGINATION, ROUTES } from '@/config'
+import { LoadError } from '@/core/app/load-error'
 import { Pagination } from '@/core/app/pagination'
+import { formatMoney } from '@/core/lib'
 import styles from './reports.module.scss'
 
 function formatDate(dateString: string): string {
@@ -39,20 +43,21 @@ function formatDate(dateString: string): string {
   }).format(new Date(dateString))
 }
 
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
-}
-
 function StatsCard(): React.ReactElement {
-  const { data: stats, isLoading } = useReportStats()
+  const { data: stats, error, refetch } = useReportStats()
 
-  if (isLoading || !stats) {
-    return <div className={styles.statsCard}>Loading stats...</div>
+  if (!stats) {
+    return (
+      <div className={styles.statsCard}>
+        <div className={styles.statsMissing}>
+          {error ? (
+            <LoadError subject="stats" error={error} onRetry={refetch} />
+          ) : (
+            'Loading stats...'
+          )}
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -67,7 +72,7 @@ function StatsCard(): React.ReactElement {
       </div>
       <div className={styles.stat}>
         <span className={styles.statValue}>
-          {formatCurrency(stats.total_earned)}
+          {formatMoney(stats.total_earned)}
         </span>
         <span className={styles.statLabel}>Earned</span>
       </div>
@@ -102,12 +107,12 @@ function ReportRow({ report }: { report: ReportSummary }): React.ReactElement {
         </span>
       </div>
       <div className={styles.cell}>
-        {report.bounty_amount ? (
-          <span className={styles.bounty}>
-            {formatCurrency(report.bounty_amount)}
-          </span>
-        ) : (
+        {report.bounty_amount === null ? (
           <span className={styles.noBounty}>-</span>
+        ) : (
+          <span className={styles.bounty}>
+            {formatMoney(report.bounty_amount)}
+          </span>
         )}
       </div>
     </Link>
@@ -116,30 +121,23 @@ function ReportRow({ report }: { report: ReportSummary }): React.ReactElement {
 
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
-  const { data, isLoading, error } = useMyReports(page, PAGINATION.DEFAULT_SIZE)
+  const { data, error, refetch } = useMyReports(page, PAGINATION.DEFAULT_SIZE)
 
-  if (isLoading) {
+  if (!data) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.loading}>Loading reports...</div>
+          {error ? (
+            <LoadError subject="reports" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading reports...</div>
+          )}
         </div>
       </div>
     )
   }
 
-  if (error) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.error}>Failed to load reports</div>
-        </div>
-      </div>
-    )
-  }
-
-  const reports = data?.items ?? []
-  const total = data?.total ?? 0
+  const { items: reports, total } = data
 
   return (
     <div className={styles.page}>

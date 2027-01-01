@@ -1,0 +1,11 @@
+// ===================
+// © AngelaMos | 2026
+// field-error.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.message {
+  font-size: $font-size-xs;
+  color: $error-light;
+}

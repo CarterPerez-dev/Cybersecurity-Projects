@@ -4,21 +4,34 @@
 //
 // Hooks for reports, their triage, their comments and a researcher's numbers
 //
-// What is loaded is checked with a zod schema, the answer to a change is not.
-// A changed report comes back without its attachments, so it is merged into
-// the cached one. Only page 1 of a list is invalidated. That is enough as long
-// as the stale time is 0, because other pages then load again when opened.
+// What is loaded is checked with a zod schema, the answer to a change is not. An
+// address that no report can have is not asked for, because the API has lists and
+// numbers behind some of them.
+//
+// After a save the cached report gets only what was changed. The answer has no
+// attachments, and the rest of it can be older than what the page has. After every
+// change query.config.ts loads everything again that is on the screen.
+//
+// The draft of a report or a comment is cleared here as soon as the server has it,
+// because the page may be closed by then, and nobody should send the same text
+// twice. What was typed since it was sent stays. A comment comes with the address of
+// its page, under which its draft is kept. The edits of a report are left to its
+// page, which knows what it has sent.
 //
 // Key exports:
 //   useMyReports, useInbox, useReport, useReportStats - what the pages load
-//   useSubmitReport, useTriageReport - by a researcher, and by the company
+//   useSubmitReport, useUpdateReport - by a researcher
+//   useTriageReport - by the company
 //   useComments, useAddComment - the discussion of a report
 //
 // Connects to:
-//   report.types.ts - types, and the checks for what is loaded
+//   report.types.ts - types, and the checks for an ID and for what is loaded
 //   api.config.ts, errors.ts - the client, and the texts for errors
+//   query.config.ts - NOT_LOADED, and what happens to all copies after a change
+//   report.form.store.ts - the texts that are not saved yet
 //   reports/index.tsx, inbox/index.tsx - show the two lists
-//   submit.tsx, comments.tsx, company/reports/[id].tsx - send the changes
+//   submit.tsx, reports/[id]/index.tsx, comments.tsx - send what was written
+//   company/reports/[id].tsx - sends the triage
 // ===================
 
 import {
@@ -39,6 +52,7 @@ import {
   isValidReportDetail,
   isValidReportList,
   isValidReportStats,
+  normalizeReportId,
   type Report,
   type ReportCreate,
   type ReportDetail,
@@ -48,20 +62,37 @@ import {
   type ReportUpdate,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient, getErrorMessage } from '@/core/api'
+import {
+  apiClient,
+  createNotFound,
+  getErrorMessage,
+  NOT_LOADED,
+} from '@/core/api'
+import { useReportFormStore } from '@/core/lib'
 
 export const reportQueries = {
-  all: () => QUERY_KEYS.REPORTS.ALL,
   list: (page: number, size: number) => QUERY_KEYS.REPORTS.LIST(page, size),
   inbox: (page: number, size: number) => QUERY_KEYS.REPORTS.INBOX(page, size),
   stats: () => QUERY_KEYS.REPORTS.STATS(),
   byId: (id: string) => QUERY_KEYS.REPORTS.BY_ID(id),
-  comments: (id: string) => QUERY_KEYS.REPORTS.COMMENTS(id),
   commentPage: (id: string, page: number) =>
     QUERY_KEYS.REPORTS.COMMENT_PAGE(id, page),
-  byProgram: (programId: string, page: number, size: number) =>
-    QUERY_KEYS.REPORTS.BY_PROGRAM(programId, page, size),
 } as const
+
+const useChangeCopy = (): ((
+  id: string,
+  changes: ReportUpdate | ReportTriage
+) => void) => {
+  const queryClient = useQueryClient()
+
+  return (id, changes) => {
+    queryClient.setQueryData<ReportDetail>(
+      reportQueries.byId(id),
+      (copy) => copy && { ...copy, ...changes },
+      NOT_LOADED
+    )
+  }
+}
 
 const fetchMyReports = async (
   page: number,
@@ -127,7 +158,9 @@ export const useReportStats = (): UseQueryResult<ReportStats, Error> => {
   })
 }
 
-const fetchReport = async (id: string): Promise<ReportDetail> => {
+const fetchReport = async (id: string | undefined): Promise<ReportDetail> => {
+  if (id === undefined) throw createNotFound('Report')
+
   const response = await apiClient.get<unknown>(API_ENDPOINTS.REPORTS.BY_ID(id))
 
   if (!isValidReportDetail(response.data)) {
@@ -137,11 +170,14 @@ const fetchReport = async (id: string): Promise<ReportDetail> => {
   return response.data
 }
 
-export const useReport = (id: string): UseQueryResult<ReportDetail, Error> => {
+export const useReport = (
+  address: string
+): UseQueryResult<ReportDetail, Error> => {
+  const id = normalizeReportId(address)
+
   return useQuery({
-    queryKey: reportQueries.byId(id),
+    queryKey: reportQueries.byId(id ?? address),
     queryFn: () => fetchReport(id),
-    enabled: !!id,
   })
 }
 
@@ -174,37 +210,6 @@ export const useComments = (
   })
 }
 
-const fetchProgramReports = async (
-  programId: string,
-  page: number,
-  size: number
-): Promise<ReportList> => {
-  const response = await apiClient.get<unknown>(
-    API_ENDPOINTS.REPORTS.BY_PROGRAM(programId),
-    {
-      params: { page, size },
-    }
-  )
-
-  if (!isValidReportList(response.data)) {
-    throw new Error('Invalid report list response')
-  }
-
-  return response.data
-}
-
-export const useProgramReports = (
-  programId: string,
-  page: number = 1,
-  size: number = 20
-): UseQueryResult<ReportList, Error> => {
-  return useQuery({
-    queryKey: reportQueries.byProgram(programId, page, size),
-    queryFn: () => fetchProgramReports(programId, page, size),
-    enabled: !!programId,
-  })
-}
-
 const submitReport = async (data: ReportCreate): Promise<Report> => {
   const response = await apiClient.post<Report>(
     API_ENDPOINTS.REPORTS.SUBMIT,
@@ -218,14 +223,14 @@ export const useSubmitReport = (): UseMutationResult<
   Error,
   ReportCreate
 > => {
-  const queryClient = useQueryClient()
+  const clearDraft = useReportFormStore((s) => s.clearReport)
 
   return useMutation({
     mutationFn: submitReport,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: reportQueries.list(1, 20) })
-      queryClient.invalidateQueries({ queryKey: reportQueries.inbox(1, 20) })
-      queryClient.invalidateQueries({ queryKey: reportQueries.stats() })
+    onMutate: ({ program_id }) =>
+      useReportFormStore.getState().reports[program_id],
+    onSuccess: (_, { program_id }, sent) => {
+      clearDraft(program_id, sent)
 
       toast.success('Report submitted successfully')
     },
@@ -235,13 +240,15 @@ export const useSubmitReport = (): UseMutationResult<
   })
 }
 
+interface UpdateReportParams {
+  id: string
+  data: ReportUpdate
+}
+
 const updateReport = async ({
   id,
   data,
-}: {
-  id: string
-  data: ReportUpdate
-}): Promise<Report> => {
+}: UpdateReportParams): Promise<Report> => {
   const response = await apiClient.patch<Report>(
     API_ENDPOINTS.REPORTS.BY_ID(id),
     data
@@ -252,20 +259,14 @@ const updateReport = async ({
 export const useUpdateReport = (): UseMutationResult<
   Report,
   Error,
-  { id: string; data: ReportUpdate }
+  UpdateReportParams
 > => {
-  const queryClient = useQueryClient()
+  const changeCopy = useChangeCopy()
 
   return useMutation({
     mutationFn: updateReport,
-    onSuccess: (updatedReport) => {
-      queryClient.setQueryData<ReportDetail>(
-        reportQueries.byId(updatedReport.id),
-        (old) => old && { ...old, ...updatedReport }
-      )
-
-      queryClient.invalidateQueries({ queryKey: reportQueries.list(1, 20) })
-      queryClient.invalidateQueries({ queryKey: reportQueries.inbox(1, 20) })
+    onSuccess: (_, { id, data }) => {
+      changeCopy(id, data)
 
       toast.success('Report updated successfully')
     },
@@ -294,19 +295,12 @@ export const useTriageReport = (): UseMutationResult<
   Error,
   { id: string; data: ReportTriage }
 > => {
-  const queryClient = useQueryClient()
+  const changeCopy = useChangeCopy()
 
   return useMutation({
     mutationFn: triageReport,
-    onSuccess: (updatedReport) => {
-      queryClient.setQueryData<ReportDetail>(
-        reportQueries.byId(updatedReport.id),
-        (old) => old && { ...old, ...updatedReport }
-      )
-
-      queryClient.invalidateQueries({ queryKey: reportQueries.list(1, 20) })
-      queryClient.invalidateQueries({ queryKey: reportQueries.inbox(1, 20) })
-      queryClient.invalidateQueries({ queryKey: reportQueries.stats() })
+    onSuccess: (_, { id, data }) => {
+      changeCopy(id, data)
 
       toast.success('Report triaged successfully')
     },
@@ -316,13 +310,16 @@ export const useTriageReport = (): UseMutationResult<
   })
 }
 
+interface AddCommentParams {
+  reportId: string
+  address: string
+  data: CommentCreate
+}
+
 const addComment = async ({
   reportId,
   data,
-}: {
-  reportId: string
-  data: CommentCreate
-}): Promise<Comment> => {
+}: AddCommentParams): Promise<Comment> => {
   const response = await apiClient.post<Comment>(
     API_ENDPOINTS.REPORTS.COMMENTS(reportId),
     data
@@ -333,16 +330,15 @@ const addComment = async ({
 export const useAddComment = (): UseMutationResult<
   Comment,
   Error,
-  { reportId: string; data: CommentCreate }
+  AddCommentParams
 > => {
-  const queryClient = useQueryClient()
+  const clearDraft = useReportFormStore((s) => s.clearComment)
 
   return useMutation({
     mutationFn: addComment,
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: reportQueries.comments(variables.reportId),
-      })
+    onMutate: ({ address }) => useReportFormStore.getState().comments[address],
+    onSuccess: (_, { address }, sent) => {
+      clearDraft(address, sent)
 
       toast.success('Comment added successfully')
     },

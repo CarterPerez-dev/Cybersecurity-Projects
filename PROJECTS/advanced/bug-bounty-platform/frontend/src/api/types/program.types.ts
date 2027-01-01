@@ -13,15 +13,19 @@
 //   ProgramStatus, ProgramVisibility, AssetType, Severity - the sets of values
 //   ProgramSummary, ProgramDetail - a program in a list, and a whole one
 //   isValidProgramList, isValidProgramDetail - checks for the answers
-//   STATUS_LABELS, SEVERITY_LABELS, ASSET_TYPE_LABELS - names for the pages
+//   isProgramSlug - whether a program can have this slug
+//   parseSlaHours - reads the response time that somebody has typed
+//   STATUS_LABELS, SEVERITY_LABELS and the others - names for the pages
 //
 // Connects to:
-//   usePrograms.ts - checks what it loads
+//   config.ts - PROGRAM_CONSTRAINTS, ASSET_CONSTRAINTS and RESERVED_SLUGS
+//   usePrograms.ts - checks what it asks for and what it loads
 //   report.types.ts, admin.types.ts - use the sets of values
 //   edit.tsx, new.tsx - offer the values in their menus
 // ===================
 
 import { z } from 'zod'
+import { ASSET_CONSTRAINTS, PROGRAM_CONSTRAINTS, RESERVED_SLUGS } from '@/config'
 
 export const ProgramStatus = {
   DRAFT: 'draft',
@@ -114,39 +118,54 @@ export const programListSchema = z.object({
   size: z.number(),
 })
 
+const nameSchema = z.string().min(1).max(PROGRAM_CONSTRAINTS.NAME_MAX_LENGTH)
+const slugSchema = z
+  .string()
+  .min(1)
+  .max(PROGRAM_CONSTRAINTS.SLUG_MAX_LENGTH)
+  .regex(/^[a-z0-9-]+$/)
+const descriptionSchema = z
+  .string()
+  .max(PROGRAM_CONSTRAINTS.DESCRIPTION_MAX_LENGTH)
+const rulesSchema = z.string().max(PROGRAM_CONSTRAINTS.RULES_MAX_LENGTH)
+const slaHoursSchema = z
+  .number()
+  .int()
+  .min(PROGRAM_CONSTRAINTS.SLA_HOURS_MIN)
+  .max(PROGRAM_CONSTRAINTS.SLA_HOURS_MAX)
+
 export const programCreateSchema = z.object({
-  name: z.string().min(1).max(255),
-  slug: z
-    .string()
-    .min(1)
-    .max(100)
-    .regex(/^[a-z0-9-]+$/),
-  description: z.string().max(10000).optional(),
-  rules: z.string().max(50000).optional(),
-  response_sla_hours: z.number().min(1).max(720).default(72),
+  name: nameSchema,
+  slug: slugSchema,
+  description: descriptionSchema.optional(),
+  rules: rulesSchema.optional(),
+  response_sla_hours: slaHoursSchema,
   visibility: z.nativeEnum(ProgramVisibility).default(ProgramVisibility.PUBLIC),
 })
 
 export const programUpdateSchema = z.object({
-  name: z.string().min(1).max(255).optional(),
-  description: z.string().max(10000).nullable().optional(),
-  rules: z.string().max(50000).nullable().optional(),
-  response_sla_hours: z.number().min(1).max(720).optional(),
+  name: nameSchema.optional(),
+  description: descriptionSchema.nullable().optional(),
+  rules: rulesSchema.nullable().optional(),
+  response_sla_hours: slaHoursSchema.optional(),
   status: z.nativeEnum(ProgramStatus).optional(),
   visibility: z.nativeEnum(ProgramVisibility).optional(),
 })
 
 export const assetCreateSchema = z.object({
   asset_type: z.nativeEnum(AssetType).default(AssetType.DOMAIN),
-  identifier: z.string().min(1).max(500),
+  identifier: z.string().min(1).max(ASSET_CONSTRAINTS.IDENTIFIER_MAX_LENGTH),
   in_scope: z.boolean().default(true),
-  description: z.string().max(2000).optional(),
+  description: z
+    .string()
+    .max(ASSET_CONSTRAINTS.DESCRIPTION_MAX_LENGTH)
+    .optional(),
 })
 
 export const rewardTierCreateSchema = z.object({
   severity: z.nativeEnum(Severity),
-  min_bounty: z.number().min(0).default(0),
-  max_bounty: z.number().min(0).default(0),
+  min_bounty: z.number().int().min(0),
+  max_bounty: z.number().int().min(0),
 })
 
 export type RewardTier = z.infer<typeof rewardTierSchema>
@@ -160,10 +179,6 @@ export type ProgramUpdate = z.infer<typeof programUpdateSchema>
 export type AssetCreate = z.infer<typeof assetCreateSchema>
 export type RewardTierCreate = z.infer<typeof rewardTierCreateSchema>
 
-export const isValidProgram = (data: unknown): data is Program => {
-  return programSchema.safeParse(data).success
-}
-
 export const isValidProgramDetail = (data: unknown): data is ProgramDetail => {
   return programDetailSchema.safeParse(data).success
 }
@@ -171,6 +186,12 @@ export const isValidProgramDetail = (data: unknown): data is ProgramDetail => {
 export const isValidProgramList = (data: unknown): data is ProgramList => {
   return programListSchema.safeParse(data).success
 }
+
+export const isProgramSlug = (text: string): boolean =>
+  slugSchema.safeParse(text).success && !RESERVED_SLUGS.includes(text)
+
+export const parseSlaHours = (text: string): number | undefined =>
+  slaHoursSchema.safeParse(Number(text)).data
 
 export const SEVERITY_LABELS: Record<Severity, string> = {
   critical: 'Critical',
@@ -180,19 +201,17 @@ export const SEVERITY_LABELS: Record<Severity, string> = {
   informational: 'Informational',
 }
 
-export const SEVERITY_COLORS: Record<Severity, string> = {
-  critical: '#dc2626',
-  high: '#ea580c',
-  medium: '#ca8a04',
-  low: '#2563eb',
-  informational: '#6b7280',
-}
-
 export const STATUS_LABELS: Record<ProgramStatus, string> = {
   draft: 'Draft',
   active: 'Active',
   paused: 'Paused',
   closed: 'Closed',
+}
+
+export const VISIBILITY_LABELS: Record<ProgramVisibility, string> = {
+  public: 'Public',
+  private: 'Private',
+  invite_only: 'Invite Only',
 }
 
 export const ASSET_TYPE_LABELS: Record<AssetType, string> = {

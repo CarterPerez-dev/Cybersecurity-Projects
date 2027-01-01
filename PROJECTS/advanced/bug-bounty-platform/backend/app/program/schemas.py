@@ -6,7 +6,8 @@ Requests and responses for programs, assets and reward tiers
 
 An update keeps every field that is left out. null clears a field, and
 is refused where the column needs a value. Lists have an excerpt instead
-of the long texts. ProgramStatsResponse belongs to no route.
+of the long texts. A bounty that is left out counts as 0, so a tier with
+a minimum needs a maximum as well.
 
 Key exports:
   ProgramCreate, ProgramUpdate, AssetCreate, AssetUpdate - requests
@@ -20,7 +21,6 @@ Connects to:
 
 from typing import Annotated
 from uuid import UUID
-from decimal import Decimal
 
 from pydantic import (
     AfterValidator,
@@ -40,6 +40,9 @@ from config import (
     PROGRAM_SLUGS_RESERVED,
     ProgramStatus,
     ProgramVisibility,
+    RESPONSE_SLA_HOURS_DEFAULT,
+    RESPONSE_SLA_HOURS_MAX,
+    RESPONSE_SLA_HOURS_MIN,
     Severity,
 )
 from core.base_schema import (
@@ -59,14 +62,14 @@ class RewardTierCreate(BaseSchema):
     """
     severity: Severity
     min_bounty: Cents = 0
-    max_bounty: Cents = 0
+    max_bounty: Cents = Field(default = 0, validate_default = True)
     currency: Currency = Currency.USD
 
     @field_validator("max_bounty")
     @classmethod
     def max_gte_min(cls, v: int, info: ValidationInfo) -> int:
         """
-        Refuse a max bounty that was sent and is below the min bounty
+        Refuse a max bounty below the min bounty, also if it is 0 because it was left out
         """
         if "min_bounty" in info.data and v < info.data["min_bounty"]:
             raise ValueError("max_bounty must be >= min_bounty")
@@ -153,7 +156,11 @@ class ProgramCreate(BaseSchema):
         max_length = PROGRAM_DESCRIPTION_MAX_LENGTH
     )
     rules: str | None = Field(default = None, max_length = PROGRAM_RULES_MAX_LENGTH)
-    response_sla_hours: int = Field(default = 72, ge = 1, le = 720)
+    response_sla_hours: int = Field(
+        default = RESPONSE_SLA_HOURS_DEFAULT,
+        ge = RESPONSE_SLA_HOURS_MIN,
+        le = RESPONSE_SLA_HOURS_MAX
+    )
     visibility: ProgramVisibility = ProgramVisibility.PUBLIC
 
     @field_validator("slug")
@@ -181,7 +188,11 @@ class ProgramUpdate(BaseSchema):
         max_length = PROGRAM_DESCRIPTION_MAX_LENGTH
     )
     rules: str | None = Field(default = None, max_length = PROGRAM_RULES_MAX_LENGTH)
-    response_sla_hours: int | None = Field(default = None, ge = 1, le = 720)
+    response_sla_hours: int | None = Field(
+        default = None,
+        ge = RESPONSE_SLA_HOURS_MIN,
+        le = RESPONSE_SLA_HOURS_MAX
+    )
     status: ProgramStatus | None = None
     visibility: ProgramVisibility | None = None
 
@@ -236,14 +247,3 @@ class ProgramListResponse(BaseSchema):
     total: int
     page: int
     size: int
-
-
-class ProgramStatsResponse(BaseSchema):
-    """
-    Schema for program statistics
-    """
-    total_reports: int
-    open_reports: int
-    resolved_reports: int
-    total_paid: int
-    average_response_hours: Decimal | None

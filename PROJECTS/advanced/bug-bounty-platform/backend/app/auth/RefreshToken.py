@@ -111,7 +111,10 @@ class RefreshToken(Base, UUIDMixin, TimestampMixin):
         default = None,
     )
 
-    user: Mapped[User] = relationship(back_populates = "refresh_tokens")
+    user: Mapped[User] = relationship(
+        back_populates = "refresh_tokens",
+        lazy = "raise",
+    )
 
     def revoke(self) -> None:
         """
@@ -137,10 +140,3 @@ class RefreshToken(Base, UUIDMixin, TimestampMixin):
         Check if token has expired
         """
         return age_of(self.expires_at) > timedelta(0)
-
-    @property
-    def is_valid(self) -> bool:
-        """
-        Check if token is usable
-        """
-        return not self.is_revoked and not self.is_expired

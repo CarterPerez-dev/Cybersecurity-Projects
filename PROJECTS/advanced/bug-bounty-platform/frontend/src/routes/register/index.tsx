@@ -4,9 +4,10 @@
 //
 // Sign-up page
 //
-// It asks for an email address and a password, typed twice. Nobody is logged in
-// afterwards and no email is sent. The login page opens next, and gets the page
-// passed on that the visitor asked for.
+// It asks for an email address and a password, typed twice. noValidate turns off
+// the check of the browser, which refuses addresses that the server takes, such
+// as one with an umlaut. Nobody is logged in afterwards and no email is sent. The
+// login page opens next, and gets the page passed on that the visitor asked for.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
@@ -87,7 +88,7 @@ export function Component(): React.ReactElement {
           <p className={styles.subtitle}>Create a new account</p>
         </div>
 
-        <form className={styles.form} onSubmit={handleSubmit}>
+        <form className={styles.form} noValidate onSubmit={handleSubmit}>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="email">
               Email

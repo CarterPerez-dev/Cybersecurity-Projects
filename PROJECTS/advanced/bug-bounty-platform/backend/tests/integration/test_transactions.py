@@ -4,9 +4,9 @@ test_transactions.py
 
 Tests that no request is confirmed before its data is stored
 
-failing_commit lets every commit fail, and the client then has to get a
-500. That works because DBSession has the scope "function". With the
-default scope of FastAPI the commit would come after the response.
+failing_commit loses the database at every commit, and the client then has
+to get a 503. That works because DBSession has the scope "function". With
+the default scope of FastAPI the commit would come after the response.
 
 Tests:
   A sign-up is not answered with a 201 if its commit fails
@@ -15,17 +15,13 @@ Tests:
 Connects to:
   user/routes.py, admin/routes.py - one route of each
   core/dependencies.py - DBSession, which both routes use
-  conftest.py - app and ProgramFactory
+  conftest.py - strict_client and ProgramFactory
 """
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 
 import pytest
-from fastapi import FastAPI
-from httpx import (
-    ASGITransport,
-    AsyncClient,
-)
+from httpx import AsyncClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -51,19 +47,6 @@ def failing_commit() -> Iterator[None]:
     event.remove(Session, "before_commit", fail)
 
 
-@pytest.fixture
-async def strict_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
-    """
-    Client that gets the 500 a server would send, not the exception behind it
-    """
-    async with AsyncClient(
-            transport = ASGITransport(app = app,
-                                      raise_app_exceptions = False),
-            base_url = "http://test",
-    ) as ac:
-        yield ac
-
-
 @pytest.mark.asyncio
 async def test_sign_up_is_not_confirmed_before_it_is_stored(
     strict_client: AsyncClient,
@@ -80,7 +63,7 @@ async def test_sign_up_is_not_confirmed_before_it_is_stored(
         },
     )
 
-    assert response.status_code == 500
+    assert response.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -103,4 +86,4 @@ async def test_admin_edit_is_not_confirmed_before_it_is_stored(
         json = {"status": "closed"},
     )
 
-    assert response.status_code == 500
+    assert response.status_code == 503

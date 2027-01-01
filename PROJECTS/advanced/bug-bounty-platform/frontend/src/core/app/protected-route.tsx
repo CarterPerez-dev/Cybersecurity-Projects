@@ -33,11 +33,7 @@ export function ProtectedRoute({
   redirectTo = ROUTES.LOGIN,
 }: ProtectedRouteProps): React.ReactElement {
   const location = useLocation()
-  const { isAuthenticated, isLoading, user } = useAuthStore()
-
-  if (isLoading) {
-    return <div>Loading...</div>
-  }
+  const { isAuthenticated, user } = useAuthStore()
 
   if (!isAuthenticated) {
     return (
