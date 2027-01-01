@@ -119,7 +119,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: canary-token-generator-redis-dev
     ports:
       - "127.0.0.1:${REDIS_DEV_PORT:-6022}:6379"

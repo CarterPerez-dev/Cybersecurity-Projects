@@ -57,7 +57,7 @@ It is served at the same address, so stop one stack before you start the other. 
 
 **Frontend:** React 19, TypeScript, Vite, TanStack Query, Zustand, visx, SCSS Modules
 
-**Data:** MongoDB 9, Redis 7
+**Data:** MongoDB 9, Redis 8
 
 ## Learn
 

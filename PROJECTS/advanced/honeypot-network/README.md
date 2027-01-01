@@ -127,7 +127,7 @@ There the dashboard is on port 7119, and everybody who can reach the host can re
 
 **Backend:** Go 1.26, Chi v5, nhooyr.io/websocket, pgxpool (PostgreSQL), go-redis, zerolog, Cobra CLI
 
-**Frontend:** React 19, TypeScript, Vite 6, SCSS (OKLCH tokens), TanStack Query v5, Zustand, Recharts, react-leaflet, xterm.js
+**Frontend:** React 19, TypeScript, Vite 8, SCSS (OKLCH tokens), TanStack Query v5, Zustand, Recharts, react-leaflet, xterm.js
 
 **Infrastructure:** Docker Compose, PostgreSQL 18, Redis 8, nginx reverse proxy, multi-stage builds
 

@@ -53,7 +53,7 @@ To try a conversation on your own, register the second person in another browser
 
 **Backend:** Python 3.13, FastAPI, PostgreSQL 18 + SQLModel, SurrealDB 4, Redis 8, Alembic
 
-**Frontend:** SolidJS 1.9, TypeScript, Vite 7, Tailwind CSS v4
+**Frontend:** SolidJS 1.9, TypeScript, Vite 8, Tailwind CSS v4
 
 ## Learn
 

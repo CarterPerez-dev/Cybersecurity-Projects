@@ -134,7 +134,7 @@ func TestDSNCarriesTheCredentialAndNoTLS(t *testing.T) {
 		}
 		if !config.AllowNativePasswords {
 			t.Errorf(
-				"%s: native passwords are disabled, which MariaDB 11.4 needs",
+				"%s: native passwords are disabled, which MariaDB needs",
 				engine,
 			)
 		}

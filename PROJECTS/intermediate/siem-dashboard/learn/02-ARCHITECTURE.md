@@ -38,7 +38,7 @@ How the SIEM dashboard is designed, why each component exists, and how data move
            │                          │
            v                          v
 ┌────────────────────┐    ┌──────────────────────┐
-│     MongoDB 9      │    │       Redis 7        │
+│     MongoDB 9      │    │       Redis 8        │
 │                    │    │                      │
 │  log_events        │    │  siem:logs stream    │
 │  alerts            │    │  siem:alerts stream  │

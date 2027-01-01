@@ -90,7 +90,7 @@
   tool: uv
   run: |
     docker run --detach --rm --name ci-mongo --publish 127.0.0.1:47662:27017 mongo:9.0
-    docker run --detach --rm --name ci-redis --publish 127.0.0.1:47672:6379 redis:7-alpine
+    docker run --detach --rm --name ci-redis --publish 127.0.0.1:47672:6379 redis:8-alpine
     timeout 60 sh -c 'until docker exec ci-mongo mongosh --quiet --eval 1; do sleep 1; done'
     export MONGO_URI=mongodb://127.0.0.1:47662 REDIS_URL=redis://127.0.0.1:47672
     uv run --frozen --extra dev pytest
@@ -116,7 +116,7 @@
     docker run --detach --rm --name ci-postgres --publish 127.0.0.1:47433:5432 \
       --env POSTGRES_PASSWORD=ci --env POSTGRES_DB=chat postgres:18-alpine
     docker run --detach --rm --name ci-surrealdb --publish 127.0.0.1:47781:8000 \
-      surrealdb/surrealdb:v4.0.2 start --user root --pass ci memory
+      surrealdb/surrealdb:v4.1.5 start --user root --pass ci memory
     timeout 60 sh -c 'until docker exec ci-postgres pg_isready --quiet --host localhost; do sleep 1; done'
     export TEST_POSTGRES_URL=postgresql+asyncpg://postgres:ci@127.0.0.1:47433/chat
     export SURREAL_URL=ws://127.0.0.1:47781 SURREAL_PASSWORD=ci

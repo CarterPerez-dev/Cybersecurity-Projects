@@ -10,8 +10,8 @@ SolidJS frontend with Vite, TypeScript, and Tailwind CSS v4. All of the message 
 ## Tech Stack
 
 - **SolidJS 1.9** - Fine-grained reactivity
-- **TypeScript 5.9** - Type safety
-- **Vite 7** - Build tool
+- **TypeScript 7.1** - Type safety
+- **Vite 8** - Build tool
 - **Tailwind CSS v4.3** - Utility-first CSS
 - **@solidjs/router** - Client-side routing
 - **nanostores 1.5** - State management. `useStore` in `src/lib/use-store.ts` shows a store on the screen

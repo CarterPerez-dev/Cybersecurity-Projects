@@ -657,7 +657,7 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
        spec:
          containers:
          - name: redis
-           image: redis:7-alpine
+           image: redis:8-alpine
            ports:
            - containerPort: 6379
 

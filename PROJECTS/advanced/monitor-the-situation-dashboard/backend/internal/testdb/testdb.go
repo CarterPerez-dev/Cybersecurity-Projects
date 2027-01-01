@@ -42,7 +42,7 @@ import (
 
 const (
 	postgresImage = "postgres:18-alpine"
-	redisImage    = "redis:7-alpine"
+	redisImage    = "redis:8-alpine"
 	account       = "monitor"
 	startTimeout  = 90 * time.Second
 )
