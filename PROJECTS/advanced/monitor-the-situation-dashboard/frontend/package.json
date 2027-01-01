@@ -20,8 +20,8 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.1",
     "@fontsource/geist-mono": "^5.3.1",
-    "@tanstack/react-query": "^5.108.7",
-    "axios": "^1.22.0",
+    "@tanstack/react-query": "^5.109.0",
+    "axios": "^1.23.0",
     "d3-array": "^3.2.5",
     "d3-scale": "^4.0.3",
     "react": "^19.3.1",
@@ -30,13 +30,13 @@
     "react-icons": "^5.7.0",
     "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
-    "three": "^0.187.0",
+    "three": "^0.188.0",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@tanstack/react-query-devtools": "^5.108.7",
+    "@tanstack/react-query-devtools": "^5.109.0",
     "@types/d3-array": "^3.2.2",
     "@types/d3-scale": "^4.0.9",
     "@types/node": "^26.6.6",
