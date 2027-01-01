@@ -14,18 +14,18 @@
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?style=flat&logo=docker)](https://www.docker.com)
 [![OWASP](https://img.shields.io/badge/OWASP-API_Top_10-orange?style=flat)](https://owasp.org/API-Security/)
 
-> Full-stack API vulnerability scanner targeting the OWASP API Security Top 10 with configurable scan modules and a React dashboard.
+> Full-stack API vulnerability scanner with a React dashboard. It looks for three of the OWASP API Security Top 10 and for SQL injection.
 
 *Learn docs here: [learn modules](#learn).*
 
 ## What It Does
 
-- Scans REST APIs against OWASP API Security Top 10 vulnerability categories
-- Tests for authentication bypass, injection flaws, IDOR, and rate limiting weaknesses
-- SQLi, authentication, IDOR, and rate limit scanner modules with configurable payloads
-- JWT auth with bcrypt password hashing
-- Scan history tracking with detailed vulnerability reports per endpoint
-- Full React dashboard for configuring scans and reviewing results
+- Tests an endpoint for broken object level authorization (IDOR), broken authentication, and missing rate limits
+- Looks for SQL injection in a query parameter: by error messages, by different answers, and by delays
+- Runs the tests you choose, with a limit on the time and the number of requests of each one
+- JWT auth with bcrypt password hashing, and users only see their own scans
+- Keeps every scan with the evidence behind its findings until you delete it
+- Full React dashboard for starting scans and reviewing results
 
 ## Quick Start
 

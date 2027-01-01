@@ -43,7 +43,7 @@ This project teaches you how API security testing works under the hood. By build
 - FastAPI running blocking scans in its thread pool, so the API keeps answering while they wait for their targets
 - SQLAlchemy for models, relationships, and queries. The tables are created when the backend starts, there are no migrations
 - Separate Dockerfiles for development (hot reload) and production (several workers, and a multi-stage build that leaves only static files of the frontend)
-- React with TanStack Query for caching server state and loading the list of scans again after a new one
+- React with TanStack Query for caching server state and loading the list of scans again when one was added or deleted
 - Nginx reverse proxy configuration for routing /api to backend and serving static frontend files
 
 ## Prerequisites
@@ -103,8 +103,8 @@ Expected output: You should see the login page. Create an account, then you can 
 ```
 api-security-scanner/
 ├── backend/
-│   ├── config.py              # All environment variables and constants
-│   ├── core/                  # Infrastructure (database, security, dependencies)
+│   ├── config.py              # Settings with their defaults, read from the environment
+│   ├── core/                  # Infrastructure (database, security, rate limits, dependencies)
 │   ├── models/                # SQLAlchemy models (User, Scan, TestResult)
 │   ├── repositories/          # Data access layer, queries isolated here
 │   ├── routes/                # FastAPI endpoints (auth, scans)

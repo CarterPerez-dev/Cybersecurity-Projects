@@ -2,29 +2,31 @@
 ©AngelaMos | 2025
 base_scanner.py
 
-Base scanner class with common HTTP logic and evidence collection
+Base scanner class with common HTTP logic
 
 Every request passes LimitedAdapter, also each step of a redirect. It counts
-them, cuts the timeout to what the test has left, and refuses internal
-addresses unless they are allowed. make_request() adds spacing, retries, and
-waiting after a 429. No scanner calls collect_evidence() yet.
+them, and takes its connections from pools that refuse internal addresses
+unless they are allowed, and that hang up when the time of the test is over.
+make_request() adds spacing, retries, and waiting after a 429.
 
 Key exports:
   BaseScanner - parent of the four scanners, each of them adds scan()
   ScanInconclusiveError - ends a test without a verdict
 
 Connects to:
-  egress.py - PUBLIC_POOLS, connections to public addresses only
+  egress.py - build_pools(), which is told how much time is left
   *_scanner.py - the four scanners inherit BaseScanner
   scan_service.py - runs scan() and turns errors into results
 """
 
 from __future__ import annotations
 
+import codecs
 import time
 import random
 import statistics
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 from urllib.parse import (
     parse_qsl,
@@ -43,10 +45,12 @@ from urllib3.exceptions import HTTPError
 from config import settings
 from schemas.test_result_schemas import TestResultCreate
 
-from .egress import PUBLIC_POOLS
+from .egress import build_pools
 
 
 READ_CHUNK_BYTES = 65_536
+SLOW_CHARSET = "punycode"
+UTF_8 = "utf-8"
 
 
 class ScanInconclusiveError(Exception):
@@ -65,28 +69,49 @@ class LimitedAdapter(HTTPAdapter):
     A redirect makes the session send more than one, and the target chooses
     how many
     """
-    def __init__(self, claim_request: Callable[[float], float]) -> None:
+    def __init__(
+        self,
+        claim_request: Callable[[float],
+                                float],
+        time_left: Callable[[],
+                            float],
+    ) -> None:
         """
         Initialize adapter
 
         Args:
             claim_request: Takes the timeout of a request, returns the one to use
+            time_left: Returns the seconds the test has left, or ends the test
         """
-        super().__init__()
         self.claim_request = claim_request
+        self.pools = build_pools(time_left)
+        super().__init__()
 
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         """
-        Take connections from pools that refuse internal addresses
+        Take connections from the pools that keep the limits
 
         Args:
             *args: Arguments of HTTPAdapter.init_poolmanager
             **kwargs: Additional arguments of HTTPAdapter.init_poolmanager
         """
         super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = self.pools
 
-        if not settings.SCANNER_ALLOW_PRIVATE_TARGETS:
-            self.poolmanager.pool_classes_by_scheme = PUBLIC_POOLS
+    def proxy_manager_for(self, *args: Any, **kwargs: Any) -> Any:
+        """
+        Take the connections to a proxy from the same pools
+
+        Args:
+            *args: Arguments of HTTPAdapter.proxy_manager_for
+            **kwargs: Additional arguments of HTTPAdapter.proxy_manager_for
+
+        Returns:
+            Any: Pool manager for the proxy
+        """
+        manager = super().proxy_manager_for(*args, **kwargs)
+        manager.pool_classes_by_scheme = self.pools
+        return manager
 
     def send(
         self,
@@ -116,9 +141,9 @@ class BaseScanner(ABC):
     """
     Abstract base class for all security scanners
 
-    Provides common HTTP functionality, request spacing, retry logic,
-    evidence collection, and the limits on time and requests every test has
-    to keep. Specific scanners inherit and implement scan()
+    Provides common HTTP functionality, request spacing, retry logic, and the
+    limits on time and requests every test has to keep. Specific scanners
+    inherit and implement scan()
     """
     def __init__(
         self,
@@ -167,7 +192,7 @@ class BaseScanner(ABC):
 
         session.hooks["response"].append(self._read_body)
 
-        adapter = LimitedAdapter(self._claim_request)
+        adapter = LimitedAdapter(self._claim_request, self._require_time)
         session.mount("http://", adapter)
         session.mount("https://", adapter)
 
@@ -200,12 +225,12 @@ class BaseScanner(ABC):
 
     def _read_body(self, response: requests.Response, **_: Any) -> None:
         """
-        Read a response body and check the size and time limits before every read
+        Read a response body up to the size limit
 
-        Runs as a hook, which also covers every step of a redirect. A plain body
-        that trickles in holds the test past its time limit by one timeout at
-        most, because read1 returns as soon as data arrives. A compressed or
-        chunked one can hold it for as long as the server keeps sending.
+        Runs as a hook, which also covers every step of a redirect. The target
+        names the charset of its text, and there is one that takes Python
+        minutes for a body of that size. Nothing could stop it then, so such a
+        text is read as UTF-8.
 
         Args:
             response: Response whose body has not been read yet
@@ -214,7 +239,6 @@ class BaseScanner(ABC):
 
         try:
             while len(body) < settings.SCANNER_MAX_RESPONSE_BYTES:
-                self._require_time()
                 chunk = response.raw.read1(READ_CHUNK_BYTES, decode_content = True)
                 if not chunk:
                     break
@@ -229,6 +253,10 @@ class BaseScanner(ABC):
             "_content",
             bytes(body[: settings.SCANNER_MAX_RESPONSE_BYTES])
         )
+
+        with suppress(LookupError, ValueError):
+            if codecs.lookup(response.encoding or UTF_8).name == SLOW_CHARSET:
+                response.encoding = UTF_8
 
     @property
     def elapsed(self) -> float:
@@ -538,67 +566,6 @@ class BaseScanner(ABC):
             times.append(getattr(response, "request_time", 0.0))
 
         return statistics.mean(times), statistics.stdev(times)
-
-    def collect_evidence(
-        self,
-        response: requests.Response,
-        payload: Any | None = None,
-        **additional_data: Any,
-    ) -> dict[str,
-              Any]:
-        """
-        Collect evidence from test execution with sensitive data redaction
-
-        Args:
-            response: HTTP response object
-            payload: Payload used in test
-            **additional_data: Additional evidence data
-
-        Returns:
-            dict[str, Any]: Evidence dictionary
-        """
-        evidence = {
-            "status_code": response.status_code,
-            "response_time_ms": round(getattr(response,
-                                              "request_time",
-                                              0.0) * 1000,
-                                      2),
-            "response_length": len(response.text),
-            "headers": self._redact_sensitive_headers(dict(response.headers)),
-        }
-
-        if payload is not None:
-            evidence["payload"] = str(payload)
-
-        evidence.update(additional_data)
-
-        return evidence
-
-    def _redact_sensitive_headers(self, headers: dict[str, str]) -> dict[str, str]:
-        """
-        Redact sensitive header values for evidence collection
-
-        Args:
-            headers: Original headers dictionary
-
-        Returns:
-            dict[str, str]: Headers with sensitive values redacted
-        """
-        sensitive_headers = [
-            "authorization",
-            "cookie",
-            "x-api-key",
-            "x-auth-token",
-        ]
-
-        redacted = {}
-        for key, value in headers.items():
-            if key.lower() in sensitive_headers:
-                redacted[key] = "[REDACTED]"
-            else:
-                redacted[key] = value
-
-        return redacted
 
     @abstractmethod
     def scan(self) -> TestResultCreate:

@@ -6,10 +6,12 @@ Coordinates scanners and saves results
 
 run_scan() runs the tests within the request, one after the other, and stores
 the scan with all results at the end. Every worker process counts its own
-scans in scan_slots. The scan of somebody else is answered with a 403.
+scans in running_scans. The scan of somebody else is answered with a 404, as
+if it did not exist.
 
 Key exports:
   ScanService - run, read, list, and delete the scans of a user
+  occupy_slot() - turns scans away, of everybody or of a single client
   scanner_mapping - scanner class for each TestType
 
 Connects to:
@@ -21,8 +23,11 @@ Connects to:
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from threading import BoundedSemaphore
+from threading import Lock
 
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
@@ -49,7 +54,49 @@ scanner_mapping: dict[TestType,
                           TestType.IDOR: IDORScanner,
                       }
 
-scan_slots = BoundedSemaphore(settings.SCANNER_MAX_CONCURRENT_SCANS)
+running_scans: Counter[str] = Counter()
+running_scans_lock = Lock()
+
+SCAN_NOT_FOUND = "Scan not found"
+
+
+@contextmanager
+def occupy_slot(client: str) -> Iterator[None]:
+    """
+    Count a scan for as long as it runs
+
+    Every scan occupies a thread, so only a limited number may run at the same
+    time. A single client gets a part of them: with targets that are slow on
+    purpose it could otherwise keep everybody else from scanning.
+
+    Args:
+        client: Address or network that the scan counts for
+    """
+    retry_after = {"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)}
+
+    with running_scans_lock:
+        if running_scans[client] >= settings.SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT:
+            raise HTTPException(
+                status_code = status.HTTP_429_TOO_MANY_REQUESTS,
+                detail = "Scans from your address are still running, "
+                "please wait for one of them to end",
+                headers = retry_after,
+            )
+        if running_scans.total() >= settings.SCANNER_MAX_CONCURRENT_SCANS:
+            raise HTTPException(
+                status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail = "Too many scans are running, please try again in a minute",
+                headers = retry_after,
+            )
+        running_scans[client] += 1
+
+    try:
+        yield
+    finally:
+        with running_scans_lock:
+            running_scans[client] -= 1
+            if not running_scans[client]:
+                del running_scans[client]
 
 
 class ScanService:
@@ -57,14 +104,18 @@ class ScanService:
     Orchestrates security scanning workflow
     """
     @staticmethod
-    def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanResponse:
+    def run_scan(
+        db: Session,
+        user_id: int,
+        scan_request: ScanRequest,
+        client: str,
+    ) -> ScanResponse:
         """
         Execute security scan with selected tests
 
-        Every scan occupies a thread, so only a limited number may run at the
-        same time. The tests run before anything is stored: a scan holds no
-        database connection while it waits for its target, and one that is
-        interrupted leaves no row without results behind.
+        The tests run before anything is stored: a scan holds no database
+        connection while it waits for its target, and one that is interrupted
+        leaves no row without results behind.
 
         The rate limit test always comes last. It uses up what the target
         allows, and every test after it would only be turned away.
@@ -73,18 +124,12 @@ class ScanService:
             db: Database session
             user_id: User ID initiating the scan
             scan_request: Scan configuration and tests to run
+            client: Address or network that the scan counts for while it runs
 
         Returns:
             ScanResponse: Scan results with all test outcomes
         """
-        if not scan_slots.acquire(blocking = False):
-            raise HTTPException(
-                status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail = "Too many scans are running, please try again in a minute",
-                headers = {"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)},
-            )
-
-        try:
+        with occupy_slot(client):
             db.commit()
             started_at = datetime.now(UTC)
             tests = sorted(
@@ -95,8 +140,6 @@ class ScanService:
                 ScanService._run_test(test_type,
                                       scan_request) for test_type in tests
             ]
-        finally:
-            scan_slots.release()
 
         scan = ScanRepository.create_scan(
             db = db,
@@ -163,28 +206,25 @@ class ScanService:
     @staticmethod
     def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:
         """
-        Get scan by ID with authorization check
+        Get a scan of the user
+
+        The scan of somebody else gets the same answer as one that does not
+        exist. Two different ones would tell which IDs are in use.
 
         Args:
             db: Database session
             scan_id: Scan ID to retrieve
-            user_id: User ID for authorization
+            user_id: User ID who asks for it
 
         Returns:
             ScanResponse: Scan data with results
         """
-        scan = ScanRepository.get_by_id(db, scan_id)
+        scan = ScanRepository.get_by_id(db, scan_id, user_id)
 
         if not scan:
             raise HTTPException(
                 status_code = status.HTTP_404_NOT_FOUND,
-                detail = "Scan not found",
-            )
-
-        if scan.user_id != user_id:
-            raise HTTPException(
-                status_code = status.HTTP_403_FORBIDDEN,
-                detail = "Not authorized to access this scan",
+                detail = SCAN_NOT_FOUND,
             )
 
         return ScanResponse.model_validate(scan)
@@ -218,30 +258,17 @@ class ScanService:
         return [ScanResponse.model_validate(scan) for scan in scans]
 
     @staticmethod
-    def delete_scan(db: Session, scan_id: int, user_id: int) -> bool:
+    def delete_scan(db: Session, scan_id: int, user_id: int) -> None:
         """
-        Delete scan with authorization check
+        Delete a scan of the user
 
         Args:
             db: Database session
             scan_id: Scan ID to delete
-            user_id: User ID for authorization
-
-        Returns:
-            bool: True if deleted successfully
+            user_id: User ID who asks for it
         """
-        scan = ScanRepository.get_by_id(db, scan_id)
-
-        if not scan:
+        if not ScanRepository.delete(db, scan_id, user_id):
             raise HTTPException(
                 status_code = status.HTTP_404_NOT_FOUND,
-                detail = "Scan not found",
+                detail = SCAN_NOT_FOUND,
             )
-
-        if scan.user_id != user_id:
-            raise HTTPException(
-                status_code = status.HTTP_403_FORBIDDEN,
-                detail = "Not authorized to delete this scan",
-            )
-
-        return ScanRepository.delete(db, scan_id)

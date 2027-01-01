@@ -4,24 +4,29 @@ test_deployment.py
 
 Tests that the files around the backend agree with its settings
 
-Compose files, nginx configs, .env.example, justfile, and api.ts are only
-read, no container is started. TestClientsBehindNginx logs in through
-uvicorn's proxy middleware with the addresses that the compose files trust.
+All these files are only read, and no container is started.
+TestClientsBehindNginx logs in through uvicorn's proxy middleware with the
+addresses that the compose files trust.
 
 Tests:
+  pyproject.toml, package.json - license, and the version of the API
+  .pre-commit-config.yaml - has the commands of this project in the right place
   compose files, .env.example, justfile - defaults, keys, and recipes
   nginx configs, api.ts - outlast all tests together and a slow database
+  learn/02 to learn/04 - the time limits they recommend do so as well
+  constants.ts, app.tsx - limits, lists, and an answer that the pages repeat
   login limit - counts clients behind nginx one by one
 
 Connects to:
   config.py, enums.py - the settings, and the number of tests in a scan
   factory.py, main.py - create_app() and the app
-  conftest.py - client
+  conftest.py, accounts.py - client and OWNER
 """
 
 import json
 import re
 import tomllib
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +37,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from config import Settings, settings
+from config import BCRYPT_MAX_PASSWORD_BYTES, Settings, settings
 from core.database import engine
+from core.enums import ScanStatus, Severity
 from core.enums import TestType as ScanTest
 from factory import create_app
 from main import app
+from tests.accounts import OWNER
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -70,15 +77,37 @@ def with_defaults(value: str) -> str:
     return re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", value)
 
 
-def test_package_metadata_names_the_license_of_the_project() -> None:
+class TestPackageMetadata:
+    """
+    What pyproject.toml and package.json say about the project
+    """
+
     backend = tomllib.loads((PROJECT / "backend" / "pyproject.toml").read_text())
     frontend = json.loads((PROJECT / "frontend" / "package.json").read_text())
-    title, version = (PROJECT / "LICENSE").read_text().split("\n")[: 2]
 
-    assert title.strip() == "GNU AFFERO GENERAL PUBLIC LICENSE"
-    assert version.strip().startswith("Version 3,")
-    assert backend["project"]["license"] == "AGPL-3.0-only"
-    assert frontend["license"] == "AGPL-3.0-only"
+    def test_license_is_the_one_of_the_project(self) -> None:
+        title, version = (PROJECT / "LICENSE").read_text().split("\n")[: 2]
+
+        assert title.strip() == "GNU AFFERO GENERAL PUBLIC LICENSE"
+        assert version.strip().startswith("Version 3,")
+        assert self.backend["project"]["license"] == "AGPL-3.0-only"
+        assert self.frontend["license"] == "AGPL-3.0-only"
+
+    def test_version_is_the_one_that_the_api_reports(self) -> None:
+        assert self.backend["project"]["version"] == settings.VERSION
+        assert self.frontend["version"] == settings.VERSION
+
+
+def test_hooks_with_a_command_of_this_project_are_local() -> None:
+    config = yaml.safe_load((PROJECT / ".pre-commit-config.yaml").read_text())
+    misplaced = [
+        hook["id"]
+        for source in config["repos"]
+        for hook in source["hooks"]
+        if ("entry" in hook) != (source["repo"] == "local")
+    ]
+
+    assert misplaced == []
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
@@ -189,12 +218,14 @@ class TestJustfile:
         assert set(names) == {read_compose("compose.yml")["name"]}
 
 
-def longest_scan_seconds() -> int:
+def longest_scan_seconds(
+    tests: int = len(ScanTest),
+    seconds_per_test: int = settings.SCANNER_MAX_SECONDS_PER_TEST,
+) -> int:
     """
     All tests of a scan, and storing the results on a slow new connection
     """
-    tests = len(ScanTest) * settings.SCANNER_MAX_SECONDS_PER_TEST
-    return tests + 2 * settings.DATABASE_PATIENCE_SECONDS
+    return tests * seconds_per_test + 2 * settings.DATABASE_PATIENCE_SECONDS
 
 
 @pytest.mark.parametrize("config", NGINX_CONFIGS)
@@ -205,6 +236,37 @@ def test_nginx_waits_for_the_longest_scan(config: str) -> None:
 
     assert timeout is not None
     assert int(timeout[1]) > longest_scan_seconds()
+
+
+@pytest.mark.parametrize(
+    ("lesson",
+     "tests"),
+    [
+        ("02-ARCHITECTURE.md",
+         5),
+        ("03-IMPLEMENTATION.md",
+         5),
+        ("04-CHALLENGES.md",
+         4),
+    ],
+    ids = ["fifth test",
+           "code of a fifth test",
+           "behind Cloudflare"],
+)
+def test_limit_that_a_lesson_recommends_fits_into_the_wait_it_names(
+    lesson: str,
+    tests: int,
+) -> None:
+    advice = re.search(
+        r"waits? (\d+) seconds for an? (?:scan|answer)"
+        r".+?SCANNER_MAX_SECONDS_PER_TEST\D+(\d+)",
+        (PROJECT / "learn" / lesson).read_text(),
+        re.DOTALL,
+    )
+
+    assert advice is not None
+    wait, seconds_per_test = map(int, advice.groups())
+    assert longest_scan_seconds(tests, seconds_per_test) < wait
 
 
 @pytest.mark.parametrize("config", NGINX_CONFIGS)
@@ -233,6 +295,56 @@ def test_frontend_waits_for_the_longest_scan() -> None:
 
     assert timeout is not None
     assert int(timeout[1]) > longest_scan_seconds() * 1000
+
+
+class TestWhatTheFrontendRepeats:
+    """
+    Values that the pages and their tests have from the backend
+    """
+
+    source = PROJECT / "frontend" / "src"
+    constants = (source / "config" / "constants.ts").read_text()
+
+    def test_limits_of_the_forms(self) -> None:
+        limits = re.findall(r"^export const (\w+) = (\d+)$", self.constants, re.M)
+
+        assert dict(limits) == {
+            "EMAIL_MAX_LENGTH": str(settings.EMAIL_MAX_LENGTH),
+            "PASSWORD_MIN_LENGTH": str(settings.PASSWORD_MIN_LENGTH),
+            "PASSWORD_MAX_BYTES": str(BCRYPT_MAX_PASSWORD_BYTES),
+            "URL_MAX_LENGTH": str(settings.URL_MAX_LENGTH),
+            "AUTH_TOKEN_MAX_LENGTH": str(settings.AUTH_TOKEN_MAX_LENGTH),
+            "MAX_REQUESTS_PER_TEST": str(settings.SCANNER_MAX_REQUESTS_PER_TEST),
+        }
+
+    @pytest.mark.parametrize(
+        ("name",
+         "members"),
+        [
+            ("SCAN_TEST_TYPES",
+             ScanTest),
+            ("SCAN_STATUS",
+             ScanStatus),
+            ("SEVERITY",
+             Severity),
+        ],
+    )
+    def test_values_of_a_result(self, name: str, members: type[StrEnum]) -> None:
+        listed = self.constants.split(f"export const {name} = {{")[1].split("}")[0]
+
+        assert re.findall(r": '(\w+)'", listed) == list(members)
+
+    def test_answer_to_an_address_that_is_refused(self, client: TestClient) -> None:
+        helper = (self.source / "testing" / "app.tsx").read_text()
+        address = OWNER | {"email": "me@homelab.local"}
+
+        refusal = client.post("/auth/register", json = address).json()["detail"][0]
+        beginning, reason = refusal["msg"].split(": ")
+
+        assert refusal.keys() == set(re.findall(r"^ {8}(\w+):", helper, re.MULTILINE))
+        assert f"`{beginning}: ${{RESERVED_NAME}}`" in helper
+        assert f"'{reason}'" in helper
+        assert refusal["ctx"] == {"reason": reason}
 
 
 @pytest.mark.usefixtures("client")

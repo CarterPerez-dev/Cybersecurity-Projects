@@ -9,12 +9,12 @@ thread pool, an async handler would stop every other request
 
 Key exports:
   router - the four routes under /scans, all of them need a login
-  limiter - counts per client and path, so each scan ID has its own limit
 
 Connects to:
-  scan_service.py - ScanService runs scans and checks who owns one
+  scan_service.py - ScanService runs scans, and only finds those of the user
   dependencies.py - get_current_user() turns away whoever is not logged in
   scan_schemas.py - bodies of requests and answers
+  rate_limit.py - counts the requests of each client, and tells them apart
   config.py - rate limits, page sizes, and the largest ID
   routes/__init__.py - hands the router to factory.py as scans_router
 """
@@ -27,13 +27,12 @@ from fastapi import (
     Request,
     status,
 )
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 
 from config import POSTGRES_MAX_INTEGER, settings
 from core.database import get_db
 from core.dependencies import get_current_user
+from core.rate_limit import identify_client, limiter
 from schemas.scan_schemas import (
     ScanRequest,
     ScanResponse,
@@ -43,7 +42,6 @@ from services.scan_service import ScanService
 
 
 router = APIRouter(prefix = "/scans", tags = ["scans"])
-limiter = Limiter(key_func = get_remote_address)
 
 
 @router.post(
@@ -61,7 +59,8 @@ def create_scan(
     """
     Create and execute a new security scan
     """
-    return ScanService.run_scan(db, current_user.id, scan_request)
+    client = identify_client(request)
+    return ScanService.run_scan(db, current_user.id, scan_request, client)
 
 
 @router.get(

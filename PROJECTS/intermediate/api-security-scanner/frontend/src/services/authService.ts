@@ -9,7 +9,6 @@
 //
 // Key exports:
 //   authMutations - register() and login()
-//   authQueryKeys - for queries about the user, there are none yet
 //
 // Connects to:
 //   useAuth.ts - calls both
@@ -26,11 +25,6 @@ import type {
   RegisterRequest,
   RegisterResponse,
 } from '@/types/auth.types'
-
-export const authQueryKeys = {
-  all: ['auth'] as const,
-  user: () => [...authQueryKeys.all, 'user'] as const,
-} as const
 
 export const authMutations = {
   register: async (data: RegisterRequest): Promise<RegisterResponse> => {

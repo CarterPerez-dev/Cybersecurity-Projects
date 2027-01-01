@@ -106,6 +106,7 @@ Step by step walkthrough of what happens when a user submits a new scan:
 
 5. Route → Service layer (ScanService.run_scan in services/scan_service.py)
    Takes one of the 10 scan slots of this worker, or answers 503
+   Answers 429 if 3 scans of the same client are running already
    Gives the database connection back while the scan runs
 
 6. Service → Scanner modules (scanners/*.py)
@@ -155,7 +156,8 @@ def create_scan(
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user),  # Auth check
 ) -> ScanResponse:
-    return ScanService.run_scan(db, current_user.id, scan_request)
+    client = identify_client(request)
+    return ScanService.run_scan(db, current_user.id, scan_request, client)
 
 # Step 6: Service picks the scanner for each test
 scanner_mapping: dict[TestType, type[BaseScanner]] = {
@@ -242,8 +244,8 @@ Abstraction layer between business logic and data access. All database queries g
 
 **Where we use it:**
 - `repositories/user_repository.py` - User CRUD operations
-- `repositories/scan_repository.py` - Scan queries with eager loading
-- `repositories/test_result_repository.py` - Test result operations
+- `repositories/scan_repository.py` - Queries for the scans of one user, with eager loading
+- `repositories/test_result_repository.py` - Stores the results of a scan
 
 **Why we chose it:**
 Keeps services clean and testable. Services call `UserRepository.get_by_email(db, email)` instead of writing raw queries. If we switch from SQLAlchemy to a different ORM or database entirely, we only change repository implementations, not service logic.
@@ -318,7 +320,8 @@ def create_scan(
     db: Session = Depends(get_db),  # Database session injected
     current_user: UserResponse = Depends(get_current_user),  # Auth check injected
 ) -> ScanResponse:
-    return ScanService.run_scan(db, current_user.id, scan_request)
+    client = identify_client(request)
+    return ScanService.run_scan(db, current_user.id, scan_request, client)
 ```
 
 **Why we chose it:**
@@ -345,14 +348,11 @@ def get_current_user(
     """
     try:
         payload = decode_token(credentials.credentials)
-        email: str | None = payload.get("sub")
+        user_id = int(payload.get("sub", ""))
 
-        if email is None:
-            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+        user = UserRepository.get_by_id(db, user_id)
 
-        user = UserRepository.get_by_email(db, email)
-
-        if not user:
+        if not user or user.email != payload.get("email"):
             raise HTTPException(status_code=401, detail="User not found")
 
         if not user.is_active:
@@ -512,16 +512,16 @@ Example service method:
 
 ```python
 # services/scan_service.py
-scan_slots = BoundedSemaphore(settings.SCANNER_MAX_CONCURRENT_SCANS)
-
 @staticmethod
-def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanResponse:
-    # Every scan occupies a thread, so only a limited number may run at once
-    if not scan_slots.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="Too many scans are running, ...", ...)
-
-    # Execute each requested test, without holding a database connection
-    try:
+def run_scan(
+    db: Session,
+    user_id: int,
+    scan_request: ScanRequest,
+    client: str,
+) -> ScanResponse:
+    # Execute each requested test, without holding a database connection.
+    # Too many scans at once end here, with a 503 or a 429
+    with occupy_slot(client):
         db.commit()
         started_at = datetime.now(UTC)
         tests = sorted(
@@ -529,8 +529,6 @@ def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanRespon
             key=lambda test_type: test_type is TestType.RATE_LIMIT,
         )
         results = [ScanService._run_test(test_type, scan_request) for test_type in tests]
-    finally:
-        scan_slots.release()
 
     # Save the scan and all results in one transaction
     scan = ScanRepository.create_scan(..., scan_date=started_at, commit=False)
@@ -607,12 +605,12 @@ class User(BaseModel):
 - `id`: Auto-incrementing primary key (inherited from `BaseModel`)
 - `email`: Unique identifier for login, indexed for fast authentication queries
 - `hashed_password`: Bcrypt hash, never stored in plaintext, never returned in API responses
-- `is_active`: Soft delete flag, allows disabling accounts without losing data
+- `is_active`: Soft delete flag, allows disabling accounts without losing data. [Turning an Account Off](#turning-an-account-off) shows how
 - `created_at`, `updated_at`: Timestamps inherited from `BaseModel`
 
 **Relationships:**
 - One-to-many with Scan: `user.scans` returns all scans created by this user
-- Defined by relationship in Scan model: `user = relationship("User", backref="scans")`
+- Defined by the relationship `user` in the Scan model, whose `backref` adds `scans` to this one
 
 ### Scan Model
 
@@ -640,7 +638,14 @@ class Scan(BaseModel):
         nullable=False,
     )
 
-    user = relationship("User", backref="scans")
+    user = relationship(
+        "User",
+        backref=backref(
+            "scans",
+            cascade="all, delete-orphan",
+            passive_deletes=True,  # Leave it to ON DELETE CASCADE
+        ),
+    )
     test_results = relationship(
         "TestResult",
         back_populates="scan",
@@ -658,17 +663,7 @@ class Scan(BaseModel):
 - Many-to-one with User: `scan.user` gets the user who created it
 - One-to-many with TestResult: `scan.test_results` gets all vulnerability findings
 
-**Properties** (computed, not stored):
-
-```python
-@property
-def has_vulnerabilities(self) -> bool:
-    return any(result.status == "vulnerable" for result in self.test_results)
-
-@property
-def vulnerability_count(self) -> int:
-    return sum(1 for result in self.test_results if result.status == "vulnerable")
-```
+`ondelete="CASCADE"` alone is not enough when a user is deleted. SQLAlchemy takes care of its relationships itself, and without a `cascade` that means: it sets `user_id` of every scan to NULL before it deletes the user. The column does not allow that, so the whole deletion fails. `cascade` tells it that the scans go too, and `passive_deletes` that it does not have to load them all for that, because the database deletes them.
 
 ### TestResult Model
 
@@ -723,25 +718,30 @@ Evidence varies by test type:
 
 JSON flexibility lets each scanner store relevant data without schema changes.
 
+**Text from a target:**
+`details` and `evidence_json` quote the target, and a target can answer with anything. Two kinds of characters do no harm there and break things here. PostgreSQL stores no NUL in a text, so the scan could not be saved. And half of a surrogate pair cannot be written as UTF-8, so no answer that contains one could be sent, which is every list with that scan in it. `requests` decodes a body with the character set that the target names, and `charset=utf-7` is all it takes to get such a half. `Storable` in `schemas/test_result_schemas.py` puts a replacement character in their place, when a result is created and again when it is read.
+
 ## Security Architecture
 
 ### Threat Model
 
 What we're protecting against:
 
-1. **Unauthorized access to scan data** - Users should only see their own scans. Attacker tries to view scan ID 123 when they only created scan ID 456. Defense: Authorization check in `get_scan_by_id` in `services/scan_service.py` verifies `scan.user_id == user_id`.
+1. **Unauthorized access to scan data** - Users should only see their own scans. Attacker tries to view or delete scan ID 123 when they only created scan ID 456. Defense: Every query in `repositories/scan_repository.py` asks for the owner as well, so the scan of somebody else is not found. The answer is the same 404 as for a scan that does not exist, and does not tell which IDs are in use.
 
 2. **Token theft and replay** - Attacker steals JWT from network traffic or XSS. Defense: HTTPS in production, which the stack leaves to the proxy in front of it, limited token lifetime (24 hours from `ACCESS_TOKEN_EXPIRE_MINUTES` in `config.py`), httpOnly cookies (not implemented but recommended, the frontend keeps the token in localStorage). Deactivating the account stops a stolen token at once, because `get_current_user` checks `is_active` on every request.
 
-3. **Brute force login attempts** - Attacker tries common passwords against accounts. Defense: The rate limit on `login` in `routes/auth.py` allows 20 attempts per minute, client address, and gunicorn worker. With the four workers of the production image that adds up to 80 at most. bcrypt makes password verification slow.
+3. **Brute force login attempts** - Attacker tries common passwords against accounts. Defense: The rate limit on `login` in `routes/auth.py` allows 20 attempts per minute, client, and gunicorn worker. With the four workers of the production image that adds up to 80 at most. A client is an IPv4 address or an IPv6 network. bcrypt makes password verification slow.
 
 4. **SQL injection in scanner payloads** - Malicious user creates scan with SQLi payload as target URL hoping to exploit our database. Defense: All database access uses parameterized queries via SQLAlchemy, never concatenation.
 
-5. **Resource exhaustion** - Attacker submits scans repeatedly, or scans a server of his own that answers slowly or never stops sending. Defense: Rate limiting on scan creation (15/minute), at most 10 scans at the same time per worker, and limits for every test: 40 seconds, max_requests (50 at most), and 1 MiB per response. A test that is named twice in a request runs once.
+5. **Resource exhaustion** - Attacker submits scans repeatedly, or scans a server of his own that answers slowly or never stops sending. Defense: Rate limiting on scan creation (15/minute), at most 10 scans at the same time per worker, and limits for every test: 40 seconds, max_requests (50 at most), and 1 MiB per response with 64 KiB of headers. The 40 seconds also hold against a server that sends one byte at a time, [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) shows how. A test that is named twice in a request runs once. The rate limit alone would not protect the 10 slots: a scan of a slow server lasts 160 seconds, so four of them per minute keep all slots taken. That is why a single client gets 3 at most.
 
 6. **Forged tokens** - Attacker signs a token for any user himself because he knows or guesses the signing key. Defense: `SECRET_KEY` has no default in production, and the settings refuse one that is shorter than 32 characters or still an example value.
 
 7. **Server-side request forgery (SSRF)** - A user scans `http://db:5432` or `http://169.254.169.254`, and the results tell him what runs in a network he cannot reach himself. Defense: The scanners only connect to public addresses, everything else ends the test with an error. More on that below.
+
+8. **Finding out who has an account** - Attacker logs in with a list of addresses and compares the answers. Defense: An unknown address and a wrong password get the same message after the same work, `login_user` checks the password in both cases. After a change of `BCRYPT_ROUNDS` that is only true for accounts that have logged in since, [Authentication Flow](#authentication-flow) explains why. The sign-up does tell that an address is taken. Hiding that takes a mail to the address in question, which this project cannot send, so the 15 sign-ups per minute are the only thing that slows it down.
 
 What we're NOT protecting against (out of scope):
 
@@ -752,25 +752,35 @@ What we're NOT protecting against (out of scope):
 
 Sending requests to a URL that a stranger typed in is the whole point of this application, and it is also the definition of SSRF. The backend can reach the database, and depending on where it runs, a lot more. Refused, reset, and unanswered connections all look different in the results, so without a check a scan is a port scanner for that network.
 
-The check is in `PublicHTTPConnection` in `scanners/egress.py`, at the point where a connection is opened:
+The check is in `TargetConnection` in `scanners/egress.py`, at the point where a connection is opened:
 
 ```python
 def _new_conn(self) -> socket.socket:
-    host = self.host
-    addresses = find_public_addresses(host, self.port)  # Raises if there is none
-    deadline = time.monotonic() + self.timeout
+    host, longest_wait = self.host, self.longest_wait
+    addresses = self._find_addresses()[:MOST_ADDRESSES]  # Raises if none is allowed
+    seconds_left = self.timeout
+    deadline = time.monotonic() + seconds_left
 
     while True:
+        self.timeout = seconds_left / len(addresses)
         self.host = addresses.pop(0)  # Connect to the address, not to the name
         try:
-            return super()._new_conn()
+            connected = super()._new_conn()
         except HTTPError:
-            self.timeout = deadline - time.monotonic()
-            if not addresses or self.timeout <= 0:
+            seconds_left = deadline - time.monotonic()
+            if not addresses or seconds_left <= 0:
                 raise
+        else:
+            self.timeout = longest_wait
+            connected.settimeout(self.timeout)
+            return connected
         finally:
             self.host = host  # TLS still verifies the name
 ```
+
+Many names have more than one address, and not every one of them has to work. An address that swallows the connection request without an answer would use up the whole timeout, so each one only gets its share of what is left. More than ten are never tried. The addresses come from the DNS server of the target, and if it named a thousand strangers, every request of a scan would become a thousand connections.
+
+`is_public` decides about each address. Python's `ipaddress` knows most of what does not belong to the internet, but not all of it. `64:ff9b::a00:5` counts as global there, and a network with a NAT64 gateway turns it into `10.0.0.5`. So `is_public` looks at the IPv4 address inside, and of all other IPv6 addresses it only accepts `2000::/3`, the range that is in use on the internet.
 
 Checking the URL in `ScanRequest` would be simpler and would not work, for two reasons:
 - **Redirects.** A public server can answer with `Location: http://db:5432/`. Every step of a redirect opens its own connection, so every step is checked here
@@ -788,11 +798,11 @@ Multiple layers of security create defense in depth:
 Layer 1: Network (Docker, Nginx)
     ↓ Only nginx is published in production, limit on the size of requests
 Layer 2: Application (FastAPI)
-    ↓ JWT validation, rate limits per client address, input validation
+    ↓ JWT validation, rate limits per client, input validation
 Layer 3: Business Logic (Services)
-    ↓ Authorization checks, transaction management
+    ↓ Limits for scans, transaction management
 Layer 4: Data Access (Repositories)
-    ↓ Parameterized queries
+    ↓ Queries that ask for the owner, parameterized
 ```
 
 **Why multiple layers?**
@@ -806,7 +816,7 @@ Complete JWT authentication cycle:
 ```python
 # Hash password with bcrypt
 hashed_password = hash_password(user_data.password)
-# Bcrypt automatically generates salt, 12 rounds by default
+# Bcrypt automatically generates salt, BCRYPT_ROUNDS is 12 by default
 
 # Store hashed password
 user = UserRepository.create_user(
@@ -818,18 +828,34 @@ user = UserRepository.create_user(
 
 **2. Login** (`login_user` in `services/auth_service.py`):
 ```python
-# Verify password
-if not verify_password(login_data.password, user.hashed_password):
+# Verify password, against a hash of nobody if the address has no account
+user = UserRepository.get_by_email(db, login_data.email)
+stored_hash = user.hashed_password if user else HASH_OF_AN_UNKNOWN_ACCOUNT
+is_right = verify_password(login_data.password, stored_hash)
+
+if not user or not is_right:
     raise HTTPException(status_code=401, detail="Invalid email or password")
+
+if not user.is_active:
+    raise HTTPException(status_code=403, detail="Account is inactive")
+
+# Hash the password anew if BCRYPT_ROUNDS has changed
+if needs_rehash(user.hashed_password):
+    hashed_password = hash_password(login_data.password)
+    UserRepository.update_password_hash(db, user.id, hashed_password)
 
 # Create JWT with expiration
 access_token = create_access_token(
-    data={"sub": user.email},  # Subject claim
+    data={"sub": str(user.id), "email": user.email},  # "sub" is always a string
     expires_delta=timedelta(minutes=1440)  # 24 hours
 )
 
 return TokenResponse(access_token=access_token, token_type="bearer")
 ```
+
+Without `HASH_OF_AN_UNKNOWN_ACCOUNT` the message would be the same and the time would not: 0.2 seconds for bcrypt if the address has an account, 2 milliseconds if it has none. Whoever measures that knows who is registered here.
+
+The same work for everybody also takes hashes with the same number of rounds. A stored hash keeps the rounds it was made with, and only a login has the password that a new one is made from. So after a change of `BCRYPT_ROUNDS` every account gets its new hash at its next login. Until then the clock tells it apart from an address without an account, for example with 0.2 seconds against 0.4 after a change from 12 to 13. For an account that nobody uses any more that stays so until you delete it.
 
 **3. Protected endpoint access** (`get_current_user` in `core/dependencies.py`):
 ```python
@@ -839,17 +865,19 @@ credentials: HTTPAuthorizationCredentials = Depends(security)
 
 # Decode and verify token
 payload = decode_token(credentials.credentials)
-email = payload.get("sub")
+user_id = int(payload.get("sub", ""))
 
-# Load user from database
-user = UserRepository.get_by_email(db, email)
-if not user:
+# Load user from database, its address has to be the one in the token
+user = UserRepository.get_by_id(db, user_id)
+if not user or user.email != payload.get("email"):
     raise HTTPException(status_code=401)
 if not user.is_active:
     raise HTTPException(status_code=401)
 
 return UserResponse.model_validate(user)
 ```
+
+The ID alone would not do. `docker compose down -v` throws the database away and leaves `.env` with the `SECRET_KEY`. The signature of a token from the old database is still right, and the first user of the new one gets ID 1 again. A restored backup has the same effect on everybody who signed up after it was made.
 
 A deactivated account gets a 401 here and not a 403, because the frontend ends the session on a 401.
 
@@ -864,13 +892,37 @@ def create_scan(
     return ScanService.run_scan(db, current_user.id, ...)
 ```
 
+### Turning an Account Off
+
+The application has no admin page, and no route that changes somebody else's account. Whoever runs the stack does it in the container of the backend:
+
+```bash
+docker exec -i apisec_backend_prod python - alice@example.com <<'EOF'
+import sys
+
+from core.database import SessionLocal
+from repositories.user_repository import UserRepository
+
+with SessionLocal() as db:
+    user = UserRepository.get_by_email(db, sys.argv[1])
+    UserRepository.update_active_status(db, user.id, is_active=False)
+EOF
+```
+
+From then on every token of the account gets a 401, and a login with the right password a 403. The same command with `is_active=True` turns it on again.
+
+To delete the account with all its scans, put `UserRepository.delete(db, user.id)` in place of the last line. That cannot be undone. In the development stack the container is called `apisec_backend_dev`.
+
 ### Rate Limiting Strategy
 
 There are limits in two places, and a third where you could add one:
 
-**1. Application level** - SlowAPI per-endpoint limits (`create_app` in `backend/factory.py`):
+**1. Application level** - SlowAPI per-endpoint limits. All routes share the limiter in `backend/core/rate_limit.py`, and `create_app` in `backend/factory.py` tells the application how to answer when it says no:
 ```python
-limiter = Limiter(key_func=get_remote_address)
+# core/rate_limit.py
+limiter = Limiter(key_func=identify_client, key_style="endpoint")
+
+# factory.py
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 ```
@@ -890,13 +942,23 @@ def login(...):
 @router.post("/", ...)
 @limiter.limit(settings.API_RATE_LIMIT_SCAN)  # "15/minute"
 def create_scan(...):
+
+@router.get("/{scan_id}", ...)
+@limiter.limit(settings.API_RATE_LIMIT_DEFAULT)  # "100/minute", for all IDs together
+def get_scan(...):
 ```
 
-Two things decide what these numbers mean in practice.
+Three things decide what these numbers mean in practice.
 
-The first is who counts as a client. Every request reaches the backend from the nginx container, so without further help all users would share one counter, and 20 failed logins by one of them would lock out the rest. nginx passes the real address on in `X-Forwarded-For`, and `FORWARDED_ALLOW_IPS` in both compose files tells uvicorn and gunicorn to believe that header only from private networks. They read it from the right and take the first address that is not one of those. A client can put whatever it likes on the left, nginx appends the address it really sees. The value `*` would turn that around: it takes the leftmost address, the one the client wrote.
+The first is what belongs to one counter. `key_style="endpoint"` makes it the route. By default SlowAPI takes the path of the URL, and then every scan ID has a counter of its own: 100 requests per minute for `/scans/1`, 100 more for `/scans/2`, and no limit at all for somebody who tries one ID after the other.
 
-The second is where the counters live, which is the memory of each worker. The production image runs four, so a client whose requests happen to spread evenly gets four times the limit. Making it exact takes a shared store such as Redis, which SlowAPI supports through `storage_uri`.
+The second is who counts as a client. Every request reaches the backend from the nginx container, so without further help all users would share one counter, and 20 failed logins by one of them would lock out the rest. nginx passes the real address on in `X-Forwarded-For`, and `FORWARDED_ALLOW_IPS` in both compose files tells uvicorn and gunicorn to believe that header only from private networks. They read it from the right and take the first address that is not one of those. A client can put whatever it likes on the left, nginx appends the address it really sees. The value `*` would turn that around: it takes the leftmost address, the one the client wrote.
+
+Users in a private network of your own are the exception. Their addresses look like those of a proxy, so they are skipped, and what the client wrote on the left counts after all. If your users are in such a network, replace the three ranges in `compose.yml` with the one of the stack. `docker network inspect apisec_network_prod` shows it under `Subnet`.
+
+What comes out of all this is an address, and for IPv6 that is too narrow. A customer gets a network of 2^64 addresses or more and could use a new one for every request, so `identify_client` counts the `/64` network.
+
+The third is where the counters live, which is the memory of each worker. The production image runs four, so a client whose requests happen to spread evenly gets four times the limit. Making it exact takes a shared store such as Redis, which SlowAPI supports through `storage_uri`.
 
 **2. Scanner-level** - Outgoing requests to targets are spaced (`_wait_before_request` in `base_scanner.py`):
 ```python
@@ -1054,35 +1116,38 @@ All configuration lives in `.env` and `config.py`:
 class Settings(BaseSettings):
     # Application
     APP_NAME: str = "API Security Tester"
-    VERSION: str = "1.0.0"
+    VERSION: str = "1.0.1"
     DEBUG: bool = False
 
     # Database
     DATABASE_URL: str  # Required, no default
     DATABASE_PATIENCE_SECONDS: int = 5  # For a connection, and for every answer
 
-    # Security - JWT
+    # Security - JWT and passwords
     SECRET_KEY: str  # Required, refused if it is short or an example value
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+    BCRYPT_ROUNDS: int = 12  # One more doubles the work. Accounts follow at their next login
 
     # Rate limiting
     API_RATE_LIMIT_LOGIN: str = "20/minute"
     API_RATE_LIMIT_REGISTER: str = "15/minute"
     API_RATE_LIMIT_SCAN: str = "15/minute"
+    API_RATE_LIMIT_DEFAULT: str = "100/minute"  # Reading and deleting scans
 
     # Scanner limits
     SCANNER_ALLOW_PRIVATE_TARGETS: bool = False
     SCANNER_MAX_CONCURRENT_SCANS: int = 10  # Per worker
+    SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT: int = 3  # Per worker as well
     SCANNER_MAX_REQUESTS_PER_TEST: int = 50  # Upper bound for max_requests
     SCANNER_MAX_SECONDS_PER_TEST: int = 40
-    SCANNER_CONNECTION_TIMEOUT: int = 10  # For a single request
+    SCANNER_CONNECTION_TIMEOUT: int = 10  # For every single wait
 ```
 
 `SCANNER_MAX_SECONDS_PER_TEST` is tied to other files. A scan answers when its last test is done and the results are stored, so four times this value plus twice `DATABASE_PATIENCE_SECONDS` has to stay below the `proxy_read_timeout` of both nginx configs and the `timeout` in `frontend/src/lib/api.ts`, all 180 seconds. `tests/test_deployment.py` checks that.
 
 **Why centralized config:**
-- Single source of truth for all constants
+- One place for everything that can be set from outside. What belongs to a single test, like the delay of a payload, stays a constant in the file of its scanner
 - Type validation with Pydantic
 - Easy to change without touching code
 - Different values for dev/test/prod
@@ -1117,7 +1182,7 @@ return (
 )
 ```
 
-3. **Password hashing on login** - Bcrypt is intentionally slow (prevents brute force). Each login takes about 0.2 seconds of CPU time. Under load, authentication becomes bottleneck. Mitigated by rate limiting login attempts, and by the token: only the login itself hashes a password, no later request does.
+3. **Password hashing on login** - Bcrypt is intentionally slow (prevents brute force). Each login takes about 0.2 seconds of CPU time, also one with an address that nobody has. Under load, authentication becomes bottleneck. Mitigated by rate limiting login attempts, and by the token: only the login itself hashes a password, no later request does.
 
 ### Optimizations
 
@@ -1143,6 +1208,9 @@ def get_by_user(
 
     return (
         db.query(Scan)
+        .options(joinedload(Scan.test_results))
+        .filter(Scan.user_id == user_id)
+        .order_by(Scan.scan_date.desc())
         .offset(skip)
         .limit(limit)  # Only load requested page
         .all()
@@ -1163,7 +1231,7 @@ def get_by_user(
 Current limits with single server:
 - Database can handle ~100 concurrent connections
 - Each of the 4 backend workers runs its handlers in 40 threads
-- Scanners are the real limit - each scan occupies one of those threads for as long as it runs. A worker therefore runs 10 scans at the same time at most and answers 503 to the next one, which leaves 30 threads for everything else
+- Scanners are the real limit - each scan occupies one of those threads for as long as it runs. A worker therefore runs 10 scans at the same time at most and answers 503 to the next one, which leaves 30 threads for everything else. A single client gets 3 of the 10, its next scan is answered with a 429
 
 **Horizontal scaling** (more servers):
 Solved already:
@@ -1374,43 +1442,46 @@ def validate_password_strength(cls, v: str) -> str:
     # Pydantic collects the error, FastAPI answers with HTTP 422
 ```
 
+The answer of FastAPI repeats the value that it refuses. That can be a password, or a value that no JSON can hold, and then the refusal itself ends in a 500. `refuse_request` in `factory.py` says what is wrong and leaves the value out.
+
 2. **Authentication errors** (401) - JWT invalid or expired:
 ```python
-# core/dependencies.py
-if email is None:
+# core/dependencies.py, after decode_token() has raised a ValueError
+except ValueError:
     raise HTTPException(
         status_code=401,
-        detail="Invalid authentication credentials"
-    )
+        detail="Invalid authentication credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    ) from None
 ```
 
-3. **Authorization errors** (403) - Valid user, wrong resource:
+3. **Authorization errors** (403) - The password is right, but the account is turned off:
 ```python
-# services/scan_service.py
-if scan.user_id != user_id:
-    raise HTTPException(
-        status_code=403,
-        detail="Not authorized to access this scan"
-    )
+# services/auth_service.py
+if not user.is_active:
+    raise HTTPException(status_code=403, detail="Account is inactive")
 ```
 
-4. **Not found errors** (404) - Resource doesn't exist:
+4. **Not found errors** (404) - Resource doesn't exist, or belongs to somebody else:
 ```python
 # services/scan_service.py
 if not scan:
-    raise HTTPException(status_code=404, detail="Scan not found")
+    raise HTTPException(status_code=404, detail=SCAN_NOT_FOUND)
 ```
 
-5. **Overload** (503) - All scan slots of the worker are taken:
+5. **Overload** - Too many scans at once, of one client (429) or of all together (503):
 ```python
-# services/scan_service.py
-if not scan_slots.acquire(blocking=False):
-    raise HTTPException(
-        status_code=503,
-        detail="Too many scans are running, please try again in a minute",
-        headers={"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)},
-    )
+# services/scan_service.py, occupy_slot
+with running_scans_lock:
+    if running_scans[client] >= settings.SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT:
+        raise HTTPException(status_code=429, detail="Scans from your address ...", ...)
+
+    if running_scans.total() >= settings.SCANNER_MAX_CONCURRENT_SCANS:
+        raise HTTPException(status_code=503, detail="Too many scans are running, ...", ...)
+
+    running_scans[client] += 1
 ```
+Both answers carry a `Retry-After` header. SlowAPI has a 429 of its own for a client that sends too many requests. Its reason is in `error` instead of `detail`, and the frontend reads both (`describeApiError` in `frontend/src/lib/errors.ts`).
 
 6. **Outage** (503) - The database is stopped, says nothing, or has no free connection:
 ```python
@@ -1457,7 +1528,7 @@ This is the only place that catches everything. A scanner lets a failure through
 - Recovery: The page shows the reason and a button that loads again
 
 **Scanner timeout:**
-- Detection: `requests.Timeout` exception after `SCANNER_CONNECTION_TIMEOUT` seconds
+- Detection: `requests.Timeout` exception after `SCANNER_CONNECTION_TIMEOUT` seconds in which nothing arrived
 - Response: Retry with exponential backoff (up to 3 times)
 - Recovery: If all retries fail, return error result (scan continues with other tests)
 
@@ -1467,7 +1538,7 @@ This is the only place that catches everything. A scanner lets a failure through
 - Recovery: Retry request after waiting, or return error result if the wait is too long or unknown
 
 **Test takes too long or sends too much:**
-- Detection: `_claim_request` checks both limits before every request, each step of a redirect included, and `_read_body` the time limit again while a response body arrives
+- Detection: `_claim_request` checks both limits before every request, each step of a redirect included. While a request runs, `TargetConnection` in `egress.py` asks for the time that is left before every single wait, and gives up when there is none
 - Response: `ScanInconclusiveError`, no request is sent beyond the limit
 - Recovery: Return error result that names the limit
 
@@ -1508,7 +1579,7 @@ A new security test, for example for XSS, takes a change in six places:
 2. **Enum** - A member of `TestType` in `backend/core/enums.py`
 3. **Database** - Postgres has its own list of test types, the enum type `testtype`. A new database is created with the new member, one that exists has to be told with `ALTER TYPE`
 4. **Service** - An entry in `scanner_mapping` in `backend/services/scan_service.py`
-5. **Time limit** - Five tests of 40 seconds take longer than the 180 seconds nginx and the frontend wait. Lower `SCANNER_MAX_SECONDS_PER_TEST` in `backend/config.py` to 35. `tests/test_deployment.py` fails until you do
+5. **Time limit** - nginx and the frontend wait 180 seconds for a scan, and five tests of 40 seconds take longer. Storing the results adds up to 10 seconds, twice `DATABASE_PATIENCE_SECONDS`, and the sum has to stay below 180. Lower `SCANNER_MAX_SECONDS_PER_TEST` in `backend/config.py` to 33. `tests/test_deployment.py` fails until you do
 6. **Frontend** - An entry in `SCAN_TEST_TYPES` and one in `TEST_TYPE_LABELS` in `frontend/src/config/constants.ts`. The form and its validation read them from there
 
 Routes, schemas, and repositories stay as they are, because they accept whatever `TestType` lists. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) has the code for every step.
@@ -1517,7 +1588,7 @@ Routes, schemas, and repositories stay as they are, because they accept whatever
 
 Current architectural limitations:
 
-1. **No scan queueing** - Scans run synchronously in request handler, each in a thread of its own. Once a worker runs 10 of them, it answers 503 to the next one instead of putting it in line. A scan whose worker is stopped is lost, because nothing is stored until it ends. Fix requires async task queue (Celery with Redis, or RQ).
+1. **No scan queueing** - Scans run synchronously in request handler, each in a thread of its own. Once a worker runs 10 of them, or 3 of the same client, it refuses the next one instead of putting it in line. A scan whose worker is stopped is lost, because nothing is stored until it ends. Fix requires async task queue (Celery with Redis, or RQ).
 
 2. **No real-time scan progress** - Frontend submits scan and waits for complete response. Long scans (up to 160 seconds) show no progress. Fix requires WebSocket connection or polling for progress updates.
 
@@ -1586,16 +1657,17 @@ Planned architectural changes:
 Quick map of where to find things:
 
 - `backend/factory.py` - Application factory, middleware setup, route registration
-- `backend/config.py` - All environment variables and configuration
+- `backend/config.py` - Every setting with its default, read from the environment
 - `backend/core/database.py` - Database engine and session management
 - `backend/core/security.py` - JWT creation, password hashing, token validation
 - `backend/core/dependencies.py` - FastAPI dependency that loads the logged in user
+- `backend/core/rate_limit.py` - The limiter of all routes, and who counts as a client
 - `backend/models/` - SQLAlchemy models (User, Scan, TestResult)
 - `backend/repositories/` - Database query functions
 - `backend/services/` - Business logic orchestration
 - `backend/routes/` - API endpoints
 - `backend/scanners/base_scanner.py` - Common scanner functionality
-- `backend/scanners/egress.py` - Connections that only lead to public addresses
+- `backend/scanners/egress.py` - Connections that only lead to public addresses, and end in time
 - `backend/scanners/*_scanner.py` - Individual vulnerability tests
 - `frontend/src/hooks/` - React Query hooks for API calls
 - `frontend/src/services/` - API client functions

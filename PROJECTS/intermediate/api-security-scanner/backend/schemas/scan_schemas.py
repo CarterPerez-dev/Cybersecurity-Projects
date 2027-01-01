@@ -6,7 +6,7 @@ Scan model API validation and serialization
 
 ScanRequest decides what a user may ask for: max_requests can only lower the
 limit from the settings, and a token has to fit into a header. The form of
-the frontend repeats the numbers in validation.ts. The docstrings of both
+the frontend has the same numbers from constants.ts. The docstrings of both
 classes are shown in the API documentation at /docs.
 
 Key exports:
@@ -92,17 +92,3 @@ class ScanResponse(BaseModel):
     scan_date: datetime
     created_at: datetime
     test_results: list[TestResultResponse] = []
-
-    @property
-    def total_tests(self) -> int:
-        """
-        Total number of tests run
-        """
-        return len(self.test_results)
-
-    @property
-    def vulnerabilities_found(self) -> int:
-        """
-        Number of vulnerabilities found
-        """
-        return sum(1 for r in self.test_results if r.status == "vulnerable")

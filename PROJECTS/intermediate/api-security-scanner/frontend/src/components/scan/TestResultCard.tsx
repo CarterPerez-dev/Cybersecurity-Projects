@@ -5,8 +5,8 @@
 // Card for the result of one test: verdict, details, advice and evidence
 //
 // The evidence is the JSON that the test has stored. It is closed at first, and
-// a card that was opened is still open after a reload. A result without advice
-// or evidence has no section for it.
+// a card that was opened is still open after a reload, but not for the next user.
+// A result without advice or evidence has no section for it.
 //
 // Connects to:
 //   ScanResultsPage.tsx - shows a card for every test of the scan

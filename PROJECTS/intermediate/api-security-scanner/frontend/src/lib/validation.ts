@@ -4,47 +4,52 @@
 //
 // Zod Validation Schemas
 //
-// They check a form before it is sent. The backend checks again and refuses
-// more, for example a URL that is not http or https. The limits are repeated
-// from there, and no test compares them. 50 is SCANNER_MAX_REQUESTS_PER_TEST in
-// config.py, and NewScanForm.tsx and uiStore.ts have that number as well. The
-// maximum of a password is in bytes, because that is what bcrypt counts.
+// They check a form before it is sent, and the backend checks again. The maximum
+// of a password is in bytes, because that is what bcrypt counts.
 //
 // Key exports:
 //   loginSchema, registerSchema, scanSchema - one for each form
-//   LoginFormData, RegisterFormData, ScanFormData - their types, not used yet
+//   findErrors() - the first complaint about each field of a form
+//   FieldErrors - its type, for the state of a form
 //
 // Connects to:
 //   LoginForm.tsx, RegisterForm.tsx, NewScanForm.tsx - check their fields
 //   user_schemas.py, scan_schemas.py - the rules of the backend
-//   constants.ts - the test types and two of the limits
-//   validation.test.ts - tests the bytes and the test types
+//   constants.ts - the test types and the limits
+//   validation.test.ts - tests the bytes, the targets and the test types
 // ===========================
 
 import { z } from 'zod'
 import {
   AUTH_TOKEN_MAX_LENGTH,
+  EMAIL_MAX_LENGTH,
+  MAX_REQUESTS_PER_TEST,
   PASSWORD_MAX_BYTES,
+  PASSWORD_MIN_LENGTH,
   SCAN_TEST_TYPES,
+  URL_MAX_LENGTH,
 } from '@/config/constants'
 
+const emailSchema = z
+  .string()
+  .min(1, 'Email is required')
+  .max(EMAIL_MAX_LENGTH, 'Email too long')
+  .pipe(z.email('Invalid email format'))
+
 export const loginSchema = z.object({
-  email: z
-    .email('Invalid email format')
-    .min(1, 'Email is required')
-    .max(255, 'Email too long'),
+  email: emailSchema,
   password: z.string().min(1, 'Password is required'),
 })
 
 export const registerSchema = z
   .object({
-    email: z
-      .email('Invalid email format')
-      .min(1, 'Email is required')
-      .max(255, 'Email too long'),
+    email: emailSchema,
     password: z
       .string()
-      .min(8, 'Password must be at least 8 characters')
+      .min(
+        PASSWORD_MIN_LENGTH,
+        `Password must be at least ${PASSWORD_MIN_LENGTH.toString()} characters`
+      )
       .refine(
         (value) => new TextEncoder().encode(value).length <= PASSWORD_MAX_BYTES,
         {
@@ -63,18 +68,40 @@ export const registerSchema = z
 
 export const scanSchema = z.object({
   targetUrl: z
-    .url('Invalid URL format')
+    .string()
     .min(1, 'Target URL is required')
-    .max(2048, 'URL too long'),
+    .max(URL_MAX_LENGTH, 'URL too long')
+    .pipe(
+      z.url({
+        protocol: z.regexes.httpProtocol,
+        error: 'Enter a URL with http:// or https://',
+      })
+    ),
   authToken: z.string().max(AUTH_TOKEN_MAX_LENGTH, 'Token too long').optional(),
   testsToRun: z.array(z.enum(SCAN_TEST_TYPES)).min(1, 'Select at least one test'),
   maxRequests: z
     .number()
     .int('Must be a whole number')
     .min(1, 'Must be at least 1')
-    .max(50, 'Maximum 50 requests allowed'),
+    .max(
+      MAX_REQUESTS_PER_TEST,
+      `Maximum ${MAX_REQUESTS_PER_TEST.toString()} requests allowed`
+    ),
 })
 
-export type LoginFormData = z.infer<typeof loginSchema>
-export type RegisterFormData = z.infer<typeof registerSchema>
-export type ScanFormData = z.infer<typeof scanSchema>
+export type FieldErrors<Field extends string> = Partial<
+  Record<Field, string | undefined>
+>
+
+export const findErrors = <Field extends string>(
+  schema: z.ZodType,
+  values: Record<Field, unknown>
+): FieldErrors<Field> => {
+  const errors: FieldErrors<Field> = {}
+
+  for (const { path, message } of schema.safeParse(values).error?.issues ?? []) {
+    errors[path[0] as Field] ??= message
+  }
+
+  return errors
+}

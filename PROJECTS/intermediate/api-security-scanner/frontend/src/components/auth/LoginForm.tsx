@@ -12,7 +12,7 @@
 // Connects to:
 //   LoginPage.tsx - shows it
 //   useAuth.ts - useLogin() sends the login
-//   validation.ts - loginSchema has the rules
+//   validation.ts - loginSchema has the rules, findErrors() the complaints
 //   uiStore.ts - keeps the email until a login has worked
 //   errors.ts - finds the reason in the answer
 // ===========================
@@ -24,9 +24,11 @@ import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { useLogin } from '@/hooks/useAuth'
 import { describeApiError } from '@/lib/errors'
-import { loginSchema } from '@/lib/validation'
+import { type FieldErrors, findErrors, loginSchema } from '@/lib/validation'
 import { useUIStore } from '@/store/uiStore'
 import './AuthForm.css'
+
+type Field = 'email' | 'password'
 
 export const LoginForm = (): React.ReactElement => {
   const loginFormState = useUIStore((state) => state.loginForm)
@@ -36,10 +38,7 @@ export const LoginForm = (): React.ReactElement => {
 
   const [email, setEmail] = useState<string>('')
   const [password, setPassword] = useState<string>('')
-  const [errors, setErrors] = useState<{
-    email?: string
-    password?: string
-  }>({})
+  const [errors, setErrors] = useState<FieldErrors<Field>>({})
 
   const { mutate: login, isPending, error } = useLogin()
 
@@ -48,80 +47,29 @@ export const LoginForm = (): React.ReactElement => {
     setEmail(loginFormState.email)
   }, [clearExpiredData, loginFormState.email])
 
+  const checkField = (field: Field, value: string): void => {
+    const values = { email, password, [field]: value }
+    const found = findErrors<Field>(loginSchema, values)
+    setErrors((previous) => ({ ...previous, [field]: found[field] }))
+  }
+
   const handleEmailChange = (value: string): void => {
     setEmail(value)
     setLoginFormField('email', value)
-    if (errors.email !== null && errors.email !== undefined) {
-      validateField('email', value)
-    }
+    if (errors.email !== undefined) checkField('email', value)
   }
 
   const handlePasswordChange = (value: string): void => {
     setPassword(value)
-    if (errors.password !== null && errors.password !== undefined) {
-      validateField('password', value)
-    }
-  }
-
-  const validateField = (field: 'email' | 'password', value: string): void => {
-    const result = loginSchema.safeParse({
-      email: field === 'email' ? value : email,
-      password: field === 'password' ? value : password,
-    })
-
-    if (!result.success) {
-      const fieldError = result.error.issues.find((err) => err.path[0] === field)
-      if (fieldError !== null && fieldError !== undefined) {
-        setErrors((prev) => ({ ...prev, [field]: fieldError.message }))
-      } else {
-        setErrors((prev) => {
-          const { [field]: _, ...rest } = prev
-          return rest
-        })
-      }
-    } else {
-      setErrors((prev) => {
-        const { [field]: _, ...rest } = prev
-        return rest
-      })
-    }
-  }
-
-  const handleBlur = (field: 'email' | 'password'): void => {
-    const value = field === 'email' ? email : password
-    validateField(field, value)
-  }
-
-  const validateForm = (): boolean => {
-    const result = loginSchema.safeParse({
-      email,
-      password,
-    })
-
-    if (!result.success) {
-      const newErrors: { email?: string; password?: string } = {}
-
-      result.error.issues.forEach((err) => {
-        const field = err.path[0] as keyof typeof newErrors
-        if (field !== null && field !== undefined) {
-          newErrors[field] = err.message
-        }
-      })
-
-      setErrors(newErrors)
-      return false
-    }
-
-    setErrors({})
-    return true
+    if (errors.password !== undefined) checkField('password', value)
   }
 
   const handleSubmit = (e: React.SubmitEvent<HTMLFormElement>): void => {
     e.preventDefault()
 
-    if (!validateForm()) {
-      return
-    }
+    const found = findErrors<Field>(loginSchema, { email, password })
+    setErrors(found)
+    if (Object.keys(found).length > 0) return
 
     login(
       { email, password },
@@ -146,7 +94,7 @@ export const LoginForm = (): React.ReactElement => {
           type="email"
           value={email}
           onChange={(e) => handleEmailChange(e.target.value)}
-          onBlur={() => handleBlur('email')}
+          onBlur={() => checkField('email', email)}
           error={errors.email}
           placeholder="you@example.com"
           autoComplete="email"
@@ -158,7 +106,7 @@ export const LoginForm = (): React.ReactElement => {
           type="password"
           value={password}
           onChange={(e) => handlePasswordChange(e.target.value)}
-          onBlur={() => handleBlur('password')}
+          onBlur={() => checkField('password', password)}
           error={errors.password}
           placeholder="Enter your password"
           autoComplete="current-password"

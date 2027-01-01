@@ -11,9 +11,9 @@
 // Connects to:
 //   DashboardPage.tsx - shows it
 //   useScan.ts - useCreateScan() starts the scan, then opens its results
-//   validation.ts - scanSchema has the rules
+//   validation.ts - scanSchema has the rules, findErrors() the complaints
 //   uiStore.ts - keeps the other fields until a scan has worked
-//   constants.ts - SCAN_TEST_TYPES, there is a checkbox for each
+//   constants.ts - SCAN_TEST_TYPES, there is a checkbox for each, and the limit
 //   LoadingOverlay.tsx - the overlay
 // ===========================
 
@@ -22,14 +22,17 @@ import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { LoadingOverlay } from '@/components/common/LoadingOverlay'
 import {
+  MAX_REQUESTS_PER_TEST,
   SCAN_TEST_TYPES,
   type ScanTestType,
   TEST_TYPE_LABELS,
 } from '@/config/constants'
 import { useCreateScan } from '@/hooks/useScan'
-import { scanSchema } from '@/lib/validation'
+import { type FieldErrors, findErrors, scanSchema } from '@/lib/validation'
 import { useUIStore } from '@/store/uiStore'
 import './ScanForm.css'
+
+type Field = 'targetUrl' | 'authToken' | 'testsToRun' | 'maxRequests'
 
 export const NewScanForm = (): React.ReactElement => {
   const scanFormState = useUIStore((state) => state.scanForm)
@@ -40,13 +43,8 @@ export const NewScanForm = (): React.ReactElement => {
   const [targetUrl, setTargetUrl] = useState<string>('')
   const [authToken, setAuthToken] = useState<string>('')
   const [selectedTests, setSelectedTests] = useState<ScanTestType[]>([])
-  const [maxRequests, setMaxRequests] = useState<string>('50')
-  const [errors, setErrors] = useState<{
-    targetUrl?: string
-    authToken?: string
-    testsToRun?: string
-    maxRequests?: string
-  }>({})
+  const [maxRequests, setMaxRequests] = useState<string>('')
+  const [errors, setErrors] = useState<FieldErrors<Field>>({})
 
   const { mutate: createScan, isPending } = useCreateScan()
 
@@ -61,39 +59,6 @@ export const NewScanForm = (): React.ReactElement => {
     scanFormState.selectedTests,
     scanFormState.maxRequests,
   ])
-
-  const validateForm = (): boolean => {
-    const maxReq = parseInt(maxRequests, 10)
-
-    const result = scanSchema.safeParse({
-      targetUrl: targetUrl.trim(),
-      authToken: authToken.trim().length > 0 ? authToken.trim() : undefined,
-      testsToRun: selectedTests,
-      maxRequests: maxReq,
-    })
-
-    if (!result.success) {
-      const newErrors: {
-        targetUrl?: string
-        authToken?: string
-        testsToRun?: string
-        maxRequests?: string
-      } = {}
-
-      result.error.issues.forEach((err) => {
-        const field = err.path[0] as keyof typeof newErrors
-        if (field !== null && field !== undefined) {
-          newErrors[field] = err.message
-        }
-      })
-
-      setErrors(newErrors)
-      return false
-    }
-
-    setErrors({})
-    return true
-  }
 
   const handleTargetUrlChange = (value: string): void => {
     setTargetUrl(value)
@@ -117,18 +82,22 @@ export const NewScanForm = (): React.ReactElement => {
   const handleSubmit = (e: React.SubmitEvent<HTMLFormElement>): void => {
     e.preventDefault()
 
-    if (!validateForm()) {
-      return
+    const values = {
+      targetUrl: targetUrl.trim(),
+      authToken: authToken.trim(),
+      testsToRun: selectedTests,
+      maxRequests: parseInt(maxRequests, 10),
     }
-
-    const maxReq = parseInt(maxRequests, 10)
+    const found = findErrors<Field>(scanSchema, values)
+    setErrors(found)
+    if (Object.keys(found).length > 0) return
 
     createScan(
       {
-        target_url: targetUrl.trim(),
-        auth_token: authToken.trim().length > 0 ? authToken.trim() : null,
-        tests_to_run: selectedTests,
-        max_requests: maxReq,
+        target_url: values.targetUrl,
+        auth_token: values.authToken === '' ? null : values.authToken,
+        tests_to_run: values.testsToRun,
+        max_requests: values.maxRequests,
       },
       {
         onSuccess: () => {
@@ -166,7 +135,7 @@ export const NewScanForm = (): React.ReactElement => {
           <div className="scan-form__field">
             <span className="scan-form__label">
               Select Tests
-              {errors.testsToRun !== null && errors.testsToRun !== undefined ? (
+              {errors.testsToRun !== undefined ? (
                 <span className="scan-form__error" role="alert">
                   {errors.testsToRun}
                 </span>
@@ -193,15 +162,15 @@ export const NewScanForm = (): React.ReactElement => {
             value={maxRequests}
             onChange={(e) => handleMaxRequestsChange(e.target.value)}
             error={errors.maxRequests}
-            placeholder="50"
+            placeholder={MAX_REQUESTS_PER_TEST.toString()}
             min="1"
-            max="50"
+            max={MAX_REQUESTS_PER_TEST}
             required
           />
         </div>
 
-        <Button type="submit" isLoading={isPending} disabled={isPending}>
-          {isPending ? 'Running Scan...' : 'Start Scan'}
+        <Button type="submit" isLoading={isPending} loadingText="Running Scan...">
+          Start Scan
         </Button>
       </form>
     </>

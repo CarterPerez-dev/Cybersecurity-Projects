@@ -6,7 +6,8 @@ Scan model for storing security scan metadata
 
 A row says who scanned which URL, and when. scan_date is the start of the
 scan, created_at the moment it was stored, which is after the last test. The
-results are rows of TestResult and are deleted together with their scan.
+results are rows of TestResult and are deleted together with their scan, and
+the scans together with their user. That last part is left to the database.
 
 Connects to:
   Base.py - BaseModel
@@ -27,7 +28,7 @@ from sqlalchemy import (
     Integer,
     String,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import backref, relationship
 
 from config import settings
 from .Base import BaseModel
@@ -57,7 +58,14 @@ class Scan(BaseModel):
         nullable = False,
     )
 
-    user = relationship("User", backref = "scans")
+    user = relationship(
+        "User",
+        backref = backref(
+            "scans",
+            cascade = "all, delete-orphan",
+            passive_deletes = True,
+        ),
+    )
     test_results = relationship(
         "TestResult",
         back_populates = "scan",
@@ -69,23 +77,3 @@ class Scan(BaseModel):
         String representation of Scan
         """
         return f"<Scan(id={self.id}, target_url={self.target_url}, user_id={self.user_id})>"
-
-    @property
-    def has_vulnerabilities(self) -> bool:
-        """
-        Check if scan found any vulnerabilities
-
-        Returns:
-            bool: True if any test result is vulnerable
-        """
-        return any(result.status == "vulnerable" for result in self.test_results)
-
-    @property
-    def vulnerability_count(self) -> int:
-        """
-        Count of vulnerabilities found in this scan
-
-        Returns:
-            int: Number of vulnerable test results
-        """
-        return sum(1 for result in self.test_results if result.status == "vulnerable")

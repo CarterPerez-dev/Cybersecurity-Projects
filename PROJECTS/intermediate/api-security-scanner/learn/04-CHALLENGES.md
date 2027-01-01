@@ -662,8 +662,7 @@ Create `backend/ssrf_callback_server.py`:
 
 ```python
 from fastapi import FastAPI, Request
-from datetime import datetime, timedelta
-import asyncio
+from datetime import UTC, datetime
 
 app = FastAPI()
 
@@ -676,7 +675,7 @@ async def handle_callback(identifier: str, request: Request):
     Receive SSRF callback
     """
     callbacks_received[identifier] = {
-        "timestamp": datetime.utcnow(),
+        "timestamp": datetime.now(UTC),
         "headers": dict(request.headers),
         "client_ip": request.client.host,
     }
@@ -935,8 +934,8 @@ class VulnerabilitySummary:
         return self.critical + self.high + self.medium + self.low + self.info
 
 class ReportGenerator:
-    def __init__(self, scan_id: int, db: Session):
-        self.scan = ScanRepository.get_by_id(db, scan_id)
+    def __init__(self, scan_id: int, user_id: int, db: Session):
+        self.scan = ScanRepository.get_by_id(db, scan_id, user_id)
         self.db = db
 
     def generate_pdf(self, output_path: str) -> str:
@@ -1258,7 +1257,7 @@ server {
 }
 ```
 
-Two of these lines are easy to forget. Without `X-Forwarded-For`, the backend sees the same address for all users and counts them against one login limit. Without `proxy_read_timeout`, nginx gives up after 60 seconds, and a scan with all four tests can take up to 160.
+Two of these lines are easy to forget. Without `X-Forwarded-For`, the backend sees the same address for all users and takes them for one client, with one login limit and 3 scans at a time for everybody. Without `proxy_read_timeout`, nginx gives up after 60 seconds, and a scan with all four tests can take up to 160, plus 10 to store the results on a slow database.
 
 Enable it and let certbot do the rest. It gets the certificate, adds it to this file, and redirects HTTP to HTTPS:
 ```bash
@@ -1270,7 +1269,7 @@ certbot --nginx -d yourdomain.com
 
 Open `https://yourdomain.com` and create your account.
 
-**With Cloudflare instead of step 5:** Create a tunnel in the Cloudflare dashboard and publish `http://127.0.0.1:44380` as its service. That needs neither an open port nor a certificate on the server. Cloudflare waits 125 seconds for an answer, though, and only Enterprise plans can change that. Set `SCANNER_MAX_SECONDS_PER_TEST` in `backend/config.py` to 30 and build again, then the longest scan is done after 120.
+**With Cloudflare instead of step 5:** Create a tunnel in the Cloudflare dashboard and publish `http://127.0.0.1:44380` as its service. That needs neither an open port nor a certificate on the server. Cloudflare waits 125 seconds for an answer, though, and only Enterprise plans can change that. Put `SCANNER_MAX_SECONDS_PER_TEST=28` into `.env` and run `docker compose up -d` again. The longest scan is then done after 122 seconds: 112 for four tests, and 10 to store the results.
 
 **Production checklist:**
 - [ ] Created a `SECRET_KEY` on this server and nowhere else
@@ -1290,7 +1289,7 @@ Open `https://yourdomain.com` and create your account.
 Scale the system to handle 1000 scans running simultaneously without crashing or slowing down.
 
 **Current bottleneck:**
-Scans run synchronously in request handler, and each one occupies a thread until it is done. A worker therefore accepts 10 at a time (`SCANNER_MAX_CONCURRENT_SCANS` in `config.py`) and answers 503 to more, which makes 40 for the four workers of the production stack. Memory usage grows linearly with concurrent scans.
+Scans run synchronously in request handler, and each one occupies a thread until it is done. A worker therefore accepts 10 at a time (`SCANNER_MAX_CONCURRENT_SCANS` in `config.py`) and answers 503 to more, which makes 40 for the four workers of the production stack. A single client gets 3 of the 10 (`SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT`). Memory usage grows linearly with concurrent scans.
 
 **Optimization approaches:**
 
@@ -1302,7 +1301,7 @@ Scans run synchronously in request handler, and each one occupies a thread until
 Implementation:
 ```bash
 # Install Celery
-pip install celery redis
+uv add celery redis
 
 # backend/celery_app.py
 from celery import Celery
@@ -1314,10 +1313,10 @@ celery = Celery(
 )
 
 @celery.task
-def run_scan_async(scan_id: int):
+def run_scan_async(scan_id: int, user_id: int):
     """Run scan in background"""
     db = SessionLocal()
-    scan = ScanRepository.get_by_id(db, scan_id)
+    scan = ScanRepository.get_by_id(db, scan_id, user_id)
     # ... execute scan
 ```
 
@@ -1338,8 +1337,9 @@ engine = create_engine(
 
 **Benchmark it:**
 ```bash
-# Load testing with Apache Bench against the development stack
-# Raise API_RATE_LIMIT_SCAN in .env first, all requests come from one address
+# Load testing with Apache Bench against the development stack. All requests
+# come from one address, so raise its limits in .env first: API_RATE_LIMIT_SCAN
+# and SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT
 ab -n 1000 -c 100 \
    -H "Authorization: Bearer TOKEN" \
    -T application/json \

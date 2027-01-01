@@ -4,13 +4,12 @@ scan_repository.py
 
 Handles all Scan model database queries
 
-get_by_id() and the lists fetch the results in the same query, so a list of
-scans does not cost a further query for each of them. get_by_id() and
-delete() do not check who owns a scan, ScanService does. Nothing calls
-get_recent() and count_by_user() yet.
+Every query asks for the scans of one user, so a scan of somebody else is not
+found instead of found and then refused. The results come in the same query,
+so a list of scans does not cost a further one for each of them.
 
 Key exports:
-  ScanRepository - create, read, list, count, and delete scans
+  ScanRepository - create, read, list, and delete the scans of a user
 
 Connects to:
   Scan.py - the model
@@ -67,20 +66,23 @@ class ScanRepository:
         return scan
 
     @staticmethod
-    def get_by_id(db: Session, scan_id: int) -> Scan | None:
+    def get_by_id(db: Session, scan_id: int, user_id: int) -> Scan | None:
         """
-        Get scan by ID with test results loaded
+        Get a scan of a user by ID with test results loaded
 
         Args:
             db: Database session
             scan_id: Scan ID
+            user_id: User ID of the owner
 
         Returns:
-            Scan | None: Scan instance or None if not found
+            Scan | None: Scan instance or None if the user has no such scan
         """
         return (
-            db.query(Scan).options(joinedload(Scan.test_results)
-                                   ).filter(Scan.id == scan_id).first()
+            db.query(Scan).options(
+                joinedload(Scan.test_results)
+            ).filter(Scan.id == scan_id,
+                     Scan.user_id == user_id).first()
         )
 
     @staticmethod
@@ -110,57 +112,23 @@ class ScanRepository:
         )
 
     @staticmethod
-    def get_recent(db: Session, limit: int | None = None) -> list[Scan]:
+    def delete(db: Session, scan_id: int, user_id: int, commit: bool = True) -> bool:
         """
-        Get most recent scans across all users
-
-        Args:
-            db: Database session
-            limit: Maximum number of scans to return (DEFAULT_PAGINATION_LIMIT)
-
-        Returns:
-            list[Scan]: List of recent scans
-        """
-        if limit is None:
-            limit = settings.DEFAULT_PAGINATION_LIMIT
-
-        return (
-            db.query(Scan).options(joinedload(Scan.test_results)).order_by(
-                Scan.scan_date.desc()
-            ).limit(limit).all()
-        )
-
-    @staticmethod
-    def delete(db: Session, scan_id: int, commit: bool = True) -> bool:
-        """
-        Delete a scan (cascades to test results)
+        Delete a scan of a user (cascades to test results)
 
         Args:
             db: Database session
             scan_id: Scan ID to delete
+            user_id: User ID of the owner
             commit: Whether to commit the transaction
 
         Returns:
-            bool: True if deleted, False if not found
+            bool: True if deleted, False if the user has no such scan
         """
-        scan = ScanRepository.get_by_id(db, scan_id)
+        scan = ScanRepository.get_by_id(db, scan_id, user_id)
         if scan:
             db.delete(scan)
             if commit:
                 db.commit()
             return True
         return False
-
-    @staticmethod
-    def count_by_user(db: Session, user_id: int) -> int:
-        """
-        Count total scans for a user
-
-        Args:
-            db: Database session
-            user_id: User ID
-
-        Returns:
-            int: Total number of scans
-        """
-        return db.query(Scan).filter(Scan.user_id == user_id).count()

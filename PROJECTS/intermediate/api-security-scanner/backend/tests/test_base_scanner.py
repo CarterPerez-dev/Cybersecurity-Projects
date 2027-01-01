@@ -5,25 +5,21 @@ test_base_scanner.py
 Tests for what all scanners have in common
 
 The limits on time and requests are checked with each of the four scanners.
-Probe is a scanner without a test of its own, for everything else. Only the
-server that trickles a plain body is a real one, on 127.0.0.1, and that test
-takes about a second.
+Probe is a scanner without a test of its own, for everything else. The target
+is a fake one, test_time_limit.py has real servers that trickle.
 
 Tests:
   build_url() - paths and parameters below the target
   make_request() - redirects, retries, and a 429
-  BaseScanner - limits on time, requests, and the size of an answer
+  BaseScanner - limits on time, requests, and the size of an answer, and the
+    one charset that is not used
 
 Connects to:
   base_scanner.py - the class under test
   fake_target.py, conftest.py - target and clock
 """
 
-import socket
-import time
-from collections.abc import Iterator
 from contextlib import suppress
-from threading import Thread
 
 import pytest
 import requests
@@ -37,6 +33,7 @@ from scanners import (
     ScanInconclusiveError,
     SQLiScanner,
 )
+from scanners.base_scanner import READ_CHUNK_BYTES
 from schemas.test_result_schemas import TestResultCreate as ScanResult
 from tests.fake_target import (
     Answer,
@@ -310,7 +307,7 @@ class TestTemporaryFailures:
         assert clock.now - started < TIME_LIMIT
 
 
-def test_response_body_is_cut_at_the_size_limit(
+def test_response_body_is_not_read_beyond_the_size_limit(
     monkeypatch: pytest.MonkeyPatch,
     target: FakeTarget,
 ) -> None:
@@ -320,43 +317,31 @@ def test_response_body_is_cut_at_the_size_limit(
     response = Probe("http://target.test/").make_request("GET", "/")
 
     assert response.text == "x" * 1000
+    assert response.raw.tell() <= READ_CHUNK_BYTES
 
 
-@pytest.fixture
-def trickling_server() -> Iterator[str]:
-    """
-    Server that answers with a redirect whose body arrives one byte at a time
-    """
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
-
-        def serve() -> None:
-            with suppress(OSError):
-                connection, _ = listener.accept()
-                with connection:
-                    connection.recv(65_536)
-                    connection.sendall(
-                        b"HTTP/1.1 302 Found\r\n"
-                        b"Location: /elsewhere\r\n"
-                        b"Content-Length: 1000000\r\n\r\n"
-                    )
-                    while True:
-                        connection.sendall(b"x")
-                        time.sleep(0.05)
-
-        Thread(target = serve, daemon = True).start()
-        yield f"http://127.0.0.1:{port}/"
-
-
-def test_trickled_body_does_not_outlast_the_time_limit(
-    monkeypatch: pytest.MonkeyPatch,
-    trickling_server: str,
+@pytest.mark.parametrize(
+    ("charset",
+     "text"),
+    [
+        ("iso-8859-1",
+         "caf\u00c3\u00a9-9a"),
+        ("unknown",
+         "caf\u00e9-9a"),
+        ("punycode",
+         "caf\u00e9-9a"),
+        ("PUNYCODE",
+         "caf\u00e9-9a"),
+    ],
+)
+def test_answer_is_read_in_the_charset_it_names_unless_that_can_take_minutes(
+    target: FakeTarget,
+    charset: str,
+    text: str,
 ) -> None:
-    monkeypatch.setattr(settings, "SCANNER_ALLOW_PRIVATE_TARGETS", True)
-    monkeypatch.setattr(settings, "SCANNER_MAX_SECONDS_PER_TEST", 1)
-    started = time.monotonic()
+    content_type = {"Content-Type": f"text/html; charset={charset}"}
+    target.handler = answer(200, "caf\u00e9-9a", **content_type)
 
-    with pytest.raises(ScanInconclusiveError):
-        Probe(trickling_server).make_request("GET", "/")
+    response = Probe("http://target.test/").make_request("GET", "/")
 
-    assert time.monotonic() - started < 2
+    assert response.text == text

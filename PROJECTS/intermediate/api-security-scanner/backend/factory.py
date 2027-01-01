@@ -5,12 +5,10 @@ factory.py
 FastAPI application factory for main.py
 
 create_app() creates the tables that are missing, then adds CORS, the answers
-to an exceeded rate limit and to a missing database, and the routes. The
-health check says whether the database is there, and is a 200 either way.
-There are no migrations: a table
-that exists stays as it is, so an old database has to follow a changed model
-by hand. The limiter on app.state counts nothing, but slowapi's handler
-fails without one.
+to an invalid request, to an exceeded rate limit, and to a missing database,
+and the routes. The health check says whether the database is there, and is a
+200 either way. There are no migrations: a table that exists stays as it is,
+so an old database has to follow a changed model by hand.
 
 Key exports:
   create_app() - builds the app and leaves no database connection open
@@ -19,23 +17,37 @@ Connects to:
   main.py - calls create_app()
   database.py - engine, Base with the tables, and database_answers()
   outage.py - the 503 for a database that is away
+  rate_limit.py - the limiter, slowapi's 429 needs it on app.state
   routes/__init__.py - both routers, which bring the models in with them
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from slowapi import (
-    Limiter,
-    _rate_limit_exceeded_handler,
-)
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
 
 from config import settings
 from core.database import Base, database_answers, engine
 from core.outage import register_outage_handlers
+from core.rate_limit import limiter
 from routes import auth_router, scans_router
+
+
+async def refuse_request(
+    _request: Request,
+    error: RequestValidationError,
+) -> JSONResponse:
+    """
+    Say what is wrong with a request, but do not repeat what was in it
+
+    That can be a password, or a text that no answer can hold
+    """
+    reasons = jsonable_encoder(error.errors(), exclude = {"input"})
+    return JSONResponse({"detail": reasons}, status.HTTP_422_UNPROCESSABLE_CONTENT)
 
 
 def create_app() -> FastAPI:
@@ -57,8 +69,8 @@ def create_app() -> FastAPI:
         debug = settings.DEBUG,
     )
 
-    limiter = Limiter(key_func = get_remote_address)
     app.state.limiter = limiter
+    app.add_exception_handler(RequestValidationError, refuse_request)
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     register_outage_handlers(app)
 

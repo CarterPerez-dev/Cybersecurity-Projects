@@ -91,14 +91,12 @@ Use Cloudflare, AWS WAF, or similar to block obvious abuse before it hits your i
 Kong, AWS API Gateway, or nginx can enforce rate limits per IP, per API key, or per user. This catches most abuse.
 
 **Layer 3: Application level**
-The backend in this project uses SlowAPI (see `create_app` in `backend/factory.py`):
+The backend in this project uses SlowAPI. All routes share one limiter, which keeps a counter for every client and route (`backend/core/rate_limit.py`):
 ```python
-limiter = Limiter(key_func=get_remote_address)
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+limiter = Limiter(key_func=identify_client, key_style="endpoint")
 ```
 
-And applies limits to specific endpoints (`backend/routes/auth.py`):
+Each route gets a limit of its own (`backend/routes/auth.py`):
 ```python
 @router.post("/register", ...)
 @limiter.limit(settings.API_RATE_LIMIT_REGISTER)  # "15/minute" from config
@@ -106,7 +104,16 @@ def register(request: Request, ...):
     return AuthService.register_user(db, user_data)
 ```
 
-`get_remote_address` is the address of whoever opened the connection. Behind a reverse proxy that is the proxy, for every client, so one attacker who uses up the login limit locks everybody out. The proxy therefore passes the real address on in `X-Forwarded-For`, and the application has to know which senders of that header it may believe. The compose files name them in `FORWARDED_ALLOW_IPS`: the private networks nginx connects from, and nobody else.
+`key_style="endpoint"` decides what is counted: requests to a route. By default SlowAPI counts requests to a path, and then `/scans/1` and `/scans/2` have a counter each. Somebody who tries one ID after the other asks for every path once and never reaches a limit. That is the IDOR enumeration further down in this document, and such a limit does not even slow it down.
+
+`identify_client` decides who is counted. It starts with the address of whoever opened the connection. Behind a reverse proxy that is the proxy, for every client, so one attacker who uses up the login limit locks everybody out. The proxy therefore passes the real address on in `X-Forwarded-For`, and the application has to know which senders of that header it may believe. The compose files name them in `FORWARDED_ALLOW_IPS`: the private networks nginx connects from, and nobody else.
+
+With IPv6 an address is not a client either. A single customer gets a network of 2^64 addresses or more, and could send every request from a new one. `identify_client` therefore counts the `/64` network:
+```python
+IPV6_CLIENT_PREFIX = 64
+
+return str(IPv6Network((address, IPV6_CLIENT_PREFIX), strict=False))
+```
 
 **Critical defenses:**
 - Don't trust client-provided headers like `X-Forwarded-For` without validation, only believe them from your own proxy
@@ -264,7 +271,7 @@ The project implements proper JWT validation. Here's what to do:
 def create_access_token(data: dict[str, str], expires_delta: timedelta | None = None) -> str:
     to_encode = data.copy()
 
-    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=1440))
+    expire = datetime.now(UTC) + (expires_delta or timedelta(minutes=1440))
     to_encode.update({"exp": expire})
 
     encoded_jwt = jwt.encode(
@@ -285,13 +292,10 @@ def get_current_user(
 ) -> UserResponse:
     try:
         payload = decode_token(credentials.credentials)
-        email: str | None = payload.get("sub")
+        user_id = int(payload.get("sub", ""))  # ValueError if there is no ID
 
-        if email is None:
-            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
-
-        user = UserRepository.get_by_email(db, email)
-        if not user:
+        user = UserRepository.get_by_id(db, user_id)
+        if not user or user.email != payload.get("email"):
             raise HTTPException(status_code=401, detail="User not found")
 
         if not user.is_active:
@@ -304,6 +308,8 @@ def get_current_user(
 ```
 
 The signature proves that the token was issued here, not that its owner still has access. That is what the two database checks are for: they lock a deleted or deactivated account out at once instead of when the token expires.
+
+It also matters what the token names, because neither an address nor an ID belongs to the same account forever. An address can be used for a new account once the old one is deleted. An ID goes to somebody else when the database is made anew or restored from a backup, because the count of the IDs goes back as well. A token that names only one of the two would then open the account of a stranger. This one names both, and both have to fit.
 
 **Critical defenses:**
 - Use a strong random secret (generate with `openssl rand -hex 32`)
@@ -472,7 +478,7 @@ def _test_time_based_sqli(self, delay_seconds: int = 5) -> dict[str, Any]:
 
 ### Common Attacks
 
-The payloads are in `SQLiPayloads` in `scanners/payloads.py`. Here are the techniques:
+The payloads are fixed lists in `SQLiPayloads` in `scanners/payloads.py`. The scanner sends the first list below and those with boolean and time-based payloads. The other two are there to read: a `DROP TABLE` has no place in a scan, and `UNION` payloads have to fit the query of the target.
 
 1. **Authentication bypass** (`BASIC_AUTHENTICATION_BYPASS`):
 ```python
@@ -600,7 +606,7 @@ The scanner tests two patterns:
 
 **1. ID enumeration** - Sequential or predictable IDs make it easy to guess valid values
 
-Extract IDs from API responses, then try variations (`_extract_ids_from_response` in `idor_scanner.py`):
+First find out which IDs the API uses and which ones it shows to you (`_extract_ids_from_response` in `idor_scanner.py`):
 
 ```python
 def _extract_ids_from_response(self) -> list[Any]:
@@ -622,7 +628,7 @@ def _extract_ids_from_response(self) -> list[Any]:
 
 `get_successful_response` ends the test without a verdict if the target answers anything but a success. An expired token leads to a 401 and no IDs, and that is no proof of working authorization.
 
-Then test if those IDs can be manipulated (`_test_numeric_id_manipulation`):
+Then ask for objects it did not show to you. Their IDs come from a fixed list, the scanner does not derive them from the ones it found (`_test_numeric_id_manipulation`):
 
 ```python
 def _test_numeric_id_manipulation(self, extracted_ids: list[Any]) -> dict[str, Any]:
@@ -721,25 +727,29 @@ async def get_document(doc_id: int, user: User = Depends(get_current_user)):
     return document
 ```
 
-This project demonstrates proper authorization in `get_scan_by_id` in `services/scan_service.py`:
+This project does the same with its scans. The owner is part of the query, in `get_by_id` in `repositories/scan_repository.py`:
 
 ```python
 @staticmethod
-def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:
-    """
-    Get scan by ID with authorization check
-    """
-    scan = ScanRepository.get_by_id(db, scan_id)
-
-    if not scan:
-        raise HTTPException(status_code=404, detail="Scan not found")
-
-    # CRITICAL: Check if user owns this scan
-    if scan.user_id != user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to access this scan")
-
-    return ScanResponse.model_validate(scan)
+def get_by_id(db: Session, scan_id: int, user_id: int) -> Scan | None:
+    return (
+        db.query(Scan)
+        .options(joinedload(Scan.test_results))
+        .filter(Scan.id == scan_id, Scan.user_id == user_id)  # Authorization check
+        .first()
+    )
 ```
+
+`user_id` has no default, so nobody can call this and forget to say who is asking. For `get_scan_by_id` in `services/scan_service.py`, the scan of somebody else and a scan that does not exist are the same thing:
+
+```python
+scan = ScanRepository.get_by_id(db, scan_id, user_id)
+
+if not scan:
+    raise HTTPException(status_code=404, detail=SCAN_NOT_FOUND)
+```
+
+With a 403 for the first and a 404 for the second, the answers would tell anybody with an account which IDs are in use. `delete` and `get_by_user` ask for the owner as well, and `tests/test_scan_access.py` tries all three with two accounts. It takes two: with a single one, the application looks the same whether the check is there or not.
 
 **Critical defenses:**
 - Check object ownership on every access
@@ -820,12 +830,13 @@ Defense requires addressing all layers.
 
 ### OWASP Top 10
 
-This project addresses:
+The scanner has tests for three of the ten risks in the OWASP API Security Top 10 2023:
 
 - **API1:2023 Broken Object Level Authorization** - IDOR scanner (`idor_scanner.py`) detects missing authorization checks
 - **API2:2023 Broken Authentication** - Auth scanner (`auth_scanner.py`) tests JWT vulnerabilities, missing auth, weak tokens
 - **API4:2023 Unrestricted Resource Consumption** - Rate limit scanner (`rate_limit_scanner.py`) detects missing or bypassable rate limits
-- **API8:2023 Security Misconfiguration** - Multiple scanners catch common misconfigurations
+
+SQL injection is not on that list. The edition of 2019 had it as API8:2019 Injection, and the OWASP Top 10 for web applications names injection to this day. For the other seven risks there is no test. A clean result says nothing about them, a misconfigured server (API8:2023) for example goes unnoticed.
 
 ### MITRE ATT&CK
 
@@ -886,7 +897,7 @@ What defenses failed:
 - Monitoring: It took six weeks to notice that the data of 37 million accounts was leaving
 
 How this could have been prevented:
-- Check authorization: `if customer.id != current_user.id: return 403`
+- Check authorization: `if customer.id != current_user.id: return 404`
 - Implement proper rate limiting (10 requests/minute per authenticated user)
 - Raise an alarm when one client reads far more customer records than it needs
 - Require multi-factor authentication for sensitive data access

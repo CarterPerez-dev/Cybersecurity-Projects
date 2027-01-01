@@ -6,16 +6,19 @@ Fixtures for the backend tests, and the settings they run with
 
 config.settings is replaced before anything else of the backend is imported,
 because database.py reads it on import. The database is a SQLite file in a
-temporary folder, the signing key is random, and the .env file of the project
-is left out.
+temporary folder that enforces foreign keys, the signing key is random,
+passwords take the least work that bcrypt allows, and the .env file of the
+project is left out.
 
 Key exports:
-  client, account - API on an empty database, and the header of a user on it
+  client - API on an empty database
+  account, neighbor - headers of two users on it
   target, clock - stand-ins for the network and the time of a scanner
+  certificate - lets a test start an HTTPS server of its own
 
 Connects to:
   fake_target.py - FakeTarget and Clock
-  accounts.py - OWNER is the user behind account
+  accounts.py - OWNER is the user behind account, NEIGHBOR the other one
   config.py, main.py - the settings to replace, and the app to test
 """
 
@@ -25,15 +28,25 @@ import secrets
 import shutil
 import tempfile
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-import bcrypt
 import pytest
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+)
 from fastapi.testclient import TestClient
 from requests.adapters import HTTPAdapter
+from sqlalchemy import event
 
-from tests.accounts import OWNER
+from tests.accounts import NEIGHBOR, OWNER
 from tests.fake_target import Clock, FakeTarget
 
 
@@ -44,6 +57,7 @@ os.environ.update(
     {
         "DATABASE_URL": f"sqlite:///{DATABASE_DIR}/test.db",
         "SECRET_KEY": secrets.token_hex(32),
+        "BCRYPT_ROUNDS": "4",
         "DEBUG": "false",
     }
 )
@@ -54,11 +68,19 @@ import config
 config.settings = config.Settings(_env_file = None)
 
 from core.database import Base, SessionLocal, engine
-from core.security import create_access_token
+from core.rate_limit import limiter
+from core.security import create_access_token, hash_password
 from main import app
 from repositories.user_repository import UserRepository
-from routes import auth, scans
 from scanners import base_scanner
+
+
+@event.listens_for(engine, "connect")
+def enforce_foreign_keys(connection: Any, _record: Any) -> None:
+    """
+    Make SQLite refuse and delete rows the way PostgreSQL does
+    """
+    connection.execute("PRAGMA foreign_keys = ON")
 
 
 @pytest.fixture
@@ -96,11 +118,23 @@ def client() -> Iterator[TestClient]:
     """
     Base.metadata.drop_all(bind = engine)
     Base.metadata.create_all(bind = engine)
-    auth.limiter.reset()
-    scans.limiter.reset()
+    limiter.reset()
 
     with TestClient(app) as test_client:
         yield test_client
+
+
+def open_account(credentials: dict[str, str]) -> dict[str, str]:
+    """
+    Create a user and log in
+    """
+    hashed_password = hash_password(credentials["password"])
+
+    with SessionLocal() as db:
+        user = UserRepository.create_user(db, credentials["email"], hashed_password)
+        token = create_access_token({"sub": str(user.id), "email": user.email})
+
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture
@@ -108,10 +142,40 @@ def account(client: TestClient) -> dict[str, str]:
     """
     Authorization header of a user on the database of the client
     """
-    password = OWNER["password"].encode()
-    quick_hash = bcrypt.hashpw(password, bcrypt.gensalt(rounds = 4)).decode()
+    return open_account(OWNER)
 
-    with SessionLocal() as db:
-        UserRepository.create_user(db, OWNER["email"], quick_hash)
 
-    return {"Authorization": f"Bearer {create_access_token({'sub': OWNER['email']})}"}
+@pytest.fixture
+def neighbor(client: TestClient) -> dict[str, str]:
+    """
+    Authorization header of another user on the same database
+    """
+    return open_account(NEIGHBOR)
+
+
+@pytest.fixture
+def certificate(tmp_path: Path) -> Path:
+    """
+    Key and self-signed certificate of api.test
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "api.test")])
+    names = x509.SubjectAlternativeName([x509.DNSName("api.test")])
+    now = datetime.now(UTC)
+
+    builder = x509.CertificateBuilder().subject_name(name).issuer_name(name)
+    builder = builder.public_key(key.public_key()).serial_number(1)
+    builder = builder.not_valid_before(now - timedelta(days = 1))
+    builder = builder.not_valid_after(now + timedelta(days = 1))
+    builder = builder.add_extension(names, critical = False)
+
+    file = tmp_path / "api.pem"
+    file.write_bytes(
+        key.private_bytes(Encoding.PEM,
+                          PrivateFormat.PKCS8,
+                          NoEncryption())
+    )
+    with file.open("ab") as pem:
+        pem.write(builder.sign(key, hashes.SHA256()).public_bytes(Encoding.PEM))
+
+    return file

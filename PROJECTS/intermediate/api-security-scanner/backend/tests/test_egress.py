@@ -9,9 +9,12 @@ port on 127.0.0.1 and tells whether somebody connected to it. A small HTTPS
 server shows that a certificate is still checked against the name.
 
 Tests:
-  PublicHTTPConnection - internal addresses, redirects, names that change
+  TargetConnection - internal addresses, redirects, names that change, and
+    the time for each address of a name
   find_public_addresses() - one message for internal and for missing names
-  PublicHTTPSConnection - the certificate has to match the name
+  SecureTargetConnection - the certificate has to match the name, and several
+    requests share a connection
+  TargetResponse - all headers of an answer together have a limit
 
 Connects to:
   egress.py - the connections under test
@@ -22,8 +25,7 @@ Connects to:
 import socket
 import ssl
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from typing import Any
@@ -31,14 +33,6 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    NoEncryption,
-    PrivateFormat,
-)
 from fastapi.testclient import TestClient
 from requests.adapters import HTTPAdapter
 
@@ -50,6 +44,7 @@ from tests.fake_target import Clock, FakeTarget
 
 PUBLIC = "93.184.216.34"
 OTHER_PUBLIC = "2606:2800:220:1:248:1893:25c8:1946"
+PUBLIC_BEHIND_NAT64 = "64:ff9b::5db8:d822"
 INTERNAL = [
     "127.0.0.1",
     "0.0.0.0",
@@ -58,10 +53,18 @@ INTERNAL = [
     "192.168.1.1",
     "169.254.169.254",
     "100.64.0.1",
+    "224.0.0.1",
     "::1",
     "fd00::1",
     "fe80::1",
+    "fec0::1",
+    "ff02::1",
     "::ffff:127.0.0.1",
+    "::10.0.0.5",
+    "::ffff:0:10.0.0.5",
+    "64:ff9b::10.0.0.5",
+    "64:ff9b::127.0.0.1",
+    "64:ff9b:1::10.0.0.5",
 ]
 
 Names = dict[str, list[list[str]]]
@@ -233,32 +236,87 @@ def test_all_public_addresses_of_a_name_are_tried(
     dns: Names,
     contacted: list[str],
 ) -> None:
-    dns["mixed.test"] = [["10.0.0.5", PUBLIC, OTHER_PUBLIC]]
+    dns["mixed.test"] = [["10.0.0.5", PUBLIC, OTHER_PUBLIC, PUBLIC_BEHIND_NAT64]]
 
     with pytest.raises(requests.ConnectionError):
         request("http://mixed.test/")
 
-    assert contacted == [PUBLIC, OTHER_PUBLIC]
+    assert contacted == [PUBLIC, OTHER_PUBLIC, PUBLIC_BEHIND_NAT64]
 
 
+@pytest.mark.parametrize(
+    ("addresses",
+     "delay",
+     "waits"),
+    [
+        (5,
+         0,
+         [0.1] * 5),
+        (5,
+         0.5,
+         [0.1]),
+        (1000,
+         0,
+         [0.05] * 10),
+    ],
+    ids = ["few",
+           "few and late",
+           "far too many"],
+)
 def test_silent_addresses_share_the_timeout_of_one_connection(
     monkeypatch: pytest.MonkeyPatch,
     clock: Clock,
     dns: Names,
+    addresses: int,
+    delay: float,
+    waits: list[float],
 ) -> None:
+    waited = []
+
     def time_out(connection: socket.socket, _: Any) -> None:
-        clock.sleep(connection.gettimeout() or 0)
+        waited.append(connection.gettimeout())
+        clock.sleep(waited[-1] + delay)
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(egress, "time", clock)
     monkeypatch.setattr(socket.socket, "connect", time_out)
-    dns["silent.test"] = [[f"93.184.216.{number}" for number in range(1, 51)]]
-    started = clock.now
+    dns["silent.test"] = [[f"93.184.{n // 250}.{n % 250}" for n in range(addresses)]]
 
     with pytest.raises(requests.ConnectTimeout):
         request("http://silent.test/")
 
-    assert clock.now - started <= 0.5
+    assert waited == pytest.approx(waits)
+
+
+@pytest.mark.parametrize("internal_targets", [True, False])
+def test_silent_address_leaves_time_for_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    dns: Names,
+    internal_targets: bool,
+) -> None:
+    waits = {}
+
+    def connect(connection: socket.socket, address: tuple[Any, ...]) -> None:
+        waits[address[0]] = connection.gettimeout()
+        if address[0] == PUBLIC:
+            clock.sleep(waits[PUBLIC])
+            raise TimeoutError("timed out")
+
+    def shake_hands(_: ssl.SSLContext, connected: socket.socket, **_names: Any) -> None:
+        waits["handshake"] = connected.gettimeout()
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(egress, "time", clock)
+    monkeypatch.setattr(settings, "SCANNER_ALLOW_PRIVATE_TARGETS", internal_targets)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", shake_hands)
+    dns["dual.test"] = [[PUBLIC, OTHER_PUBLIC]]
+
+    with pytest.raises(requests.ReadTimeout):
+        request("https://dual.test/")
+
+    assert waits == {PUBLIC: 0.25, OTHER_PUBLIC: 0.25, "handshake": 0.5}
 
 
 def test_proxy_of_the_environment_gets_no_request(
@@ -322,15 +380,23 @@ def test_all_internal_targets_get_the_same_result(
 
 class EchoHost(BaseHTTPRequestHandler):
     """
-    Answers with the Host header it received
+    Answers with the Host header it received, and the port of its client
+
+    A number at the end of the path asks for that many kilobytes of headers
     """
+
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self) -> None:
         """
         Handle a GET request
         """
         body = self.headers["Host"].encode()
         self.send_response(200)
+        self.send_header("X-Client-Port", str(self.client_address[1]))
         self.send_header("Content-Length", str(len(body)))
+        for _ in range(int(self.path.strip("/") or 0)):
+            self.send_header("X-Padding", "x" * 1024)
         self.end_headers()
         self.wfile.write(body)
 
@@ -341,34 +407,6 @@ class EchoHost(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def certificate(tmp_path: Path) -> Path:
-    """
-    Key and self-signed certificate of api.test
-    """
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "api.test")])
-    names = x509.SubjectAlternativeName([x509.DNSName("api.test")])
-    now = datetime.now(UTC)
-
-    builder = x509.CertificateBuilder().subject_name(name).issuer_name(name)
-    builder = builder.public_key(key.public_key()).serial_number(1)
-    builder = builder.not_valid_before(now - timedelta(days = 1))
-    builder = builder.not_valid_after(now + timedelta(days = 1))
-    builder = builder.add_extension(names, critical = False)
-
-    file = tmp_path / "api.pem"
-    file.write_bytes(
-        key.private_bytes(Encoding.PEM,
-                          PrivateFormat.PKCS8,
-                          NoEncryption())
-    )
-    with file.open("ab") as pem:
-        pem.write(builder.sign(key, hashes.SHA256()).public_bytes(Encoding.PEM))
-
-    return file
-
-
-@pytest.fixture
 def tls_port(certificate: Path) -> Iterator[int]:
     """
     Port of an HTTPS server with the certificate of api.test
@@ -376,7 +414,8 @@ def tls_port(certificate: Path) -> Iterator[int]:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate)
 
-    with HTTPServer(("127.0.0.1", 0), EchoHost) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), EchoHost) as server:
+        server.daemon_threads = True
         server.socket = context.wrap_socket(server.socket, server_side = True)
         Thread(target = server.serve_forever, daemon = True).start()
         yield server.server_port
@@ -401,3 +440,35 @@ def test_server_still_has_to_prove_its_name(
             scanner.send_once("GET", "/")
     else:
         assert scanner.send_once("GET", "/").text == f"{name}:{tls_port}"
+
+
+def test_requests_to_one_server_share_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: Path,
+    dns: Names,
+    tls_port: int,
+) -> None:
+    monkeypatch.setattr(egress, "is_public", lambda _: True)
+    dns["api.test"] = [["127.0.0.1"]]
+    scanner = AuthScanner(f"https://api.test:{tls_port}/")
+    scanner.session.verify = str(certificate)
+
+    answers = [scanner.send_once("GET", "/") for _ in range(3)]
+
+    assert len({response.headers["X-Client-Port"] for response in answers}) == 1
+
+
+def test_headers_of_one_answer_have_a_limit_together(
+    monkeypatch: pytest.MonkeyPatch,
+    certificate: Path,
+    dns: Names,
+    tls_port: int,
+) -> None:
+    monkeypatch.setattr(egress, "is_public", lambda _: True)
+    dns["api.test"] = [["127.0.0.1"]]
+    scanner = AuthScanner(f"https://api.test:{tls_port}/")
+    scanner.session.verify = str(certificate)
+
+    assert scanner.send_once("GET", "/60").status_code == 200
+    with pytest.raises(requests.ConnectionError, match = "bytes of headers"):
+        scanner.send_once("GET", "/64")

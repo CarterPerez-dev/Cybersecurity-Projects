@@ -51,7 +51,7 @@
 
 .scans-list__header {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
+  grid-template-columns: 2fr 1fr 1fr 1fr 1.5fr;
   gap: var(--spacing-md);
   padding: var(--spacing-sm) var(--spacing-md);
   background: var(--glass-bg);
@@ -75,7 +75,7 @@
 
 .scans-list__row {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
+  grid-template-columns: 2fr 1fr 1fr 1fr 1.5fr;
   gap: var(--spacing-md);
   padding: var(--spacing-md);
   background: var(--glass-bg);
@@ -92,8 +92,14 @@
 .scans-list__cell {
   display: flex;
   align-items: center;
+  min-width: 0;
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
+}
+
+.scans-list__cell--actions {
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
 }
 
 .scans-list__url {
@@ -153,11 +159,14 @@
   }
 
   .scans-list__cell {
-    justify-content: space-between;
+    justify-content: flex-end;
+    gap: var(--spacing-sm);
   }
 
   .scans-list__cell::before {
     content: attr(data-label);
+    flex-shrink: 0;
+    margin-right: auto;
     font-weight: var(--font-weight-semibold);
     color: var(--color-text-secondary);
   }
