@@ -37,7 +37,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.2.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "happy-dom": "^21.0.4",
     "sass": "^1.108.2",
     "stylelint": "^17.16.0",
