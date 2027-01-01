@@ -18,8 +18,8 @@ importers:
         specifier: ^3.12.0
         version: 3.12.0(react@19.3.1)
       '@visx/responsive':
-        specifier: ^3.12.0
-        version: 3.12.0(react@19.3.1)
+        specifier: ^4.0.0
+        version: 4.0.0(@types/react@19.3.4)(react@19.3.1)
       '@visx/shape':
         specifier: ^3.12.0
         version: 3.12.0(react@19.3.1)
@@ -822,6 +822,15 @@ packages:
     resolution: {integrity: sha512-GV1BTYwAGlk/K5c9vH8lS2syPnTuIqEacI7L6LRPbsuaLscXMNi+i9fZyzo0BWvAdtRV8v6Urzglo++lvAXT1Q==}
     peerDependencies:
       react: ^16.0.0-0 || ^17.0.0-0 || ^18.0.0-0
+
+  '@visx/responsive@4.0.0':
+    resolution: {integrity: sha512-MGPK8AeiBIhzz34o9TNJIyUDQIdWEj5mt+U/Je4qVRRXpXSMhor1IE7v71czAS5b90OrFxC9L3w27AV+szG25w==}
+    peerDependencies:
+      '@types/react': ^18.0.0 || ^19.0.0
+      react: ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   '@visx/scale@3.12.0':
     resolution: {integrity: sha512-+ubijrZ2AwWCsNey0HGLJ0YKNeC/XImEFsr9rM+Uef1CM3PNM43NDdNTrdBejSlzRq0lcfQPWYMYQFSlkLcPOg==}
@@ -2291,6 +2300,12 @@ snapshots:
       lodash: 4.18.1
       prop-types: 15.8.1
       react: 19.3.1
+
+  '@visx/responsive@4.0.0(@types/react@19.3.4)(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.4
 
   '@visx/scale@3.12.0':
     dependencies:
