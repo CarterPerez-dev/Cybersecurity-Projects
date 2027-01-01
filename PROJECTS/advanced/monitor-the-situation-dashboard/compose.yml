@@ -95,7 +95,7 @@ services:
     restart: always
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: situation-monitor-prod-redis
     command: redis-server --appendonly no --save 300 10 ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
     volumes:

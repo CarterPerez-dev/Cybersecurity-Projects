@@ -25,7 +25,7 @@ services:
       retries: 10
 
   surrealdb:
-    image: surrealdb/surrealdb:v4.1.2
+    image: surrealdb/surrealdb:v4.1.5
     container_name: chat-surrealdb-dev
     # The image runs as a user that cannot write to a new named volume
     user: "0:0"
