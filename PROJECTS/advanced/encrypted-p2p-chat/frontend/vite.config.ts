@@ -47,12 +47,20 @@ export default defineConfig({
   build: {
     target: 'esnext',
     outDir: 'dist',
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          'solid-js': ['solid-js'],
-          'solid-router': ['@solidjs/router'],
-          'solid-query': ['@tanstack/solid-query'],
+        codeSplitting: {
+          groups: [
+            { name: 'solid-js', test: /node_modules[\\/]solid-js[\\/]/ },
+            {
+              name: 'solid-router',
+              test: /node_modules[\\/]@solidjs[\\/]router[\\/]/,
+            },
+            {
+              name: 'solid-query',
+              test: /node_modules[\\/]@tanstack[\\/]solid-query[\\/]/,
+            },
+          ],
         },
       },
     },

@@ -237,6 +237,12 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "surrealdb/surrealdb"
         update-types: ["version-update:semver-major"]
+      # These two stay on a long-term version. The releases in between are
+      # replaced after three months
+      - dependency-name: "mysql"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "mariadb"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
       # Later releases need an account
       - dependency-name: "localstack/localstack"
     open-pull-requests-limit: 20

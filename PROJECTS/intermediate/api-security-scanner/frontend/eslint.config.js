@@ -7,8 +7,9 @@
 // They build on the strict and stylistic rules of typescript-eslint, which
 // need the types of the project. Rules for React, its hooks and accessible JSX
 // come on top, and the Prettier config at the end turns off what is only about
-// layout. CI runs Biome and not ESLint, so a broken rule goes unnoticed until
-// somebody starts the script.
+// layout. The version of React is named here, because ESLint 10 no longer has
+// what the plugin needs to find it. The package typescript stays at version 6
+// for these rules, and tsc comes from @typescript/native.
 //
 // Connects to:
 //   package.json - the script lint:eslint, which fails on a warning too
@@ -56,7 +57,7 @@ export default tseslint.config(
     },
     settings: {
       react: {
-        version: 'detect',
+        version: '19.3',
       },
     },
     rules: {

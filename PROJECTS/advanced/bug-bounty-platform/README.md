@@ -50,9 +50,9 @@ To publish the site through a Cloudflare Tunnel, set `CLOUDFLARE_TUNNEL_TOKEN` i
 
 ## Stack
 
-**Backend:** FastAPI, SQLAlchemy 2.0+, PostgreSQL 18, Redis 7, Alembic, Argon2id, JWT
+**Backend:** FastAPI, SQLAlchemy 2.0+, PostgreSQL 18, Redis 8, Alembic, Argon2id, JWT
 
-**Frontend:** React 19, TypeScript 5.9, Vite 8, React Router 7, TanStack Query v5, Zustand
+**Frontend:** React 19, TypeScript 7.1, Vite 8, React Router 7, TanStack Query v5, Zustand
 
 ## Learn
 

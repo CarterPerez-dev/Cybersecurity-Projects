@@ -48,7 +48,7 @@ The point is not to recap the code — that's [03 - Implementation](03-IMPLEMENT
        │                                       │
        ▼                                       ▼
 ┌──────────────────┐                  ┌───────────────────────────┐
-│ PostgreSQL 18    │                  │ Redis 7                   │
+│ PostgreSQL 18    │                  │ Redis 8                   │
 │  tokens          │                  │  dedup:trigger:{id}:{net} │
 │  events          │                  │  dedup:active:{id}        │
 │  goose_db_version│                  │  rate:ratelimit:*         │

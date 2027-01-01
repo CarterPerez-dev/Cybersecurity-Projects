@@ -23,10 +23,10 @@ import base64
 import json
 import secrets
 
+import jwt
 import pytest
 import requests
 from fastapi.testclient import TestClient
-from jose import jwt
 
 from scanners import AuthScanner, ScanInconclusiveError
 from schemas.test_result_schemas import TestResultCreate as ScanResult
@@ -164,6 +164,7 @@ def test_unsigned_token_is_reported(target: FakeTarget) -> None:
     assert "None Algorithm" in scan(JWT).details
 
 
+@pytest.mark.filterwarnings("ignore::jwt.InsecureKeyLengthWarning")
 class TestSigningSecret:
     """
     Secrets that sign the supplied token

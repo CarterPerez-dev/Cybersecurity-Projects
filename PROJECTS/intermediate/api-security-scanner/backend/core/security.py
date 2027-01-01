@@ -24,7 +24,7 @@ from datetime import (
     timedelta,
 )
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 from config import BCRYPT_MAX_PASSWORD_BYTES, settings
 
@@ -92,5 +92,5 @@ def decode_token(token: str) -> dict[str, str]:
             algorithms = [settings.ALGORITHM]
         )
         return payload
-    except JWTError as e:
+    except jwt.InvalidTokenError as e:
         raise ValueError(f"Invalid token: {str(e)}") from e

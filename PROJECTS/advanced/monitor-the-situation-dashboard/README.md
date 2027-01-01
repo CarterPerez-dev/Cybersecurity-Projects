@@ -66,7 +66,7 @@ It prints a new password. If the address is already registered, that account bec
 
 **Frontend:** React 19, TypeScript, Vite, TanStack Query v5, Zustand, react-globe.gl (three.js), D3, SCSS Modules
 
-**Data:** PostgreSQL 18 (BRIN time-series indexes), Redis 7
+**Data:** PostgreSQL 18 (BRIN time-series indexes), Redis 8
 
 **Infrastructure:** Docker Compose, nginx reverse proxy, Cloudflare Tunnel (prod), multi-stage builds, air for live reload
 

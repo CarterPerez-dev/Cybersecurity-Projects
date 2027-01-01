@@ -651,8 +651,8 @@ for engine in "${ENGINES[@]}"; do
 
         case "$engine" in
         postgres) expect='PostgreSQL 18\.[0-9]+' ;;
-        mysql) expect='8\.4\.[0-9]+' ;;
-        mariadb) expect='11\.4\.[0-9]+-MariaDB' ;;
+        mysql) expect='9\.7\.[0-9]+' ;;
+        mariadb) expect='12\.3\.[0-9]+-MariaDB' ;;
         esac
 
         if grep -qE "$expect" <<<"$reported"; then

@@ -20,7 +20,7 @@
 //   test_deployment.py - compares the timeout with the time limits of all tests
 // ===========================
 
-import axios, { type AxiosError, type AxiosResponse } from 'axios'
+import axios, { type AxiosError } from 'axios'
 import { API_BASE_URL, STORAGE_KEYS } from '@/config/constants'
 
 const axiosInstance = axios.create({
@@ -45,7 +45,7 @@ axiosInstance.interceptors.request.use(
 )
 
 axiosInstance.interceptors.response.use(
-  (response: AxiosResponse) => {
+  (response) => {
     return response
   },
   (error: AxiosError) => {

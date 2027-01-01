@@ -56,7 +56,7 @@ What we're building: Secure password storage that protects user credentials even
 The code lives in `hash_password` in `backend/core/security.py`:
 ```python
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 def hash_password(password: str) -> str:
     """
@@ -257,7 +257,7 @@ def decode_token(token: str) -> dict[str, str]:
             algorithms=[settings.ALGORITHM]  # Only accept HS256
         )
         return payload
-    except JWTError as e:
+    except jwt.InvalidTokenError as e:
         raise ValueError(f"Invalid token: {str(e)}") from e
 ```
 
@@ -1515,10 +1515,10 @@ Authentication proves who you are. Authorization proves what you can access. Bot
 1. Check token expiration:
 ```python
 import datetime
-from jose import jwt
+import jwt
 
 token = "eyJ..."
-decoded = jwt.get_unverified_claims(token)  # Does not check the signature, only for debugging
+decoded = jwt.decode(token, options={"verify_signature": False})  # Only for debugging
 print(decoded)
 # {"sub": "user@example.com", "exp": 1704067200}
 

@@ -18,7 +18,7 @@ dependencies = [
     "psycopg[binary]==3.3.10",
     # Security
     "slowapi==0.1.10",
-    "python-jose[cryptography]==3.5.0",
+    "pyjwt==2.15.1",
     "bcrypt==5.1.0",
     # HTTP client for scanners
     "requests==2.34.2",
@@ -41,6 +41,7 @@ dev = [
     "pre-commit==4.7.0",
     "pytest==9.2.0",
     "httpx==0.29.0",
+    "cryptography==51.0.1",
     "pip-audit==2.10.1",
     "ruff==0.17.8",
     "mypy==2.5.0",

@@ -41,7 +41,7 @@ This document shows how the Bug Bounty Platform is put together, what each part 
 └───────────┬─────────────────────────────────┬───────────────┘
             │                                 │
 ┌───────────▼───────────┐         ┌───────────▼───────────┐
-│  PostgreSQL 18        │         │  Redis 7              │
+│  PostgreSQL 18        │         │  Redis 8              │
 │  - All data           │         │  - Rate limit counts  │
 └───────────────────────┘         └───────────────────────┘
 ```
@@ -406,7 +406,7 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-app_db}
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     volumes:
       - redis_data:/data
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?run just setup first}"]

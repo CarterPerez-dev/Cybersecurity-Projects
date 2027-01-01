@@ -10,7 +10,7 @@ Everything that follows is grounded in the actual source code. File references n
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
-│ Client Browser (SolidJS 1.9 + TypeScript 5.9)                      │
+│ Client Browser (SolidJS 1.9 + TypeScript 7.1)                      │
 │                                                                    │
 │ ┌────────────────┐ ┌────────────────┐ ┌────────────────┐           │
 │ │ WebCrypto      │ │ IndexedDB      │ │ nanostores     │           │
