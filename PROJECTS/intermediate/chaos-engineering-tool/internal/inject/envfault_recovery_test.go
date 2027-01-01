@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	fixtureImage = "alpine:3.22"
+	fixtureImage = "alpine:3.25"
 )
 
 func dockerOrSkip(t *testing.T) *dockerx.Client {

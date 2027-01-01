@@ -173,7 +173,6 @@ updates:
       - "/PROJECTS/intermediate/siem-dashboard/conf/docker/dev"
       - "/PROJECTS/intermediate/siem-dashboard/conf/docker/prod"
       - "/PROJECTS/advanced/ai-threat-detection/dev-log"
-      - "/PROJECTS/advanced/ai-threat-detection/infra/docker"
       - "/PROJECTS/advanced/bug-bounty-platform/infra/docker"
       - "/PROJECTS/advanced/encrypted-p2p-chat/conf/docker/dev"
       - "/PROJECTS/advanced/encrypted-p2p-chat/conf/docker/prod"
@@ -194,6 +193,27 @@ updates:
       base-images:
         patterns: ["*"]
     open-pull-requests-limit: 25
+    labels: ["dependencies", "docker"]
+    commit-message:
+      prefix: "chore(docker)"
+
+  # The models here need onnxruntime, which has no build for Python 3.15 yet.
+  # Once it has one, this entry can go and the folder moves to the list above
+  - package-ecosystem: "docker"
+    directory: "/PROJECTS/advanced/ai-threat-detection/infra/docker"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "12:00"
+      timezone: "America/New_York"
+    cooldown:
+      default-days: 7
+    groups:
+      vigil-images:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     labels: ["dependencies", "docker"]
     commit-message:
       prefix: "chore(docker)"

@@ -1357,7 +1357,7 @@ Cons of Docker Compose:
 - Learning curve for Docker debugging
 
 **Why we made this choice:**
-"Works on my machine" is eliminated. Every developer gets Postgres 18, Python 3.13, Node 26 regardless of their host OS. New team member runs `docker compose -f dev.compose.yml up` and they're ready.
+"Works on my machine" is eliminated. Every developer gets Postgres 18, Python 3.15, Node 26 regardless of their host OS. New team member runs `docker compose -f dev.compose.yml up` and they're ready.
 
 Volume mounts preserve hot reload:
 ```yaml

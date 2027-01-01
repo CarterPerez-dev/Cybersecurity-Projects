@@ -51,7 +51,7 @@ To try a conversation on your own, register the second person in another browser
 
 ## Stack
 
-**Backend:** Python 3.13, FastAPI, PostgreSQL 18 + SQLModel, SurrealDB 4, Redis 8, Alembic
+**Backend:** Python 3.15, FastAPI, PostgreSQL 18 + SQLModel, SurrealDB 4, Redis 8, Alembic
 
 **Frontend:** SolidJS 1.9, TypeScript, Vite 8, Tailwind CSS v4
 
