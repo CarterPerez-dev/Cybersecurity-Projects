@@ -25,7 +25,7 @@
     "@solidjs/router": "^0.15.4",
     "@tanstack/solid-query": "^5.108.7",
     "nanostores": "^1.5.5",
-    "solid-js": "^1.9.18"
+    "solid-js": "^2.0.5"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
