@@ -37,7 +37,7 @@
     "sass": "^1.108.2",
     "stylelint": "^16.26.1",
     "stylelint-config-prettier-scss": "^1.0.0",
-    "stylelint-config-standard-scss": "^16.0.0",
+    "stylelint-config-standard-scss": "^18.0.0",
     "typescript": "~5.9.3",
     "vite": "^8.4.4",
     "vite-tsconfig-paths": "^6.1.1",

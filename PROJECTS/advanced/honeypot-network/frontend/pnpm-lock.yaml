@@ -82,8 +82,8 @@ importers:
         specifier: ^1.0.0
         version: 1.0.0(stylelint@17.16.0(typescript@7.1.2))
       stylelint-config-standard-scss:
-        specifier: ^17.0.0
-        version: 17.0.0(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2))
+        specifier: ^18.0.0
+        version: 18.0.0(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2))
       typescript:
         specifier: ^7.0.2
         version: 7.1.2
@@ -1743,40 +1743,40 @@ packages:
     peerDependencies:
       stylelint: '>=15.0.0'
 
-  stylelint-config-recommended-scss@17.0.1:
-    resolution: {integrity: sha512-x5DVehzJudcwF0od3sGpgkln2PLLranFE7twwbp7dqDINCyZvwzFkMc6TLhNOvazRiVBJYATQLouJY0xPGB8WA==}
-    engines: {node: '>=20'}
+  stylelint-config-recommended-scss@18.0.0:
+    resolution: {integrity: sha512-hmjPUaXCBzhrlwjY/4Ou5I4yPeBUHdUzwNgIuZgSm3WaoyPaMIKrvzc2oH4WiV0o/UVclGOvkGqhYOpzO8W2CQ==}
+    engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
       postcss: ^8.3.3
-      stylelint: ^17.0.0
+      stylelint: ^18.0.0
     peerDependenciesMeta:
       postcss:
         optional: true
 
-  stylelint-config-recommended@18.0.0:
-    resolution: {integrity: sha512-mxgT2XY6YZ3HWWe3Di8umG6aBmWmHTblTgu/f10rqFXnyWxjKWwNdjSWkgkwCtxIKnqjSJzvFmPT5yabVIRxZg==}
-    engines: {node: '>=20.19.0'}
+  stylelint-config-recommended@19.1.0:
+    resolution: {integrity: sha512-DurXBzvz2cmVX2rM1JMDCbPIq+MRKhIPY743lFk1DjUoyx7giLfN+HR8Hilw+kE2nE5blaXhVf66edvQGnLdwA==}
+    engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
-      stylelint: ^17.0.0
+      stylelint: ^18.0.0
 
-  stylelint-config-standard-scss@17.0.0:
-    resolution: {integrity: sha512-uLJS6xgOCBw5EMsDW7Ukji8l28qRoMnkRch15s0qwZpskXvWt9oPzMmcYM307m9GN4MxuWLsQh4I6hU9yI53cQ==}
-    engines: {node: '>=20'}
+  stylelint-config-standard-scss@18.0.0:
+    resolution: {integrity: sha512-fzPGJoDGTNhtzYdduKwQhF1UEBnvBp99gRs8a2Yo/qHnMYBgOyYdHiqMDB+iYtmEOGGuHQzGIL0+MWIZmKUcrg==}
+    engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
       postcss: ^8.3.3
-      stylelint: ^17.0.0
+      stylelint: ^18.0.0
     peerDependenciesMeta:
       postcss:
         optional: true
 
-  stylelint-config-standard@40.0.0:
-    resolution: {integrity: sha512-EznGJxOUhtWck2r6dJpbgAdPATIzvpLdK9+i5qPd4Lx70es66TkBPljSg4wN3Qnc6c4h2n+WbUrUynQ3fanjHw==}
-    engines: {node: '>=20.19.0'}
+  stylelint-config-standard@41.1.0:
+    resolution: {integrity: sha512-Z7PiQpBffnqu7U5h/FeBWCYZsRsZXa1J8MjkpgcciphLJULysDcu2jKXuSrPgnQGow9x0T+pOfblqRA5cSE6aw==}
+    engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
-      stylelint: ^17.0.0
+      stylelint: ^18.0.0
 
-  stylelint-scss@7.5.0:
-    resolution: {integrity: sha512-oRbhTDu8ocyWbgRfp7nWCvIX1DP50qnD9zPrtOxkIasJSiGZaMWKP0gcdl0HzNU1PRe5ZTfpHtvBIurtDjvilw==}
+  stylelint-scss@7.6.1:
+    resolution: {integrity: sha512-UfBVsV1/ZlkNN6aIVI57CdYwGJdLV6YKW3Yh5vaWzeB4p+fJADvjWeNQaN/p5dvRC/ofaf0u3Icz/C1ldH2prA==}
     engines: {node: '>=20.19.0'}
     peerDependencies:
       stylelint: ^16.8.2 || ^17.0.0 || ^18.0.0
@@ -3347,33 +3347,33 @@ snapshots:
     dependencies:
       stylelint: 17.16.0(typescript@7.1.2)
 
-  stylelint-config-recommended-scss@17.0.1(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2)):
+  stylelint-config-recommended-scss@18.0.0(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2)):
     dependencies:
       postcss-scss: 4.0.9(postcss@8.5.35)
       stylelint: 17.16.0(typescript@7.1.2)
-      stylelint-config-recommended: 18.0.0(stylelint@17.16.0(typescript@7.1.2))
-      stylelint-scss: 7.5.0(stylelint@17.16.0(typescript@7.1.2))
+      stylelint-config-recommended: 19.1.0(stylelint@17.16.0(typescript@7.1.2))
+      stylelint-scss: 7.6.1(stylelint@17.16.0(typescript@7.1.2))
     optionalDependencies:
       postcss: 8.5.35
 
-  stylelint-config-recommended@18.0.0(stylelint@17.16.0(typescript@7.1.2)):
+  stylelint-config-recommended@19.1.0(stylelint@17.16.0(typescript@7.1.2)):
     dependencies:
       stylelint: 17.16.0(typescript@7.1.2)
 
-  stylelint-config-standard-scss@17.0.0(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2)):
+  stylelint-config-standard-scss@18.0.0(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2)):
     dependencies:
       stylelint: 17.16.0(typescript@7.1.2)
-      stylelint-config-recommended-scss: 17.0.1(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2))
-      stylelint-config-standard: 40.0.0(stylelint@17.16.0(typescript@7.1.2))
+      stylelint-config-recommended-scss: 18.0.0(postcss@8.5.35)(stylelint@17.16.0(typescript@7.1.2))
+      stylelint-config-standard: 41.1.0(stylelint@17.16.0(typescript@7.1.2))
     optionalDependencies:
       postcss: 8.5.35
 
-  stylelint-config-standard@40.0.0(stylelint@17.16.0(typescript@7.1.2)):
+  stylelint-config-standard@41.1.0(stylelint@17.16.0(typescript@7.1.2)):
     dependencies:
       stylelint: 17.16.0(typescript@7.1.2)
-      stylelint-config-recommended: 18.0.0(stylelint@17.16.0(typescript@7.1.2))
+      stylelint-config-recommended: 19.1.0(stylelint@17.16.0(typescript@7.1.2))
 
-  stylelint-scss@7.5.0(stylelint@17.16.0(typescript@7.1.2)):
+  stylelint-scss@7.6.1(stylelint@17.16.0(typescript@7.1.2)):
     dependencies:
       '@csstools/css-calc': 3.4.4(@csstools/css-parser-algorithms@4.0.3(@csstools/css-tokenizer@4.0.3))(@csstools/css-tokenizer@4.0.3)
       '@csstools/css-parser-algorithms': 4.0.3(@csstools/css-tokenizer@4.0.3)
