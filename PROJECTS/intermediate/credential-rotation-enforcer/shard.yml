@@ -8,7 +8,7 @@ description: |
   policies across cloud secret managers, vaults, and developer tooling.
 authors:
   - Carter Perez <carterperez2222@gmail.com>
-license: MIT
+license: AGPL-3.0-or-later
 crystal: ">= 1.20.0"
 
 targets:
@@ -25,9 +25,6 @@ dependencies:
   sqlite3:
     github: crystal-lang/crystal-sqlite3
     version: ~> 0.9
-  tourmaline:
-    github: protoncr/tourmaline
-    version: ~> 0.28
 
 development_dependencies:
   webmock:
@@ -35,4 +32,4 @@ development_dependencies:
     version: ~> 0.9
   ameba:
     github: crystal-ameba/ameba
-    version: ~> 1.6.4
+    version: ~> 1.7.1

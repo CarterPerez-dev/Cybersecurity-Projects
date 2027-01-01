@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,6 +24,10 @@ import (
 const (
 	sentinelPrefix = "sentinel-"
 	strayName      = "a-name-nobody-declared"
+
+	heldInURL           = "a-credential-in-the-url"
+	urlWithACredential  = "http://khaos:" + heldInURL + "@target.test/check?key=" + heldInURL
+	whatDescribesTheURL = "target.test/check"
 )
 
 // fill supplies a distinguishable value for every declared parameter. A parameter
@@ -37,6 +42,9 @@ const (
 var legalSample = map[string]string{
 	ParamEngine:     string(dbx.Postgres),
 	ParamSecretPath: "/run/khaos-secrets/hmac",
+	ParamURL:        urlWithACredential,
+	ParamHealthURL:  urlWithACredential,
+	ParamReadyURL:   urlWithACredential,
 }
 
 func fill(declared []Param) map[string]string {
@@ -56,6 +64,66 @@ func fill(declared []Param) map[string]string {
 
 	return supplied
 }
+
+// buildTiming is not the default, so a builder that drops it shows.
+var buildTiming = Timing{
+	SampleInterval: time.Millisecond,
+	BaselineFor:    2 * time.Millisecond,
+	FaultFor:       3 * time.Millisecond,
+	RecoveryFor:    4 * time.Millisecond,
+}
+
+// buildsOf builds these experiments once, side by side, for all the tests that
+// only read what a builder made. The identity and certificate builders mint
+// their keys, which takes longer than everything those tests do with them.
+func buildsOf(
+	definitions func() []Definition,
+	inputs func(Definition) map[string]string,
+) func(*testing.T) map[string]Experiment {
+	build := sync.OnceValues(func() (map[string]Experiment, error) {
+		var (
+			mu       sync.Mutex
+			builders sync.WaitGroup
+			failures error
+		)
+		out := map[string]Experiment{}
+
+		for _, definition := range definitions() {
+			builders.Go(func() {
+				built, err := Build(
+					definition.Name, inputs(definition), buildTiming,
+				)
+
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					failures = errors.Join(
+						failures, fmt.Errorf("%s: %w", definition.Name, err),
+					)
+				}
+				out[definition.Name] = built
+			})
+		}
+		builders.Wait()
+
+		return out, failures
+	})
+
+	return func(t *testing.T) map[string]Experiment {
+		t.Helper()
+
+		built, err := build()
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+
+		return built
+	}
+}
+
+var catalogueBuilds = buildsOf(Catalog, func(d Definition) map[string]string {
+	return fill(d.Params)
+})
 
 func TestBindRejectsAParameterTheExperimentDoesNotDeclare(t *testing.T) {
 	declared := []Param{{Name: ParamURL, Usage: usageURL, Required: true}}
@@ -187,6 +255,8 @@ func TestEveryDeclaredParameterIsReadByItsBuilder(t *testing.T) {
 
 	for _, definition := range definitions {
 		t.Run(definition.Name, func(t *testing.T) {
+			t.Parallel()
+
 			if len(definition.Params) == 0 {
 				t.Fatalf("%s declares no parameters at all", definition.Name)
 			}
@@ -223,19 +293,9 @@ func TestEveryDeclaredParameterIsReadByItsBuilder(t *testing.T) {
 // builder returns a Shape precisely so it cannot restate any of this and get it
 // wrong, and this is the assertion that proves Build carries all of it across.
 func TestBuildTakesEveryIdentityFieldFromTheDeclaration(t *testing.T) {
-	timing := Timing{
-		SampleInterval: time.Millisecond,
-		BaselineFor:    2 * time.Millisecond,
-		FaultFor:       3 * time.Millisecond,
-		RecoveryFor:    4 * time.Millisecond,
-	}
-
 	for _, definition := range Catalog() {
 		t.Run(definition.Name, func(t *testing.T) {
-			spec, err := Build(definition.Name, fill(definition.Params), timing)
-			if err != nil {
-				t.Fatalf("build: %v", err)
-			}
+			spec := catalogueBuilds(t)[definition.Name]
 
 			if spec.Name != definition.Name {
 				t.Fatalf("name = %q, want %q", spec.Name, definition.Name)
@@ -284,16 +344,33 @@ func TestBuildTakesEveryIdentityFieldFromTheDeclaration(t *testing.T) {
 					definition.Hypothesis.Response,
 				)
 			}
-			if spec.Timing != timing {
+			if spec.Timing != buildTiming {
 				t.Fatalf(
 					"timing = %+v, want %+v; a builder that forgets to carry timing "+
 						"silently ignores every timing flag",
 					spec.Timing,
-					timing,
+					buildTiming,
 				)
 			}
 			if !spec.Probes.Complete() {
 				t.Fatal("the built experiment has no probe pair")
+			}
+			if spec.ReplacesTarget != inject.NeedsEnv(definition.FaultKind) {
+				t.Fatalf(
+					"%s declares ReplacesTarget=%v; the time a container khaos started takes to come up is measured as the target's answer unless this says so",
+					definition.FaultKind,
+					spec.ReplacesTarget,
+				)
+			}
+			for _, each := range spec.Probes.All() {
+				described := each.Describe()
+				if strings.Contains(described, heldInURL) {
+					t.Fatalf("`khaos plan` prints a credential: %s", described)
+				}
+				if strings.Contains(described, "http") &&
+					!strings.Contains(described, whatDescribesTheURL) {
+					t.Fatalf("which endpoint is probed is gone: %s", described)
+				}
 			}
 		})
 	}
@@ -363,14 +440,9 @@ func TestTheNegativeControlCredentialIsNotAcceptableToAnyVerifier(
 func httpControlled(t *testing.T, definition Definition) bool {
 	t.Helper()
 
-	supplied := fill(definition.Params)
-
-	spec, err := Build(definition.Name, supplied, fastTiming)
-	if err != nil {
-		t.Fatalf("%s: build: %v", definition.Name, err)
-	}
-
-	_, overHTTP := spec.Probes.Invalid.(*probe.HTTPProbe)
+	_, itsOwnProtocol := catalogueBuilds(t)[definition.Name].Probes.
+		Invalid.(*probe.CallProbe)
+	overHTTP := !itsOwnProtocol
 
 	probesTheEngine := inject.NeedsCred(definition.FaultKind) &&
 		!inject.IsPoolFault(definition.FaultKind)
@@ -392,9 +464,8 @@ func flagSpelling(name string) string {
 }
 
 // Control at the other end. The probe package proves a Unique probe varies its
-// credential; this proves the CATALOGUE asks for one. Deleting `Unique: true`
-// from the builder left every probe-level assertion green, which is the whole
-// reason both ends need a control.
+// credential; this proves the CATALOGUE asks for one, which no assertion about
+// the probe can.
 func TestTheCatalogueAsksForAFreshNegativeControlCredential(t *testing.T) {
 	for _, definition := range Catalog() {
 		if !httpControlled(t, definition) {
@@ -402,6 +473,8 @@ func TestTheCatalogueAsksForAFreshNegativeControlCredential(t *testing.T) {
 		}
 
 		t.Run(definition.Name, func(t *testing.T) {
+			t.Parallel()
+
 			var mu sync.Mutex
 			seen := map[string]bool{}
 
@@ -436,7 +509,7 @@ func TestTheCatalogueAsksForAFreshNegativeControlCredential(t *testing.T) {
 				supplied[ParamRefusedFrom] = server.URL
 			}
 
-			spec, err := Build(definition.Name, supplied, fastTiming)
+			spec, err := Build(definition.Name, supplied, Timing{})
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
@@ -464,6 +537,29 @@ func TestTheCatalogueAsksForAFreshNegativeControlCredential(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestEveryExperimentThatFetchesItsRefusedInputNamesTheFlagForIt(
+	t *testing.T,
+) {
+	fetching := 0
+	for name, spec := range catalogueBuilds(t) {
+		want := ""
+		if slices.ContainsFunc(catalog[name].Params, func(param Param) bool {
+			return param.Name == ParamRefusedFrom
+		}) {
+			want = flagSpelling(ParamRefusedFrom)
+			fetching++
+		}
+
+		if got := spec.Probes.InvalidFrom; got != want {
+			t.Errorf("%s fetches from %q, want %q", name, got, want)
+		}
+	}
+
+	if fetching == 0 {
+		t.Fatal("no experiment fetches its refused input")
 	}
 }
 
@@ -521,21 +617,16 @@ func TestAnExplicitlyEmptyRequiredValueIsStillRefused(t *testing.T) {
 // tiers carry that guard and they reach it for unrelated reasons -- a name the
 // target never resolved again, and a decision it never asked for again -- so a
 // hint shared between them tells one of the two to check /etc/hosts about an
-// authorization cache. The first version did exactly that.
+// authorization cache.
 func TestEveryDeliveryGuardCarriesItsOwnAdvice(t *testing.T) {
 	seen := map[string]string{}
 
-	for _, definition := range Catalog() {
-		spec, err := Build(definition.Name, fill(definition.Params), fastTiming)
-		if err != nil {
-			t.Fatalf("%s: build: %v", definition.Name, err)
-		}
-
+	for name, spec := range catalogueBuilds(t) {
 		if spec.DeliveredWhat == "" {
 			if spec.DeliveredHint != "" {
 				t.Fatalf(
 					"%s declares advice for a delivery guard it does not carry, so nothing will ever print it",
-					definition.Name,
+					name,
 				)
 			}
 
@@ -545,7 +636,7 @@ func TestEveryDeliveryGuardCarriesItsOwnAdvice(t *testing.T) {
 		if spec.DeliveredHint == "" {
 			t.Fatalf(
 				"%s carries the delivery guard with no advice, so a run that armed a fault the target never met tells an operator nothing to check",
-				definition.Name,
+				name,
 			)
 		}
 

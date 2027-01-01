@@ -5,49 +5,160 @@
 //
 // ImportPass depends on format and extracts import tables,
 // export tables, and linked library lists from ELF, PE,
-// and Mach-O binaries via goblin. SUSPICIOUS_APIS defines
-// 22 APIs tagged with MITRE ATT&CK technique IDs covering
+// and Mach-O binaries via goblin. TECHNIQUES holds the name
+// and tactics of every MITRE ATT&CK technique in use, worded
+// as in ATT&CK v20.1. SUSPICIOUS_APIS defines 22 APIs tagged
+// with the IDs of those techniques, covering
 // injection (T1055), process hollowing (T1055.012), APC
 // injection (T1055.004), anti-debug (T1622), token
 // manipulation (T1134), persistence (T1547.001,
 // T1543.003), download (T1105), network (T1071),
 // deobfuscation (T1140), and Linux-specific APIs (ptrace,
 // mprotect, dlopen, dlsym, execve, process_vm_readv/
-// writev). SUSPICIOUS_COMBINATIONS defines 15 multi-API
-// chain detections including Process Injection Chain,
-// Process Hollowing, Credential Theft, APC/DLL Injection,
-// Download and Execute, Registry/Service Persistence, and
-// Linux-specific chains (ptrace injection, RWX memory, C2
-// connection, network listener, dynamic loading, process
-// injection). matches_api handles Windows A/W suffix
-// variants. extract_elf, extract_pe, and extract_mach
-// dispatch to format-specific importers that populate
-// ImportEntry with library, function, address, ordinal,
-// and threat tags. detect_combinations matches import
-// function names against CombinationDef patterns with
-// deduplication. collect_mitre_mappings emits per-API
-// MITRE technique mappings. Unit tests verify ELF import
-// extraction, suspicious API flagging, combination
-// detection for injection chains and A/W suffixes, false
-// positive rejection, MITRE mapping collection, and
-// context population.
+// writev). SUSPICIOUS_COMBINATIONS defines 17 multi-API
+// chain detections under 15 names, including Process
+// Injection Chain, Process Hollowing, Credential Theft,
+// APC/DLL Injection, Download and Execute, Registry/Service
+// Persistence, and Linux-specific chains (ptrace injection,
+// RWX memory, C2 connection, reverse shell, network
+// listener, dynamic loading, process injection). matches_api
+// accepts the Windows A/W suffix and the underscore that
+// Mach-O puts in front of every C symbol. extract_elf,
+// extract_pe, and extract_mach dispatch to format-specific
+// importers that populate ImportEntry with library,
+// function, address, ordinal, and threat tags. Every import
+// is kept because the score depends on it; of the exports,
+// at most MAX_STORED_EXPORTS are listed and all are counted.
+// detect_combinations matches import function names against
+// CombinationDef patterns with deduplication.
+// collect_mitre_mappings emits per-API MITRE technique
+// mappings. Unit tests verify ELF import extraction,
+// suspicious API flagging, combination detection for
+// injection chains, reverse shells, and A/W suffixes, false
+// positive rejection, MITRE mapping collection, and context
+// population.
 //
 // Connects to:
-//   pass.rs        - AnalysisPass trait, Sealed
-//   context.rs     - AnalysisContext
-//   types.rs       - Severity
-//   error.rs       - EngineError
+//   address.rs        - JSON form of every address
+//   pass.rs           - AnalysisPass trait, Sealed
+//   context.rs        - AnalysisContext
+//   formats/mod.rs    - with_object, stored_text
+//   formats/macho.rs  - open_image
+//   formats/dyld.rs   - Mach-O imports and exports
+//   passes/strings.rs - matches_api on string constants
+//   types.rs          - Severity
+//   error.rs          - EngineError
 
 use std::collections::HashSet;
 
+use goblin::Object;
+use goblin::mach::Mach;
 use serde::{Deserialize, Serialize};
 
+use crate::address;
 use crate::context::AnalysisContext;
 use crate::error::EngineError;
+use crate::formats::{dyld, macho, stored_text, with_object};
 use crate::pass::{AnalysisPass, Sealed};
 use crate::types::Severity;
 
+const MACHO_SYMBOL_PREFIX: char = '_';
+const MAX_STORED_EXPORTS: usize = 20_000;
+
 type ImportsExportsLibs = (Vec<ImportEntry>, Vec<ExportEntry>, Vec<String>);
+
+pub(crate) struct Technique {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub tactics: &'static str,
+}
+
+const TECHNIQUES: &[Technique] = &[
+    Technique {
+        id: "T1003",
+        name: "OS Credential Dumping",
+        tactics: "Credential Access",
+    },
+    Technique {
+        id: "T1055",
+        name: "Process Injection",
+        tactics: "Stealth, Privilege Escalation",
+    },
+    Technique {
+        id: "T1055.001",
+        name: "Dynamic-link Library Injection",
+        tactics: "Stealth, Privilege Escalation",
+    },
+    Technique {
+        id: "T1055.004",
+        name: "Asynchronous Procedure Call",
+        tactics: "Stealth, Privilege Escalation",
+    },
+    Technique {
+        id: "T1055.008",
+        name: "Ptrace System Calls",
+        tactics: "Stealth, Privilege Escalation",
+    },
+    Technique {
+        id: "T1055.012",
+        name: "Process Hollowing",
+        tactics: "Stealth, Privilege Escalation",
+    },
+    Technique {
+        id: "T1059",
+        name: "Command and Scripting Interpreter",
+        tactics: "Execution",
+    },
+    Technique {
+        id: "T1059.004",
+        name: "Unix Shell",
+        tactics: "Execution",
+    },
+    Technique {
+        id: "T1071",
+        name: "Application Layer Protocol",
+        tactics: "Command and Control",
+    },
+    Technique {
+        id: "T1105",
+        name: "Ingress Tool Transfer",
+        tactics: "Command and Control",
+    },
+    Technique {
+        id: "T1129",
+        name: "Shared Modules",
+        tactics: "Execution",
+    },
+    Technique {
+        id: "T1134",
+        name: "Access Token Manipulation",
+        tactics: "Stealth, Privilege Escalation",
+    },
+    Technique {
+        id: "T1140",
+        name: "Deobfuscate/Decode Files or Information",
+        tactics: "Stealth",
+    },
+    Technique {
+        id: "T1543.003",
+        name: "Windows Service",
+        tactics: "Persistence, Privilege Escalation",
+    },
+    Technique {
+        id: "T1547.001",
+        name: "Registry Run Keys / Startup Folder",
+        tactics: "Persistence, Privilege Escalation",
+    },
+    Technique {
+        id: "T1622",
+        name: "Debugger Evasion",
+        tactics: "Stealth, Discovery",
+    },
+];
+
+pub(crate) fn technique(id: &str) -> Option<&'static Technique> {
+    TECHNIQUES.iter().find(|technique| technique.id == id)
+}
 
 pub struct SuspiciousApiDef {
     pub name: &'static str,
@@ -144,12 +255,12 @@ pub const SUSPICIOUS_APIS: &[SuspiciousApiDef] = &[
     SuspiciousApiDef {
         name: "dlopen",
         tag: "loading",
-        mitre_id: "T1574.006",
+        mitre_id: "T1129",
     },
     SuspiciousApiDef {
         name: "dlsym",
         tag: "loading",
-        mitre_id: "T1574.006",
+        mitre_id: "T1129",
     },
     SuspiciousApiDef {
         name: "execve",
@@ -271,11 +382,27 @@ const SUSPICIOUS_COMBINATIONS: &[CombinationDef] = &[
         severity: Severity::High,
     },
     CombinationDef {
+        name: "Linux C2 Connection",
+        description: "socket + connect + inet_addr \
+                      hardcoded C2 address",
+        patterns: &["socket", "connect", "inet_addr"],
+        mitre_id: "T1071",
+        severity: Severity::High,
+    },
+    CombinationDef {
+        name: "Linux Reverse Shell",
+        description: "connect + dup2 + exec \
+                      shell wired to a socket",
+        patterns: &["connect", "dup2", "exec*"],
+        mitre_id: "T1059.004",
+        severity: Severity::High,
+    },
+    CombinationDef {
         name: "Linux Network Listener",
         description: "socket + bind + listen + accept \
                       backdoor listener",
         patterns: &["socket", "bind", "listen", "accept"],
-        mitre_id: "T1571",
+        mitre_id: "",
         severity: Severity::High,
     },
     CombinationDef {
@@ -283,7 +410,7 @@ const SUSPICIOUS_COMBINATIONS: &[CombinationDef] = &[
         description: "dlopen + dlsym runtime \
                       API resolution",
         patterns: &["dlopen", "dlsym"],
-        mitre_id: "T1574.006",
+        mitre_id: "T1129",
         severity: Severity::Medium,
     },
     CombinationDef {
@@ -310,6 +437,7 @@ pub struct ImportResult {
 pub struct ImportEntry {
     pub library: String,
     pub function: String,
+    #[serde(with = "address::optional")]
     pub address: Option<u64>,
     pub ordinal: Option<u16>,
     pub is_suspicious: bool,
@@ -319,6 +447,7 @@ pub struct ImportEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportEntry {
     pub name: Option<String>,
+    #[serde(with = "address")]
     pub address: u64,
     pub ordinal: Option<u16>,
     pub is_forwarded: bool,
@@ -370,16 +499,12 @@ impl AnalysisPass for ImportPass {
 }
 
 fn analyze_imports(data: &[u8]) -> Result<ImportResult, EngineError> {
-    let object = goblin::Object::parse(data).map_err(|e| EngineError::InvalidBinary {
-        reason: e.to_string(),
+    let (imports, mut exports, libraries) = with_object(data, |object, image, _| match object {
+        Object::Elf(elf) => Ok(extract_elf(&elf)),
+        Object::PE(pe) => Ok(extract_pe(&pe)),
+        Object::Mach(mach) => extract_mach(mach, image),
+        _ => Ok((Vec::new(), Vec::new(), Vec::new())),
     })?;
-
-    let (imports, exports, libraries) = match &object {
-        goblin::Object::Elf(elf) => extract_elf(elf),
-        goblin::Object::PE(pe) => extract_pe(pe),
-        goblin::Object::Mach(mach) => extract_mach(mach, data)?,
-        _ => (Vec::new(), Vec::new(), Vec::new()),
-    };
 
     let suspicious_combinations = detect_combinations(&imports);
     let mitre_mappings = collect_mitre_mappings(&imports);
@@ -391,6 +516,7 @@ fn analyze_imports(data: &[u8]) -> Result<ImportResult, EngineError> {
         suspicious_count,
         library_count: libraries.len(),
     };
+    exports.truncate(MAX_STORED_EXPORTS);
 
     Ok(ImportResult {
         imports,
@@ -403,7 +529,7 @@ fn analyze_imports(data: &[u8]) -> Result<ImportResult, EngineError> {
 }
 
 fn extract_elf(elf: &goblin::elf::Elf) -> ImportsExportsLibs {
-    let libraries: Vec<String> = elf.libraries.iter().map(|s| s.to_string()).collect();
+    let libraries: Vec<String> = elf.libraries.iter().map(|s| stored_text(s)).collect();
 
     let mut imports = Vec::new();
     for sym in elf.dynsyms.iter() {
@@ -417,7 +543,7 @@ fn extract_elf(elf: &goblin::elf::Elf) -> ImportsExportsLibs {
         let (is_suspicious, threat_tags) = flag_suspicious(name);
         imports.push(ImportEntry {
             library: String::new(),
-            function: name.to_string(),
+            function: stored_text(name),
             address: None,
             ordinal: None,
             is_suspicious,
@@ -435,7 +561,7 @@ fn extract_elf(elf: &goblin::elf::Elf) -> ImportsExportsLibs {
             continue;
         }
         exports.push(ExportEntry {
-            name: Some(name.to_string()),
+            name: Some(stored_text(name)),
             address: sym.st_value,
             ordinal: None,
             is_forwarded: false,
@@ -451,12 +577,12 @@ fn extract_pe(pe: &goblin::pe::PE) -> ImportsExportsLibs {
     let mut imports = Vec::new();
 
     for import in &pe.imports {
-        let dll = import.dll.to_string();
+        let dll = stored_text(import.dll);
         lib_set.insert(dll.clone());
         let (is_suspicious, threat_tags) = flag_suspicious(&import.name);
         imports.push(ImportEntry {
             library: dll,
-            function: import.name.to_string(),
+            function: stored_text(&import.name),
             address: Some(import.rva as u64),
             ordinal: Some(import.ordinal),
             is_suspicious,
@@ -468,13 +594,15 @@ fn extract_pe(pe: &goblin::pe::PE) -> ImportsExportsLibs {
     for export in &pe.exports {
         let is_forwarded = export.reexport.is_some();
         let forward_target = export.reexport.as_ref().map(|r| match r {
-            goblin::pe::export::Reexport::DLLName { export: name, lib } => format!("{lib}!{name}"),
+            goblin::pe::export::Reexport::DLLName { export: name, lib } => {
+                format!("{}!{}", stored_text(lib), stored_text(name))
+            }
             goblin::pe::export::Reexport::DLLOrdinal { ordinal, lib } => {
-                format!("{lib}!#{ordinal}")
+                format!("{}!#{ordinal}", stored_text(lib))
             }
         });
         exports.push(ExportEntry {
-            name: export.name.map(|s| s.to_string()),
+            name: export.name.map(stored_text),
             address: export.rva as u64,
             ordinal: None,
             is_forwarded,
@@ -486,64 +614,44 @@ fn extract_pe(pe: &goblin::pe::PE) -> ImportsExportsLibs {
     (imports, exports, libraries)
 }
 
-fn extract_mach(mach: &goblin::mach::Mach, data: &[u8]) -> Result<ImportsExportsLibs, EngineError> {
-    match mach {
-        goblin::mach::Mach::Binary(macho) => Ok(extract_single_macho(macho)),
-        goblin::mach::Mach::Fat(fat) => {
-            if let Some(arch) = fat.iter_arches().next() {
-                let arch = arch.map_err(|e| EngineError::InvalidBinary {
-                    reason: e.to_string(),
-                })?;
-                let macho =
-                    goblin::mach::MachO::parse(data, arch.offset as usize).map_err(|e| {
-                        EngineError::InvalidBinary {
-                            reason: e.to_string(),
-                        }
-                    })?;
-                return Ok(extract_single_macho(&macho));
-            }
-            Ok((Vec::new(), Vec::new(), Vec::new()))
-        }
-    }
-}
+fn extract_mach(mach: Mach, data: &[u8]) -> Result<ImportsExportsLibs, EngineError> {
+    let image = macho::open_image(mach, data)?;
 
-fn extract_single_macho(macho: &goblin::mach::MachO) -> ImportsExportsLibs {
-    let mut imports = Vec::new();
-    if let Ok(macho_imports) = macho.imports() {
-        for imp in &macho_imports {
-            let (is_suspicious, threat_tags) = flag_suspicious(imp.name);
-            imports.push(ImportEntry {
-                library: imp.dylib.to_string(),
-                function: imp.name.to_string(),
-                address: Some(imp.address),
+    let imports = dyld::imports(&image.macho, image.bytes)
+        .into_iter()
+        .map(|import| {
+            let (is_suspicious, threat_tags) = flag_suspicious(&import.name);
+            ImportEntry {
+                library: import.library,
+                function: import.name,
+                address: import.address,
                 ordinal: None,
                 is_suspicious,
                 threat_tags,
-            });
-        }
-    }
+            }
+        })
+        .collect();
 
-    let mut exports = Vec::new();
-    if let Ok(macho_exports) = macho.exports() {
-        for exp in &macho_exports {
-            exports.push(ExportEntry {
-                name: Some(exp.name.clone()),
-                address: exp.offset,
-                ordinal: None,
-                is_forwarded: false,
-                forward_target: None,
-            });
-        }
-    }
+    let exports = dyld::exports(&image.macho, image.bytes)
+        .into_iter()
+        .map(|export| ExportEntry {
+            name: Some(export.name),
+            address: export.address,
+            ordinal: None,
+            is_forwarded: export.forward_target.is_some(),
+            forward_target: export.forward_target,
+        })
+        .collect();
 
-    let libraries: Vec<String> = macho
+    let libraries = image
+        .macho
         .libs
         .iter()
         .filter(|lib| !lib.is_empty())
-        .map(|lib| lib.to_string())
+        .map(|lib| stored_text(lib))
         .collect();
 
-    (imports, exports, libraries)
+    Ok((imports, exports, libraries))
 }
 
 fn flag_suspicious(name: &str) -> (bool, Vec<String>) {
@@ -557,21 +665,21 @@ fn flag_suspicious(name: &str) -> (bool, Vec<String>) {
     (is_suspicious, tags)
 }
 
-fn matches_api(import_name: &str, api_name: &str) -> bool {
-    if import_name == api_name {
-        return true;
-    }
-    if let Some(suffix) = import_name.strip_prefix(api_name) {
-        return suffix == "A" || suffix == "W";
-    }
-    false
+fn c_name(symbol: &str) -> &str {
+    symbol.strip_prefix(MACHO_SYMBOL_PREFIX).unwrap_or(symbol)
 }
 
-fn matches_pattern(import_name: &str, pattern: &str) -> bool {
+pub(crate) fn matches_api(symbol: &str, api_name: &str) -> bool {
+    c_name(symbol)
+        .strip_prefix(api_name)
+        .is_some_and(|suffix| matches!(suffix, "" | "A" | "W"))
+}
+
+fn matches_pattern(symbol: &str, pattern: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix('*') {
-        import_name.starts_with(prefix)
+        c_name(symbol).starts_with(prefix)
     } else {
-        matches_api(import_name, pattern)
+        matches_api(symbol, pattern)
     }
 }
 
@@ -764,6 +872,56 @@ mod tests {
         );
     }
 
+    fn detect_in(names: &[&str]) -> Vec<SuspiciousCombination> {
+        let imports: Vec<ImportEntry> = names
+            .iter()
+            .map(|name| ImportEntry {
+                library: String::new(),
+                function: (*name).into(),
+                address: None,
+                ordinal: None,
+                is_suspicious: false,
+                threat_tags: vec![],
+            })
+            .collect();
+        detect_combinations(&imports)
+    }
+
+    #[test]
+    fn socket_wired_to_a_shell_is_a_reverse_shell() {
+        for exec in ["execve", "execl", "execvp"] {
+            let combos = detect_in(&["socket", "connect", "dup2", exec]);
+            assert_eq!(combos.len(), 1, "{exec}");
+            assert_eq!(combos[0].name, "Linux Reverse Shell");
+            assert_eq!(combos[0].mitre_id, "T1059.004");
+            assert_eq!(combos[0].apis, ["connect", "dup2", exec]);
+        }
+    }
+
+    #[test]
+    fn network_client_that_starts_programs_is_not_a_reverse_shell() {
+        assert!(detect_in(&["socket", "connect", "execve"]).is_empty());
+    }
+
+    #[test]
+    fn hardcoded_address_is_recognized_with_either_parser() {
+        for parser in ["inet_pton", "inet_addr"] {
+            let combos = detect_in(&["socket", "connect", parser]);
+            assert_eq!(combos.len(), 1, "{parser}");
+            assert_eq!(combos[0].name, "Linux C2 Connection");
+        }
+    }
+
+    #[test]
+    fn mach_o_underscore_is_ignored_when_matching() {
+        assert!(flag_suspicious("_ptrace").0);
+        assert!(!flag_suspicious("__ptrace").0);
+        assert_eq!(
+            detect_in(&["_connect", "_dup2", "_execve"])[0].name,
+            "Linux Reverse Shell"
+        );
+    }
+
     #[test]
     fn mitre_mappings_collected() {
         let imports = vec![
@@ -789,6 +947,20 @@ mod tests {
         assert_eq!(mappings.len(), 1);
         assert_eq!(mappings[0].technique_id, "T1055.008");
         assert_eq!(mappings[0].api, "ptrace");
+    }
+
+    #[test]
+    fn technique_table_covers_exactly_the_ids_in_use() {
+        let api_ids = SUSPICIOUS_APIS.iter().map(|api| api.mitre_id);
+        let combination_ids = SUSPICIOUS_COMBINATIONS.iter().map(|c| c.mitre_id);
+        let used: HashSet<&str> = api_ids
+            .chain(combination_ids)
+            .filter(|id| !id.is_empty())
+            .collect();
+        let named: HashSet<&str> = TECHNIQUES.iter().map(|t| t.id).collect();
+
+        assert_eq!(used, named);
+        assert_eq!(named.len(), TECHNIQUES.len());
     }
 
     #[test]

@@ -6,7 +6,8 @@ JSON reporter that emits a structured scan result document
 
 Builds a top-level document with schema version, timestamp, severity
 summary, and a full finding list. CISControl, Location, and References
-are included when present. Output is indented JSON written via
+are included when present, and so is an errors list naming the targets
+that could not be scanned. Output is indented JSON written via
 json.Encoder with HTML escaping disabled.
 
 Key exports:
@@ -28,8 +29,7 @@ import (
 )
 
 type JSONReporter struct {
-	w      io.Writer
-	closer func() error
+	w io.Writer
 }
 
 type jsonReport struct {
@@ -37,6 +37,7 @@ type jsonReport struct {
 	Timestamp string        `json:"timestamp"`
 	Summary   jsonSummary   `json:"summary"`
 	Findings  []jsonFinding `json:"findings"`
+	Errors    []string      `json:"errors,omitempty"`
 }
 
 type jsonSummary struct {
@@ -80,14 +81,14 @@ type jsonCIS struct {
 	Level       int    `json:"level"`
 }
 
-func (r *JSONReporter) Report(findings finding.Collection) error {
-	defer func() {
-		if r.closer != nil {
-			_ = r.closer()
-		}
-	}()
-
+func (r *JSONReporter) Report(
+	findings finding.Collection,
+	failures []error,
+) error {
 	report := r.buildReport(findings)
+	for _, failure := range failures {
+		report.Errors = append(report.Errors, failure.Error())
+	}
 
 	enc := json.NewEncoder(r.w)
 	enc.SetIndent("", "  ")

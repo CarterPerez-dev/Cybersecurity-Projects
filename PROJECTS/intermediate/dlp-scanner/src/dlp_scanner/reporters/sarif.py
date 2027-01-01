@@ -5,10 +5,9 @@ sarif.py
 
 from typing import Any
 
-import orjson
-
 from dlp_scanner.constants import SARIF_SEVERITY_MAP
 from dlp_scanner.models import Finding, ScanResult
+from dlp_scanner.reporters.base import to_json
 
 
 SARIF_SCHEMA: str = (
@@ -17,6 +16,7 @@ SARIF_SCHEMA: str = (
     "schema/sarif-schema-2.1.0.json"
 )
 SARIF_VERSION: str = "2.1.0"
+COLUMN_KIND: str = "unicodeCodePoints"
 TOOL_NAME: str = "dlp-scanner"
 
 
@@ -28,12 +28,7 @@ class SarifReporter:
         """
         Generate SARIF 2.1.0 report as JSON string
         """
-        sarif = _build_sarif(result)
-        return orjson.dumps(
-            sarif,
-            option = (orjson.OPT_INDENT_2
-                      | orjson.OPT_NON_STR_KEYS),
-        ).decode("utf-8")
+        return to_json(_build_sarif(result))
 
 
 def _build_sarif(
@@ -60,9 +55,30 @@ def _build_sarif(
                         "rules": list(rules.values()),
                     }
                 },
+                "invocations": [_build_invocation(result)],
+                "columnKind": COLUMN_KIND,
                 "results": results,
             }
         ],
+    }
+
+
+def _build_invocation(result: ScanResult) -> dict[str, Any]:
+    """
+    Tell whether the scan could read everything, and what it could not read
+
+    Without this, a scan that failed looks like one that found nothing.
+    """
+    return {
+        "executionSuccessful":
+        not result.errors,
+        "toolExecutionNotifications":
+        [{
+            "level": "error",
+            "message": {
+                "text": error
+            },
+        } for error in result.errors],
     }
 
 
@@ -159,10 +175,12 @@ def _build_location(
                      "physicalLocation": physical,
                  }
 
-    if loc.table_name:
-        result["logicalLocations"] = [{
-            "name": loc.table_name,
-            "kind": "table",
-        }]
+    if loc.details:
+        result["logicalLocations"] = [
+            {
+                "name": name,
+                "kind": kind,
+            } for kind, name in loc.details
+        ]
 
     return result

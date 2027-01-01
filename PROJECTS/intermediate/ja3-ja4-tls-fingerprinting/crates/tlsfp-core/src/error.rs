@@ -16,8 +16,11 @@ pub enum ParseError {
     #[error("buffer too short: needed {needed} bytes, had {have}")]
     Truncated { needed: usize, have: usize },
 
-    #[error("not a TLS handshake record (content type {0:#04x})")]
-    NotHandshake(u8),
+    #[error("not a TLS record")]
+    NotTlsRecord,
+
+    #[error("not an SSLv2 ClientHello")]
+    NotSslv2Hello,
 
     #[error("unexpected handshake message type {0:#04x}")]
     UnexpectedHandshake(u8),

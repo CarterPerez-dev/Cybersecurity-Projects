@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -62,29 +61,103 @@ type SnapshotPayload struct {
 }
 
 func (c *Client) FetchAll(ctx context.Context) ([]SnapshotPayload, error) {
-	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
 
 	endpoints := []struct {
 		Kind string
 		Path string
+		Read func(json.RawMessage) (json.RawMessage, error)
 	}{
 		{
 			KindTopPorts,
-			"/api/topports/records/" + strconv.Itoa(
-				c.topN,
-			) + "/" + yesterday + "?json",
+			fmt.Sprintf("/api/topports/records/%d/%s?json", c.topN, yesterday),
+			checked[topPort],
 		},
-		{KindTopIPs, "/api/topips/?json"},
-		{KindDailySummary, "/api/dailysummary/" + yesterday + "/?json"},
+		{
+			KindTopIPs,
+			fmt.Sprintf("/api/sources/attacks/%d/%s?json", c.topN, yesterday),
+			func(raw json.RawMessage) (json.RawMessage, error) {
+				return sourcesSeenSince(yesterday, raw)
+			},
+		},
+		{
+			KindDailySummary,
+			fmt.Sprintf("/api/dailysummary/%[1]s/%[1]s?json", yesterday),
+			checked[dailySummary],
+		},
 	}
 
 	out := make([]SnapshotPayload, 0, len(endpoints))
 	for _, ep := range endpoints {
 		var raw json.RawMessage
-		if err := c.hx.GetJSON(ctx, ep.Path, nil, &raw); err != nil {
+		err := c.hx.GetJSON(ctx, ep.Path, nil, &raw)
+		if err == nil {
+			raw, err = ep.Read(raw)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("dshield %s: %w", ep.Kind, err)
 		}
 		out = append(out, SnapshotPayload{Kind: ep.Kind, Payload: raw})
 	}
 	return out, nil
+}
+
+func checked[T interface{ isComplete() bool }](
+	raw json.RawMessage,
+) (json.RawMessage, error) {
+	entry := firstEntry(raw)
+	if entry == nil {
+		return nil, fmt.Errorf("no entries in %.200s", raw)
+	}
+	var first T
+	if err := json.Unmarshal(entry, &first); err != nil {
+		return nil, err
+	}
+	if !first.isComplete() {
+		return nil, fmt.Errorf("incomplete entry %.200s", entry)
+	}
+	return raw, nil
+}
+
+func firstEntry(raw json.RawMessage) json.RawMessage {
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
+		return list[0]
+	}
+	var numbered map[string]json.RawMessage
+	if json.Unmarshal(raw, &numbered) != nil {
+		return nil
+	}
+	return numbered["0"]
+}
+
+func sourcesSeenSince(
+	day string,
+	raw json.RawMessage,
+) (json.RawMessage, error) {
+	var listed []struct {
+		IP       string `json:"ip"`
+		Reports  int    `json:"count"`
+		Targets  int    `json:"attacks"`
+		LastSeen string `json:"lastseen"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		return nil, err
+	}
+	sources := []RawSource{}
+	for _, s := range listed {
+		if s.IP == "" || s.Reports == 0 || s.Targets == 0 || s.LastSeen < day {
+			continue
+		}
+		sources = append(sources, RawSource{
+			Rank:    len(sources) + 1,
+			Source:  s.IP,
+			Reports: s.Reports,
+			Targets: s.Targets,
+		})
+	}
+	if len(sources) == 0 {
+		return nil, fmt.Errorf("no source seen since %s", day)
+	}
+	return json.Marshal(sources)
 }

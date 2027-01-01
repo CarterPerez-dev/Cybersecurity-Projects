@@ -11,8 +11,10 @@
 // score has 8 categories capped at 100.
 // full_pipeline_stripped_elf verifies stripped binary
 // detection and full pipeline completion.
-// sha256_computed_correctly asserts the context SHA-256 is
-// a valid 64-character hex string. invalid_binary_handled
+// sha256_computed_correctly compares the SHA-256 of two
+// fixtures with what sha256sum prints for them.
+// mitre_techniques_are_named_as_in_attack expects the names
+// and tactics of attack.mitre.org. invalid_binary_handled
 // feeds 4 bytes of garbage and asserts the format pass
 // fails while the engine does not panic.
 //
@@ -80,11 +82,51 @@ fn full_pipeline_stripped_elf() {
 #[test]
 fn sha256_computed_correctly() {
     let engine = AnalysisEngine::new().unwrap();
-    let data = load_fixture("hello_elf");
-    let (ctx, _) = engine.analyze(&data, "test.bin");
+    for (fixture, expected) in [
+        (
+            "hello_elf",
+            "bef23df43f6d9a93d13d13c53fc423aa7b8de0636688bfe9f531eb623b2c7161",
+        ),
+        (
+            "hello_elf_stripped",
+            "7fe42ace11228e4d901bf61a47cf6d2a35c8159a77ce95af96237eb1d532d8f8",
+        ),
+    ] {
+        let (ctx, _) = engine.analyze(&load_fixture(fixture), "test.bin");
+        assert_eq!(ctx.sha256, expected, "{fixture}");
+    }
+}
 
-    assert_eq!(ctx.sha256.len(), 64);
-    assert!(ctx.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+#[test]
+fn mitre_techniques_are_named_as_in_attack() {
+    let engine = AnalysisEngine::new().unwrap();
+    let (ctx, _) = engine.analyze(&load_fixture("macho_dyld_info"), "test.bin");
+    let techniques: Vec<[String; 4]> = ctx
+        .threat_result
+        .unwrap()
+        .mitre_techniques
+        .into_iter()
+        .map(|t| [t.technique_id, t.technique_name, t.tactic, t.evidence])
+        .collect();
+
+    assert_eq!(
+        techniques,
+        [
+            [
+                "T1055.008",
+                "Ptrace System Calls",
+                "Stealth, Privilege Escalation",
+                "_ptrace"
+            ],
+            [
+                "T1071",
+                "Application Layer Protocol",
+                "Command and Control",
+                "_socket + _connect + _inet_pton"
+            ],
+            ["T1129", "Shared Modules", "Execution", "_dlopen + _dlsym"],
+        ]
+    );
 }
 
 #[test]

@@ -51,6 +51,15 @@ func hideWith(t *testing.T, tech Technique, cover, payload []byte) []byte {
 	return stego.Bytes()
 }
 
+func opened(t *testing.T, file []byte) *model.Context {
+	t.Helper()
+	doc, err := openPDF(t.Context(), file)
+	if err != nil {
+		t.Fatalf("open pdf: %v", err)
+	}
+	return doc
+}
+
 func TestFixtureIsValidPDF(t *testing.T) {
 	cover := minimalPDF(t)
 	if !isPDF(cover) {
@@ -130,19 +139,21 @@ func TestAppendStrippedByPdfcpuRewrite(t *testing.T) {
 	if _, ok := revealAppend(rewritten); ok {
 		t.Fatal("expected pdfcpu rewrite to strip the trailing append payload")
 	}
-	if _, ok := revealAttachment(rewritten); !ok {
+	if _, ok := revealAttachment(t.Context(), opened(t, rewritten)); !ok {
 		t.Fatal("attachment payload should survive the rewrite")
 	}
 }
 
-func TestCapacityUnbounded(t *testing.T) {
+func TestCapacityOfEachTechnique(t *testing.T) {
 	cover := minimalPDF(t)
-	got, err := New(TechniqueAttachment).Capacity(bytes.NewReader(cover))
-	if err != nil {
-		t.Fatalf("Capacity: %v", err)
-	}
-	if got != unboundedCapacity {
-		t.Fatalf("Capacity: got %d want %d", got, unboundedCapacity)
+	for tech, want := range map[Technique]int{
+		TechniqueAttachment: maxAttachment,
+		TechniqueMetadata:   maxMetadata,
+		TechniqueAppend:     unboundedCapacity,
+	} {
+		if got, err := New(tech).Capacity(bytes.NewReader(cover)); err != nil || got != want {
+			t.Errorf("Capacity with %s = %d, %v, want %d", tech, got, err, want)
+		}
 	}
 }
 
@@ -278,7 +289,7 @@ func TestForeignAttachmentIgnored(t *testing.T) {
 	if err := api.Write(t.Context(), doc, &buf, conf); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if _, ok := revealAttachment(buf.Bytes()); ok {
+	if _, ok := revealAttachment(t.Context(), opened(t, buf.Bytes())); ok {
 		t.Fatal("revealAttachment must ignore a non-crypha attachment")
 	}
 }
@@ -335,7 +346,7 @@ func TestMetadataTamperedRejected(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			stego := metaStego(t, cover, tc.props)
-			if _, ok := revealMetadata(stego); ok {
+			if _, ok := revealMetadata(opened(t, stego)); ok {
 				t.Fatalf("revealMetadata must reject %s", tc.name)
 			}
 		})

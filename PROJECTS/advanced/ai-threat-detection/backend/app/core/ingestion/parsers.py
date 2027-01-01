@@ -2,18 +2,20 @@
 ©AngelaMos | 2026
 parsers.py
 
-Nginx combined-format log line parser with fast string-
-split primary and compiled regex fallback
+Nginx combined-format log line parser based on string
+splitting
 
 ParsedLogEntry is a frozen slotted dataclass holding ip,
 timestamp, method, path, query_string, status_code,
 response_size, referer, user_agent, and raw_line.
-parse_combined tries _parse_split first (splitting on
-quote boundaries for speed), falling back to _parse_regex
-with a compiled _COMBINED_RE pattern. Both extract the
-request line, split URI into path and query_string, parse
-timestamp via strptime with timezone, and handle dash
-placeholders for size and referer
+parse_combined splits a line on its quotes, which is safe
+because nginx escapes quotes inside every logged value. The
+timestamp is the last bracketed part before the request, so
+brackets in a Basic auth username cannot displace it.
+_split_request takes the request line apart without assuming
+single spaces, since nginx accepts and logs any number of
+them. Dash placeholders for size and referer become 0 and an
+empty string
 
 Connects to:
   core/ingestion/
@@ -25,7 +27,6 @@ Connects to:
                     extraction
 """
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -49,81 +50,34 @@ class ParsedLogEntry:
 
 
 _TIMESTAMP_FMT = "%d/%b/%Y:%H:%M:%S %z"
-
-_COMBINED_RE = re.compile(
-    r"(?P<ip>\S+) \S+ \S+ "
-    r"\[(?P<timestamp>[^\]]+)\] "
-    r'"(?P<request>[^"]*)" '
-    r"(?P<status>\d{3}) "
-    r"(?P<size>\S+) "
-    r'"(?P<referer>[^"]*)" '
-    r'"(?P<user_agent>[^"]*)"'
-)
+_PROTOCOL_PREFIX = "HTTP/"
 
 
 def parse_combined(line: str) -> ParsedLogEntry | None:
     """
-    Parse an nginx combined-format log line using string-split primary
-    with compiled regex fallback.
-    """
-    if not line:
-        return None
-
-    result = _parse_split(line)
-    if result is not None:
-        return result
-
-    return _parse_regex(line)
-
-
-def _parse_split(line: str) -> ParsedLogEntry | None:
-    """
-    Fast string-split parser for well-formed nginx combined lines.
+    Parse an nginx combined-format log line, or return None if it is not one
     """
     try:
-        parts = line.split('"')
-        if len(parts) < 6:
-            return None
+        prefix, request_line, status_size, referer, _, user_agent, *_ = line.split('"')
 
-        prefix = parts[0]
-        request_line = parts[1]
-        status_size = parts[2]
-        referer_raw = parts[3]
-        user_agent = parts[5]
-
-        bracket_open = prefix.index("[")
-        bracket_close = prefix.index("]")
-        ip = prefix[: bracket_open].split()[0]
+        bracket_open = prefix.rindex("[")
+        bracket_close = prefix.rindex("]")
         timestamp = datetime.strptime(
             prefix[bracket_open + 1 : bracket_close],
             _TIMESTAMP_FMT
         )
-
-        request_parts = request_line.split(" ", 2)
-        method = request_parts[0]
-        full_uri = request_parts[1] if len(request_parts) > 1 else ""
-
-        if "?" in full_uri:
-            path, query_string = full_uri.split("?", 1)
-        else:
-            path = full_uri
-            query_string = ""
-
-        tokens = status_size.strip().split()
-        status_code = int(tokens[0])
-        response_size = int(tokens[1]) if tokens[1] != "-" else 0
-
-        referer = "" if referer_raw == "-" else referer_raw
+        method, path, query_string = _split_request(request_line)
+        status_code, response_size, *_ = status_size.split()
 
         return ParsedLogEntry(
-            ip = ip,
+            ip = prefix.split()[0],
             timestamp = timestamp,
             method = method,
             path = path,
             query_string = query_string,
-            status_code = status_code,
-            response_size = response_size,
-            referer = referer,
+            status_code = int(status_code),
+            response_size = 0 if response_size == "-" else int(response_size),
+            referer = "" if referer == "-" else referer,
             user_agent = user_agent,
             raw_line = line,
         )
@@ -131,45 +85,13 @@ def _parse_split(line: str) -> ParsedLogEntry | None:
         return None
 
 
-def _parse_regex(line: str) -> ParsedLogEntry | None:
+def _split_request(request_line: str) -> tuple[str, str, str]:
     """
-    Regex fallback for non-standard or edge-case log lines.
+    Split a request line into method, path, and query string
     """
-    match = _COMBINED_RE.match(line)
-    if not match:
-        return None
-
-    try:
-        timestamp = datetime.strptime(match["timestamp"], _TIMESTAMP_FMT)
-
-        request_line = match["request"]
-        request_parts = request_line.split(" ", 2)
-        method = request_parts[0]
-        full_uri = request_parts[1] if len(request_parts) > 1 else ""
-
-        if "?" in full_uri:
-            path, query_string = full_uri.split("?", 1)
-        else:
-            path = full_uri
-            query_string = ""
-
-        size_raw = match["size"]
-        response_size = int(size_raw) if size_raw != "-" else 0
-
-        referer_raw = match["referer"]
-        referer = "" if referer_raw == "-" else referer_raw
-
-        return ParsedLogEntry(
-            ip = match["ip"],
-            timestamp = timestamp,
-            method = method,
-            path = path,
-            query_string = query_string,
-            status_code = int(match["status"]),
-            response_size = response_size,
-            referer = referer,
-            user_agent = match["user_agent"],
-            raw_line = line,
-        )
-    except (ValueError, IndexError):
-        return None
+    method, _, target = request_line.partition(" ")
+    uri, _, protocol = target.rpartition(" ")
+    if not protocol.startswith(_PROTOCOL_PREFIX):
+        uri = target
+    path, _, query_string = uri.strip().partition("?")
+    return method, path, query_string

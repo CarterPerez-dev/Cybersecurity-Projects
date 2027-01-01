@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/CarterPerez-dev/khaos/internal/probe"
@@ -17,11 +18,12 @@ func TestEngineRevertsAfterPanicInFaultLifecycle(t *testing.T) {
 		t.Run(string(stage), func(t *testing.T) {
 			faulted, calls := false, 0
 			injector := &scriptedInjector{faulted: &faulted}
-			engine := Engine{Injector: injector, Report: func(event Event) {
+			engine := new(skipClock).engine(injector)
+			engine.Report = func(event Event) {
 				if event.Stage == stage {
 					panic("fault lifecycle failed")
 				}
-			}}
+			}
 			defer func() {
 				if recover() == nil {
 					t.Error("panic was swallowed")
@@ -62,19 +64,20 @@ func (b *blockedRollback) Revert(ctx context.Context) error {
 }
 
 func TestRollbackDetachesCancellationButRetainsADeadline(t *testing.T) {
-	engine := Engine{
-		Injector: &blockedRollback{}, RollbackTimeout: 20 * time.Millisecond,
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	started := time.Now()
-	err := engine.rollback(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("rollback error = %v", err)
-	}
-	if time.Since(started) > time.Second {
-		t.Fatal("rollback exceeded its bound")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		started := time.Now()
+		err := Engine{Injector: &blockedRollback{}}.rollback(ctx)
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("rollback error = %v", err)
+		}
+		if took := time.Since(started); took != rollbackFor {
+			t.Fatalf("a rollback that hangs took %s of %s", took, rollbackFor)
+		}
+	})
 }
 
 type canceledConfirmation struct {
@@ -102,7 +105,7 @@ func TestConfirmationCancellationRecordsInterruptedAndReverts(t *testing.T) {
 			probe.Invalid, probe.Rejected, probe.Rejected, &faulted, &calls,
 		},
 	)
-	result, err := (Engine{Injector: injector}).Run(ctx, experiment)
+	result, err := new(skipClock).engine(injector).Run(ctx, experiment)
 	if !errors.Is(err, context.Canceled) ||
 		result.Verdict.Epistemic != Interrupted || faulted {
 		t.Fatalf("canceled confirmation: %v, %+v", err, result.Verdict)

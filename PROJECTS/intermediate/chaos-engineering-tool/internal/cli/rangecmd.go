@@ -11,12 +11,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/CarterPerez-dev/khaos/internal/dockerx"
 	"github.com/CarterPerez-dev/khaos/internal/rangelab"
-	"github.com/CarterPerez-dev/khaos/internal/render"
 	"github.com/CarterPerez-dev/khaos/internal/theme"
 	"github.com/CarterPerez-dev/khaos/internal/tlsclient"
 	"github.com/CarterPerez-dev/khaos/internal/verifier"
@@ -41,6 +41,10 @@ var ErrUnknownAuthzMode = errors.New(
 
 var ErrUnknownFailMode = errors.New("the range has no such fail mode")
 
+var ErrCacheTTL = errors.New(
+	"the range has to keep a decision for longer than zero",
+)
+
 const (
 	flagFailMode   = "fail-mode"
 	flagCacheTTL   = "cache-ttl"
@@ -54,6 +58,8 @@ const (
 	flagDNSMode    = "dns-mode"
 
 	mintedSecrets = 5
+
+	defaultCacheTTL = 2 * time.Second
 
 	rangeShort = "bring up a target stack that is deliberately breakable"
 	rangeLong  = `The range provides disposable gateways and dependencies for network,
@@ -76,7 +82,7 @@ Range build files are bundled into khaos, so no source checkout is required.`
 	quietUsage      = "suppress compose build and start output"
 	secretModeUsage = "secret validation: validated checks every read; unchecked accepts empty values"
 
-	dnsModeUsage = "DNS behavior: reresolve opens a connection per request; pinned reuses one connection"
+	dnsModeUsage = "DNS behavior: reresolve opens a connection per request; pinned reuses one connection; cached keeps an answer for its TTL, which dns.ttl_zero and dns.ttl_long need"
 
 	authzModeUsage = "authorization behavior: distinguishes, collapses, retries, or cached"
 
@@ -85,13 +91,14 @@ Range build files are bundled into khaos, so no source checkout is required.`
 	withDBUsage = "also start PostgreSQL, MySQL, MariaDB, and the Redis rate-limit datastore"
 
 	msgStarting          = "building and starting the range"
-	msgPortRetry         = "host port %d was taken between the check and the bind; picking another"
+	msgPortRetry         = "a host port was taken between the check and the bind; picking others"
 	errPortBound         = "could not start the range on host port %d: %w"
 	portAttempts         = 3
 	msgRangeUp           = "range is up"
 	msgRangeDown         = "range is down"
 	msgRangeStopped      = "the range is not running; start it with `khaos range up`"
-	msgFailMode          = "fail mode %s"
+	msgFailMode          = "fail mode %s, keeping a decision for %s"
+	errCacheTTL          = "%w: --" + flagCacheTTL + " %s"
 	msgTokenHint         = "a credential is issued on demand, so `khaos run` against the range needs no flags"
 	errUnknownPoolMode   = "%w: %q (known pool modes: %s)"
 	errUnknownSecretMode = "%w: %q (known secret modes: %s)"
@@ -136,7 +143,7 @@ func newRangeUpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cacheTTL, err := cmd.Flags().GetString(flagCacheTTL)
+			cacheTTL, err := cmd.Flags().GetDuration(flagCacheTTL)
 			if err != nil {
 				return err
 			}
@@ -176,23 +183,23 @@ func newRangeUpCmd() *cobra.Command {
 				cmd.Context(),
 				cmd.OutOrStdout(),
 				failMode,
-				cacheTTL,
 				tlsMode,
 				port,
 				quiet,
 				withDB,
 				rangeModes{
-					pool:   poolMode,
-					secret: secretMode,
-					authz:  authzMode,
-					dns:    dnsMode,
+					pool:     poolMode,
+					secret:   secretMode,
+					authz:    authzMode,
+					dns:      dnsMode,
+					cacheTTL: cacheTTL,
 				},
 			)
 		},
 	}
 
 	cmd.Flags().String(flagFailMode, rangelab.FailModeShut, failModeUsage)
-	cmd.Flags().String(flagCacheTTL, "2s", cacheTTLUsage)
+	cmd.Flags().Duration(flagCacheTTL, defaultCacheTTL, cacheTTLUsage)
 	cmd.Flags().String(flagTLSMode, string(tlsclient.Correct), tlsModeUsage)
 	cmd.Flags().Int(flagPort, 0, portUsage)
 	cmd.Flags().Bool(flagQuiet, false, quietUsage)
@@ -214,13 +221,14 @@ func newRangeUpCmd() *cobra.Command {
 }
 
 // rangeModes is the per-fixture configuration one `range up` carries. Grouped
-// because four of them are now passed through two functions, and a fifth
-// positional string is how two of them end up swapped.
+// because they are passed through two functions, and a row of positional strings
+// is how two of them end up swapped.
 type rangeModes struct {
-	pool   string
-	secret string
-	authz  string
-	dns    string
+	pool     string
+	secret   string
+	authz    string
+	dns      string
+	cacheTTL time.Duration
 }
 
 // mintRangeSecrets gives the range a fresh nonce and a fresh database password
@@ -254,7 +262,7 @@ func mintRangeSecrets(lab *rangelab.Lab) error {
 	// than from a set it remembers, because the cold-start experiment restarts
 	// it: an in-memory set is empty afterwards, every credential khaos holds
 	// reads as unknown, and the run measures the restart instead of the
-	// policy. Measured on a live range before this key existed.
+	// policy.
 	lab.ControlSecret = secrets[4]
 
 	return nil
@@ -279,27 +287,20 @@ func knownPoolModes() []string {
 	}
 }
 
+// knownDNSModes is validated by name for the same reason as the rest: a gateway
+// that does not know its mode keeps one connection open, so a typo would hand
+// every DNS fault a target that never asks again.
+func knownDNSModes() []string {
+	return []string{
+		rangelab.DNSReresolve,
+		rangelab.DNSPinned,
+		rangelab.DNSCached,
+	}
+}
+
 // knownAuthzModes is validated against the whole set for the same reason as
 // the other three: `collapses` is the DEFAULT here, so a typo would hand the
 // experiment a correct caller and report the defect as absent.
-// knownDNSModes is validated by name for the same reason as the rest: the
-// default leaves the gateway re-resolving, so a typo would hand `dns.ttl_rotate`
-// the one target shape that always follows a rotation and the pinning direction
-// would never be measured.
-// reresolveFor turns the mode into the value the gateway's own environment
-// carries, which is a bare boolean string the fixture reads.
-func reresolveFor(mode string) string {
-	if mode == rangelab.DNSPinned {
-		return "false"
-	}
-
-	return "true"
-}
-
-func knownDNSModes() []string {
-	return []string{rangelab.DNSReresolve, rangelab.DNSPinned}
-}
-
 func knownAuthzModes() []string {
 	return []string{
 		rangelab.AuthzDistinguishes,
@@ -326,11 +327,13 @@ func newRangeDownCmd() *cobra.Command {
 			}
 			defer work.Close()
 
+			out := cmd.OutOrStdout()
+			warnLeftBehind(out, work)
+
 			if err := lab.Down(cmd.Context(), io.Discard); err != nil {
 				return err
 			}
 
-			out := cmd.OutOrStdout()
 			fmt.Fprintln(out)
 			say(out, msgRangeDown)
 			fmt.Fprintln(out)
@@ -369,11 +372,11 @@ func knownFailModes() []string {
 	return modes
 }
 
-// validateModes refuses an unknown value for any of the three, by name. One
-// flag drives every gateway and an unrecognised value would leave the whole
-// range behaving CORRECTLY, which makes a typo the worst possible outcome: the
-// stack comes up, nothing is broken, and every experiment reports a clean
-// survival against a fixture that was supposed to carry the bug.
+// validateModes refuses a value the fixtures cannot use, by name. One flag
+// drives every gateway and an unrecognised value would leave the whole range
+// behaving CORRECTLY, which makes a typo the worst possible outcome: the stack
+// comes up, nothing is broken, and every experiment reports a clean survival
+// against a fixture that was supposed to carry the bug.
 func validateModes(failMode string, modes rangeModes) error {
 	if !slices.Contains(knownFailModes(), failMode) {
 		return fmt.Errorf(errUnknownFailMode, ErrUnknownFailMode, failMode,
@@ -400,6 +403,10 @@ func validateModes(failMode string, modes rangeModes) error {
 			modes.dns, strings.Join(knownDNSModes(), listSep))
 	}
 
+	if modes.cacheTTL <= 0 {
+		return fmt.Errorf(errCacheTTL, ErrCacheTTL, modes.cacheTTL)
+	}
+
 	return nil
 }
 
@@ -419,9 +426,15 @@ func alsoBoundOn(ctx context.Context, work *workspace.Workspace) []string {
 
 // sayRangeIsUp is the operator-facing summary, split out so the function that
 // builds the range is about building it.
-func sayRangeIsUp(out io.Writer, failMode string, port int, withDB bool) {
+func sayRangeIsUp(
+	out io.Writer,
+	failMode string,
+	cacheTTL time.Duration,
+	port int,
+	withDB bool,
+) {
 	event(out, markOK, theme.StatusOK, msgRangeUp)
-	note(out, fmt.Sprintf(msgFailMode, failMode))
+	note(out, fmt.Sprintf(msgFailMode, failMode, cacheTTL))
 	note(out, fmt.Sprintf(msgPortHint, port))
 
 	if withDB {
@@ -435,7 +448,7 @@ func sayRangeIsUp(out io.Writer, failMode string, port int, withDB bool) {
 func runRangeUp(
 	ctx context.Context,
 	out io.Writer,
-	failMode, cacheTTL, tlsMode string,
+	failMode, tlsMode string,
 	port int,
 	quiet, withDB bool,
 	modes rangeModes,
@@ -454,6 +467,7 @@ func runRangeUp(
 		return err
 	}
 	defer work.Close()
+	warnLeftBehind(out, work)
 	if err := work.RequireClean(); err != nil {
 		return err
 	}
@@ -496,12 +510,12 @@ func runRangeUp(
 			ctx,
 			progress,
 			failMode,
-			cacheTTL,
+			modes.cacheTTL,
 			tlsMode,
 			modes.pool,
 			modes.secret,
 			modes.authz,
-			reresolveFor(modes.dns),
+			modes.dns,
 			withDB,
 		)
 		if err == nil {
@@ -512,10 +526,10 @@ func runRangeUp(
 			return fmt.Errorf(errPortBound, port, err)
 		}
 
-		note(out, fmt.Sprintf(msgPortRetry, port))
+		note(out, msgPortRetry)
 	}
 
-	sayRangeIsUp(out, failMode, lab.Port, withDB)
+	sayRangeIsUp(out, failMode, modes.cacheTTL, lab.Port, withDB)
 
 	// Read back from the containers, which are the only authority on where
 	// they will actually dial and which issuer they will trust.
@@ -547,17 +561,14 @@ func runRangeStatus(ctx context.Context, out io.Writer) error {
 		return nil
 	}
 
+	table := tableOf(targets)
 	for _, target := range targets {
 		status := theme.Fg(theme.StatusOK, statusReady)
 		if refusal := dockerx.Refuse(target, dockerx.Guard{}); refusal != nil {
 			status = theme.Fg(theme.StatusWarn, refusal.Predicate)
 		}
 
-		fmt.Fprintf(out, rowLayout, render.Indent,
-			theme.Fg(theme.TextBright, render.Cell(target.Name, colName)),
-			theme.Fg(theme.TextNormal, render.Cell(target.Project, colProject)),
-			theme.Fg(theme.TextDim, render.Cell(target.Image, colImage)),
-			status)
+		table.row(out, target, status)
 	}
 
 	fmt.Fprintln(out)

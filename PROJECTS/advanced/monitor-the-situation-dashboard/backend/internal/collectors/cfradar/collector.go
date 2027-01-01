@@ -12,6 +12,7 @@ import (
 
 	"github.com/lib/pq"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 )
 
@@ -22,14 +23,19 @@ const (
 )
 
 type Fetcher interface {
-	FetchOutages(ctx context.Context) (OutageResultBody, error)
+	FetchOutages(ctx context.Context) ([]outage.Outage, error)
 	FetchHijacks(ctx context.Context, minConfidence int) (HijackBody, error)
 }
 
+type OutageTracker interface {
+	Track(
+		ctx context.Context,
+		outages []outage.Outage,
+	) (announced int64, err error)
+}
+
 type Repository interface {
-	UpsertOutage(ctx context.Context, o OutageRow) error
 	UpsertHijack(ctx context.Context, h HijackRow) error
-	KnownOutageIDs(ctx context.Context, ids []string) (map[string]bool, error)
 	KnownHijackIDs(ctx context.Context, ids []int64) (map[int64]bool, error)
 }
 
@@ -62,6 +68,7 @@ type CollectorConfig struct {
 	Interval      time.Duration
 	MinConfidence int
 	Fetcher       Fetcher
+	Outages       OutageTracker
 	Repo          Repository
 	Emitter       Emitter
 	State         StateRecorder
@@ -131,52 +138,11 @@ func (c *Collector) tick(ctx context.Context) {
 }
 
 func (c *Collector) tickOutages(ctx context.Context) (int64, error) {
-	body, err := c.cfg.Fetcher.FetchOutages(ctx)
+	outages, err := c.cfg.Fetcher.FetchOutages(ctx)
 	if err != nil {
 		return 0, err
 	}
-
-	ids := make([]string, 0, len(body.Annotations))
-	for _, a := range body.Annotations {
-		ids = append(ids, a.ID)
-	}
-
-	known, err := c.cfg.Repo.KnownOutageIDs(ctx, ids)
-	if err != nil {
-		return 0, err
-	}
-
-	now := time.Now().UTC()
-	emitted := int64(0)
-	for _, a := range body.Annotations {
-		if known[a.ID] {
-			continue
-		}
-		rawBytes, _ := json.Marshal(a)
-		raw := json.RawMessage(rawBytes)
-		row := OutageRow{
-			ID:         a.ID,
-			StartedAt:  a.StartDate,
-			EndedAt:    a.EndDate,
-			Locations:  pq.StringArray(a.Locations),
-			ASNs:       pq.Int32Array(a.ASNs),
-			Cause:      a.Reason,
-			OutageType: a.OutageType,
-			Payload:    raw,
-		}
-		if uerr := c.cfg.Repo.UpsertOutage(ctx, row); uerr != nil {
-			c.logger.Warn("upsert outage", "id", a.ID, "err", uerr)
-			continue
-		}
-		c.cfg.Emitter.Emit(events.Event{
-			Topic:     events.TopicInternetOutage,
-			Timestamp: now,
-			Source:    Name,
-			Payload:   raw,
-		})
-		emitted++
-	}
-	return emitted, nil
+	return c.cfg.Outages.Track(ctx, outages)
 }
 
 func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
@@ -195,24 +161,13 @@ func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
+	var failed error
 	now := time.Now().UTC()
 	emitted := int64(0)
 	for _, e := range body.Events {
-		if known[e.ID] {
-			continue
-		}
 		enriched := EnrichedHijack{HijackEvent: e}
-		if c.cfg.Enricher != nil && len(e.Prefixes) > 0 {
-			if ip, ok := representativeIP(e.Prefixes[0]); ok {
-				if v, lerr := c.cfg.Enricher.Lookup(ctx, ip); lerr == nil {
-					enriched.Enrichment = &Enrichment{
-						Country:         v.Country,
-						AbuseConfidence: v.AbuseConfidence,
-						ISP:             v.ISP,
-						CheckedIP:       ip,
-					}
-				}
-			}
+		if !known[e.ID] {
+			enriched.Enrichment = c.enrich(ctx, e)
 		}
 		rawBytes, _ := json.Marshal(enriched)
 		raw := json.RawMessage(rawBytes)
@@ -223,12 +178,16 @@ func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
 			DurationSec: e.DurationSec,
 			Confidence:  e.Confidence,
 			HijackerASN: e.HijackerASN,
-			VictimASNs:  pq.Int32Array(e.VictimASNs),
+			VictimASNs:  pq.Int64Array(e.VictimASNs),
 			Prefixes:    e.Prefixes,
 			Payload:     raw,
 		}
 		if uerr := c.cfg.Repo.UpsertHijack(ctx, row); uerr != nil {
 			c.logger.Warn("upsert hijack", "id", e.ID, "err", uerr)
+			failed = uerr
+			continue
+		}
+		if known[e.ID] {
 			continue
 		}
 		c.cfg.Emitter.Emit(events.Event{
@@ -239,7 +198,27 @@ func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
 		})
 		emitted++
 	}
-	return emitted, nil
+	return emitted, failed
+}
+
+func (c *Collector) enrich(ctx context.Context, e HijackEvent) *Enrichment {
+	if c.cfg.Enricher == nil || len(e.Prefixes) == 0 {
+		return nil
+	}
+	ip, ok := representativeIP(e.Prefixes[0])
+	if !ok {
+		return nil
+	}
+	v, err := c.cfg.Enricher.Lookup(ctx, ip)
+	if err != nil {
+		return nil
+	}
+	return &Enrichment{
+		Country:         v.Country,
+		AbuseConfidence: v.AbuseConfidence,
+		ISP:             v.ISP,
+		CheckedIP:       ip,
+	}
 }
 
 func representativeIP(cidr string) (string, bool) {

@@ -5,6 +5,7 @@ test_progress.py
 
 from pathlib import Path
 
+import pytest
 from rveng.api.store import IN_MEMORY_DB, InMemoryProgress, SqliteProgress
 
 
@@ -41,7 +42,11 @@ def test_sqlite_unknown_session_is_empty(tmp_path: Path):
     assert progress.solved("nobody") == set()
 
 
-def test_sqlite_in_memory_creates_no_file(tmp_path: Path):
+def test_sqlite_in_memory_creates_no_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)
     progress = SqliteProgress(IN_MEMORY_DB)
     progress.mark_solved("s1", "05-find-the-gate")
     assert progress.solved("s1") == {"05-find-the-gate"}

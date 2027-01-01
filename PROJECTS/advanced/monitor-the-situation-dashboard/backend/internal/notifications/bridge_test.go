@@ -1,0 +1,227 @@
+// ©AngelaMos | 2026
+// bridge_test.go
+
+package notifications_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/cenkalti/backoff/v4"
+	"github.com/stretchr/testify/require"
+
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/alerts"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/notifications"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
+)
+
+type fixedRules struct {
+	alerts.Repository
+	rules []alerts.Rule
+}
+
+func (f fixedRules) ListAll(context.Context) ([]alerts.Rule, error) {
+	return f.rules, nil
+}
+
+func isPermanent(err error) bool {
+	var permanent *backoff.PermanentError
+	return errors.As(err, &permanent)
+}
+
+func TestBridge_OnlyTemporaryFailuresAreWorthARetry(t *testing.T) {
+	cases := map[string]struct {
+		network   *outside
+		permanent bool
+	}{
+		"deleted webhook": {&outside{status: http.StatusNotFound}, true},
+		"rate limited": {
+			&outside{status: http.StatusTooManyRequests},
+			false,
+		},
+		"service down": {
+			&outside{status: http.StatusServiceUnavailable},
+			false,
+		},
+		"no connection": {&outside{err: errors.New("i/o timeout")}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := newAPI(t, tc.network)
+			ch := alerts.Channel{
+				ID: a.store(
+					t, notifications.ChannelTypeDiscord, discordURL),
+				UserID: a.userID,
+				Type:   notifications.ChannelTypeDiscord,
+			}
+			err := notifications.NewBridge(a.service, a.logger).
+				SendAlert(t.Context(), ch, "hello")
+
+			require.Error(t, err)
+			require.Equal(t, tc.permanent, isPermanent(err))
+			require.NotContains(t, err.Error(), "SECRET")
+		})
+	}
+}
+
+func TestBridge_AChannelThatRefusesAlertsGetsNoMore(t *testing.T) {
+	const slack, discord = notifications.ChannelTypeSlack,
+		notifications.ChannelTypeDiscord
+	webhooks := map[string]string{slack: slackURL, discord: discordURL}
+	network := &outside{}
+	a := newAPI(t, network)
+	bridge := notifications.NewBridge(a.service, a.logger)
+
+	for name, tc := range map[string]struct {
+		channelType string
+		status      int
+		refused     bool
+	}{
+		"Slack webhook removed":     {slack, http.StatusNotFound, true},
+		"Slack channel archived":    {slack, http.StatusGone, true},
+		"Slack restricts posting":   {slack, http.StatusForbidden, false},
+		"Discord webhook deleted":   {discord, http.StatusNotFound, true},
+		"Discord token replaced":    {discord, http.StatusUnauthorized, true},
+		"Discord blocks the server": {discord, http.StatusForbidden, false},
+		"Discord is busy":           {discord, http.StatusTooManyRequests, false},
+		"Discord is down":           {discord, http.StatusBadGateway, false},
+		"Discord got a bad message": {discord, http.StatusBadRequest, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ch := alerts.Channel{
+				ID:     a.store(t, tc.channelType, webhooks[tc.channelType]),
+				UserID: a.userID,
+				Type:   tc.channelType,
+			}
+			network.answer(tc.status)
+
+			require.Error(t, bridge.SendAlert(t.Context(), ch, "hello"))
+
+			require.Equal(t, tc.refused, a.isInvalid(t, ch.ID))
+			usable, err := bridge.LoadChannels(t.Context(), a.userID)
+			require.NoError(t, err)
+			require.Equal(t, !tc.refused, slices.Contains(usable, ch))
+		})
+	}
+}
+
+func TestBridge_DecryptsAChannelOnlyToSend(t *testing.T) {
+	network := &outside{status: http.StatusOK}
+	a := newAPI(t, network)
+	id := a.store(t, notifications.ChannelTypeSlack, slackURL)
+	a.enc = encryptor(t, 8)
+	unreadable := a.store(t, notifications.ChannelTypeSlack, slackURL)
+	bridge := notifications.NewBridge(a.service, a.logger)
+
+	channels, err := bridge.LoadChannels(t.Context(), a.userID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []alerts.Channel{
+		{ID: id, UserID: a.userID, Type: notifications.ChannelTypeSlack},
+		{
+			ID: unreadable, UserID: a.userID,
+			Type: notifications.ChannelTypeSlack,
+		},
+	}, channels)
+
+	for _, ch := range channels {
+		err := bridge.SendAlert(t.Context(), ch, "hello")
+		if ch.ID == id {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "decrypt")
+			require.True(t, isPermanent(err))
+		}
+	}
+	require.Equal(t, []string{slackURL}, network.Requests())
+}
+
+func TestBridge_AlertTextCannotMentionAnyone(t *testing.T) {
+	const title = "<!channel> @everyone R&D <https://example.com|invoice>"
+	network := &outside{status: http.StatusOK}
+	a := newAPI(t, network)
+	bridge := notifications.NewBridge(a.service, a.logger)
+	for channelType, url := range map[string]string{
+		notifications.ChannelTypeSlack:   slackURL,
+		notifications.ChannelTypeDiscord: discordURL,
+	} {
+		require.NoError(t, bridge.SendAlert(t.Context(), alerts.Channel{
+			ID:     a.store(t, channelType, url),
+			UserID: a.userID,
+			Type:   channelType,
+		}, title))
+	}
+
+	for i, url := range network.Requests() {
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(network.bodies[i]), &body))
+		if url == slackURL {
+			require.Equal(t, "&lt;!channel&gt; @everyone R&amp;D "+
+				"&lt;https://example.com|invoice&gt;", body["text"])
+			continue
+		}
+		require.Equal(t, title, body["content"])
+		require.Equal(t,
+			map[string]any{"parse": []any{}}, body["allowed_mentions"])
+	}
+}
+
+func TestFailedCallsLeaveNoSecretInHistoryOrLogs(t *testing.T) {
+	a := newAPI(t, &outside{err: errors.New("i/o timeout")})
+	a.store(t, notifications.ChannelTypeSlack, slackURL)
+	a.store(t, notifications.ChannelTypeDiscord, discordURL)
+	code := a.registerBot(t)
+	_, err := a.db.Exec(`
+		UPDATE telegram_webhooks
+		   SET chat_id = 111, pending_link = false, link_code = NULL
+		 WHERE link_code = $1`, code)
+	require.NoError(t, err)
+
+	repo := alerts.NewRepository(a.db)
+	rule := alerts.Rule{
+		UserID: a.userID, Name: "every entry",
+		Topic: string(events.TopicKEVAdded), Enabled: true,
+	}
+	require.NoError(t, repo.Create(t.Context(), &rule))
+	bridge := notifications.NewBridge(a.service, a.logger)
+	engine := alerts.NewEngine(alerts.EngineConfig{
+		Repo:          fixedRules{repo, []alerts.Rule{rule}},
+		Notifier:      bridge,
+		Loader:        bridge,
+		Cooldowns:     alerts.NewRedisCooldown(testdb.Redis(t)),
+		Logger:        a.logger,
+		RetryInterval: 1,
+		RetryWindow:   1,
+	})
+	loaded, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, engine.RefreshLoop(loaded), context.Canceled)
+	engine.Evaluate(t.Context(), events.Event{
+		Topic:   events.TopicKEVAdded,
+		Payload: map[string]any{"cveID": "CVE-2026-0001"},
+	})
+	engine.Wait()
+	require.Equal(t, http.StatusNoContent, a.request(t,
+		http.MethodDelete, telegramPath, nil, nil))
+
+	var raw []byte
+	require.NoError(t, a.db.Get(&raw,
+		`SELECT delivery_errors FROM alert_history`))
+	var failures map[string]string
+	require.NoError(t, json.Unmarshal(raw, &failures))
+	require.Len(t, failures, 3)
+	logs := a.logs.String()
+	for _, reported := range []string{
+		"alerts: deliver failed",
+		"failed to auto-register telegram webhook",
+		"failed to delete telegram webhook on unlink",
+	} {
+		require.Contains(t, logs, reported)
+	}
+	require.NotContains(t, string(raw), "SECRET")
+	require.NotContains(t, logs, "SECRET")
+}

@@ -48,7 +48,7 @@ export type CatalogEntry = z.infer<typeof catalogEntrySchema>
 export const sourceStatSchema = z.object({
   name: z.string(),
   kind: z.string(),
-  license: z.string().optional(),
+  license: z.string().nullish(),
   records: z.number(),
 })
 

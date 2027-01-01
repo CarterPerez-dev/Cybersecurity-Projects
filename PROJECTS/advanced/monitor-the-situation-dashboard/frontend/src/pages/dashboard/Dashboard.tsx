@@ -1,6 +1,7 @@
 // ©AngelaMos | 2026
 // Dashboard.tsx
 
+import { useHasPrices } from '@/api/hooks'
 import { Globe } from '@/pages/globe/Globe'
 import { BGPHijackPanel } from '@/pages/panels/BGPHijackPanel'
 import { BTCPanel } from '@/pages/panels/BTCPanel'
@@ -29,6 +30,7 @@ export function Dashboard(): React.ReactElement {
   useDashboardLifecycle()
   presentationMode.useGlobalShortcut()
   const isPresentation = useUIStore((s) => s.presentationMode)
+  const hasPrices = useHasPrices()
 
   const rootClass = isPresentation
     ? `${styles.root} ${styles.presentation}`
@@ -44,10 +46,12 @@ export function Dashboard(): React.ReactElement {
       <TimezoneTickerBar />
       <main className={styles.grid}>
         <aside className={styles.left}>
-          <div className={styles.group}>
-            <BTCPanel />
-            <ETHPanel />
-          </div>
+          {hasPrices && (
+            <div className={styles.group}>
+              <BTCPanel />
+              <ETHPanel />
+            </div>
+          )}
           <div className={styles.group}>
             <SpaceWeatherPanel />
             <ISSPanel />

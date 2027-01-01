@@ -1,42 +1,6 @@
 [
-  {
-    "time_tag": "2026-09-02T10:41:00",
-    "active": false,
-    "source": "ACE",
-    "proton_speed": 391.71,
-    "proton_temperature": 33258,
-    "proton_density": 2.18
-  },
-  {
-    "time_tag": "2026-09-02T10:40:06",
-    "active": false,
-    "source": "IMAP",
-    "proton_speed": 396.68,
-    "proton_temperature": 34110,
-    "proton_density": 2.31
-  },
-  {
-    "time_tag": "2026-09-02T10:40:00",
-    "active": true,
-    "source": "SOLAR1",
-    "proton_speed": 391.3,
-    "proton_temperature": 31004,
-    "proton_density": 2.09
-  },
-  {
-    "time_tag": "2026-09-02T10:39:00",
-    "active": true,
-    "source": "SOLAR1",
-    "proton_speed": null,
-    "proton_temperature": null,
-    "proton_density": null
-  },
-  {
-    "time_tag": "2026-09-02T10:38:00",
-    "active": true,
-    "source": "SOLAR1",
-    "proton_speed": 388.4,
-    "proton_temperature": 30115,
-    "proton_density": 2.02
-  }
+  {"time_tag": "2026-12-27T05:18:00", "active": false, "source": "ACE", "proton_speed": 419.39, "proton_temperature": 97809, "proton_density": 0.41, "proton_vx_gse": null, "proton_vy_gse": null, "proton_vz_gse": null, "proton_vx_gsm": null, "proton_vy_gsm": null, "proton_vz_gsm": null, "proton_sample_size": 1, "alpha_speed": null, "alpha_temperature": null, "alpha_density": null, "alpha_vx_gse": null, "alpha_vy_gse": null, "alpha_vz_gse": null, "alpha_vx_gsm": null, "alpha_vy_gsm": null, "alpha_vz_gsm": null, "alpha_sample_size": null, "max_convergence_flag": 0, "max_data_flag": 0, "max_error_count_flag": 0, "max_processing_flag": 0, "max_range_flag": 0, "max_sample_count_flag": 0, "max_telemetry_flag": 0, "overall_quality": 0},
+  {"time_tag": "2026-12-27T05:17:10", "active": false, "source": "IMAP", "proton_speed": 406.96, "proton_temperature": 55537, "proton_density": 4.86, "proton_vx_gse": null, "proton_vy_gse": null, "proton_vz_gse": null, "proton_vx_gsm": null, "proton_vy_gsm": null, "proton_vz_gsm": null, "proton_sample_size": 1, "alpha_speed": null, "alpha_temperature": null, "alpha_density": null, "alpha_vx_gse": null, "alpha_vy_gse": null, "alpha_vz_gse": null, "alpha_vx_gsm": null, "alpha_vy_gsm": null, "alpha_vz_gsm": null, "alpha_sample_size": null, "max_convergence_flag": 0, "max_data_flag": 0, "max_error_count_flag": 0, "max_processing_flag": 0, "max_range_flag": 0, "max_sample_count_flag": 0, "max_telemetry_flag": 0, "overall_quality": 0},
+  {"time_tag": "2026-12-27T05:16:00", "active": true, "source": "SOLAR1", "proton_speed": 398.5, "proton_temperature": 99274, "proton_density": 1.89, "proton_vx_gse": -396.3, "proton_vy_gse": 19.1, "proton_vz_gse": 37.8, "proton_vx_gsm": -396.3, "proton_vy_gsm": 18.3, "proton_vz_gsm": 38.2, "proton_sample_size": 1, "alpha_speed": null, "alpha_temperature": null, "alpha_density": null, "alpha_vx_gse": null, "alpha_vy_gse": null, "alpha_vz_gse": null, "alpha_vx_gsm": null, "alpha_vy_gsm": null, "alpha_vz_gsm": null, "alpha_sample_size": null, "max_convergence_flag": 0, "max_data_flag": 0, "max_error_count_flag": 0, "max_processing_flag": 0, "max_range_flag": 0, "max_sample_count_flag": 0, "max_telemetry_flag": 0, "overall_quality": 0},
+  {"time_tag": "2026-12-27T05:15:00", "active": true, "source": "SOLAR1", "proton_speed": 401.1, "proton_temperature": 114009, "proton_density": 1.82, "proton_vx_gse": -398.3, "proton_vy_gse": 22.8, "proton_vz_gse": 40.9, "proton_vx_gsm": -398.3, "proton_vy_gsm": 21.9, "proton_vz_gsm": 41.4, "proton_sample_size": 1, "alpha_speed": null, "alpha_temperature": null, "alpha_density": null, "alpha_vx_gse": null, "alpha_vy_gse": null, "alpha_vz_gse": null, "alpha_vx_gsm": null, "alpha_vy_gsm": null, "alpha_vz_gsm": null, "alpha_sample_size": null, "max_convergence_flag": 0, "max_data_flag": 0, "max_error_count_flag": 0, "max_processing_flag": 0, "max_range_flag": 0, "max_sample_count_flag": 0, "max_telemetry_flag": 0, "overall_quality": 0}
 ]

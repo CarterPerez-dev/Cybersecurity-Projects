@@ -5,16 +5,12 @@ test_db_scanner.py
 
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from dlp_scanner.config import ScanConfig
 from dlp_scanner.detectors.registry import DetectorRegistry
-from dlp_scanner.scanners.db_scanner import (
-    DatabaseScanner,
-    _extract_mongo_strings,
-)
+from dlp_scanner.scanners.db_scanner import DatabaseScanner
 
 
 @pytest.fixture
@@ -118,8 +114,7 @@ class TestDatabaseScanner:
         sqlite_db_with_pii: str,
     ) -> None:
         result = db_scanner.scan(sqlite_db_with_pii)
-        for finding in result.findings:
-            assert (finding.location.source_type == "database")
+        assert {f.location.source_type for f in result.findings} == {"database"}
 
     def test_findings_have_table_name(
         self,
@@ -127,8 +122,7 @@ class TestDatabaseScanner:
         sqlite_db_with_pii: str,
     ) -> None:
         result = db_scanner.scan(sqlite_db_with_pii)
-        for finding in result.findings:
-            assert (finding.location.table_name == "employees")
+        assert {f.location.table_name for f in result.findings} == {"employees"}
 
     def test_unsupported_scheme_errors(
         self,
@@ -151,8 +145,8 @@ class TestDatabaseScanner:
         sqlite_db_with_pii: str,
     ) -> None:
         result = db_scanner.scan(sqlite_db_with_pii)
-        for finding in result.findings:
-            assert finding.remediation
+        assert len(result.findings) == 4
+        assert all(f.remediation for f in result.findings)
 
     def test_table_exclude_filter(
         self,
@@ -163,11 +157,11 @@ class TestDatabaseScanner:
         conn.execute("CREATE TABLE users "
                      "(id INTEGER, ssn TEXT)")
         conn.execute("INSERT INTO users "
-                     "VALUES (1, '123-45-6789')")
+                     "VALUES (1, '456-78-9012')")
         conn.execute("CREATE TABLE audit_log "
                      "(id INTEGER, note TEXT)")
         conn.execute("INSERT INTO audit_log "
-                     "VALUES (1, '987-65-4321')")
+                     "VALUES (1, '234-56-7890')")
         conn.commit()
         conn.close()
 
@@ -178,6 +172,7 @@ class TestDatabaseScanner:
 
         result = scanner.scan(f"sqlite:///{db_path}")
         assert result.targets_scanned == 1
+        assert {f.location.table_name for f in result.findings} == {"users"}
 
     def test_table_include_filter(
         self,
@@ -188,11 +183,11 @@ class TestDatabaseScanner:
         conn.execute("CREATE TABLE users "
                      "(id INTEGER, ssn TEXT)")
         conn.execute("INSERT INTO users "
-                     "VALUES (1, '123-45-6789')")
+                     "VALUES (1, '456-78-9012')")
         conn.execute("CREATE TABLE logs "
                      "(id INTEGER, msg TEXT)")
         conn.execute("INSERT INTO logs "
-                     "VALUES (1, '987-65-4321')")
+                     "VALUES (1, '234-56-7890')")
         conn.commit()
         conn.close()
 
@@ -203,71 +198,4 @@ class TestDatabaseScanner:
 
         result = scanner.scan(f"sqlite:///{db_path}")
         assert result.targets_scanned == 1
-
-
-class TestExtractMongoStrings:
-    def test_simple_strings(self) -> None:
-        doc: dict[str,
-                  Any] = {
-                      "name": "John",
-                      "email": "john@test.com",
-                  }
-        parts: list[str] = []
-        _extract_mongo_strings(doc, parts)
-        assert len(parts) == 2
-
-    def test_nested_doc(self) -> None:
-        doc: dict[str,
-                  Any] = {
-                      "user": {
-                          "name": "Jane",
-                          "ssn": "123-45-6789",
-                      }
-                  }
-        parts: list[str] = []
-        _extract_mongo_strings(doc, parts)
-        assert any("user.name" in p for p in parts)
-        assert any("user.ssn" in p for p in parts)
-
-    def test_skips_id_field(self) -> None:
-        doc: dict[str,
-                  Any] = {
-                      "_id": "abc123",
-                      "name": "Test",
-                  }
-        parts: list[str] = []
-        _extract_mongo_strings(doc, parts)
-        assert len(parts) == 1
-        assert "name" in parts[0]
-
-    def test_list_values(self) -> None:
-        doc: dict[str, Any] = {"emails": ["a@b.com", "c@d.com"]}
-        parts: list[str] = []
-        _extract_mongo_strings(doc, parts)
-        assert len(parts) == 2
-
-    def test_empty_strings_skipped(self) -> None:
-        doc: dict[str,
-                  Any] = {
-                      "name": "",
-                      "bio": "  ",
-                  }
-        parts: list[str] = []
-        _extract_mongo_strings(doc, parts)
-        assert len(parts) == 0
-
-    def test_nested_list_of_dicts(self) -> None:
-        doc: dict[str,
-                  Any] = {
-                      "records": [
-                          {
-                              "value": "secret"
-                          },
-                          {
-                              "value": "data"
-                          },
-                      ]
-                  }
-        parts: list[str] = []
-        _extract_mongo_strings(doc, parts)
-        assert len(parts) == 2
+        assert {f.location.table_name for f in result.findings} == {"users"}

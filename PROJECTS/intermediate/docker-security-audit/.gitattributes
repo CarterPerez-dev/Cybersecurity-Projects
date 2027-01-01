@@ -1,0 +1,7 @@
+# ©AngelaMos | 2026
+# .gitattributes
+
+* text=auto eol=lf
+**/fixtures/** -text
+**/seeds/** -text
+**/testdata/** -text

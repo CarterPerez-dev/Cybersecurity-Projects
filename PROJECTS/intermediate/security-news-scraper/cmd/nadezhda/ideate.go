@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,10 +21,13 @@ import (
 
 const defaultIdeateTop = 10
 
+var errAIOff = errors.New("AI is set up but turned off, check ai.enabled in the config file and " + setup.EnvProvider + " in the shell")
+
 var (
 	ideateTop      int
 	ideateSince    string
 	ideateProvider string
+	ideateModel    string
 	ideateForce    bool
 )
 
@@ -37,6 +41,7 @@ func init() {
 	ideateCmd.Flags().IntVar(&ideateTop, "top", defaultIdeateTop, "ideate the top N ranked clusters")
 	ideateCmd.Flags().StringVar(&ideateSince, "since", "", "only clusters active within this window (e.g. 24h, 168h)")
 	ideateCmd.Flags().StringVar(&ideateProvider, "provider", "", "override the configured provider: qwen|openai|anthropic|gemini")
+	ideateCmd.Flags().StringVar(&ideateModel, "model", "", "override the model of the chosen provider")
 	ideateCmd.Flags().BoolVar(&ideateForce, "force", false, "re-ideate clusters that already have a note for this provider")
 	rootCmd.AddCommand(ideateCmd)
 }
@@ -53,6 +58,11 @@ func runIdeate(cmd *cobra.Command, args []string) error {
 		aiCfg.Enabled = true
 	}
 	if !aiCfg.Enabled {
+		if saved, err := setup.Load(); err != nil {
+			return err
+		} else if saved.Provider != "" {
+			return errAIOff
+		}
 		if !isInteractive(cmd) {
 			return fmt.Errorf("AI is not set up — run `nadezhda ai` to configure a provider")
 		}
@@ -66,12 +76,15 @@ func runIdeate(cmd *cobra.Command, args []string) error {
 		}
 		aiCfg = cfg.AI
 		if !aiCfg.Enabled {
-			return fmt.Errorf("AI still not configured after setup")
+			return errAIOff
 		}
 		if aiCfg.Provider == ai.ProviderQwen && !setup.OllamaReachable(aiCfg.Qwen.BaseURL) {
 			fmt.Fprintln(cmd.OutOrStdout(), "Ollama isn't reachable yet — finish the steps above, then run: nadezhda ideate")
 			return nil
 		}
+	}
+	if ideateModel != "" {
+		aiCfg.Selected().Model = ideateModel
 	}
 	provider, err := ai.Factory(aiCfg)
 	if err != nil {
@@ -109,16 +122,10 @@ func runIdeate(cmd *cobra.Command, args []string) error {
 
 	for _, s := range scored {
 		cid := s.Cluster.ClusterID
-		if !ideateForce {
-			exists, err := st.AINoteExists(cid, provider.Name())
-			if err != nil {
-				return err
-			}
-			if exists {
-				skipped++
-				fmt.Fprintf(out, "skip cluster %d (already ideated by %s; use --force)\n", cid, provider.Name())
-				continue
-			}
+		if !ideateForce && slices.ContainsFunc(s.Cluster.Notes, func(n store.AINote) bool { return n.Provider == provider.Name() }) {
+			skipped++
+			fmt.Fprintf(out, "skip cluster %d (already ideated by %s; use --force)\n", cid, provider.Name())
+			continue
 		}
 
 		res, err := provider.Generate(ctx, ai.RequestFromCluster(s.Cluster))
@@ -133,24 +140,11 @@ func runIdeate(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
-		angles, err := json.Marshal(res.Angles)
-		if err != nil {
-			return err
-		}
-		note := store.AINote{
-			ClusterID:  cid,
-			Provider:   provider.Name(),
-			Summary:    res.Summary,
-			Why:        res.Why,
-			AnglesJSON: string(angles),
-			Format:     res.Format,
-			CreatedAt:  time.Now().Unix(),
-		}
-		if err := st.InsertAINote(note); err != nil {
-			return err
-		}
 		generated++
 		printIdeation(out, s, res)
+		if err := saveNote(st, s.Cluster, provider.Name(), res); err != nil {
+			return err
+		}
 	}
 
 	fmt.Fprintf(out, "\nideated %d, skipped %d, refused %d, failed %d (provider: %s)\n", generated, skipped, refused, failed, provider.Name())
@@ -158,6 +152,30 @@ func runIdeate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("all %d ideation attempts failed", failed)
 	}
 	return nil
+}
+
+func saveNote(st *store.Store, c store.DigestCluster, provider string, res ai.IdeationResult) error {
+	angles, err := json.Marshal(res.Angles)
+	if err != nil {
+		return fmt.Errorf("save note: %w", err)
+	}
+	return st.InsertAINote(store.AINote{
+		ArticleID:  newestArticle(c),
+		Provider:   provider,
+		Summary:    res.Summary,
+		Why:        res.Why,
+		AnglesJSON: string(angles),
+		Format:     res.Format,
+		CreatedAt:  time.Now().Unix(),
+	})
+}
+
+func newestArticle(c store.DigestCluster) int64 {
+	var newest int64
+	for _, a := range c.Articles {
+		newest = max(newest, a.ID)
+	}
+	return newest
 }
 
 func printIdeation(out io.Writer, s rank.Scored, res ai.IdeationResult) {

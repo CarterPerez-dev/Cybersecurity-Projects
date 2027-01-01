@@ -8,17 +8,19 @@ require "../github/client"
 require "./rotator"
 
 module CRE::Rotators
-  # GithubPatRotator manages fine-grained Personal Access Tokens. It uses an
+  # GithubPatRotator shows the 4-step contract against an HTTP API that issues
+  # tokens. It runs only against an emulator such as docker/fake-github, because
+  # GitHub has no API that creates or deletes personal access tokens. It uses an
   # admin/issuer bearer to create the new PAT and to delete the old one.
   #
   # Required Credential.tags:
   #   "name"       - PAT label
-  #   "old_pat_id" - the GitHub PAT id to revoke on commit
   #   "scopes"     - JSON-encoded array of scope strings (e.g. ["repo","read:org"])
+  #   Optional "old_pat_id" - the PAT id to revoke on commit, or several
+  #   separated by commas; every rotation sets it to the PAT it issued and
+  #   keeps the ones it could not revoke
   #   Optional "expires_in_days" - default 90
   class GithubPatRotator < Rotator
-    register_as :github_pat
-
     def initialize(@client : Github::Client)
     end
 
@@ -54,7 +56,7 @@ module CRE::Rotators
 
     def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
       _ = c
-      probe = Github::Client.new(String.new(s.ciphertext))
+      probe = Github::Client.new(String.new(s.ciphertext), @client.api_base)
       probe.me
       true
     rescue
@@ -63,16 +65,32 @@ module CRE::Rotators
 
     def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = c
-      old = s.metadata["old_pat_id"]?
-      return if old.nil? || old.empty?
-      @client.delete_pat(old.to_i64)
+      old_pats(s).each do |id|
+        @client.delete_pat(id.to_i64)
+      rescue ex : Github::GithubError
+        # A token that is already gone is what this step is for.
+        raise ex unless ex.status == 404
+      end
+    end
+
+    def needs_delivery? : Bool
+      true
+    end
+
+    def next_tags(s : Domain::NewSecret, committed : Bool) : Hash(String, String)
+      still_valid = committed ? [] of String : old_pats(s)
+      {"old_pat_id" => (still_valid << s.metadata["new_pat_id"]).join(',')}
     end
 
     def rollback_apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = c
       new_id = s.metadata["new_pat_id"]?
       return if new_id.nil? || new_id.empty?
-      @client.delete_pat(new_id.to_i64) rescue nil
+      @client.delete_pat(new_id.to_i64)
+    end
+
+    private def old_pats(s : Domain::NewSecret) : Array(String)
+      (s.metadata["old_pat_id"]? || "").split(',', remove_empty: true)
     end
   end
 end

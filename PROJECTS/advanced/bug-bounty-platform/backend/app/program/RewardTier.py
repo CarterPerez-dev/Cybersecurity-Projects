@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
@@ -17,6 +17,7 @@ from sqlalchemy.orm import (
 
 from config import (
     CURRENCY_MAX_LENGTH,
+    Currency,
     SafeEnum,
     Severity,
 )
@@ -35,6 +36,9 @@ class RewardTier(Base, UUIDMixin, TimestampMixin):
     Bounty reward tier by severity for a program
     """
     __tablename__ = "reward_tiers"
+    __table_args__ = (UniqueConstraint("program_id",
+                                       "severity"),
+                      )
 
     program_id: Mapped[UUID] = mapped_column(
         ForeignKey("programs.id",
@@ -51,7 +55,7 @@ class RewardTier(Base, UUIDMixin, TimestampMixin):
 
     currency: Mapped[str] = mapped_column(
         String(CURRENCY_MAX_LENGTH),
-        default = "USD",
+        default = Currency.USD,
     )
 
     program: Mapped[Program] = relationship(

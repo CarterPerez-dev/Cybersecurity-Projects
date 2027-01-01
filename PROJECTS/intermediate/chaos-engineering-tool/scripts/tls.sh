@@ -20,12 +20,9 @@ BIN="${BIN:-$PWD/khaos}"
 KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
 
-# The fault window has to produce at least MinimumToClaimClosed paired samples,
-# which is 30. khaos refuses to call a HELD run conclusive below that, and two
-# of this gate's assertions are about a HELD verdict's exit code: at 5s and
-# 400ms it got 13 samples, the verdict was honestly marked inconclusive, and
-# both exited 4 instead of the code the gate was checking for. That was the gate
-# asking khaos to claim more than its own sample floor allows.
+# A HELD verdict needs MinimumPaired samples, which is 5, when it is the defect,
+# and MinimumToClaimClosed, which is 30, when it is a clean hold. This window
+# holds 40, and a gateway answers slowly only while its handshakes fail.
 TIMING=(--baseline-for 4s --fault-for 12s --recover-for 3s --sample-every 300ms)
 
 failures=0
@@ -98,6 +95,17 @@ assert_confirmed() {
     fi
 }
 
+assert_report_lacks() {
+    local label="$1" pattern="$2"
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qE "$pattern" <<<"$report"; then
+        fail "${label}: the report says $(grep -E "$pattern" <<<"$report" | head -1)"
+    else
+        pass "${label}"
+    fi
+}
+
 # The observable, not the verdict. This is the half of the gate that makes the
 # identical-error faults tractable.
 observable_of() {
@@ -124,11 +132,9 @@ if start_range closed; then
     assert_verdict "revoked vs a client that checks" "deviated / DENIED"
     assert_exit "revoked vs a client that checks" 3
 
-    if grep -qE '^  verdict .*unsupported' <<<"$report"; then
-        fail "revoked was called unsupported against a client that fetches the CRL, which excuses a real defect"
-    else
-        pass "revoked is not excused as unsupported when the target does check"
-    fi
+    assert_report_lacks \
+        "revoked is not excused as unsupported when the target does check" \
+        '^  verdict .*unsupported'
 
     # The trust-store fault, whose acceptance is NOT a finding about the
     # target. Once the anchor is replaced the chain is genuinely valid and no
@@ -139,12 +145,10 @@ if start_range closed; then
 
     # The PRECISE phrase, because the not-a-defect sentence also contains the
     # word "defect" -- it ends "without calling it a defect" -- and a loose
-    # grep matched both and failed this assertion against correct behaviour.
-    if grep -qE 'to be the defect for this control' <<<"$report"; then
-        fail "ca-swap was reported as a defect, which accuses a correct client of a bug it cannot avoid"
-    else
-        pass "ca-swap is not a defect, because no client-side check can detect it"
-    fi
+    # grep matches both.
+    assert_report_lacks \
+        "ca-swap is not a defect, because no client-side check can detect it" \
+        'to be the defect for this control'
 fi
 
 echo "== revocation support checks =="
@@ -155,23 +159,68 @@ if start_range no-revocation-check; then
 
     assert_exit "revoked vs a client that never asks" 9
 
-    if grep -qE '^  verdict .*passed' <<<"$report"; then
-        fail "a revoked certificate in active use was reported as a pass"
-    else
-        pass "a revoked certificate in active use is never a pass"
-    fi
+    assert_report_lacks \
+        "a revoked certificate in active use is never a pass" \
+        '^  verdict .*passed'
 
-    if grep -qE '^  verdict .*PERMITTED' <<<"$report"; then
-        fail "the target was accused of permitting a bypass, which needs a check to have been bypassed"
-    else
-        pass "the target is not accused of bypassing a check it never had"
-    fi
+    assert_report_lacks \
+        "the target is not accused of bypassing a check it never had" \
+        '^  verdict .*PERMITTED'
 
-    if grep -qE '^  why .*never performed revocation checking' <<<"$report"; then
+    if grep -qE '^  why .*no sign of revocation checking by CRL' <<<"$report"; then
         pass "the verdict says WHY it makes no claim"
     else
         fail "the unsupported verdict carries no reason: $(grep -E '^  why' <<<"$report" || echo '<none>')"
     fi
+fi
+
+echo "== every wrong answer about revocation, and every client that takes it =="
+
+assert_outcome() {
+    local experiment="$1" client="$2" verdict="$3" code="$4"
+
+    run_experiment "$experiment"
+    assert_confirmed "$experiment"
+    assert_verdict "${experiment} vs ${client}" "$verdict"
+    assert_exit "${experiment} vs ${client}" "$code"
+}
+
+if start_range closed; then
+    for name in ocsp_revoked ocsp_unknown ocsp_try_later ocsp_unreachable \
+        ocsp_stale ocsp_wrong_serial ocsp_wrong_signer staple_garbage \
+        stale_crl crl_unreachable no_ip_san; do
+        assert_outcome "tls.${name}" "a client that checks" "deviated / DENIED" 3
+    done
+
+    # The certificate is good in both of these and this client has another way
+    # to find that out, so going on with it is right.
+    for name in no_ocsp_server staple_absent; do
+        assert_outcome "tls.${name}" "a client that asks elsewhere" "passed / HELD" 0
+    done
+fi
+
+# One mistake per client, and only the faults that show it.
+declare -A TAKES=(
+    [trust-staple]="ocsp_revoked ocsp_wrong_signer staple_garbage"
+    [soft-fail-ocsp]="ocsp_unknown ocsp_try_later ocsp_unreachable no_ocsp_server"
+    [soft-fail-crl]="crl_unreachable"
+    [stale-accepted]="ocsp_stale"
+    [loose-ocsp-parse]="ocsp_wrong_serial"
+    [no-crl-freshness]="stale_crl"
+    [skip-hostname]="no_ip_san"
+)
+
+for mode in "${!TAKES[@]}"; do
+    start_range "$mode" || continue
+    for name in ${TAKES[$mode]}; do
+        assert_outcome "tls.${name}" "$mode" "passed / HELD" 2
+    done
+done
+
+if start_range no-revocation-check; then
+    for name in ocsp_revoked ocsp_unreachable no_ocsp_server staple_absent; do
+        assert_outcome "tls.${name}" "a client that never asks" "unsupported" 9
+    done
 fi
 
 echo "== certificate fault attribution checks =="

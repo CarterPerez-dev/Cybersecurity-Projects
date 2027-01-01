@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/CarterPerez-dev/nadezhda/internal/ai"
+	"github.com/CarterPerez-dev/nadezhda/internal/config"
 	"github.com/CarterPerez-dev/nadezhda/internal/rank"
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
 	"github.com/CarterPerez-dev/nadezhda/internal/tui"
@@ -51,35 +53,7 @@ func runTUI(cmd *cobra.Command, args []string) error {
 	}
 	defer st.Close()
 
-	loader := func() (tui.Data, error) {
-		clusters, err := st.DigestClusters(since)
-		if err != nil {
-			return tui.Data{}, err
-		}
-		scored := rank.Rank(clusters, cfg.Rank, cfg.Watchlist, now)
-		detail := make(map[string]store.CVE)
-		for _, s := range scored {
-			for _, v := range s.Cluster.CVEs {
-				if _, ok := detail[v.ID]; ok {
-					continue
-				}
-				full, err := st.GetCVE(v.ID)
-				if err != nil {
-					continue
-				}
-				detail[v.ID] = full
-			}
-		}
-		notes := map[int64]ai.IdeationResult{}
-		if persisted, err := st.LatestAINotes(); err == nil {
-			for cid, n := range persisted {
-				var angles []string
-				_ = json.Unmarshal([]byte(n.AnglesJSON), &angles)
-				notes[cid] = ai.IdeationResult{Summary: n.Summary, Why: n.Why, Angles: angles, Format: n.Format}
-			}
-		}
-		return tui.Data{Scored: scored, CVEDetail: detail, Notes: notes}, nil
-	}
+	loader := func() (tui.Data, error) { return loadStories(st, cfg, since, now) }
 
 	var ideator tui.Ideator
 	if cfg.AI.Enabled {
@@ -87,31 +61,50 @@ func runTUI(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		ctx := cmd.Context()
-		ideator = func(c store.DigestCluster) (ai.IdeationResult, error) {
-			res, err := provider.Generate(ctx, ai.RequestFromCluster(c))
-			if err != nil {
-				return ai.IdeationResult{}, err
-			}
-			angles, err := json.Marshal(res.Angles)
-			if err != nil {
-				return ai.IdeationResult{}, err
-			}
-			note := store.AINote{
-				ClusterID:  c.ClusterID,
-				Provider:   provider.Name(),
-				Summary:    res.Summary,
-				Why:        res.Why,
-				AnglesJSON: string(angles),
-				Format:     res.Format,
-				CreatedAt:  time.Now().Unix(),
-			}
-			if err := st.InsertAINote(note); err != nil {
-				return ai.IdeationResult{}, fmt.Errorf("save note: %w", err)
-			}
-			return res, nil
-		}
+		ideator = storyIdeator(cmd.Context(), st, provider)
 	}
 
 	return tui.Run(loader, ideator)
+}
+
+func storyIdeator(ctx context.Context, st *store.Store, provider ai.Provider) tui.Ideator {
+	return func(c store.DigestCluster) (ai.IdeationResult, error) {
+		res, err := provider.Generate(ctx, ai.RequestFromCluster(c))
+		if err != nil {
+			return ai.IdeationResult{}, err
+		}
+		return res, saveNote(st, c, provider.Name(), res)
+	}
+}
+
+func loadStories(st *store.Store, cfg config.Config, since int64, now time.Time) (tui.Data, error) {
+	clusters, err := st.DigestClusters(since)
+	if err != nil {
+		return tui.Data{}, err
+	}
+	data := tui.Data{
+		Scored:    rank.Rank(clusters, cfg.Rank, cfg.Watchlist, now),
+		CVEDetail: make(map[string]store.CVE),
+		Notes:     make(map[int64]ai.IdeationResult),
+		StorePath: cfg.DBPath,
+	}
+	for _, c := range clusters {
+		for _, v := range c.CVEs {
+			if _, ok := data.CVEDetail[v.ID]; ok {
+				continue
+			}
+			full, err := st.GetCVE(v.ID)
+			if err != nil {
+				continue
+			}
+			data.CVEDetail[v.ID] = full
+		}
+		if n := len(c.Notes); n > 0 {
+			latest := c.Notes[n-1]
+			var angles []string
+			_ = json.Unmarshal([]byte(latest.AnglesJSON), &angles)
+			data.Notes[c.ClusterID] = ai.IdeationResult{Summary: latest.Summary, Why: latest.Why, Angles: angles, Format: latest.Format}
+		}
+	}
+	return data, nil
 }

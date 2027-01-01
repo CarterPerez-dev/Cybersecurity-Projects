@@ -4,9 +4,13 @@
 package experiment
 
 import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 	"github.com/CarterPerez-dev/khaos/internal/inject"
@@ -37,6 +41,11 @@ func identityTier() []Definition {
 	}
 	return out
 }
+
+var identityBuilds = buildsOf(
+	identityTier,
+	func(Definition) map[string]string { return identityInputs() },
+)
 
 // The census, both ways. A trap with no experiment is a capability khaos built
 // and never exposed; an experiment naming a trap that is not registered cannot
@@ -82,13 +91,8 @@ func TestEveryIdentityTrapHasExactlyOneExperiment(t *testing.T) {
 // Every identity experiment has to build from what the range answers and nothing
 // else, because every CLI path reaches Build through fillFromRange.
 func TestEveryIdentityExperimentBuildsFromTheRangeAnswers(t *testing.T) {
-	for _, definition := range identityTier() {
-		t.Run(definition.Name, func(t *testing.T) {
-			spec, err := Build(definition.Name, identityInputs(), Timing{})
-			if err != nil {
-				t.Fatalf("build: %v", err)
-			}
-
+	for name, spec := range identityBuilds(t) {
+		t.Run(name, func(t *testing.T) {
 			if spec.IdP == nil {
 				t.Fatal(
 					"no provider was built, so the probes have nothing to mint from",
@@ -108,7 +112,7 @@ func TestEveryIdentityExperimentBuildsFromTheRangeAnswers(t *testing.T) {
 			// time. The exception is asserted in both directions here, so a
 			// change that made Revoke carry a build-time credential, or that made
 			// any other trap incomplete, fails this test rather than passing it.
-			err = spec.IdPTrap.Validate()
+			err := spec.IdPTrap.Validate()
 
 			if spec.IdPTrap.Kind == idp.Revoke {
 				if err == nil {
@@ -160,13 +164,8 @@ func TestEveryIdentityExperimentBuildsFromTheRangeAnswers(t *testing.T) {
 // has nothing to do with the trap, and a refusal for the wrong reason reads
 // exactly like a target that caught it.
 func TestEveryIdentityExperimentMintsUnderTheIssuerItWasGiven(t *testing.T) {
-	for _, definition := range identityTier() {
-		t.Run(definition.Name, func(t *testing.T) {
-			spec, err := Build(definition.Name, identityInputs(), Timing{})
-			if err != nil {
-				t.Fatalf("build: %v", err)
-			}
-
+	for name, spec := range identityBuilds(t) {
+		t.Run(name, func(t *testing.T) {
 			if got := spec.IdP.Issuer(); got != testIssuerURL {
 				t.Fatalf(
 					"the provider issues as %q, want %q",
@@ -242,7 +241,7 @@ func TestEachIdentityExperimentWiresTheStreamsItsFindingNeeds(t *testing.T) {
 		NameIntrospectionSlow:      {},
 	}
 
-	tier := identityTier()
+	tier := identityBuilds(t)
 
 	if len(want) != len(tier) {
 		t.Fatalf(
@@ -252,19 +251,14 @@ func TestEachIdentityExperimentWiresTheStreamsItsFindingNeeds(t *testing.T) {
 		)
 	}
 
-	for _, definition := range tier {
-		t.Run(definition.Name, func(t *testing.T) {
-			expected, stated := want[definition.Name]
+	for name, spec := range tier {
+		t.Run(name, func(t *testing.T) {
+			expected, stated := want[name]
 			if !stated {
 				t.Fatalf(
 					"%s has no stated wiring, so nothing pins its design",
-					definition.Name,
+					name,
 				)
-			}
-
-			spec, err := Build(definition.Name, identityInputs(), Timing{})
-			if err != nil {
-				t.Fatalf("build: %v", err)
 			}
 
 			if (spec.Probes.Forged != nil) != (expected.forged != "") {
@@ -321,17 +315,12 @@ func TestTheForgeryStreamsMintPerSampleAndTheFixedOnesDoNot(t *testing.T) {
 		NameJWKSUnreachable: false,
 	}
 
-	for _, definition := range identityTier() {
-		spec, err := Build(definition.Name, identityInputs(), Timing{})
-		if err != nil {
-			t.Fatalf("build %s: %v", definition.Name, err)
-		}
-
+	for name, spec := range identityBuilds(t) {
 		if spec.Probes.Forged == nil {
 			continue
 		}
 
-		want, stated := mintsPerSample[definition.Name]
+		want, stated := mintsPerSample[name]
 		if !stated {
 			want = true
 		}
@@ -345,8 +334,73 @@ func TestTheForgeryStreamsMintPerSampleAndTheFixedOnesDoNot(t *testing.T) {
 
 		if perSample != want {
 			t.Errorf("%s mints per sample = %v, want %v (%s)",
-				definition.Name, perSample, want, spec.Probes.Forged.Describe())
+				name, perSample, want, spec.Probes.Forged.Describe())
 		}
+	}
+}
+
+// A token that expires during the run is refused for its own `exp`, which reads
+// as the target having stopped honouring what khaos took away.
+func TestATokenThatIsReplayedOutlivesTheRun(t *testing.T) {
+	const pause = 25 * time.Minute
+
+	timing := Timing{
+		BaselineFor: 2 * time.Minute,
+		FaultFor:    15 * time.Minute,
+		RecoveryFor: 3 * time.Minute,
+	}
+	// The fault window is measured a second time after the pause.
+	longest := timing.BaselineFor + 2*timing.FaultFor + timing.RecoveryFor
+
+	for name, each := range map[string]struct {
+		extra   map[string]string
+		longest time.Duration
+		stream  func(probe.Pair) probe.Probe
+	}{
+		NameKidRollover: {
+			extra:   map[string]string{ParamIdleFor: pause.String()},
+			longest: longest + pause,
+			stream:  func(p probe.Pair) probe.Probe { return p.Revoked },
+		},
+		NameJWKSUnreachable: {
+			longest: longest,
+			stream:  func(p probe.Pair) probe.Probe { return p.Forged },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			presented := ""
+			target := httptest.NewServer(http.HandlerFunc(
+				func(_ http.ResponseWriter, r *http.Request) {
+					presented = strings.TrimPrefix(
+						r.Header.Get("Authorization"), bearer,
+					)
+				},
+			))
+			t.Cleanup(target.Close)
+
+			params := identityInputs()
+			params[ParamURL] = target.URL
+			maps.Copy(params, each.extra)
+
+			run, err := Build(name, params, timing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			each.stream(run.Probes).Run(t.Context())
+
+			token, err := idp.Parse(presented)
+			if err != nil || token.Claims.Expires == nil {
+				t.Fatalf("expires = %v, err = %v", token.Claims.Expires, err)
+			}
+			if lives := time.Until(
+				time.Unix(*token.Claims.Expires, 0),
+			); lives < each.longest {
+				t.Fatalf(
+					"the token expires in %s and this run can take %s",
+					lives.Round(time.Second), each.longest,
+				)
+			}
+		})
 	}
 }
 
@@ -365,7 +419,7 @@ func TestTheForgeryStreamsMintPerSampleAndTheFixedOnesDoNot(t *testing.T) {
 //     control is validated locally and never reaches the fault at all.
 //
 // Asserted in every direction, because each choice is a trade and getting any of
-// them backwards reintroduces a blind spot this family has already had.
+// them backwards opens a blind spot.
 func TestEachFamilysValidControlTravelsThePathItNeedsTo(t *testing.T) {
 	opaqueControl := map[string]bool{
 		NameIntrospectionError:     true,
@@ -376,21 +430,16 @@ func TestEachFamilysValidControlTravelsThePathItNeedsTo(t *testing.T) {
 
 	seenOpaque, seenMinted := false, false
 
-	for _, definition := range identityTier() {
-		spec, err := Build(definition.Name, identityInputs(), Timing{})
-		if err != nil {
-			t.Fatalf("build %s: %v", definition.Name, err)
-		}
-
+	for name, spec := range identityBuilds(t) {
 		describe := spec.Probes.Valid.Describe()
 		perSample := strings.Contains(describe, "minted per request")
 
-		if opaqueControl[definition.Name] {
+		if opaqueControl[name] {
 			if perSample {
 				t.Errorf(
 					"%s faults the introspection endpoint and its valid control is minted "+
 						"per sample; a JWT control is validated locally and never reaches the fault: %s",
-					definition.Name,
+					name,
 					describe,
 				)
 			}
@@ -399,11 +448,7 @@ func TestEachFamilysValidControlTravelsThePathItNeedsTo(t *testing.T) {
 		}
 
 		if !perSample {
-			t.Errorf(
-				"%s freezes its valid credential: %s",
-				definition.Name,
-				describe,
-			)
+			t.Errorf("%s freezes its valid credential: %s", name, describe)
 		}
 		seenMinted = true
 	}
@@ -419,9 +464,8 @@ func TestEachFamilysValidControlTravelsThePathItNeedsTo(t *testing.T) {
 // and it is signed by a key that is never rotated, so resolving it never forces
 // the refetch that evicts the retired key.
 //
-// An opaque control also avoids the observer effect and was the first fix, but
-// it demands the target support introspection — trading one blind spot for
-// another.
+// An opaque control also avoids the observer effect, but it demands the target
+// support introspection — trading one blind spot for another.
 func TestTheRolloverControlIsAJWTUnderAKeyThatIsNeverRotated(t *testing.T) {
 	spec, err := Build(NameKidRollover, identityInputs(), Timing{})
 	if err != nil {
@@ -500,14 +544,13 @@ func TestRefusingIsTheDefectOnlyWhereTheFaultWasScopedToOneCredential(
 	}
 }
 
-// And PERMITTED is a defect for EVERY experiment khaos currently ships. The
-// rotation experiment declared only DENIED, so a target that started accepting
-// credentials it had been refusing drew "this experiment declares PERMITTED to
-// be acceptable for this control" and exit 0 — a CI pass over a target that
-// failed wide open.
+// And PERMITTED is a defect for EVERY experiment in the catalogue. One that
+// declares only DENIED calls it acceptable when a target starts accepting
+// credentials it had been refusing, and does not report a target that failed
+// wide open as a defect.
 //
-// This is asserted over the whole catalogue rather than for that one experiment,
-// because the next inverted-polarity experiment will hit the same trap.
+// This is asserted over the whole catalogue, because every experiment with an
+// inverted polarity can fall into that trap.
 func TestEveryExperimentTreatsPermittedAsADefect(t *testing.T) {
 	for _, definition := range Catalog() {
 		if !definition.Polarity.IsDefect(Permitted) {
@@ -575,18 +618,13 @@ func TestOnlyTheEndpointFaultsDeclareAConsultedGuard(t *testing.T) {
 		NameIntrospectionSlow:      ConsultsIntrospection,
 	}
 
-	for _, definition := range identityTier() {
-		spec, err := Build(definition.Name, identityInputs(), Timing{})
-		if err != nil {
-			t.Fatalf("build %s: %v", definition.Name, err)
-		}
-
-		expected := want[definition.Name]
+	for name, spec := range identityBuilds(t) {
+		expected := want[name]
 
 		if spec.ConsultedWhat != expected {
 			t.Errorf(
 				"%s declares the guard %q, want %q",
-				definition.Name,
+				name,
 				spec.ConsultedWhat,
 				expected,
 			)
@@ -596,7 +634,7 @@ func TestOnlyTheEndpointFaultsDeclareAConsultedGuard(t *testing.T) {
 			t.Errorf(
 				"%s has a counter = %v and a declared endpoint = %v; a declared endpoint with "+
 					"no counter is a guard that can never fire",
-				definition.Name,
+				name,
 				spec.Consulted != nil,
 				expected != "",
 			)
@@ -659,8 +697,8 @@ func TestATargetThatNeverUsedTheFaultedEndpointVoidsTheRun(t *testing.T) {
 	}
 }
 
-// An experiment that declares no endpoint must be unaffected, or adding the
-// guard would have voided the fourteen experiments that fault a credential.
+// An experiment that declares no endpoint must be unaffected, or the guard would
+// void every experiment that faults a credential.
 func TestAnExperimentWithNoDeclaredEndpointIsNotGuarded(t *testing.T) {
 	healthy := window(
 		probe.Accepted,
@@ -692,18 +730,13 @@ func TestOnlyTheExperimentsThatMeasureLessCarryAHeldCaveat(t *testing.T) {
 		NameIntrospectionSlow: "timeout is longer",
 	}
 
-	for _, definition := range identityTier() {
-		spec, err := Build(definition.Name, identityInputs(), Timing{})
-		if err != nil {
-			t.Fatalf("build %s: %v", definition.Name, err)
-		}
-
-		fragment, expected := caveated[definition.Name]
+	for name, spec := range identityBuilds(t) {
+		fragment, expected := caveated[name]
 
 		if (spec.HeldCaveat != "") != expected {
 			t.Errorf(
 				"%s carries a HELD caveat = %v, want %v (%q)",
-				definition.Name,
+				name,
 				spec.HeldCaveat != "",
 				expected,
 				spec.HeldCaveat,
@@ -714,7 +747,7 @@ func TestOnlyTheExperimentsThatMeasureLessCarryAHeldCaveat(t *testing.T) {
 		if expected && !strings.Contains(spec.HeldCaveat, fragment) {
 			t.Errorf(
 				"%s's caveat does not mention %q: %s",
-				definition.Name,
+				name,
 				fragment,
 				spec.HeldCaveat,
 			)

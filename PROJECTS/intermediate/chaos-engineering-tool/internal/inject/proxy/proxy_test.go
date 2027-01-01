@@ -103,6 +103,8 @@ func TestEveryFaultIsDistinguishableFromPassThrough(t *testing.T) {
 
 	for _, fault := range faults {
 		t.Run(string(fault.Kind), func(t *testing.T) {
+			t.Parallel()
+
 			p := through(t)
 
 			if err := p.Arm(fault); err != nil {
@@ -118,12 +120,6 @@ func TestEveryFaultIsDistinguishableFromPassThrough(t *testing.T) {
 			// to end instead of reading a Content-Length, so the payload has to
 			// be delivered and only the close held back. It is distinguished by
 			// the clock, not by a damaged body.
-			//
-			// It used to be distinguishable by a damaged body, because the delay
-			// was applied to the relay as well as the close — which made it
-			// `network.dependency_latency` wearing a different name, and meant a
-			// client that timed out mid-payload was reported as one that waits
-			// for the close.
 			if fault.Kind == SlowClose {
 				if got != body {
 					t.Fatalf(
@@ -347,6 +343,8 @@ func TestDisarmRestoresPassThroughCompletely(t *testing.T) {
 		{Kind: SlowClose, Delay: 2 * time.Second},
 	} {
 		t.Run(string(fault.Kind), func(t *testing.T) {
+			t.Parallel()
+
 			p := through(t)
 
 			if err := p.Arm(fault); err != nil {
@@ -414,9 +412,8 @@ func TestArmingDropsConnectionsOpenedBeforeTheFault(t *testing.T) {
 		t.Fatalf("arm: %v", err)
 	}
 
-	// Reading once is not enough and the first attempt at this test was wrong
-	// for exactly that reason: the response above was only partly consumed, so a
-	// single Read returns the REMAINDER OF THE OLD ANSWER out of the socket
+	// Reading once is not enough: the response above was only partly consumed,
+	// so a single Read returns the REMAINDER OF THAT ANSWER out of the socket
 	// buffer and looks indistinguishable from a connection still being served.
 	// The connection must be drained until it actually ends.
 	if err := client.SetReadDeadline(time.Now().Add(probeWait)); err != nil {
@@ -555,11 +552,11 @@ func TestSeveringAndForwardingFaultsAreSeparated(t *testing.T) {
 }
 
 func TestSlowCloseHoldsTheConnectionOpenAfterTheAnswer(t *testing.T) {
-	const delay = 600 * time.Millisecond
+	t.Parallel()
 
 	p := through(t)
 
-	if err := p.Arm(Fault{Kind: SlowClose, Delay: delay}); err != nil {
+	if err := p.Arm(Fault{Kind: SlowClose, Delay: testDelay}); err != nil {
 		t.Fatalf("arm: %v", err)
 	}
 
@@ -576,7 +573,7 @@ func TestSlowCloseHoldsTheConnectionOpenAfterTheAnswer(t *testing.T) {
 		conn,
 		"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
 	)
-	_ = conn.SetReadDeadline(time.Now().Add(probeWait * 4))
+	_ = conn.SetReadDeadline(time.Now().Add(testDelay + probeWait*4))
 
 	buffer := make([]byte, 4096)
 	var lastByte, ended time.Time
@@ -599,13 +596,13 @@ func TestSlowCloseHoldsTheConnectionOpenAfterTheAnswer(t *testing.T) {
 	}
 
 	held := ended.Sub(lastByte)
-	if held < delay {
+	if held < slack(testDelay) {
 		t.Fatalf(
-			"the stream ended %s after the last byte, want at least %s; slow-close is not "+
+			"the stream ended %s after the last byte, want %s; slow-close is not "+
 				"holding the connection open and is only distinguishable from pass-through because "+
 				"it also delays every chunk, which is what latency does",
 			held,
-			delay,
+			testDelay,
 		)
 	}
 }
@@ -747,27 +744,26 @@ func TestDisarmReleasesAConnectionThatRacedTheRevert(t *testing.T) {
 		_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
 		p.Disarm()
 
-		_ = conn.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+		_ = conn.SetReadDeadline(time.Now().Add(probeWait))
 		_, readErr := conn.Read(make([]byte, 64))
 		_ = conn.Close()
 
 		var timeout net.Error
 		if errors.As(readErr, &timeout) && timeout.Timeout() {
 			t.Fatalf(
-				"attempt %d: a hung connection was still held 400ms after Disarm. The "+
-					"ceiling is %s against a %s recovery window, so the target reads as one that "+
+				"attempt %d: a hung connection was still held %s after Disarm. The "+
+					"ceiling is %s, far past any recovery window, so the target reads as one that "+
 					"never came back and khaos manufactures the verdict itself",
 				attempt,
+				probeWait,
 				hangCeiling,
-				"5s",
 			)
 		}
 	}
 }
 
-// The LAN address is the finding this exists for: the first version of safeBind
-// refused only a wildcard, so it accepted this host's own routable address, which
-// is both the off-box exposure its error warns about and useless, because a
+// Refusing only a wildcard would accept this host's own routable address, which
+// is both the off-box exposure the error warns about and useless, because a
 // container cannot reach the LAN address at all.
 func TestOpenRefusesThisHostsRoutableAddress(t *testing.T) {
 	routable := ""

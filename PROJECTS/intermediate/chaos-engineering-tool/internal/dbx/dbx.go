@@ -58,8 +58,8 @@ const (
 	unexpirePostgres   = "ALTER ROLE %s VALID UNTIL 'infinity'"
 	expireMySQL        = "ALTER USER %s@'%%' PASSWORD EXPIRE"
 
-	terminatePostgres = `SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
-WHERE usename = $1 AND pid <> pg_backend_pid()`
+	terminatePostgres = `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid))
+FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`
 	listSessionsMySQL = `SELECT id FROM information_schema.processlist
 WHERE user = ? AND id <> CONNECTION_ID()`
 	killMySQL = "KILL %d"
@@ -347,17 +347,21 @@ func (c *Client) killMySQLSessions(
 	var failures []error
 
 	for _, id := range ids {
-		if _, err := c.admin.ExecContext(
-			ctx,
-			fmt.Sprintf(killMySQL, id),
-		); err != nil {
+		_, err := c.admin.ExecContext(ctx, fmt.Sprintf(killMySQL, id))
+		if err == nil {
+			killed++
+		} else if !hadEndedByItself(err) {
 			failures = append(failures, err)
-			continue
 		}
-		killed++
 	}
 
 	return killed, errors.Join(failures...)
+}
+
+func hadEndedByItself(killing error) bool {
+	var answer *mysql.MySQLError
+
+	return errors.As(killing, &answer) && answer.Number == numberNoSuchThread
 }
 
 func (c *Client) alter(

@@ -1,0 +1,59 @@
+{
+  "type": "signals",
+  "metadata": {
+    "requestTime": "2026-12-26T17:37:34+00:00",
+    "responseTime": "2026-12-26T17:37:34+00:00"
+  },
+  "requestParameters": {
+    "from": 1798270200,
+    "until": 1798280400,
+    "datasource": "ping-slash24",
+    "sourceParams": null,
+    "maxPoints": null
+  },
+  "error": null,
+  "perf": [
+    {
+      "datasource": "ping-slash24",
+      "backend": "influxv2",
+      "timeUsed": 0.12164998054504395
+    }
+  ],
+  "data": [
+    [
+      {
+        "entityType": "country",
+        "entityCode": "XB",
+        "entityName": "Example Republic",
+        "entityFqid": "geo.provider.EU.XB",
+        "datasource": "ping-slash24",
+        "subtype": "",
+        "from": 1798270200,
+        "until": 1798280400,
+        "step": 600,
+        "nativeStep": 600,
+        "values": [
+          600,
+          410.5,
+          null,
+          31,
+          120,
+          160,
+          185,
+          210,
+          233,
+          255,
+          271,
+          290,
+          305,
+          341,
+          377,
+          402,
+          930,
+          null
+        ]
+      }
+    ]
+  ],
+  "copyright": "This data is Copyright (c) 2021-2026 Georgia Tech Research Corporation. All Rights Reserved."
+}

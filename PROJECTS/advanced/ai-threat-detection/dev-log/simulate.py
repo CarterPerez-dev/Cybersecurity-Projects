@@ -19,6 +19,16 @@ normal/scanner/attack split). Uses urllib for HTTP
 requests with configurable count, delay, and target
 URL. Checks /health reachability before starting
 
+Payloads are sent the way they are written. Only spaces are
+percent-encoded, because a request line cannot hold them, and
+# in a query, because everything after it would not be sent
+
+Through Docker, every request reaches nginx from one private
+address, and those have no location. X-Forwarded-For names a
+client from CLIENT_ADDRESSES instead: public DNS servers in
+several countries, whose owners everybody can check. A scan
+or a flood comes from one of them, other requests from all
+
 Connects to:
   dev-log/app.py       - target endpoints
   dev-log/nginx.conf   - requests proxied through nginx
@@ -27,6 +37,7 @@ Connects to:
 
 import argparse
 import random
+import string
 import sys
 import time
 import urllib.error
@@ -34,6 +45,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_TARGET = "http://localhost:58319"
+QUERY_SAFE = string.punctuation.replace("#", "")
 
 NORMAL_PATHS = [
     "/",
@@ -152,6 +164,17 @@ NORMAL_USER_AGENTS = [
     "python-requests/2.32.3",
 ]
 
+CLIENT_ADDRESSES = [
+    "1.1.1.1",
+    "8.8.8.8",
+    "77.88.8.8",
+    "84.200.69.80",
+    "94.140.14.14",
+    "101.101.101.101",
+    "168.126.63.1",
+    "223.5.5.5",
+]
+
 ATTACK_POOLS = {
     "sqli": SQLI_PAYLOADS,
     "xss": XSS_PAYLOADS,
@@ -163,16 +186,19 @@ ATTACK_POOLS = {
 }
 
 
-def send(target, path, user_agent=None, method="GET"):
-    if "?" in path:
-        _raw_path, _raw_query = path.split("?", 1)
-        _encoded_path = urllib.parse.quote(_raw_path, safe="/%")
-        _url_path = f"{_encoded_path}?{_raw_query}"
-    else:
-        _url_path = urllib.parse.quote(path, safe="/%\\")
-    url = f"{target}{_url_path}"
-    ua = user_agent or random.choice(NORMAL_USER_AGENTS)
-    req = urllib.request.Request(url, headers={"User-Agent": ua})
+def send(target, path, user_agent=None, method="GET", client=None):
+    path, separator, query = path.partition("?")
+    url = (
+        target
+        + urllib.parse.quote(path, safe="/%\\")
+        + separator
+        + urllib.parse.quote(query, safe=QUERY_SAFE)
+    )
+    headers = {
+        "User-Agent": user_agent or random.choice(NORMAL_USER_AGENTS),
+        "X-Forwarded-For": client or random.choice(CLIENT_ADDRESSES),
+    }
+    req = urllib.request.Request(url, headers=headers)
     if method == "POST":
         req.method = "POST"
         req.data = b'{"username":"test","password":"test"}'
@@ -182,9 +208,7 @@ def send(target, path, user_agent=None, method="GET"):
         return resp.status
     except urllib.error.HTTPError as e:
         return e.code
-    except urllib.error.URLError:
-        return 0
-    except Exception:
+    except OSError:
         return 0
 
 
@@ -237,19 +261,21 @@ def run_scanner(target, count, delay):
         "/config.yml",
         "/api/users",
     ]
+    client = random.choice(CLIENT_ADDRESSES)
     for i in range(count):
         path = random.choice(scan_paths)
         ua = random.choice(SCANNER_USER_AGENTS)
-        status = send(target, path, user_agent=ua)
+        status = send(target, path, user_agent=ua, client=client)
         print(f"  [{i + 1}/{count}] GET {path} [{ua.split('/')[0]}] -> {status}")
         time.sleep(delay)
 
 
 def run_flood(target, count, delay):
     print(f"Flooding {count} rapid-fire requests (delay={delay}s)...")
+    client = random.choice(CLIENT_ADDRESSES)
     for i in range(count):
         path = random.choice(NORMAL_PATHS[:5])
-        status = send(target, path)
+        status = send(target, path, client=client)
         print(f"  [{i + 1}/{count}] GET {path} -> {status}")
         time.sleep(delay)
 

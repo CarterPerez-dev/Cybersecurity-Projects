@@ -26,9 +26,8 @@ func (a *Authority) build(trap Trap) (*Chain, error) {
 		return nil, err
 	}
 
-	// The BASELINE staples, or StapleAbsent would serve exactly what the
-	// baseline serves and the fault would be inert. staple decides per kind,
-	// and four of them deliberately staple nothing.
+	// staple decides per kind, and some deliberately staple nothing. For
+	// StapleAbsent the baseline has to staple, or the fault changes nothing.
 	if chain, err = a.staple(trap, chain, now); err != nil {
 		return nil, err
 	}
@@ -247,16 +246,22 @@ func (a *Authority) buildIdentity(
 	switch trap.Kind {
 	case WrongSAN:
 		template.DNSNames = []string{foreignHost}
+		template.IPAddresses = nil
 		template.Subject = pkix.Name{CommonName: foreignHost}
 
 	case CommonNameOnly:
 		// Go removed the CommonName fallback, so this is not a plain mismatch.
+		// A client that kept it uses it only without a SAN extension, and one
+		// entry left in either list writes that extension.
 		template.DNSNames = nil
+		template.IPAddresses = nil
 		template.Subject = pkix.Name{CommonName: host}
 
 	case NoIPSAN:
-		template.DNSNames = []string{host}
 		template.IPAddresses = nil
+		if len(template.DNSNames) == 0 {
+			template.DNSNames = []string{DefaultHost}
+		}
 
 	default:
 		// Every other kind leaves the identity fields honest.
@@ -292,16 +297,10 @@ func (a *Authority) buildChainFault(
 		return a.assemble(template, a.inter, a.root.cert, StrongBits, false)
 
 	case IssuerNotCA:
-		return a.assemble(template, a.notACA, a.root.cert, StrongBits, true)
+		return a.under(a.issuerThatIsNotACA, template)
 
 	case NameConstraintViolation:
-		return a.assemble(
-			template,
-			a.constrained,
-			a.root.cert,
-			StrongBits,
-			true,
-		)
+		return a.under(a.constrainedCA, template)
 
 	case PathLengthExceeded:
 		return a.overDeep(template)
@@ -311,23 +310,36 @@ func (a *Authority) buildChainFault(
 	}
 }
 
+func (a *Authority) under(
+	mint func() (*pair, error),
+	template *x509.Certificate,
+) (*Chain, error) {
+	issuer, err := mint()
+	if err != nil {
+		return nil, err
+	}
+
+	return a.assemble(template, issuer, a.root.cert, StrongBits, true)
+}
+
 // BOTH intermediates are presented. With only the lower one the client cannot
 // reach the root, and Go reports an unknown authority instead.
 func (a *Authority) overDeep(
 	template *x509.Certificate,
 ) (*Chain, error) {
+	capped, below, err := a.cappedCAs()
+	if err != nil {
+		return nil, err
+	}
+
 	chain, err := a.assemble(
-		template,
-		a.deepInter,
-		a.root.cert,
-		StrongBits,
-		true,
+		template, below, a.root.cert, StrongBits, true,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	chain.presented = append(chain.presented, a.deepCapped.der)
+	chain.presented = append(chain.presented, capped.der)
 
 	return chain, nil
 }
@@ -380,13 +392,7 @@ func (a *Authority) buildAlgorithm(
 
 	case EKUConstrainedIntermediate:
 		// The LEAF is blameless; the constraint is on the CA above it.
-		return a.assemble(
-			template,
-			a.ekuLimited,
-			a.root.cert,
-			StrongBits,
-			true,
-		)
+		return a.under(a.clientAuthOnlyCA, template)
 
 	default:
 		// Every other kind leaves the signature algorithm honest.

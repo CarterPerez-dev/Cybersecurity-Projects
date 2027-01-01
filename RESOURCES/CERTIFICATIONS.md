@@ -8,23 +8,24 @@ Official exam objectives documents for all major CompTIA certifications:
 
 ### Core Infrastructure
 
-- [A+ Core 1 (220-1101)](https://partners.comptia.org/docs/default-source/resources/comptia-a-220-1101-exam-objectives-(3-0))
-- [A+ Core 2 (220-1102)](https://partners.comptia.org/docs/default-source/resources/comptia-a-220-1102-exam-objectives-(3-0))
-- [Network+ (N10-009)](https://partners.comptia.org/docs/default-source/resources/comptia-network-n10-009-exam-objectives-(4-0))
+- [A+ Core 1 (220-1201)](https://lecbyo.files.cmp.optimizely.com/download/34be017cb73211ef8985a6f347fbf652)
+- [A+ Core 2 (220-1202)](https://lecbyo.files.cmp.optimizely.com/download/cefedfb2b8a511ef809306d06d323538)
+- [Network+ (N10-009)](https://lecbyo.files.cmp.optimizely.com/download/35a7403ab73211ef9dcda6f347fbf652)
 
 ### Security
 
-- [Security+ (SY0-701)](https://assets.ctfassets.net/82ripq7fjls2/6TYWUym0Nudqa8nGEnegjG/0f9b974d3b1837fe85ab8e6553f4d623/CompTIA-Security-Plus-SY0-701-Exam-Objectives.pdf)
-- [CySA+ (CS0-003)](https://partners.comptia.org/docs/default-source/resources/comptia-cysa-cs0-003-exam-objectives-(2-0))
-- [PenTest+ (PT0-003)](https://partners.comptia.org/docs/default-source/resources/comptia-pentest-pt0-003-exam-objectives-(1-0))
-- [SecurityX (CAS-005)](https://partners.comptia.org/docs/default-source/resources/comptia-securityx-cas-005-exam-objectives-(3-0))
+- [Security+ (SY0-801)](https://lecbyo.files.cmp.optimizely.com/download/77f3bd3223ac11f180820e495f189928)
+- [Security+ (SY0-701)](https://lecbyo.files.cmp.optimizely.com/download/cf25ec24b8a511ef9ecbb69c0f9687be)
+- [CySA+ (CS0-004)](https://lecbyo.files.cmp.optimizely.com/download/68b1eae88e5011f08868a275d699e612)
+- [PenTest+ (PT0-003)](https://lecbyo.files.cmp.optimizely.com/download/1e8cf0febef111efb260822b03028498)
+- [SecurityX (CAS-005)](https://lecbyo.files.cmp.optimizely.com/download/35cf5f02b73211efa0ca8e42e80f1a8f)
 
 ### Additional Certifications
 
-- [Linux+ (XK0-005)](https://partners.comptia.org/docs/default-source/resources/comptia-linux-xk0-005-exam-objectives-(1-0))
-- [Cloud+ (CV0-003)](https://partners.comptia.org/docs/default-source/resources/comptia-cloud-cv0-003-exam-objectives-(1-0))
-- [Data+ (DA0-001)](https://partners.comptia.org/docs/default-source/resources/comptia-data-da0-001-exam-objectives-(2-0))
-- [Server+ (SK0-005)](https://partners.comptia.org/docs/default-source/resources/comptia-server-sk0-005-exam-objectives-(1-0))
+- [Linux+ (XK0-006)](https://lecbyo.files.cmp.optimizely.com/download/90b9ac985c0e11f0b004a2a93c999a21)
+- [Cloud+ (CV0-004)](https://lecbyo.files.cmp.optimizely.com/download/1caf96e2bef111efba33a6b3d2c966cf)
+- [Data+ (DA0-002)](https://lecbyo.files.cmp.optimizely.com/download/355f5f90b73211ef9599a6f347fbf652)
+- [Server+ (SK0-005)](https://lecbyo.files.cmp.optimizely.com/download/1eba6d54bef111ef9480da43816a42bf)
 
 ---
 
@@ -46,7 +47,7 @@ Official exam objectives documents for all major CompTIA certifications:
 
 ### Student Discounts
 
-- [CompTIA Student Discount](https://academic-store.comptia.org/) - 50% vouchers for students with valid .edu email
+- [CompTIA Student Discount](https://www.comptia.org/en-us/resources/discount-program/) - Discounted exams and training for students in the US, Canada and the UK, verified through SheerID
 
 ### Official Resources
 
@@ -62,15 +63,15 @@ Official exam objectives documents for all major CompTIA certifications:
 
 **Foundational:**
 - [AWS Certified Cloud Practitioner](https://aws.amazon.com/certification/certified-cloud-practitioner/)
-  - [Exam Guide (CLF-C02)](https://d1.awsstatic.com/training-and-certification/docs-cloud-practitioner/AWS-Certified-Cloud-Practitioner_Exam-Guide.pdf)
+  - [Exam Guide (CLF-C02)](https://docs.aws.amazon.com/aws-certification/latest/cloud-practitioner-02/cloud-practitioner-02.html)
 
 **Security:**
 - [AWS Certified Security Specialty](https://aws.amazon.com/certification/certified-security-specialty/)
 
 **Resources:**
 - [AWS Cloud Practitioner Essentials (Free)](https://aws.amazon.com/training/learn-about/cloud-practitioner/)
-- [AWS Cloud Quest: Cloud Practitioner](https://aws.amazon.com/training/digital/aws-cloud-quest/)
-- [AWS Skill Builder - Free Learning Path](https://explore.skillbuilder.aws/learn/public/learning_plan/view/1/cloud-foundations-learning-plan)
+- [AWS Cloud Quest: Cloud Practitioner](https://skillbuilder.aws/learn/FU5WCYVGKY/aws-cloud-quest-cloud-practitioner/JF9TKU68GT)
+- [AWS Skill Builder - Free Learning Resources](https://skillbuilder.aws/search?page=1&accessTier=free)
 
 ### Microsoft Azure Certifications
 
@@ -78,7 +79,7 @@ Official exam objectives documents for all major CompTIA certifications:
 - [Azure Fundamentals (AZ-900)](https://learn.microsoft.com/en-us/training/paths/az-900-describe-cloud-concepts/)
 
 **Security:**
-- [Azure Security Engineer Associate (AZ-500)](https://learn.microsoft.com/en-us/certifications/azure-security-engineer/)
+- [Cloud and AI Security Engineer Associate (SC-500)](https://learn.microsoft.com/en-us/credentials/certifications/cloud-and-ai-security-engineer-associate/)
 
 ### Google Cloud Certifications
 
@@ -90,8 +91,8 @@ Official exam objectives documents for all major CompTIA certifications:
 
 ### Other Cloud Platforms
 
-- [Oracle Cloud Infrastructure Foundations (1Z0-1085-23)](https://education.oracle.com/oracle-cloud-infrastructure-foundations-2023-associate/pexam_1Z0-1085-23)
-- [IBM Cloud Essentials](https://www.ibm.com/training/badge/cloud-essentials)
+- [Oracle Cloud Infrastructure Foundations (1Z0-1085-26)](https://education.oracle.com/oracle-cloud-infrastructure-2026-foundations-associate/pexam_1Z0-1085-26)
+- [IBM Cloud Essentials](https://www.ibm.com/training/badge/cloud-essentials.1)
 - [Cloud Security Alliance CCSK](https://cloudsecurityalliance.org/education/ccsk/)
 
 ---
@@ -101,61 +102,59 @@ Official exam objectives documents for all major CompTIA certifications:
 ### Official Materials
 
 **Exam Information:**
-- [CISSP Exam Outline](https://www.isc2.org/-/media/ISC2/Certifications/Exam-Outlines/CISSP-Exam-Outline-English-April-2021.ashx)
+- [CISSP Exam Outline](https://www.isc2.org/certifications/cissp/cissp-certification-exam-outline)
 - [ISC2 CISSP Certification Details](https://www.isc2.org/Certifications/CISSP)
 - [ISC2 Official Training](https://www.isc2.org/Training/Self-Study-Resources)
 
 **Study Guides:**
-- [Official ISC2 CISSP Study Guide (9th Edition)](https://www.amazon.com/Certified-Information-Security-Professional-Official/dp/1119786231/)
+- [Official ISC2 CISSP Study Guide (10th Edition)](https://www.amazon.com/Certified-Information-Security-Professional-Official/dp/1394254695/)
 - [CISSP Study Guide 2025-2026](https://www.amazon.com/CISSP-Study-Guide-2025-2026-Certification/dp/B0DRHZG41M)
-- [CISSP For Dummies (7th Edition)](https://www.amazon.com/CISSP-Dummies-Computer-Tech/dp/1119806836/)
+- [CISSP For Dummies (8th Edition)](https://www.amazon.com/CISSP-Dummies-Computer-Tech/dp/1394261772/)
 
 ### Practice Tests & Prep
 
 **Practice Exams:**
-- [CISSP Official Practice Tests (3rd Edition)](https://www.amazon.com/CISSP-Official-ISC-Practice-Tests/dp/1119787637/)
+- [CISSP Official Practice Tests (4th Edition)](https://www.amazon.com/Certified-Information-Security-Professional-Official/dp/1394255071/)
 - [Boson CISSP Practice Exams](https://www.boson.com/practice-exam/cissp-isc2-practice-exam)
-- [TotalTester CISSP Practice Exams](https://www.totalsem.com/cissp-practice-tests/)
-- [CISSP Pocket Prep Mobile App](https://pocketprep.com/exam-bank/isc2-cissp/)
+- [TotalTester CISSP Practice Exams](https://totalsem.com/product/certified-information-systems-security-professional-cissp-totaltester/)
+- [CISSP Pocket Prep Mobile App](https://www.pocketprep.com/exams/isc2-cissp/)
 - [CertGames CISSP Practice](https://certgames.com/) - Gamified CISSP practice questions, free
 
 **Udemy Courses:**
-- [CISSP Certification Complete Training 2025](https://www.udemy.com/course/cissp-certification-cissp-training/)
-- [CISSP Practice Exams 2025](https://www.udemy.com/course/cissp-practice-exams-2020/)
+- [Udemy CISSP Courses](https://www.udemy.com/topic/cissp/)
 
 ### YouTube Courses
 
-- [CISSP Course 2024](https://www.youtube.com/watch?v=M1_v5HBVHWo)
-- [CISSP MasterClass - Mike Chapple](https://www.youtube.com/watch?v=v8furUCfuaY)
-- [Inside CISSP - Kelly Handerhan](https://www.youtube.com/playlist?list=PL7XJSuT7Dq_XPLpbZOrNXA-lsQbvx3YeQ)
+- [CISSP Course 2021](https://www.youtube.com/watch?v=M1_v5HBVHWo)
+- [CISSP Exam Cram 2026 - Inside Cloud and Security](https://www.youtube.com/playlist?list=PL7XJSuT7Dq_XPK_qmYMqfiBjbtHJRWigD)
 
 ### Study Resources
 
 - [Study Notes and Theory CISSP Blog](https://www.studynotesandtheory.com/)
-- [Cybrary CISSP Course (Free)](https://www.cybrary.it/course/cissp/)
+- [Cybrary CISSP Course](https://www.cybrary.it/course/cissp/)
 
 ---
 
-## Offensive Security Certifications
+## OffSec Certifications
 
-### OSCP (Offensive Security Certified Professional)
-
-**Official Resources:**
-- [OSCP Certification](https://www.offsec.com/courses-and-certifications/oscp-certification)
-- [PWK Course (PEN-200)](https://www.offensive-security.com/pwk-oscp/)
-- [Proving Grounds Practice Labs](https://www.offensive-security.com/labs/)
-
-### OSWE (Offensive Security Web Expert)
+### OSCP (OffSec Certified Professional)
 
 **Official Resources:**
-- [OSWE Certification](https://www.offensive-security.com/web-expert-oswe/)
-- [AWE Course (WEB-300)](https://www.offensive-security.com/awe-oswe/)
+- [OSCP+ Certification (standalone exam)](https://www.offsec.com/products/oscp-plus/)
+- [PEN-200 Course](https://www.offsec.com/courses/pen-200/)
+- [Proving Grounds Practice Labs](https://www.offsec.com/products/proving-grounds/)
 
-### OSEP (Offensive Security Experienced Penetration Tester)
+### OSWE (OffSec Web Expert)
 
 **Official Resources:**
-- [OSEP Certification](https://www.offsec.com/courses-and-certifications/osep-certification)
-- [PEN-300 Course](https://www.offensive-security.com/pen300-osep/)
+- [OSWE Exam Guide](https://help.offsec.com/hc/en-us/articles/360046869951)
+- [WEB-300 Course](https://www.offsec.com/courses/web-300/)
+
+### OSEP (OffSec Experienced Penetration Tester)
+
+**Official Resources:**
+- [OSEP Exam Guide](https://help.offsec.com/hc/en-us/articles/360050293792)
+- [PEN-300 Course](https://www.offsec.com/courses/pen-300/)
 
 ---
 
@@ -164,7 +163,7 @@ Official exam objectives documents for all major CompTIA certifications:
 ### CEH (Certified Ethical Hacker)
 
 **Official Resources:**
-- [CEH v12 Certification](https://www.eccouncil.org/train-certify/certified-ethical-hacker-ceh-v12/)
+- [CEH v13 Certification](https://www.eccouncil.org/train-certify/certified-ethical-hacker-ceh/)
 - [EC-Council Training](https://www.eccouncil.org/train-certify/)
 
 ---
@@ -215,9 +214,9 @@ Official exam objectives documents for all major CompTIA certifications:
 
 ### Vendor-Specific
 
-- [Microsoft Security Certifications](https://learn.microsoft.com/en-us/certifications/browse/?products=azure%2Cm365&type=role-based)
-- [Check Point CCSA/CCSE](https://www.checkpoint.com/support-services/training-certification/)
-- [Palo Alto Networks PCNSA/PCNSE](https://www.paloaltonetworks.com/services/education/certification)
+- [Microsoft Security Certifications](https://learn.microsoft.com/en-us/credentials/browse/?subjects=security&credential_types=certification)
+- [Check Point CCSA/CCSE](https://www.checkpoint.com/services/training/)
+- [Palo Alto Networks Certifications (Network Security Analyst, Next-Generation Firewall Engineer)](https://www.paloaltonetworks.com/services/education/certification)
 
 ---
 

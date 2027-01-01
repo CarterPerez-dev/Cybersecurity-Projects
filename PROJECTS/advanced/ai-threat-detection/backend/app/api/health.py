@@ -9,15 +9,19 @@ GET /health returns liveness status with uptime_seconds,
 pipeline_running flag, and per-stage pipeline_stats
 counters (parsed/enriched/scored/dispatched with error
 counts). GET /ready checks database
-connectivity (SELECT 1) and Redis ping, reports
-models_loaded status, and returns 503 if any dependency
-is down. Both endpoints read from app.state set during
-lifespan
+connectivity (SELECT 1) and Redis ping, and returns 503 if
+either is down. It also reports whether the nginx log can be
+read and whether models are loaded. The backend is ready
+without them, because it scores lines sent to /ingest/batch,
+and the rules work alone. Both endpoints read from app.state
+set during lifespan
 
 Connects to:
-  factory.py          - app.state.startup_time,
-                         pipeline_running, db_engine
-  core/redis_manager  - redis_manager.ping()
+  factory.py            - app.state.startup_time,
+                           pipeline_running, db_engine,
+                           tailer
+  core/redis_manager    - redis_manager.ping()
+  core/ingestion/tailer - LogTailer.is_reading
 """
 
 import time
@@ -54,10 +58,13 @@ async def ready(request: Request, response: Response) -> dict[str, object]:
     """
     redis_ok = await _check_redis()
     database_ok = await _check_database(request)
+    tailer = getattr(request.app.state, "tailer", None)
+    log_ok = tailer is not None and tailer.is_reading
 
     checks = {
         "database": "ok" if database_ok else "error",
         "redis": "ok" if redis_ok else "error",
+        "log": "ok" if log_ok else "error",
         "models_loaded": getattr(request.app.state,
                                  "models_loaded",
                                  False),

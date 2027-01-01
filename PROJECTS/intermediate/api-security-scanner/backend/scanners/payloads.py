@@ -150,6 +150,10 @@ class SQLiPayloads:
 class AuthPayloads:
     """
     Authentication and authorization test payloads
+
+    WEAK_JWT_SECRETS holds common words and the example secrets from the
+    documentation of jwt.io, FastAPI, Flask-JWT-Extended, and jsonwebtoken.
+    None of them is a leaked key.
     """
 
     JWT_NONE_ALGORITHM_VARIANTS = [
@@ -195,6 +199,42 @@ class AuthPayloads:
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ",  # No signature
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30",  # Empty payload
     ]
+
+    WEAK_JWT_SECRETS = [
+        "",
+        "secret",
+        "secretkey",
+        "secret-key",
+        "secret_key",
+        "my-secret",
+        "mysecret",
+        "supersecret",
+        "super-secret",
+        "shhhhh",
+        "your-256-bit-secret",
+        "a-string-secret-at-least-256-bits-long",
+        "09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7",
+        "your-secret-key",
+        "your_secret_key",
+        "jwt",
+        "jwtsecret",
+        "jwt-secret",
+        "jwt_secret",
+        "changeme",
+        "change-me",
+        "password",
+        "123456",
+        "12345678",
+        "admin",
+        "test",
+        "dev",
+        "key",
+    ]
+
+    LOGIN_ADDRESS_PATTERN = (
+        r"(?<![a-z])((log|sign)[-_]?(in|on)|sso|oauth2?|auth|authorize"
+        r"|authenticat(e|ion))(?![a-z])"
+    )
 
     @classmethod
     def get_all_headers(cls) -> list[str]:
@@ -297,30 +337,13 @@ class RateLimitBypassPayloads:
     ]
 
     HEADER_SPOOFING = [
-        {
-            "X-Forwarded-For": "127.0.0.1"
-        },
-        {
-            "X-Forwarded-For": "8.8.8.8"
-        },
-        {
-            "X-Real-IP": "127.0.0.1"
-        },
-        {
-            "X-Originating-IP": "127.0.0.1"
-        },
-        {
-            "X-Remote-IP": "127.0.0.1"
-        },
-        {
-            "X-Client-IP": "127.0.0.1"
-        },
-        {
-            "CF-Connecting-IP": "127.0.0.1"
-        },
-        {
-            "True-Client-IP": "127.0.0.1"
-        },
+        "X-Forwarded-For",
+        "X-Real-IP",
+        "X-Originating-IP",
+        "X-Remote-IP",
+        "X-Client-IP",
+        "CF-Connecting-IP",
+        "True-Client-IP",
     ]
 
     USER_AGENT_ROTATION = [
@@ -333,12 +356,12 @@ class RateLimitBypassPayloads:
     ]
 
     @classmethod
-    def get_bypass_headers(cls) -> list[dict[str, str]]:
+    def get_bypass_headers(cls) -> list[str]:
         """
-        Get rate limit bypass header combinations
+        Get names of headers a limiter may take the client address from
 
         Returns:
-            list[dict[str, str]]: Header combinations for testing
+            list[str]: Header names for testing
         """
         return cls.HEADER_SPOOFING
 

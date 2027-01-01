@@ -14,21 +14,16 @@ require "./audit_repo"
 
 module CRE::Persistence::Sqlite
   class SqlitePersistence < CRE::Persistence::Persistence
+    BUSY_TIMEOUT_MS = 5000
+
     @db : DB::Database
-    @mutex : Mutex
     @credentials : CredentialsRepo?
     @versions : VersionsRepo?
     @rotations : RotationsRepo?
     @audit : AuditRepo?
 
     def initialize(path : String)
-      uri = if path == ":memory:"
-              "sqlite3:%3Amemory%3A?max_pool_size=1"
-            else
-              "sqlite3:#{path}?max_pool_size=1"
-            end
-      @db = DB.open(uri)
-      @mutex = Mutex.new
+      @db = DB.open("sqlite3:#{URI.encode_www_form(path)}?max_pool_size=1")
       setup_pragmas
     end
 
@@ -48,13 +43,8 @@ module CRE::Persistence::Sqlite
       @audit ||= AuditRepo.new(@db)
     end
 
-    def transaction(& : ->) : Nil
-      @db.transaction { yield }
-    end
-
-    def with_advisory_lock(key : Int64, & : ->) : Nil
-      _ = key # SQLite is single-process; the mutex is sufficient
-      @mutex.synchronize { yield }
+    def migrated? : Bool
+      @db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'", as: Int64) > 0
     end
 
     def migrate! : Nil
@@ -65,13 +55,22 @@ module CRE::Persistence::Sqlite
       @db.close
     end
 
+    # Without WAL a write has to wait for every reader, and 'cre audit verify' on a long log reads
+    # for longer than a write should wait. The mode is stored in the file, so opening a database
+    # does not set it: whoever only reads has to leave a backup as it is.
+    def allow_concurrent_readers : Nil
+      @db.exec("PRAGMA journal_mode = WAL")
+    end
+
     def db : DB::Database
       @db
     end
 
+    # FULL, because in WAL mode NORMAL lets a power cut take back what was already committed.
     private def setup_pragmas
+      @db.exec("PRAGMA busy_timeout = #{BUSY_TIMEOUT_MS}")
       @db.exec("PRAGMA foreign_keys = ON")
-      @db.exec("PRAGMA synchronous = NORMAL")
+      @db.exec("PRAGMA synchronous = FULL")
     end
   end
 end

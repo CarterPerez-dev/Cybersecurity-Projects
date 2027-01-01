@@ -30,6 +30,7 @@ export const dashboardOverviewSchema = z.object({
   total_events: z.number(),
   total_alerts: z.number(),
   open_alerts: z.number(),
+  critical_alerts: z.number(),
   alerts_by_status: z.record(z.string(), z.number()),
   severity_breakdown: z.array(severityCountSchema),
 })

@@ -1,6 +1,8 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
+
 default:
     @just --list
 
@@ -18,10 +20,11 @@ test:
     uv run pytest tests/ -m "not integration"
 
 test-all:
-    sudo uv run pytest tests/
+    uv sync
+    sudo .venv/bin/python -m pytest -p no:cacheprovider tests/
 
 run *ARGS:
-    sudo uv run ebpf-tracer {{ARGS}}
+    sudo .venv/bin/ebpf-tracer "$@"
 
 install:
     ./install.sh

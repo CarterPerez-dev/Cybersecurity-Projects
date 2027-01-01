@@ -41,3 +41,9 @@ etherparse.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 rustix.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+rustix = { workspace = true, features = ["process"] }
+tempfile = "3"
+tower = { workspace = true, features = ["util"] }

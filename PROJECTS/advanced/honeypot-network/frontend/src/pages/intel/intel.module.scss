@@ -35,6 +35,7 @@
 .exports {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-8);
 }
 
@@ -68,46 +69,4 @@
   letter-spacing: 0.5px;
   text-transform: uppercase;
   color: var(--accent);
-}
-
-.pagination {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: var(--space-24);
-  padding-top: var(--space-16);
-  border-top: 1px solid var(--border-soft);
-}
-
-.pageBtn {
-  @include mono(11px);
-  font-weight: 600;
-  letter-spacing: 1px;
-  padding: var(--space-8) var(--space-16);
-  border: 1px solid var(--border-hard);
-  color: var(--text-secondary);
-  transition: all var(--ease);
-
-  &:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  &:disabled {
-    opacity: 0.25;
-    cursor: not-allowed;
-  }
-}
-
-.pageInfo {
-  @include mono(11px);
-  color: var(--text-muted);
-  letter-spacing: 1px;
-}
-
-.loading {
-  padding: var(--space-64);
-  text-align: center;
-  @include label;
-  letter-spacing: 3px;
 }

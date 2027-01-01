@@ -21,7 +21,26 @@ const (
 	argonThreads = 4
 	argonKeyLen  = 32
 	saltLength   = 16
+
+	maxParallelHashes = 4
 )
+
+// Every hash takes 64 MiB, for an unknown address too. Without a limit, a few
+// people who log in at the same moment need more memory than the backend has.
+var hashSlots = make(chan struct{}, maxParallelHashes)
+
+func argonKey(password string, salt []byte, params argonParams) []byte {
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
+	return argon2.IDKey(
+		[]byte(password),
+		salt,
+		params.time,
+		params.memory,
+		params.threads,
+		params.keyLen,
+	)
+}
 
 func HashPassword(password string) (string, error) {
 	salt := make([]byte, saltLength)
@@ -29,14 +48,12 @@ func HashPassword(password string) (string, error) {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
 
-	hash := argon2.IDKey(
-		[]byte(password),
-		salt,
-		argonTime,
-		argonMemory,
-		argonThreads,
-		argonKeyLen,
-	)
+	hash := argonKey(password, salt, argonParams{
+		memory:  argonMemory,
+		time:    argonTime,
+		threads: argonThreads,
+		keyLen:  argonKeyLen,
+	})
 
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
@@ -60,14 +77,7 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 		return false, err
 	}
 
-	otherHash := argon2.IDKey(
-		[]byte(password),
-		salt,
-		params.time,
-		params.memory,
-		params.threads,
-		params.keyLen,
-	)
+	otherHash := argonKey(password, salt, *params)
 
 	if subtle.ConstantTimeCompare(hash, otherHash) == 1 {
 		return true, nil

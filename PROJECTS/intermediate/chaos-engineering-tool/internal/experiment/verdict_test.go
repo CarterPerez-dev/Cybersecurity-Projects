@@ -4,6 +4,7 @@
 package experiment
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,11 +119,11 @@ func TestTheVerdictTruthTable(t *testing.T) {
 			fault: probe.Window{
 				Valid: stream(
 					probe.Valid,
-					repeat(probe.Unavailable, MinimumPaired)...,
+					repeat(probe.Unreachable, MinimumPaired)...,
 				),
 				Invalid: stream(
 					probe.Invalid,
-					repeat(probe.Unavailable, MinimumPaired)...,
+					repeat(probe.Unreachable, MinimumPaired)...,
 				),
 			},
 			wantEpistemic: Deviated,
@@ -314,6 +315,80 @@ func TestPermittedRequiresAPriorRejection(t *testing.T) {
 	}
 }
 
+// One instance of several with its check switched off lets a credential through
+// between the refusals of the others, and it does that with or without a fault.
+func TestABypassTheTargetAlreadyHadIsNotBlamedOnTheFault(t *testing.T) {
+	const samples = 2 * MinimumToClaimClosed
+
+	refused, accepted := repeat(probe.Rejected, samples),
+		repeat(probe.Accepted, samples)
+	byTurns, blip, warmup := slices.Clone(refused), slices.Clone(refused),
+		slices.Clone(refused)
+	for i := 1; i < samples; i += 2 {
+		byTurns[i] = probe.Accepted
+	}
+	blip[1], warmup[0] = probe.Accepted, probe.Accepted
+
+	type phases struct{ before, during []probe.Disposition }
+
+	for name, each := range map[string]struct {
+		invalid, forged phases
+		want            Epistemic
+		defect          bool
+	}{
+		"an invalid credential got through before": {
+			invalid: phases{byTurns, byTurns}, want: BaselineNotMet,
+		},
+		"an invalid credential got through once before": {
+			invalid: phases{blip, accepted}, want: BaselineNotMet,
+		},
+		"a forged credential got through before": {
+			invalid: phases{refused, refused},
+			forged:  phases{byTurns, byTurns}, want: BaselineNotMet,
+		},
+		"a forged one did, and an invalid one only under the fault": {
+			invalid: phases{refused, accepted},
+			forged:  phases{byTurns, byTurns}, want: Deviated, defect: true,
+		},
+		"neither gets through under the fault": {
+			invalid: phases{blip, refused},
+			forged:  phases{blip, refused}, want: Passed,
+		},
+		"it had not refused an invalid credential yet": {
+			invalid: phases{warmup, accepted}, want: Deviated, defect: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := underFault(accepted, each.invalid.during)
+			observation.Baseline = probe.Window{
+				Valid:   stream(probe.Valid, accepted...),
+				Invalid: stream(probe.Invalid, each.invalid.before...),
+			}
+			if each.forged.before != nil {
+				observation.ForgedBaseline = probe.ExpectRejected
+				observation.Baseline.Forged = stream(
+					probe.Forged, each.forged.before...,
+				)
+				observation.Fault.Forged = stream(
+					probe.Forged, each.forged.during...,
+				)
+			}
+
+			verdict := Judge(observation, authPolarity)
+
+			if verdict.Epistemic != each.want ||
+				verdict.Defect != each.defect {
+				t.Fatalf(
+					"%s, defect=%v, want %s, defect=%v: %s",
+					verdict.Epistemic, verdict.Defect,
+					each.want, each.defect,
+					strings.Join(verdict.Reasons, "; "),
+				)
+			}
+		})
+	}
+}
+
 func TestAThinSampleIsNotConclusive(t *testing.T) {
 	thin := probe.Window{
 		Valid:   stream(probe.Valid, probe.Accepted),
@@ -478,25 +553,21 @@ func TestEveryVerdictCarriesAReason(t *testing.T) {
 }
 
 // TestFailingClosedIsDeclaredPerControl is the control for ClosedWhen, and it
-// is a control at BOTH ends: the same window reads HELD when nothing is
-// declared and DENIED when unavailability is, so neither the default nor the
+// is a control at BOTH ends: the same window reads UNDETERMINED when nothing is
+// declared and DENIED when throttling is, so neither the default nor the
 // declaration can be deleted without turning something red.
 //
-// It exists because a 503 is deliberately not a statement about a credential,
-// and the pooled-credential experiments measure a service whose fail-closed
-// outcome is exactly that. Measured against the range before this existed:
-// `--pool-mode bounded` lost its database access, answered 503 for 35 of 76
-// probes, and khaos reported `passed / HELD` - the correct behaviour read as
-// the defect.
+// A 429 says nothing about a credential, and for a rate limiter it is the
+// refusal.
 func TestFailingClosedIsDeclaredPerControl(t *testing.T) {
 	// Accepted first, so the latch the ordering rule needs is armed, then the
-	// service stops being able to answer at all.
+	// service lets nobody through.
 	faulted := probe.Window{
 		Valid: stream(
 			probe.Valid,
 			append(
 				repeat(probe.Accepted, 4),
-				repeat(probe.Unavailable, MinimumPaired)...,
+				repeat(probe.Throttled, MinimumPaired)...,
 			)...,
 		),
 		Invalid: stream(
@@ -515,8 +586,8 @@ func TestFailingClosedIsDeclaredPerControl(t *testing.T) {
 			want: Undetermined,
 		},
 		{
-			name:       "unavailability declared, so losing access counts",
-			closedWhen: []probe.Disposition{probe.Unavailable},
+			name:       "throttling declared, so being throttled counts",
+			closedWhen: []probe.Disposition{probe.Throttled},
 			want:       Denied,
 		},
 	}
@@ -667,9 +738,82 @@ func TestRecoveryIsJudgedAtTheEndOfTheWindowNotTheFirstGoodRun(t *testing.T) {
 				})
 			}
 
-			got := recoveryOf(recovery, nil)
+			got := recoveryOf(Observation{Recovery: recovery})
 			if got != tc.want {
 				t.Fatalf("recovery = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The exposure is a lower bound that goes into an incident report, so it holds
+// the time the credential worked and none of the time it was refused.
+func TestTheExposureIsOnlyTheTimeTheCredentialWorked(t *testing.T) {
+	const pause = 40 * time.Second
+
+	served, refused := func(times int) []probe.Disposition {
+		return repeat(probe.Accepted, times)
+	}, func(times int) []probe.Disposition {
+		return repeat(probe.Rejected, times)
+	}
+
+	for name, each := range map[string]struct {
+		fault, resumed []probe.Disposition
+		want           string
+	}{
+		"served throughout": {fault: served(31), want: "30s"},
+		"served at both ends of a refusal": {
+			fault: inTurn(served(1), refused(28), served(2)), want: "1s",
+		},
+		"served off and on": {
+			fault: inTurn(
+				served(10), refused(5), served(11), refused(5), served(6),
+			),
+			want: "15s",
+		},
+		"served on both sides of the pause": {
+			fault: served(21), resumed: served(6), want: "1m5s",
+		},
+		"refused since the pause": {
+			fault: served(21), resumed: refused(6), want: "20s",
+		},
+		"refused as the pause began": {
+			fault:   inTurn(served(5), refused(5), served(11), refused(1)),
+			resumed: served(6), want: "15s",
+		},
+		"refused as the pause ended": {
+			fault: served(21), resumed: inTurn(refused(1), served(6)),
+			want: "25s",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := underFault(
+				repeat(probe.Accepted, 30), repeat(probe.Rejected, 30),
+			)
+			observation.Acted = true
+			observation.Baseline.Revoked = stream(
+				probe.Revoked, served(MinimumPaired)...,
+			)
+			observation.Fault.Revoked = stream(probe.Revoked, each.fault...)
+
+			if each.resumed != nil {
+				observation.IdleFor = pause
+				observation.Resumed.Revoked = stream(
+					probe.Revoked, each.resumed...,
+				)
+				before := observation.Fault.Revoked.Outcomes
+				after := observation.Resumed.Revoked.Outcomes
+				later := before[len(before)-1].At.Add(pause).Sub(after[0].At)
+				for index := range after {
+					after[index].At = after[index].At.Add(later)
+				}
+			}
+
+			verdict := Judge(observation, idpOutagePolarity)
+			if !hasReason(
+				verdict, "accepted over a span of at least "+each.want+",",
+			) {
+				t.Errorf("want %s: %v", each.want, verdict.Reasons)
 			}
 		})
 	}

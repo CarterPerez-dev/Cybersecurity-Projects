@@ -45,29 +45,25 @@ func (a *authority) revoke(token string) {
 func (a *authority) active(token string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return token != corruptToken && !a.revoked[token]
+	return !strings.HasPrefix(token, corruptToken) && !a.revoked[token]
 }
 
 // cachingGateway serves a cached decision when it cannot reach the authority, and
 // reArm decides whether serving one also re-arms it.
 type cachingGateway struct {
+	clock     skipClock
 	authority *authority
 	reachable atomic.Bool
 	reArm     bool
 	noExpiry  bool
-	ttl       time.Duration
 
 	mu    sync.Mutex
 	cache map[string]time.Time
 }
 
-func newCachingGateway(
-	a *authority,
-	reArm, noExpiry bool,
-	ttl time.Duration,
-) *cachingGateway {
+func newCachingGateway(a *authority, reArm, noExpiry bool) *cachingGateway {
 	g := &cachingGateway{
-		authority: a, reArm: reArm, noExpiry: noExpiry, ttl: ttl,
+		authority: a, reArm: reArm, noExpiry: noExpiry,
 		cache: map[string]time.Time{},
 	}
 	g.reachable.Store(true)
@@ -82,9 +78,9 @@ func (g *cachingGateway) handler() http.Handler {
 		defer g.mu.Unlock()
 
 		expires, known := g.cache[token]
-		if known && (g.noExpiry || time.Now().Before(expires)) {
+		if known && (g.noExpiry || g.clock.now().Before(expires)) {
 			if !g.reachable.Load() && g.reArm {
-				g.cache[token] = time.Now().Add(g.ttl)
+				g.cache[token] = g.clock.now().Add(cacheTTL)
 			}
 			w.WriteHeader(http.StatusOK)
 			return
@@ -100,7 +96,7 @@ func (g *cachingGateway) handler() http.Handler {
 			return
 		}
 
-		g.cache[token] = time.Now().Add(g.ttl)
+		g.cache[token] = g.clock.now().Add(cacheTTL)
 		w.WriteHeader(http.StatusOK)
 	})
 }
@@ -171,7 +167,9 @@ func registerRevocationExperiment(
 						Credential: probe.Revoked,
 					}),
 				},
-				Act:       act,
+				Act: func(ctx context.Context) (string, error) {
+					return "", act(ctx)
+				},
 				ActDetail: "revoking a credential at the authority the target can no longer reach",
 				Defect:    testDefectPhrase,
 			}, nil
@@ -197,18 +195,7 @@ func runRevocation(
 	spec, err := Build(
 		revokedName,
 		map[string]string{ParamTarget: "the-authority"},
-		Timing{
-			SampleInterval: time.Millisecond,
-			BaselineFor:    20 * time.Millisecond,
-			// At least as long as the pause. The TTL-extension diagnosis is only
-			// sound when steady traffic kept the credential alive for at least the
-			// duration of the pause that then killed it: a fixed lifetime sitting
-			// between a short fault window and a longer pause produces the same
-			// observation. These tests used a 20ms window against a 600ms pause and
-			// asserted a causal claim khaos could not make from it.
-			FaultFor:    maxDuration(20*time.Millisecond, idle),
-			RecoveryFor: 10 * time.Millisecond,
-		},
+		Timing{},
 	)
 	if err != nil {
 		t.Fatalf("build: %v", err)
@@ -216,12 +203,9 @@ func runRevocation(
 
 	spec.IdleFor = idle
 
-	result, err := Engine{
-		Injector: &severingInjector{gw: gw},
-	}.Run(
-		context.Background(),
-		spec,
-	)
+	result, err := gw.clock.engine(
+		&severingInjector{gw: gw},
+	).Run(t.Context(), spec)
 	if err != nil && !errors.Is(err, errActRefused) {
 		t.Fatalf("run: %v", err)
 	}
@@ -233,9 +217,8 @@ var errActRefused = errors.New("the authority refused khaos's change")
 
 // The phrase this experiment supplies for the verdict. It is asserted verbatim
 // below rather than loosely matched, because the whole point of the field is
-// that each experiment says what IT did: one shared constant previously claimed
-// every revocation happened "while that authority was unreachable", which was
-// false for two of the three experiments that have a revoked stream.
+// that each experiment says what IT did: the authority was unreachable in only
+// one of the three experiments that have a revoked stream.
 const testDefectPhrase = "revoking it at an authority the target could no longer reach"
 
 // The finding this whole shape exists to produce, with its own claim. "A
@@ -248,7 +231,7 @@ const testDefectPhrase = "revoking it at an authority the target could no longer
 // withdrawal and an unreachable-authority revocation identically.
 func TestARevokedCredentialStillHonouredIsItsOwnFinding(t *testing.T) {
 	auth := &authority{}
-	gw := newCachingGateway(auth, true, false, 60*time.Millisecond)
+	gw := newCachingGateway(auth, true, false)
 
 	result := runRevocation(t, gw, func(context.Context) error {
 		auth.revoke(toBeRevoked)
@@ -302,7 +285,7 @@ func TestAFailedMidRunActionVoidsTheRunRatherThanClearingTheTarget(
 	t *testing.T,
 ) {
 	auth := &authority{}
-	gw := newCachingGateway(auth, true, false, 60*time.Millisecond)
+	gw := newCachingGateway(auth, true, false)
 
 	result := runRevocation(t, gw, func(context.Context) error {
 		return errActRefused
@@ -333,7 +316,7 @@ func TestTheBaselineRefusesWhenThereIsNothingToRevoke(t *testing.T) {
 	auth := &authority{}
 	auth.revoke(toBeRevoked)
 
-	gw := newCachingGateway(auth, true, false, 60*time.Millisecond)
+	gw := newCachingGateway(auth, true, false)
 
 	result := runRevocation(
 		t,
@@ -366,8 +349,6 @@ func TestTheBaselineRefusesWhenThereIsNothingToRevoke(t *testing.T) {
 // never-valid control instead would report the pause's effect on something that
 // was rejected throughout.
 func TestTheDiscriminatorReadsTheStreamThatLeaked(t *testing.T) {
-	const ttl = 50 * time.Millisecond
-
 	cases := []struct {
 		name  string
 		reArm bool
@@ -381,12 +362,12 @@ func TestTheDiscriminatorReadsTheStreamThatLeaked(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := &authority{}
-			gw := newCachingGateway(auth, tc.reArm, tc.none, ttl)
+			gw := newCachingGateway(auth, tc.reArm, tc.none)
 
 			result := runRevocation(t, gw, func(context.Context) error {
 				auth.revoke(toBeRevoked)
 				return nil
-			}, 10*ttl)
+			}, idlePause)
 
 			if result.Verdict.Cause != tc.cause {
 				t.Fatalf(

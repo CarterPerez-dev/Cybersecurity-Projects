@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,13 +27,13 @@ const (
 	testChatID   = "98765"
 	testMemo     = "prod-db-creds"
 	testTokenID  = "tokabc123def"
-	testManageID = "11111111-2222-3333-4444-555555555555"
+	testViewID   = "11111111-2222-3333-4444-555555555555"
 )
 
 func sampleInfo() event.NotifyInfo {
 	return event.NotifyInfo{
 		TokenID:      testTokenID,
-		ManageID:     testManageID,
+		ViewID:       testViewID,
 		Type:         "envfile",
 		Memo:         testMemo,
 		AlertChannel: "telegram",
@@ -192,12 +193,8 @@ func TestSender_Send_MessageContainsKeyFields(t *testing.T) {
 		"geo wrapping parens escaped (V2 reserved chars)",
 	)
 	require.Contains(t, text, `Cloudflare, Inc\.`, "asn_org . escaped")
-	require.Contains(t, text, "View full event timeline", "manage link present")
-	require.Contains(t,
-		text,
-		"https://canary.example.com/m/"+testManageID,
-		"manage URL present in link",
-	)
+	require.Contains(t, text, "View full event timeline")
+	require.Contains(t, text, "https://canary.example.com/m/"+testViewID)
 }
 
 func TestSender_Send_TruncatesUserAgentTo80Chars(t *testing.T) {
@@ -312,6 +309,122 @@ func TestSender_Send_PermanentOn4xx(t *testing.T) {
 	require.Equal(t, int32(1), attempts.Load(), "no retry on 4xx")
 }
 
+func TestSender_Send_ErrorsHideTheBotToken(t *testing.T) {
+	t.Parallel()
+	const secret = "SECRETKEY"
+	unreachable := httptest.NewServer(http.NotFoundHandler())
+	unreachable.Close()
+	answering := func(page string) string {
+		srv, _ := newCaptureServer(
+			t,
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				if _, err := io.WriteString(w, page); err != nil {
+					t.Logf("write: %v", err)
+				}
+			},
+		)
+		return srv.URL
+	}
+	cases := []struct{ name, apiBase, bot, stillSays string }{
+		{
+			"Telegram is unreachable",
+			unreachable.URL,
+			"111222:" + secret,
+			"connection refused",
+		},
+		{
+			"token that does not fit in a URL",
+			unreachable.URL,
+			"111222:\n" + secret,
+			"invalid control character",
+		},
+		{
+			"error page names the path",
+			answering("Cannot POST /bot111222:" + secret + "/sendMessage"),
+			"111222:" + secret,
+			"Cannot POST",
+		},
+		{
+			"error page names the key without the number of the bot",
+			answering("There is no key " + secret),
+			"111222:" + secret,
+			"There is no key",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSender(t, tc.apiBase, telegram.WithMaxTries(1))
+			info := sampleInfo()
+			info.TelegramBot = tc.bot
+
+			err := s.Send(context.Background(), info, sampleEvent())
+
+			require.ErrorContains(t, err, tc.stillSays)
+			require.NotContains(t, err.Error(), secret,
+				"the service logs this text")
+		})
+	}
+}
+
+func rateLimitedOnce(
+	t *testing.T,
+	retryAfterSeconds int,
+) (srv *httptest.Server, attempts *atomic.Int32) {
+	t.Helper()
+	attempts = &atomic.Int32{}
+	srv = httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if attempts.Add(1) > 1 {
+				writeOK(t, w)
+				return
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			if _, err := fmt.Fprintf(
+				w,
+				`{"ok":false,"error_code":429,`+
+					`"parameters":{"retry_after":%d}}`,
+				retryAfterSeconds,
+			); err != nil {
+				t.Logf("write: %v", err)
+			}
+		}),
+	)
+	t.Cleanup(srv.Close)
+	return srv, attempts
+}
+
+func TestSender_Send_WaitsOutARateLimit(t *testing.T) {
+	t.Parallel()
+	srv, attempts := rateLimitedOnce(t, 1)
+	s := newSender(t, srv.URL,
+		telegram.WithInitialInterval(5*time.Millisecond),
+	)
+
+	start := time.Now()
+	require.NoError(
+		t,
+		s.Send(context.Background(), sampleInfo(), sampleEvent()),
+	)
+
+	require.Equal(t, int32(2), attempts.Load())
+	require.GreaterOrEqual(t, time.Since(start), time.Second,
+		"Telegram said how long to wait")
+}
+
+func TestSender_Send_GivesUpOnARateLimitItCannotWaitOut(t *testing.T) {
+	t.Parallel()
+	srv, attempts := rateLimitedOnce(t, 60)
+	s := newSender(t, srv.URL, telegram.WithMaxElapsed(2*time.Second))
+
+	start := time.Now()
+	err := s.Send(context.Background(), sampleInfo(), sampleEvent())
+
+	require.ErrorIs(t, err, telegram.ErrTelegramAPI)
+	require.Equal(t, int32(1), attempts.Load())
+	require.Less(t, time.Since(start), time.Second)
+}
+
 func TestSender_Send_AbortsAfterMaxTries(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Int32
@@ -381,11 +494,52 @@ func TestEscapeMD(t *testing.T) {
 		{"a#b", `a\#b`},
 		{"a+b=c", `a\+b\=c`},
 		{"a|b{c}d", `a\|b\{c\}d`},
+		{`x\_y`, `x\\\_y`},
+		{`trailing\`, `trailing\\`},
 		{"unicode—em", "unicode—em"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
 			require.Equal(t, tc.want, telegram.EscapeMD(tc.in))
+		})
+	}
+}
+
+func parseMarkdownV2(escaped string) (plain, bareReserved string) {
+	const (
+		reserved      = "_*[]()~`>#+-=|{}.!"
+		lastEscapable = 126
+	)
+	var text, bare strings.Builder
+	runes := []rune(escaped)
+	for i := 0; i < len(runes); i++ {
+		escapes := runes[i] == '\\' && i+1 < len(runes) &&
+			runes[i+1] <= lastEscapable
+		switch {
+		case escapes:
+			i++
+		case strings.ContainsRune(reserved, runes[i]):
+			bare.WriteRune(runes[i])
+		}
+		text.WriteRune(runes[i])
+	}
+	return text.String(), bare.String()
+}
+
+func TestEscapeMD_TelegramReadsBackTheOriginal(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		`\`,
+		`x\_y`,
+		`\\fs01\_finance`,
+		`C:\Users\alice\.aws\credentials`,
+		`D:\(old)`,
+		`_*[]()~` + "`" + `>#+-=|{}.!\`,
+	} {
+		t.Run(in, func(t *testing.T) {
+			plain, bare := parseMarkdownV2(telegram.EscapeMD(in))
+			require.Empty(t, bare, "Telegram rejects bare reserved characters")
+			require.Equal(t, in, plain)
 		})
 	}
 }

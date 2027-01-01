@@ -2,11 +2,11 @@
 // ©AngelaMos | 2026
 // severity-chart.tsx
 //
-// Donut chart with legend showing alert counts per severity level
+// Donut chart with legend showing event counts per severity level
 //
 // Uses @visx/shape Pie inside an SVG scaled with ParentSize. Arc colors map
 // to SEVERITY_COLORS from the chart theme. The center of the donut shows the
-// total alert count. A legend list to the right labels each severity with its
+// total event count. A legend list to the right labels each severity with its
 // color dot and count.
 //
 // Key components:

@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from config import settings
+from config import BCRYPT_MAX_PASSWORD_BYTES, settings
 
 
 class UserCreate(BaseModel):
@@ -18,10 +18,7 @@ class UserCreate(BaseModel):
     """
 
     email: EmailStr
-    password: str = Field(
-        min_length = settings.PASSWORD_MIN_LENGTH,
-        max_length = settings.PASSWORD_MAX_LENGTH,
-    )
+    password: str = Field(min_length = settings.PASSWORD_MIN_LENGTH)
 
     @field_validator("password")
     @classmethod
@@ -29,6 +26,10 @@ class UserCreate(BaseModel):
         """
         Validate password meets security requirements
         """
+        if len(v.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+            raise ValueError(
+                f"Password must not be longer than {BCRYPT_MAX_PASSWORD_BYTES} bytes"
+            )
         if not re.search(r"[A-Z]", v):
             raise ValueError("Password must contain at least one uppercase letter")
         if not re.search(r"[a-z]", v):

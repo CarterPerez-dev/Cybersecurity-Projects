@@ -102,6 +102,28 @@ fn tls_alpn_h2_reproduces_published_ja4_and_ja4x() {
     );
 }
 
+/// Nobody publishes JA3 values for these captures. Wireshark computes both kinds
+/// on its own, and these are its values.
+#[test]
+fn tls_alpn_h2_has_the_ja3_and_the_ja3s_wireshark_computes() {
+    let events = fingerprint("tls-alpn-h2.pcap");
+    let hellos: Vec<(&str, String)> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            StreamEvent::ClientHello { ja3, .. } => Some(("ja3", ja3.to_string())),
+            StreamEvent::ServerHello { ja3s, .. } => Some(("ja3s", ja3s.to_string())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        hellos,
+        [
+            ("ja3", "3faa4ad39f690c4ef1c3160caa375465".to_owned()),
+            ("ja3s", "7f76f3e952a1bc7d407366fafe1db7ed".to_owned()),
+        ]
+    );
+}
+
 #[test]
 fn chrome_cloudflare_tcp_handshake_reproduces_published_ja4() {
     let events = fingerprint("chrome-cloudflare-quic-with-secrets.pcapng");
@@ -141,6 +163,44 @@ fn chrome_cloudflare_quic_initial_decrypts_to_published_q_ja4() {
     assert_eq!(ja4.hash, "q13d0310h3_55b375c5d22e_cd85d2d88918");
     assert_eq!(sni.as_deref(), Some("cloudflare-quic.com"));
     assert_eq!(alpn.as_deref(), Some("h3"));
+
+    let published = ("q130200_1301_234ea6891581", "q130200_1301_0033,002b");
+    let servers = ja4s_hashes(&events);
+    assert!(servers.contains(&published), "saw {servers:?}");
+}
+
+/// Every connection in this browser session opens with its first packet, so none
+/// of its Initials may stay sealed, whichever side sent it.
+#[test]
+fn quic_initials_of_both_sides_are_opened() {
+    let mut source = PcapFileSource::open(pcap_path("tls-handshake.pcapng")).unwrap();
+    let mut pipeline = Pipeline::new(PipelineConfig::default());
+    let mut events = Vec::new();
+    pipeline
+        .run(&mut source, |event| events.push(event))
+        .unwrap();
+
+    let counters = pipeline.counters();
+    assert_eq!((counters.quic_initials, counters.quic_decrypted), (40, 40));
+    assert_eq!(quic_client_hellos(&events).len(), 20);
+    let servers = ja4s_hashes(&events);
+    let over_quic = servers.iter().filter(|(hash, _)| hash.starts_with('q'));
+    assert_eq!(over_quic.count(), 20);
+}
+
+/// A SYN ACK can come without a single option, as the ones in this capture do.
+/// FoxIO publishes what its Wireshark plugin prints for them.
+#[test]
+fn a_syn_ack_without_options_reproduces_the_published_ja4ts() {
+    let events = fingerprint("CVE-2018-6794.pcap");
+    let answers: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            StreamEvent::TcpSynAck { ja4ts } => Some(ja4ts.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, ["15500_00_00_00"; 3]);
 }
 
 #[test]

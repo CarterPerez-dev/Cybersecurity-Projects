@@ -6,12 +6,15 @@ package pki
 import (
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
 const (
 	routeDependency = "/"
 	dependencyBody  = "khaos range dependency"
+
+	routeOCSPByURL = RouteOCSP + "/"
 
 	// Marks a request as khaos's OWN probe, so the counters can subtract it.
 	headerProbe = "X-Khaos-Probe"
@@ -27,7 +30,17 @@ func (a *Authority) routes() http.Handler {
 	mux.HandleFunc(RouteRoot, a.serveRoot)
 	mux.HandleFunc(RouteIdentity, a.serveIdentity)
 
-	return mux
+	// A request in the URL is base64, which can hold "//", and a ServeMux
+	// answers one of those with a redirect that not every client follows.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, routeOCSPByURL) {
+			a.serveOCSP(w, r)
+
+			return
+		}
+
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // The root the TARGET trusts, which for UntrustedCA is not the chain's own.
@@ -58,7 +71,7 @@ func (a *Authority) serveHealth(w http.ResponseWriter, _ *http.Request) {
 
 // Both handlers serve what the ARMED CHAIN carries and read no trap, so they
 // cannot invent a fault the chain does not have. With nothing ever armed there
-// is no chain and both answer 503, unlike getCertificate, which falls back to
+// is no chain and both answer 503, unlike configForClient, which falls back to
 // building an honest one.
 func (a *Authority) serveCRL(w http.ResponseWriter, r *http.Request) {
 	a.countCRL(r)
@@ -123,18 +136,14 @@ func refuse(w http.ResponseWriter) {
 }
 
 func (a *Authority) countCRL(r *http.Request) {
-	a.crlFetches.Add(1)
-
-	if r.Header.Get(headerProbe) == probeValue {
-		a.ownCRL.Add(1)
+	if r.Header.Get(headerProbe) != probeValue {
+		a.contact().crlFetches.Add(1)
 	}
 }
 
 func (a *Authority) countOCSP(r *http.Request) {
-	a.ocspQueries.Add(1)
-
-	if r.Header.Get(headerProbe) == probeValue {
-		a.ownOCSP.Add(1)
+	if r.Header.Get(headerProbe) != probeValue {
+		a.contact().ocspQueries.Add(1)
 	}
 }
 

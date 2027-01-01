@@ -9,10 +9,18 @@ across seven section registration functions. Controls are looked up
 by ID from all analyzer packages and converted to finding.CISControl
 via ToCISControl() for embedding in findings.
 
+Numbers, titles, levels, and scoring are those of version 1.6.0. The
+descriptions and remediations are for Docker 29, which no longer has
+everything that version of the benchmark asks for.
+
+The benchmark does not rate its controls, so Severity is docksec's own.
+For a control that docksec checks it is the highest rating a finding can
+get, and a --fail-on above it never fails for that control.
+
 Key exports:
   Control - CIS control with ID, section, severity, remediation, and
 references
-  Register, Get, All, BySection - registry access
+  Register, Get, All - registry access
   Control.ToCISControl - converts to finding.CISControl
 
 Connects to:
@@ -71,16 +79,6 @@ func All() []Control {
 	return controls
 }
 
-func BySection(section string) []Control {
-	var controls []Control
-	for _, c := range controlRegistry {
-		if c.Section == section {
-			controls = append(controls, c)
-		}
-	}
-	return controls
-}
-
 func init() {
 	registerHostControls()
 	registerDaemonControls()
@@ -97,11 +95,14 @@ func registerHostControls() {
 		Section:     "Host Configuration",
 		Title:       "Ensure a separate partition for containers has been created",
 		Severity:    finding.SeverityMedium,
-		Description: "All Docker containers and their data and metadata are stored under /var/lib/docker directory. By default, this directory is stored on the same partition as the root filesystem. A separate partition provides isolation and prevents DoS attacks from filling up the host filesystem.",
-		Remediation: "Create a separate partition for /var/lib/docker. Use LVM or partition management tools during system installation or configuration.",
+		Description: "Docker stores volumes, container settings, and logs under /var/lib/docker. Images and the file systems of containers are there as well, or under /var/lib/containerd with the containerd image store, the default of new installations since Docker 29. Unless they have partitions of their own, both directories share the root filesystem, and a container that fills it up takes the host down.",
+		Remediation: "Create a separate partition for /var/lib/docker and, with the containerd image store, another one for /var/lib/containerd. Use LVM or partition management tools during system installation or configuration. A host uses that store if docker info -f '{{.DriverStatus}}' prints io.containerd.snapshotter.v1.",
 		Scored:      true,
 		Level:       1,
-		References:  []string{"https://docs.docker.com/storage/"},
+		References: []string{
+			"https://docs.docker.com/engine/daemon/#daemon-data-directory",
+			"https://docs.docker.com/engine/storage/containerd/#disk-space-usage",
+		},
 	})
 
 	Register(Control{
@@ -114,21 +115,21 @@ func registerHostControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/security/security/#docker-daemon-attack-surface",
+			"https://docs.docker.com/engine/security/#docker-daemon-attack-surface",
 		},
 	})
 
 	Register(Control{
 		ID:          "1.1.3",
 		Section:     "Host Configuration",
-		Title:       "Ensure auditing is configured for Docker daemon",
+		Title:       "Ensure auditing is configured for the Docker daemon",
 		Severity:    finding.SeverityMedium,
 		Description: "Audit all Docker daemon activities to capture security-relevant events. This helps with forensics and compliance requirements.",
 		Remediation: "Install auditd and add rules to audit the Docker daemon: -w /usr/bin/dockerd -k docker",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -142,7 +143,7 @@ func registerHostControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -151,12 +152,13 @@ func registerHostControls() {
 		Section:     "Host Configuration",
 		Title:       "Ensure auditing is configured for Docker files and directories - /var/lib/docker",
 		Severity:    finding.SeverityMedium,
-		Description: "Audit /var/lib/docker directory which contains all Docker data including containers, images, volumes, and metadata.",
-		Remediation: "Add audit rule: -w /var/lib/docker -k docker",
+		Description: "Audit /var/lib/docker directory which contains Docker's volumes, container settings, and logs. Images and the file systems of containers are there as well, or in /var/lib/containerd with the containerd image store, the default of new installations since Docker 29.",
+		Remediation: "Add audit rule: -w /var/lib/docker -k docker. With the containerd image store, add one more: -w /var/lib/containerd -k docker",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
+			"https://docs.docker.com/engine/daemon/#daemon-data-directory",
 		},
 	})
 
@@ -170,7 +172,7 @@ func registerHostControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -182,9 +184,9 @@ func registerHostControls() {
 		Description: "Audit docker.service systemd unit file to track changes to Docker daemon service configuration.",
 		Remediation: "Add audit rule: -w /usr/lib/systemd/system/docker.service -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -196,9 +198,9 @@ func registerHostControls() {
 		Description: "Audit containerd socket file which is the communication endpoint for containerd.",
 		Remediation: "Add audit rule: -w /run/containerd/containerd.sock -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -210,9 +212,9 @@ func registerHostControls() {
 		Description: "Audit docker.socket systemd unit file which manages Docker socket activation.",
 		Remediation: "Add audit rule: -w /usr/lib/systemd/system/docker.socket -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -224,9 +226,9 @@ func registerHostControls() {
 		Description: "Audit /etc/default/docker file which may contain Docker daemon startup options.",
 		Remediation: "Add audit rule: -w /etc/default/docker -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -238,9 +240,9 @@ func registerHostControls() {
 		Description: "Audit /etc/docker/daemon.json which is the primary Docker daemon configuration file.",
 		Remediation: "Add audit rule: -w /etc/docker/daemon.json -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -252,9 +254,9 @@ func registerHostControls() {
 		Description: "Audit containerd configuration file to track changes to container runtime settings.",
 		Remediation: "Add audit rule: -w /etc/containerd/config.toml -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -266,9 +268,9 @@ func registerHostControls() {
 		Description: "Audit /etc/sysconfig/docker file which may contain Docker daemon configuration on Red Hat-based systems.",
 		Remediation: "Add audit rule: -w /etc/sysconfig/docker -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -280,9 +282,9 @@ func registerHostControls() {
 		Description: "Audit containerd binary to detect unauthorized changes or execution.",
 		Remediation: "Add audit rule: -w /usr/bin/containerd -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -291,12 +293,13 @@ func registerHostControls() {
 		Section:     "Host Configuration",
 		Title:       "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim",
 		Severity:    finding.SeverityMedium,
-		Description: "Audit containerd-shim binary which manages container lifecycle operations.",
-		Remediation: "Add audit rule: -w /usr/bin/containerd-shim -k docker",
+		Description: "Audit containerd-shim binary which manages container lifecycle operations. Only containerd 1 has it. Docker 29.6 and newer require containerd 2, which removed it.",
+		Remediation: "Where the file exists, add audit rule: -w /usr/bin/containerd-shim -k docker. On hosts with containerd 2, control 1.1.17 covers the only shim that is left.",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
+			"https://github.com/containerd/containerd/blob/main/docs/containerd-2.0.md#iocontainerdruntimev1linux-and-iocontainerdruncv1-have-been-removed",
 		},
 	})
 
@@ -305,12 +308,13 @@ func registerHostControls() {
 		Section:     "Host Configuration",
 		Title:       "Ensure auditing is configured for Docker files and directories - /usr/bin/containerd-shim-runc-v1",
 		Severity:    finding.SeverityMedium,
-		Description: "Audit containerd-shim-runc-v1 binary which is the runc v1 runtime shim.",
-		Remediation: "Add audit rule: -w /usr/bin/containerd-shim-runc-v1 -k docker",
+		Description: "Audit containerd-shim-runc-v1 binary which is the first version of the shim for runc. Only containerd 1 has it. Docker 29.6 and newer require containerd 2, which removed it.",
+		Remediation: "Where the file exists, add audit rule: -w /usr/bin/containerd-shim-runc-v1 -k docker. On hosts with containerd 2, control 1.1.17 covers the only shim that is left.",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
+			"https://github.com/containerd/containerd/blob/main/docs/containerd-2.0.md#iocontainerdruntimev1linux-and-iocontainerdruncv1-have-been-removed",
 		},
 	})
 
@@ -322,9 +326,9 @@ func registerHostControls() {
 		Description: "Audit containerd-shim-runc-v2 binary which is the runc v2 runtime shim.",
 		Remediation: "Add audit rule: -w /usr/bin/containerd-shim-runc-v2 -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -336,9 +340,9 @@ func registerHostControls() {
 		Description: "Audit runc binary which is the low-level container runtime.",
 		Remediation: "Add audit rule: -w /usr/bin/runc -k docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux/7/html/security_guide/sec-defining_audit_rules_and_controls",
+			"https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/auditing-the-system_security-hardening#using-auditctl-for-defining-and-executing-audit-rules_auditing-the-system",
 		},
 	})
 
@@ -374,19 +378,33 @@ func registerDaemonControls() {
 	Register(Control{
 		ID:          "2.1",
 		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure network traffic is restricted between containers on the default bridge",
+		Title:       "Run the Docker daemon as a non-root user, if possible",
 		Severity:    finding.SeverityMedium,
-		Description: "By default, all network traffic is allowed between containers on the default bridge network. Containers should not be able to communicate with each other unless explicitly allowed.",
-		Remediation: "Run the Docker daemon with --icc=false flag: dockerd --icc=false. Use docker network or links for explicit container communication.",
-		Scored:      true,
+		Description: "Rootless mode runs the Docker daemon and its containers inside a user namespace. A flaw in the daemon or a container escape then gives an attacker an unprivileged account instead of root.",
+		Remediation: "Set up rootless mode as the user who will own the daemon: dockerd-rootless-setuptool.sh install",
+		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/network/packet-filtering-firewalls/",
+			"https://docs.docker.com/engine/security/rootless/",
 		},
 	})
 
 	Register(Control{
 		ID:          "2.2",
+		Section:     "Docker Daemon Configuration",
+		Title:       "Ensure network traffic is restricted between containers on the default bridge",
+		Severity:    finding.SeverityMedium,
+		Description: "By default, all network traffic is allowed between containers on the default bridge network. Containers should not be able to communicate with each other unless explicitly allowed.",
+		Remediation: "Run the Docker daemon with --icc=false flag: dockerd --icc=false or set icc: false in daemon.json. Put containers that have to reach each other on a network of their own: docker network create mynet",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/engine/network/drivers/bridge/#options",
+		},
+	})
+
+	Register(Control{
+		ID:          "2.3",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure the logging level is set to 'info'",
 		Severity:    finding.SeverityMedium,
@@ -395,13 +413,13 @@ func registerDaemonControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/daemon/",
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/engine/daemon/logs/#enable-debugging",
+			"https://docs.docker.com/reference/cli/dockerd/",
 		},
 	})
 
 	Register(Control{
-		ID:          "2.3",
+		ID:          "2.4",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure Docker is allowed to make changes to iptables",
 		Severity:    finding.SeverityMedium,
@@ -410,17 +428,17 @@ func registerDaemonControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/network/packet-filtering-firewalls/",
+			"https://docs.docker.com/engine/network/packet-filtering-firewalls/#prevent-docker-from-manipulating-firewall-rules",
 		},
 	})
 
 	Register(Control{
-		ID:          "2.4",
+		ID:          "2.5",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure insecure registries are not used",
 		Severity:    finding.SeverityHigh,
 		Description: "Insecure registries use unencrypted HTTP connections, allowing man-in-the-middle attacks and image tampering.",
-		Remediation: "Do not use --insecure-registry flag. Configure registries to use TLS certificates. Use private registries with proper authentication.",
+		Remediation: "Remove insecure-registries from daemon.json, or the --insecure-registry flag, and serve the registry over TLS. For a private CA, put its certificate in /etc/docker/certs.d/<registry>/ca.crt.",
 		Scored:      true,
 		Level:       1,
 		References: []string{
@@ -429,21 +447,22 @@ func registerDaemonControls() {
 	})
 
 	Register(Control{
-		ID:          "2.5",
+		ID:          "2.6",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure aufs storage driver is not used",
 		Severity:    finding.SeverityLow,
-		Description: "The aufs storage driver is deprecated and has known security issues. Modern alternatives like overlay2 should be used.",
-		Remediation: "Use overlay2 storage driver instead: dockerd --storage-driver overlay2 or set storage-driver: overlay2 in daemon.json.",
+		Description: "The aufs storage driver is no longer maintained. Docker Engine 24 removed it, so only older versions can still use it.",
+		Remediation: "If docker info shows aufs as the storage driver, save the images you need with docker save, set storage-driver: overlay2 in daemon.json, and then upgrade Docker Engine. Do not set storage-driver on other hosts, because existing images and containers become inaccessible when the driver changes.",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/storage/storagedriver/select-storage-driver/",
+			"https://docs.docker.com/engine/deprecated/#aufs-storage-driver",
+			"https://docs.docker.com/engine/storage/drivers/select-storage-driver/#check-your-current-storage-driver",
 		},
 	})
 
 	Register(Control{
-		ID:          "2.6",
+		ID:          "2.7",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure TLS authentication for Docker daemon is configured",
 		Severity:    finding.SeverityHigh,
@@ -457,26 +476,26 @@ func registerDaemonControls() {
 	})
 
 	Register(Control{
-		ID:          "2.7",
+		ID:          "2.8",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure the default ulimit is configured appropriately",
 		Severity:    finding.SeverityMedium,
-		Description: "Default ulimits control resource usage for containers. Proper limits prevent resource exhaustion attacks.",
-		Remediation: "Set appropriate ulimits: dockerd --default-ulimit nproc=1024:2048 --default-ulimit nofile=100:200",
+		Description: "Default ulimits control resource usage for containers. Proper limits prevent resource exhaustion attacks. With containerd 2, which Docker 29.6 and newer require, containers start with a limit of 1024 open files, like programs on the host.",
+		Remediation: "Set limits that fit your workloads, for example: dockerd --default-ulimit nofile=1024:4096. Do not limit nproc this way, because Linux counts it per user and not per container. The --pids-limit option of control 5.29 counts per container.",
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/#default-ulimit-settings",
+			"https://docs.docker.com/reference/cli/dockerd/#default-ulimit-settings",
 		},
 	})
 
 	Register(Control{
-		ID:          "2.8",
+		ID:          "2.9",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Enable user namespace support",
-		Severity:    finding.SeverityHigh,
+		Severity:    finding.SeverityInfo,
 		Description: "User namespace remapping maps container root to an unprivileged user on the host, providing defense in depth against container escape.",
-		Remediation: "Enable user namespaces: dockerd --userns-remap=default or configure in daemon.json with userns-remap: default.",
+		Remediation: "Enable user namespaces: dockerd --userns-remap=default or configure in daemon.json with userns-remap: default. Do it on a new installation if you can, because it hides the images and containers that exist already. Docker then stores images with overlay2, because the containerd image store does not support remapping.",
 		Scored:      true,
 		Level:       2,
 		References: []string{
@@ -485,35 +504,37 @@ func registerDaemonControls() {
 	})
 
 	Register(Control{
-		ID:          "2.9",
+		ID:          "2.10",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure the default cgroup usage has been confirmed",
 		Severity:    finding.SeverityMedium,
-		Description: "Cgroups control resource allocation for containers. The default cgroupfs driver should be used unless systemd integration is required.",
-		Remediation: "Use default cgroup driver or explicitly set: dockerd --exec-opt native.cgroupdriver=cgroupfs",
+		Description: "Docker puts containers into a parent cgroup, /docker with the cgroupfs driver and system.slice with the systemd driver. The limits of the parent apply to all containers in it, so another parent has to be a deliberate choice.",
+		Remediation: "Do not set --cgroup-parent, or cgroup-parent in daemon.json, unless you have confirmed the limits of that cgroup. The cgroup driver can stay at its default too. Docker uses systemd on hosts with systemd and cgroup v2, and cgroupfs on hosts with cgroup v1.",
 		Scored:      true,
 		Level:       2,
 		References: []string{
-			"https://docs.docker.com/config/containers/resource_constraints/",
-		},
-	})
-
-	Register(Control{
-		ID:          "2.10",
-		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure base device size is not changed until needed",
-		Severity:    finding.SeverityLow,
-		Description: "The default base device size of 10GB is suitable for most use cases. Increasing it unnecessarily wastes resources.",
-		Remediation: "Do not set --storage-opt dm.basesize unless required. Evaluate actual container storage needs first.",
-		Scored:      true,
-		Level:       2,
-		References: []string{
-			"https://docs.docker.com/storage/storagedriver/device-mapper-driver/",
+			"https://docs.docker.com/reference/cli/dockerd/#default-cgroup-parent",
+			"https://docs.docker.com/reference/cli/dockerd/#configure-cgroup-driver",
 		},
 	})
 
 	Register(Control{
 		ID:          "2.11",
+		Section:     "Docker Daemon Configuration",
+		Title:       "Ensure base device size is not changed until needed",
+		Severity:    finding.SeverityLow,
+		Description: "The base device size belongs to the devicemapper storage driver. The default of 10GB is suitable for most use cases, and increasing it unnecessarily wastes resources. Docker Engine 25 removed the driver, so only older versions have this setting.",
+		Remediation: "On Docker Engine 24 and older, do not set --storage-opt dm.basesize unless required. Evaluate actual container storage needs first.",
+		Scored:      true,
+		Level:       2,
+		References: []string{
+			"https://docs.docker.com/engine/storage/drivers/device-mapper-driver/",
+			"https://docs.docker.com/engine/deprecated/#device-mapper-storage-driver",
+		},
+	})
+
+	Register(Control{
+		ID:          "2.12",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure that authorization for Docker client commands is enabled",
 		Severity:    finding.SeverityHigh,
@@ -527,7 +548,7 @@ func registerDaemonControls() {
 	})
 
 	Register(Control{
-		ID:          "2.12",
+		ID:          "2.13",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure centralized and remote logging is configured",
 		Severity:    finding.SeverityMedium,
@@ -536,68 +557,12 @@ func registerDaemonControls() {
 		Scored:      true,
 		Level:       2,
 		References: []string{
-			"https://docs.docker.com/config/containers/logging/configure/",
-		},
-	})
-
-	Register(Control{
-		ID:          "2.13",
-		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure live restore is enabled",
-		Severity:    finding.SeverityLow,
-		Description: "Live restore keeps containers running when the Docker daemon is unavailable, improving availability.",
-		Remediation: "Enable live restore: dockerd --live-restore or set live-restore: true in daemon.json.",
-		Scored:      false,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/config/containers/live-restore/",
+			"https://docs.docker.com/engine/logging/configure/#configure-the-default-logging-driver",
 		},
 	})
 
 	Register(Control{
 		ID:          "2.14",
-		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure Userland Proxy is Disabled",
-		Severity:    finding.SeverityLow,
-		Description: "The userland proxy is slower than hairpin NAT mode and not needed in most environments.",
-		Remediation: "Disable userland proxy: dockerd --userland-proxy=false or set userland-proxy: false in daemon.json.",
-		Scored:      false,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/network/packet-filtering-firewalls/",
-		},
-	})
-
-	Register(Control{
-		ID:          "2.15",
-		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure that a daemon-wide custom seccomp profile is applied if appropriate",
-		Severity:    finding.SeverityMedium,
-		Description: "Custom seccomp profiles can further restrict syscalls beyond Docker's default profile based on application needs.",
-		Remediation: "Apply custom seccomp profile: dockerd --seccomp-profile=/path/to/seccomp/profile.json",
-		Scored:      false,
-		Level:       2,
-		References: []string{
-			"https://docs.docker.com/engine/security/seccomp/",
-		},
-	})
-
-	Register(Control{
-		ID:          "2.16",
-		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure that experimental features are not used in production",
-		Severity:    finding.SeverityMedium,
-		Description: "Experimental features may be unstable and have security vulnerabilities. They should not be used in production.",
-		Remediation: "Do not enable experimental features: Ensure experimental: false in daemon.json or no --experimental flag.",
-		Scored:      true,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
-		},
-	})
-
-	Register(Control{
-		ID:          "2.17",
 		Section:     "Docker Daemon Configuration",
 		Title:       "Ensure containers are restricted from acquiring new privileges",
 		Severity:    finding.SeverityHigh,
@@ -606,21 +571,64 @@ func registerDaemonControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/reference/cli/dockerd/",
+		},
+	})
+
+	Register(Control{
+		ID:          "2.15",
+		Section:     "Docker Daemon Configuration",
+		Title:       "Ensure live restore is enabled",
+		Severity:    finding.SeverityLow,
+		Description: "Live restore keeps containers running when the Docker daemon is unavailable, improving availability.",
+		Remediation: "Enable live restore: dockerd --live-restore or set live-restore: true in daemon.json.",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/engine/daemon/live-restore/",
+		},
+	})
+
+	Register(Control{
+		ID:          "2.16",
+		Section:     "Docker Daemon Configuration",
+		Title:       "Ensure Userland Proxy is Disabled",
+		Severity:    finding.SeverityLow,
+		Description: "The userland proxy is slower than hairpin NAT mode and not needed in most environments.",
+		Remediation: "Disable userland proxy: dockerd --userland-proxy=false or set userland-proxy: false in daemon.json. Published ports of IPv4-only networks are then no longer reachable through the IPv6 addresses of the host.",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/engine/network/port-publishing/#publishing-ports",
+			"https://docs.docker.com/reference/cli/dockerd/",
+		},
+	})
+
+	Register(Control{
+		ID:          "2.17",
+		Section:     "Docker Daemon Configuration",
+		Title:       "Ensure that a daemon-wide custom seccomp profile is applied if appropriate",
+		Severity:    finding.SeverityHigh,
+		Description: "Custom seccomp profiles can further restrict syscalls beyond Docker's default profile based on application needs.",
+		Remediation: "Keep the built-in profile if it is adequate, as Docker recommends. Otherwise apply a custom one: dockerd --seccomp-profile=/path/to/seccomp/profile.json",
+		Scored:      false,
+		Level:       2,
+		References: []string{
+			"https://docs.docker.com/engine/security/seccomp/",
 		},
 	})
 
 	Register(Control{
 		ID:          "2.18",
 		Section:     "Docker Daemon Configuration",
-		Title:       "Ensure that a daemon-wide custom AppArmor profile is applied if appropriate",
-		Severity:    finding.SeverityMedium,
-		Description: "Custom AppArmor profiles provide mandatory access control tailored to specific application requirements.",
-		Remediation: "Load custom AppArmor profile and reference in daemon configuration if application requirements warrant it.",
-		Scored:      false,
-		Level:       2,
+		Title:       "Ensure that experimental features are not implemented in production",
+		Severity:    finding.SeverityLow,
+		Description: "Experimental features may be unstable and have security vulnerabilities. They should not be used in production.",
+		Remediation: "Do not enable experimental features: Ensure experimental: false in daemon.json or no --experimental flag.",
+		Scored:      true,
+		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/security/apparmor/",
+			"https://docs.docker.com/reference/cli/dockerd/",
 		},
 	})
 }
@@ -636,7 +644,7 @@ func registerDaemonFilesControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/engine/daemon/remote-access/#configuring-remote-access-with-systemd-unit-file",
 		},
 	})
 
@@ -650,7 +658,7 @@ func registerDaemonFilesControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/engine/daemon/remote-access/#configuring-remote-access-with-systemd-unit-file",
 		},
 	})
 
@@ -664,7 +672,7 @@ func registerDaemonFilesControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/reference/cli/dockerd/#daemon-socket-option",
 		},
 	})
 
@@ -678,7 +686,7 @@ func registerDaemonFilesControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/reference/cli/dockerd/#daemon-socket-option",
 		},
 	})
 
@@ -692,7 +700,7 @@ func registerDaemonFilesControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/engine/daemon/#configuration-file",
 		},
 	})
 
@@ -706,7 +714,7 @@ func registerDaemonFilesControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://docs.docker.com/engine/daemon/#configuration-file",
 		},
 	})
 
@@ -730,7 +738,7 @@ func registerDaemonFilesControls() {
 		Title:       "Ensure that registry certificate file permissions are set to 444 or more restrictive",
 		Severity:    finding.SeverityHigh,
 		Description: "Registry certificates should be readable but not writable to prevent tampering.",
-		Remediation: "Set permissions to 444 or more restrictive: chmod 444 /etc/docker/certs.d/<registry>/*",
+		Remediation: "Set permissions to 444 or more restrictive: chmod 444 /etc/docker/certs.d/<registry>/*.crt /etc/docker/certs.d/<registry>/*.cert. The *.key files next to them are private keys, so set those to 400.",
 		Scored:      true,
 		Level:       1,
 		References: []string{
@@ -858,9 +866,9 @@ func registerDaemonFilesControls() {
 		Description: "The daemon.json file contains Docker daemon configuration and must be protected.",
 		Remediation: "Set ownership to root:root: chown root:root /etc/docker/daemon.json",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/#daemon-configuration-file",
+			"https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file",
 		},
 	})
 
@@ -872,9 +880,9 @@ func registerDaemonFilesControls() {
 		Description: "The daemon.json file should not be writable by non-root users.",
 		Remediation: "Set permissions to 644 or more restrictive: chmod 644 /etc/docker/daemon.json",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/#daemon-configuration-file",
+			"https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file",
 		},
 	})
 
@@ -886,9 +894,9 @@ func registerDaemonFilesControls() {
 		Description: "The /etc/default/docker file may contain Docker daemon startup configuration.",
 		Remediation: "Set ownership to root:root: chown root:root /etc/default/docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://github.com/moby/moby/blob/master/contrib/init/sysvinit-debian/docker.default",
 		},
 	})
 
@@ -900,37 +908,37 @@ func registerDaemonFilesControls() {
 		Description: "The /etc/default/docker file should not be writable by non-root users.",
 		Remediation: "Set permissions to 644 or more restrictive: chmod 644 /etc/default/docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://github.com/moby/moby/blob/master/contrib/init/sysvinit-debian/docker.default",
 		},
 	})
 
 	Register(Control{
 		ID:          "3.21",
 		Section:     "Docker Daemon Configuration Files",
-		Title:       "Ensure that the /etc/sysconfig/docker file ownership is set to root:root",
+		Title:       "Ensure that the /etc/sysconfig/docker file permissions are set to 644 or more restrictive",
 		Severity:    finding.SeverityHigh,
-		Description: "On Red Hat-based systems, /etc/sysconfig/docker may contain daemon configuration.",
-		Remediation: "Set ownership to root:root: chown root:root /etc/sysconfig/docker",
+		Description: "The /etc/sysconfig/docker file should not be writable by non-root users.",
+		Remediation: "Set permissions to 644 or more restrictive: chmod 644 /etc/sysconfig/docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://github.com/moby/moby/blob/master/contrib/init/sysvinit-redhat/docker.sysconfig",
 		},
 	})
 
 	Register(Control{
 		ID:          "3.22",
 		Section:     "Docker Daemon Configuration Files",
-		Title:       "Ensure that the /etc/sysconfig/docker file permissions are set to 644 or more restrictive",
+		Title:       "Ensure that the /etc/sysconfig/docker file ownership is set to root:root",
 		Severity:    finding.SeverityHigh,
-		Description: "The /etc/sysconfig/docker file should not be writable by non-root users.",
-		Remediation: "Set permissions to 644 or more restrictive: chmod 644 /etc/sysconfig/docker",
+		Description: "On Red Hat-based systems, /etc/sysconfig/docker may contain daemon configuration.",
+		Remediation: "Set ownership to root:root: chown root:root /etc/sysconfig/docker",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/dockerd/",
+			"https://github.com/moby/moby/blob/master/contrib/init/sysvinit-redhat/docker.sysconfig",
 		},
 	})
 
@@ -964,13 +972,13 @@ func registerImageControls() {
 		ID:          "4.1",
 		Section:     "Container Images and Build Files",
 		Title:       "Ensure that a user for the container has been created",
-		Severity:    finding.SeverityHigh,
+		Severity:    finding.SeverityMedium,
 		Description: "Running containers as root increases the risk of container escape and host compromise. A dedicated non-root user should be created for the container.",
-		Remediation: "Add USER instruction to Dockerfile: RUN useradd -r -u 1000 appuser && USER appuser",
+		Remediation: "Create a user in the Dockerfile with RUN useradd --uid 1000 appuser, and switch to it with USER appuser on a line of its own.",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/dockerfile_best-practices/#user",
+			"https://docs.docker.com/build/building/best-practices/#user",
 		},
 	})
 
@@ -984,7 +992,7 @@ func registerImageControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/docker-hub/official_images/",
+			"https://docs.docker.com/docker-hub/image-library/trusted-content/#docker-official-images",
 		},
 	})
 
@@ -998,7 +1006,7 @@ func registerImageControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/dockerfile_best-practices/#minimize-the-number-of-layers",
+			"https://docs.docker.com/build/building/best-practices/#dont-install-unnecessary-packages",
 		},
 	})
 
@@ -1008,23 +1016,29 @@ func registerImageControls() {
 		Title:       "Ensure images are scanned and rebuilt to include security patches",
 		Severity:    finding.SeverityHigh,
 		Description: "Container images should be regularly scanned for vulnerabilities and rebuilt with security patches.",
-		Remediation: "Implement automated image scanning in CI/CD pipelines. Rebuild images regularly with updated base images. Use tools like Trivy, Clair, or Docker Scan.",
+		Remediation: "Implement automated image scanning in CI/CD pipelines. Rebuild images regularly with updated base images. Use tools like Trivy, Clair, or Docker Scout.",
 		Scored:      false,
 		Level:       1,
-		References:  []string{"https://docs.docker.com/engine/scan/"},
+		References: []string{
+			"https://docs.docker.com/scout/",
+			"https://docs.docker.com/build/building/best-practices/#rebuild-your-images-often",
+		},
 	})
 
 	Register(Control{
 		ID:          "4.5",
 		Section:     "Container Images and Build Files",
 		Title:       "Ensure Content trust for Docker is Enabled",
-		Severity:    finding.SeverityHigh,
-		Description: "Content trust uses digital signatures to ensure image integrity and publisher authentication.",
-		Remediation: "Enable Docker Content Trust: export DOCKER_CONTENT_TRUST=1. Sign images before pushing: docker trust sign <image>",
+		Severity:    finding.SeverityInfo,
+		Description: "Docker Content Trust let the Docker client accept only image tags that were signed through a Notary server. Docker has retired it. notary.docker.io, the server for Docker Hub, was shut down on December 8, 2026, and the client of Docker 29 no longer supports Content Trust. The control is still part of CIS Docker 1.6.0.",
+		Remediation: "Do not set DOCKER_CONTENT_TRUST, and remove it where it is set, for example in /etc/environment or in CI settings. With this variable, Docker 28 and older cannot pull images from Docker Hub by tag. Docker 29 ignores it without a warning, so it protects nothing. Pin images by digest instead, as in FROM alpine:3.22@sha256:<digest>, and verify signatures before use, as control 4.12 describes. Neither needs an account.",
 		Scored:      true,
 		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/security/trust/",
+			"https://docs.docker.com/retired/#docker-content-trust-dct",
+			"https://docs.docker.com/docker-hub/image-library/trusted-content/#troubleshooting-failed-pulls",
+			"https://docs.docker.com/build/building/best-practices/#pin-base-image-versions",
+			"https://www.docker.com/blog/docker-content-trust-retirement-and-migration-guidance/",
 		},
 	})
 
@@ -1033,12 +1047,12 @@ func registerImageControls() {
 		Section:     "Container Images and Build Files",
 		Title:       "Ensure that HEALTHCHECK instructions have been added to container images",
 		Severity:    finding.SeverityLow,
-		Description: "Health checks allow Docker to detect when containers become unresponsive and restart them automatically.",
+		Description: "A health check tells Docker whether the application in a container still works, not only whether its process still runs. The result is in docker ps, and Swarm replaces a container that fails its check. Without Swarm, Docker does not restart it.",
 		Remediation: "Add HEALTHCHECK instruction to Dockerfile: HEALTHCHECK CMD curl -f http://localhost/ || exit 1",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/builder/#healthcheck",
+			"https://docs.docker.com/reference/dockerfile/#healthcheck",
 		},
 	})
 
@@ -1052,7 +1066,7 @@ func registerImageControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/dockerfile_best-practices/#run",
+			"https://docs.docker.com/build/building/best-practices/#apt-get",
 		},
 	})
 
@@ -1062,11 +1076,11 @@ func registerImageControls() {
 		Title:       "Ensure setuid and setgid permissions are removed",
 		Severity:    finding.SeverityMedium,
 		Description: "Setuid and setgid binaries can be exploited for privilege escalation. Remove these permissions if not required.",
-		Remediation: "Remove setuid/setgid bits: RUN find / -perm /6000 -type f -exec chmod a-s {} \\; || true",
+		Remediation: "Remove setuid/setgid bits: RUN find / -perm /6000 -type f -exec chmod a-s {} \\; || true. The no-new-privileges option of control 5.26 makes them ineffective at run time.",
 		Scored:      false,
 		Level:       2,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/dockerfile_best-practices/",
+			"https://docs.docker.com/reference/cli/docker/container/run/#security-opt",
 		},
 	})
 
@@ -1080,7 +1094,7 @@ func registerImageControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/dockerfile_best-practices/#add-or-copy",
+			"https://docs.docker.com/build/building/best-practices/#add-or-copy",
 		},
 	})
 
@@ -1088,13 +1102,13 @@ func registerImageControls() {
 		ID:          "4.10",
 		Section:     "Container Images and Build Files",
 		Title:       "Ensure secrets are not stored in Dockerfiles",
-		Severity:    finding.SeverityCritical,
+		Severity:    finding.SeverityHigh,
 		Description: "Secrets in Dockerfiles are stored in image layers and can be extracted even after deletion. This exposes sensitive credentials.",
 		Remediation: "Use Docker BuildKit secrets: RUN --mount=type=secret,id=mysecret cat /run/secrets/mysecret. Or use runtime secrets via environment variables or volume mounts.",
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/build_enhancements/#new-docker-build-secret-information",
+			"https://docs.docker.com/build/building/secrets/",
 		},
 	})
 
@@ -1104,11 +1118,25 @@ func registerImageControls() {
 		Title:       "Ensure only verified packages are installed",
 		Severity:    finding.SeverityHigh,
 		Description: "Installing unverified packages can introduce malware or vulnerabilities. Always verify package signatures.",
-		Remediation: "Use package manager verification features. For apt: apt-get install -y --no-install-recommends. For yum: check gpgcheck=1 in yum.conf.",
+		Remediation: "Leave the signature checks of the package manager on. For apt, avoid --allow-unauthenticated and [trusted=yes]. For dnf, keep gpgcheck=1 in dnf.conf. Compare files you download yourself with a checksum, for example: ADD --checksum=sha256:<digest> <url> <path>",
 		Scored:      false,
 		Level:       2,
 		References: []string{
-			"https://docs.docker.com/develop/develop-images/dockerfile_best-practices/",
+			"https://docs.docker.com/reference/dockerfile/#add---checksum",
+		},
+	})
+
+	Register(Control{
+		ID:          "4.12",
+		Section:     "Container Images and Build Files",
+		Title:       "Ensure all signed artifacts are validated",
+		Severity:    finding.SeverityMedium,
+		Description: "A signature only protects an artifact when someone checks it. An image or package whose signature is never validated can be replaced without anyone noticing.",
+		Remediation: "Validate signatures before use, for example: cosign verify --key cosign.pub <image>",
+		Scored:      false,
+		Level:       1,
+		References: []string{
+			"https://docs.sigstore.dev/cosign/verifying/verify/",
 		},
 	})
 }
@@ -1116,6 +1144,20 @@ func registerImageControls() {
 func registerContainerRuntimeControls() {
 	Register(Control{
 		ID:          "5.1",
+		Section:     "Container Runtime",
+		Title:       "Ensure swarm mode is not Enabled, if not needed",
+		Severity:    finding.SeverityMedium,
+		Description: "Docker Swarm mode introduces additional attack surface. Disable it if not required for orchestration.",
+		Remediation: "Leave swarm if not needed: docker swarm leave --force",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/reference/cli/docker/swarm/leave/",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.2",
 		Section:     "Container Runtime",
 		Title:       "Ensure that, if applicable, an AppArmor Profile is enabled",
 		Severity:    finding.SeverityHigh,
@@ -1129,35 +1171,35 @@ func registerContainerRuntimeControls() {
 	})
 
 	Register(Control{
-		ID:          "5.2",
+		ID:          "5.3",
 		Section:     "Container Runtime",
 		Title:       "Ensure that, if applicable, SELinux security options are set",
 		Severity:    finding.SeverityHigh,
 		Description: "SELinux provides mandatory access control for containers. Security options should be configured when SELinux is enabled.",
-		Remediation: "Run containers with SELinux options: docker run --security-opt label=level:s0:c100,c200 <image>",
+		Remediation: "Set selinux-enabled: true in daemon.json, because Docker does not use SELinux by default. Then run containers with SELinux options: docker run --security-opt label=level:s0:c100,c200 <image>",
 		Scored:      true,
-		Level:       1,
+		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/run/#security-configuration",
-		},
-	})
-
-	Register(Control{
-		ID:          "5.3",
-		Section:     "Container Runtime",
-		Title:       "Ensure that Linux kernel capabilities are restricted within containers",
-		Severity:    finding.SeverityHigh,
-		Description: "By default, Docker starts containers with a restricted set of Linux kernel capabilities. Additional capabilities should not be added unless explicitly required.",
-		Remediation: "Remove all capabilities and add only required ones: docker run --cap-drop=ALL --cap-add=NET_BIND_SERVICE <image>",
-		Scored:      true,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities",
+			"https://docs.docker.com/reference/cli/docker/container/run/#security-opt",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.4",
+		Section:     "Container Runtime",
+		Title:       "Ensure that Linux kernel capabilities are restricted within containers",
+		Severity:    finding.SeverityCritical,
+		Description: "By default, Docker starts containers with a restricted set of Linux kernel capabilities. Additional capabilities should not be added unless explicitly required.",
+		Remediation: "Remove all capabilities and add only required ones: docker run --cap-drop=ALL --cap-add=CHOWN <image>. Ports below 1024 need NET_BIND_SERVICE only on the network of the host.",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.5",
 		Section:     "Container Runtime",
 		Title:       "Ensure that privileged containers are not used",
 		Severity:    finding.SeverityCritical,
@@ -1166,12 +1208,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities",
+			"https://docs.docker.com/reference/cli/docker/container/run/#privileged",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.5",
+		ID:          "5.6",
 		Section:     "Container Runtime",
 		Title:       "Ensure sensitive host system directories are not mounted on containers",
 		Severity:    finding.SeverityCritical,
@@ -1179,39 +1221,42 @@ func registerContainerRuntimeControls() {
 		Remediation: "Do not mount sensitive host directories. Use Docker volumes for data persistence instead.",
 		Scored:      true,
 		Level:       1,
-		References:  []string{"https://docs.docker.com/storage/volumes/"},
-	})
-
-	Register(Control{
-		ID:          "5.6",
-		Section:     "Container Runtime",
-		Title:       "Ensure sshd is not run within containers",
-		Severity:    finding.SeverityMedium,
-		Description: "Running SSH daemon in containers contradicts container design principles and increases attack surface. Use docker exec for access instead.",
-		Remediation: "Do not run sshd in containers. Use docker exec for administrative access. For multiple processes, use supervisord or similar.",
-		Scored:      false,
-		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/exec/",
+			"https://docs.docker.com/engine/storage/bind-mounts/#considerations-and-constraints",
+			"https://docs.docker.com/engine/storage/volumes/",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.7",
 		Section:     "Container Runtime",
-		Title:       "Ensure privileged ports are not mapped within containers",
-		Severity:    finding.SeverityLow,
-		Description: "Mapping privileged ports (below 1024) may require containers to run with elevated privileges, increasing risk.",
-		Remediation: "Use non-privileged ports (1024+) and configure port forwarding externally if needed.",
-		Scored:      false,
+		Title:       "Ensure sshd is not run within containers",
+		Severity:    finding.SeverityMedium,
+		Description: "Running SSH daemon in containers contradicts container design principles and increases attack surface. Use docker exec for access instead.",
+		Remediation: "Do not run sshd in containers. Use docker exec for administrative access. For multiple processes, use supervisord or similar.",
+		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/containers/container-networking/",
+			"https://docs.docker.com/reference/cli/docker/container/exec/",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.8",
+		Section:     "Container Runtime",
+		Title:       "Ensure privileged ports are not mapped within containers",
+		Severity:    finding.SeverityLow,
+		Description: "On the host only privileged programs may open a port below 1024, so clients expect a trusted service there. Docker opens such a port for any container that asks for it.",
+		Remediation: "Use non-privileged ports (1024+) on the host, for example docker run -p 8080:80 <image>, and configure port forwarding externally if needed. The port inside the container does not matter, because a container with a network of its own needs no privileges for any port.",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/engine/network/port-publishing/#publishing-ports",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.9",
 		Section:     "Container Runtime",
 		Title:       "Ensure that only needed ports are open on the container",
 		Severity:    finding.SeverityMedium,
@@ -1220,12 +1265,12 @@ func registerContainerRuntimeControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/builder/#expose",
+			"https://docs.docker.com/reference/dockerfile/#expose",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.9",
+		ID:          "5.10",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the host's network namespace is not shared",
 		Severity:    finding.SeverityHigh,
@@ -1233,11 +1278,13 @@ func registerContainerRuntimeControls() {
 		Remediation: "Do not run containers with --network=host. Use bridge networking instead.",
 		Scored:      true,
 		Level:       1,
-		References:  []string{"https://docs.docker.com/network/host/"},
+		References: []string{
+			"https://docs.docker.com/engine/network/drivers/host/",
+		},
 	})
 
 	Register(Control{
-		ID:          "5.10",
+		ID:          "5.11",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the memory usage for containers is limited",
 		Severity:    finding.SeverityMedium,
@@ -1246,12 +1293,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/containers/resource_constraints/#memory",
+			"https://docs.docker.com/engine/containers/resource_constraints/#limit-a-containers-access-to-memory",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.11",
+		ID:          "5.12",
 		Section:     "Container Runtime",
 		Title:       "Ensure that CPU priority is set appropriately on containers",
 		Severity:    finding.SeverityMedium,
@@ -1260,12 +1307,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/containers/resource_constraints/#cpu",
+			"https://docs.docker.com/engine/containers/resource_constraints/#cpu",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.12",
+		ID:          "5.13",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the container's root filesystem is mounted as read only",
 		Severity:    finding.SeverityMedium,
@@ -1273,25 +1320,28 @@ func registerContainerRuntimeControls() {
 		Remediation: "Run containers with --read-only flag: docker run --read-only --tmpfs /tmp <image>",
 		Scored:      true,
 		Level:       1,
-		References:  []string{"https://docs.docker.com/storage/tmpfs/"},
+		References: []string{
+			"https://docs.docker.com/reference/cli/docker/container/run/#read-only",
+			"https://docs.docker.com/engine/storage/tmpfs/",
+		},
 	})
 
 	Register(Control{
-		ID:          "5.13",
+		ID:          "5.14",
 		Section:     "Container Runtime",
 		Title:       "Ensure that incoming container traffic is bound to a specific host interface",
 		Severity:    finding.SeverityMedium,
 		Description: "Binding to 0.0.0.0 exposes containers on all network interfaces. Bind to specific interfaces to reduce exposure.",
 		Remediation: "Bind to specific interface: docker run -p 127.0.0.1:8080:80 <image>",
 		Scored:      true,
-		Level:       2,
+		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/containers/container-networking/",
+			"https://docs.docker.com/engine/network/port-publishing/#publishing-ports",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.14",
+		ID:          "5.15",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the 'on-failure' container restart policy is set to '5'",
 		Severity:    finding.SeverityLow,
@@ -1300,12 +1350,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/containers/start-containers-automatically/",
+			"https://docs.docker.com/engine/containers/start-containers-automatically/#use-a-restart-policy",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.15",
+		ID:          "5.16",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the host's process namespace is not shared",
 		Severity:    finding.SeverityHigh,
@@ -1314,12 +1364,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/run/#pid-settings---pid",
+			"https://docs.docker.com/reference/cli/docker/container/run/#pid",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.16",
+		ID:          "5.17",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the host's IPC namespace is not shared",
 		Severity:    finding.SeverityHigh,
@@ -1328,26 +1378,26 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/run/#ipc-settings---ipc",
-		},
-	})
-
-	Register(Control{
-		ID:          "5.17",
-		Section:     "Container Runtime",
-		Title:       "Ensure that host devices are not directly exposed to containers",
-		Severity:    finding.SeverityHigh,
-		Description: "Exposing host devices to containers with --device gives containers direct hardware access, which can be exploited.",
-		Remediation: "Avoid using --device flag unless absolutely necessary. Use character device whitelisting.",
-		Scored:      false,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/engine/reference/run/#runtime-privilege-and-linux-capabilities",
+			"https://docs.docker.com/reference/cli/docker/container/run/#ipc",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.18",
+		Section:     "Container Runtime",
+		Title:       "Ensure that host devices are not directly exposed to containers",
+		Severity:    finding.SeverityHigh,
+		Description: "Exposing host devices to containers with --device gives containers direct hardware access, which can be exploited.",
+		Remediation: "Avoid using --device flag unless absolutely necessary. By default the container may read, write, and create the device. Allow only what it needs, for example: docker run --device=/dev/ttyUSB0:/dev/ttyUSB0:r <image>",
+		Scored:      false,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/reference/cli/docker/container/run/#device",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.19",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the default ulimit is overwritten at runtime if needed",
 		Severity:    finding.SeverityLow,
@@ -1356,12 +1406,12 @@ func registerContainerRuntimeControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/run/#set-ulimits-in-container---ulimit",
+			"https://docs.docker.com/reference/cli/docker/container/run/#ulimit",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.19",
+		ID:          "5.20",
 		Section:     "Container Runtime",
 		Title:       "Ensure mount propagation mode is not set to shared",
 		Severity:    finding.SeverityMedium,
@@ -1370,12 +1420,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/storage/bind-mounts/#configure-bind-propagation",
+			"https://docs.docker.com/engine/storage/bind-mounts/#configure-bind-propagation",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.20",
+		ID:          "5.21",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the host's UTS namespace is not shared",
 		Severity:    finding.SeverityMedium,
@@ -1384,40 +1434,41 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/run/#uts-settings---uts",
-		},
-	})
-
-	Register(Control{
-		ID:          "5.21",
-		Section:     "Container Runtime",
-		Title:       "Ensure the default seccomp profile is not Disabled",
-		Severity:    finding.SeverityHigh,
-		Description: "Seccomp filters restrict the system calls that can be made from a container, significantly reducing the attack surface.",
-		Remediation: "Do not run containers with --security-opt seccomp=unconfined. Use default or custom seccomp profiles.",
-		Scored:      true,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/engine/security/seccomp/",
+			"https://docs.docker.com/reference/cli/docker/container/run/#uts",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.22",
 		Section:     "Container Runtime",
-		Title:       "Ensure that docker exec commands are not used with the privileged option",
+		Title:       "Ensure the default seccomp profile is not Disabled",
 		Severity:    finding.SeverityHigh,
-		Description: "Using docker exec with --privileged grants full privileges inside the container, bypassing security controls.",
-		Remediation: "Do not use docker exec --privileged. Use specific capabilities if needed.",
+		Description: "Seccomp filters restrict the system calls that can be made from a container, significantly reducing the attack surface.",
+		Remediation: "Do not run containers with --security-opt seccomp=unconfined. Name the profile, so that it does not depend on the default of the daemon: docker run --security-opt seccomp=builtin <image> for the one that comes with Docker, or seccomp=<file> for your own.",
 		Scored:      true,
-		Level:       2,
+		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/exec/",
+			"https://docs.docker.com/engine/security/seccomp/",
+			"https://docs.docker.com/reference/cli/docker/container/run/#security-opt",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.23",
+		Section:     "Container Runtime",
+		Title:       "Ensure that docker exec commands are not used with the privileged option",
+		Severity:    finding.SeverityHigh,
+		Description: "Using docker exec with --privileged grants full privileges inside the container, bypassing security controls.",
+		Remediation: "Do not use docker exec --privileged. It has no option for single capabilities. If a command needs one, create the container with it: docker run --cap-add=<capability> <image>",
+		Scored:      true,
+		Level:       2,
+		References: []string{
+			"https://docs.docker.com/reference/cli/docker/container/exec/#privileged",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.24",
 		Section:     "Container Runtime",
 		Title:       "Ensure that docker exec commands are not used with the user=root option",
 		Severity:    finding.SeverityMedium,
@@ -1426,26 +1477,26 @@ func registerContainerRuntimeControls() {
 		Scored:      false,
 		Level:       2,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/exec/",
-		},
-	})
-
-	Register(Control{
-		ID:          "5.24",
-		Section:     "Container Runtime",
-		Title:       "Ensure that cgroup usage is confirmed",
-		Severity:    finding.SeverityLow,
-		Description: "Cgroups should be properly configured to ensure resource limits are enforced.",
-		Remediation: "Verify cgroup configuration: docker info | grep -i cgroup",
-		Scored:      true,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/config/containers/resource_constraints/",
+			"https://docs.docker.com/reference/cli/docker/container/exec/#options",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.25",
+		Section:     "Container Runtime",
+		Title:       "Ensure that cgroup usage is confirmed",
+		Severity:    finding.SeverityLow,
+		Description: "The --cgroup-parent option puts a container into another cgroup than the daemon would. The limits of that cgroup then apply, so the container can end up with more resources than planned.",
+		Remediation: "Do not use --cgroup-parent unless strictly required. This command shows the setting of a container, which is empty by default: docker inspect --format '{{.HostConfig.CgroupParent}}' <container>",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/reference/cli/docker/container/run/#cgroup-parent",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.26",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the container is restricted from acquiring additional privileges",
 		Severity:    finding.SeverityHigh,
@@ -1454,40 +1505,40 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/run/#security-configuration",
-		},
-	})
-
-	Register(Control{
-		ID:          "5.26",
-		Section:     "Container Runtime",
-		Title:       "Ensure that container health is checked at runtime",
-		Severity:    finding.SeverityLow,
-		Description: "Health checks enable automatic detection and recovery from container failures.",
-		Remediation: "Use --health-cmd at runtime or HEALTHCHECK in Dockerfile: docker run --health-cmd='curl -f http://localhost/ || exit 1' <image>",
-		Scored:      true,
-		Level:       1,
-		References: []string{
-			"https://docs.docker.com/engine/reference/run/#healthcheck",
+			"https://docs.docker.com/reference/cli/docker/container/run/#security-opt",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.27",
 		Section:     "Container Runtime",
-		Title:       "Ensure that Docker commands always make use of the latest version of their image",
+		Title:       "Ensure that container health is checked at runtime",
 		Severity:    finding.SeverityLow,
-		Description: "Using specific image tags or digests ensures reproducibility and prevents unexpected changes from 'latest' tag updates.",
-		Remediation: "Use specific image tags: docker run nginx:1.19 or image digests: docker run nginx@sha256:abc123...",
-		Scored:      false,
+		Description: "A health check at run time also covers images without a HEALTHCHECK instruction. Docker marks a container that fails its check as unhealthy, and Swarm replaces it.",
+		Remediation: "Use --health-cmd at runtime or HEALTHCHECK in Dockerfile: docker run --health-cmd='curl -f http://localhost/ || exit 1' <image>",
+		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/pull/",
+			"https://docs.docker.com/engine/containers/run/#healthchecks",
 		},
 	})
 
 	Register(Control{
 		ID:          "5.28",
+		Section:     "Container Runtime",
+		Title:       "Ensure that Docker commands always make use of the latest version of their image",
+		Severity:    finding.SeverityLow,
+		Description: "docker run uses the local copy of an image if there is one, even when the registry has a newer build of the same tag. Containers can then run with vulnerabilities that were fixed long ago.",
+		Remediation: "Pull before you run, with docker pull <image> or docker run --pull=always <image>, and remove outdated local images.",
+		Scored:      false,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/reference/cli/docker/container/run/#pull",
+		},
+	})
+
+	Register(Control{
+		ID:          "5.29",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the PIDs cgroup limit is used",
 		Severity:    finding.SeverityMedium,
@@ -1496,12 +1547,12 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/config/containers/resource_constraints/#limit-a-containers-pids-resources",
+			"https://docs.docker.com/reference/cli/docker/container/run/#options",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.29",
+		ID:          "5.30",
 		Section:     "Container Runtime",
 		Title:       "Ensure that Docker's default bridge 'docker0' is not used",
 		Severity:    finding.SeverityMedium,
@@ -1509,11 +1560,13 @@ func registerContainerRuntimeControls() {
 		Remediation: "Create user-defined networks: docker network create mynet && docker run --network=mynet <image>",
 		Scored:      false,
 		Level:       2,
-		References:  []string{"https://docs.docker.com/network/bridge/"},
+		References: []string{
+			"https://docs.docker.com/engine/network/drivers/bridge/#differences-between-user-defined-bridges-and-the-default-bridge",
+		},
 	})
 
 	Register(Control{
-		ID:          "5.30",
+		ID:          "5.31",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the host's user namespaces are not shared",
 		Severity:    finding.SeverityHigh,
@@ -1522,21 +1575,21 @@ func registerContainerRuntimeControls() {
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/security/userns-remap/",
+			"https://docs.docker.com/engine/security/userns-remap/#disable-namespace-remapping-for-a-container",
 		},
 	})
 
 	Register(Control{
-		ID:          "5.31",
+		ID:          "5.32",
 		Section:     "Container Runtime",
 		Title:       "Ensure that the Docker socket is not mounted inside any containers",
 		Severity:    finding.SeverityCritical,
 		Description: "Mounting the Docker socket gives containers full control over the Docker daemon, enabling trivial container escape and host compromise.",
-		Remediation: "Do not mount /var/run/docker.sock inside containers. Use alternative approaches like Docker-in-Docker or buildkit.",
+		Remediation: "Do not mount /var/run/docker.sock inside containers. The --use-api-socket option of docker run mounts it as well. Build images with BuildKit in rootless mode instead, and give tools that need the Docker API a proxy that only lets the necessary requests through. Docker-in-Docker is no alternative, because it needs a privileged container.",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/security/security/#docker-daemon-attack-surface",
+			"https://docs.docker.com/engine/security/#docker-daemon-attack-surface",
 		},
 	})
 }
@@ -1552,7 +1605,7 @@ func registerSecurityOperationsControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/image_prune/",
+			"https://docs.docker.com/reference/cli/docker/image/prune/",
 		},
 	})
 
@@ -1566,7 +1619,7 @@ func registerSecurityOperationsControls() {
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/reference/commandline/container_prune/",
+			"https://docs.docker.com/reference/cli/docker/container/prune/",
 		},
 	})
 }
@@ -1574,18 +1627,6 @@ func registerSecurityOperationsControls() {
 func registerSwarmControls() {
 	Register(Control{
 		ID:          "7.1",
-		Section:     "Docker Swarm Configuration",
-		Title:       "Ensure swarm mode is not Enabled, if not needed",
-		Severity:    finding.SeverityMedium,
-		Description: "Docker Swarm mode introduces additional attack surface. Disable it if not required for orchestration.",
-		Remediation: "Leave swarm if not needed: docker swarm leave --force",
-		Scored:      true,
-		Level:       1,
-		References:  []string{"https://docs.docker.com/engine/swarm/"},
-	})
-
-	Register(Control{
-		ID:          "7.2",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that the minimum number of manager nodes have been created in a swarm",
 		Severity:    finding.SeverityMedium,
@@ -1599,33 +1640,35 @@ func registerSwarmControls() {
 	})
 
 	Register(Control{
-		ID:          "7.3",
+		ID:          "7.2",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that swarm services are bound to a specific host interface",
 		Severity:    finding.SeverityMedium,
 		Description: "Binding swarm services to all interfaces may expose them unnecessarily. Bind to specific interfaces.",
-		Remediation: "Bind services to specific interfaces using --listen-addr when initializing or joining swarm.",
+		Remediation: "Bind services to specific interfaces using --listen-addr when initializing or joining swarm, for example: docker swarm init --listen-addr 10.0.0.1:2377",
 		Scored:      true,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/swarm/swarm-tutorial/create-swarm/",
+			"https://docs.docker.com/reference/cli/docker/swarm/init/#listen-addr",
+		},
+	})
+
+	Register(Control{
+		ID:          "7.3",
+		Section:     "Docker Swarm Configuration",
+		Title:       "Ensure that all Docker swarm overlay networks are encrypted",
+		Severity:    finding.SeverityHigh,
+		Description: "Swarm overlay networks should use encryption to protect data in transit between nodes.",
+		Remediation: "Enable overlay network encryption: docker network create --opt encrypted --driver overlay mynet",
+		Scored:      true,
+		Level:       1,
+		References: []string{
+			"https://docs.docker.com/engine/network/drivers/overlay/#encrypt-traffic-on-an-overlay-network",
 		},
 	})
 
 	Register(Control{
 		ID:          "7.4",
-		Section:     "Docker Swarm Configuration",
-		Title:       "Ensure that data exchanged between containers is encrypted",
-		Severity:    finding.SeverityHigh,
-		Description: "Swarm overlay networks should use encryption to protect data in transit between nodes.",
-		Remediation: "Enable overlay network encryption: docker network create --opt encrypted --driver overlay mynet",
-		Scored:      false,
-		Level:       1,
-		References:  []string{"https://docs.docker.com/network/overlay/"},
-	})
-
-	Register(Control{
-		ID:          "7.5",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that Docker's secret management commands are used for managing secrets in a swarm cluster",
 		Severity:    finding.SeverityHigh,
@@ -1639,7 +1682,7 @@ func registerSwarmControls() {
 	})
 
 	Register(Control{
-		ID:          "7.6",
+		ID:          "7.5",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that swarm manager is run in auto-lock mode",
 		Severity:    finding.SeverityHigh,
@@ -1653,7 +1696,7 @@ func registerSwarmControls() {
 	})
 
 	Register(Control{
-		ID:          "7.7",
+		ID:          "7.6",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that the swarm manager auto-lock key is rotated periodically",
 		Severity:    finding.SeverityMedium,
@@ -1667,7 +1710,7 @@ func registerSwarmControls() {
 	})
 
 	Register(Control{
-		ID:          "7.8",
+		ID:          "7.7",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that node certificates are rotated as appropriate",
 		Severity:    finding.SeverityMedium,
@@ -1681,7 +1724,7 @@ func registerSwarmControls() {
 	})
 
 	Register(Control{
-		ID:          "7.9",
+		ID:          "7.8",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that CA certificates are rotated as appropriate",
 		Severity:    finding.SeverityHigh,
@@ -1695,16 +1738,16 @@ func registerSwarmControls() {
 	})
 
 	Register(Control{
-		ID:          "7.10",
+		ID:          "7.9",
 		Section:     "Docker Swarm Configuration",
 		Title:       "Ensure that management plane traffic is separated from data plane traffic",
 		Severity:    finding.SeverityMedium,
 		Description: "Separating management and data plane traffic improves security and performance.",
-		Remediation: "Use separate networks for management (--advertise-addr) and data plane traffic.",
+		Remediation: "Use separate networks for management and data plane traffic: docker swarm init --advertise-addr 10.0.0.1 --data-path-addr 192.168.0.1",
 		Scored:      false,
 		Level:       1,
 		References: []string{
-			"https://docs.docker.com/engine/swarm/swarm-tutorial/",
+			"https://docs.docker.com/engine/swarm/networking/#use-a-separate-interface-for-control-and-data-traffic",
 		},
 	})
 }

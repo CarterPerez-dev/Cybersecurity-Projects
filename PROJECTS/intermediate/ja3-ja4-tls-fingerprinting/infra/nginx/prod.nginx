@@ -4,8 +4,8 @@
 # =============================================================================
 # Production server block: serves built static files and proxies /api.
 # Note: SSL handled by Cloudflare, not here.
-# /api is resolved at request time so nginx still boots when the backend
-# (the `backend` compose profile) is not running, returning 502 until it is.
+# /api is resolved at request time so nginx still boots when the backend is not
+# running, returning 502 until it is.
 
 server {
     listen 80;
@@ -18,6 +18,9 @@ server {
     access_log /var/log/nginx/access.log main_timed buffer=32k flush=5s;
     error_log /var/log/nginx/error.log warn;
 
+    # Some locations below add a Cache-Control header. Without merge they would
+    # send none of the headers here. This needs nginx 1.29.3 or newer.
+    add_header_inherit merge;
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-XSS-Protection "1; mode=block" always;
@@ -26,8 +29,8 @@ server {
 
     location /health {
         access_log off;
+        default_type text/plain;
         return 200 "healthy\n";
-        add_header Content-Type text/plain;
     }
 
     # Server-Sent Events: the live stream must never be buffered or gzipped here

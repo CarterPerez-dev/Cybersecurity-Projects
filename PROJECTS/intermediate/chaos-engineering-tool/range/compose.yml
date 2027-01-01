@@ -21,10 +21,9 @@ services:
     # pinned because a DYNAMIC address competes with those three. Docker
     # allocates sequentially from the bottom of the subnet, so with five
     # dynamic gateways the fourth one reaches .5 and the resolver then fails to
-    # start with "Address already in use" - measured, when the stateful tier
-    # added four more containers and postgres took the resolver's address.
-    # Pinning removes the race by construction instead of relying on compose
-    # creating the pinned services first.
+    # start with "Address already in use". Pinning removes the race by
+    # construction instead of relying on compose creating the pinned services
+    # first.
     networks:
       range:
         ipv4_address: 10.244.244.10
@@ -268,15 +267,16 @@ services:
       KHAOS_RANGE_UPSTREAM: "http://dependency.khaos.test:8080"
       KHAOS_RANGE_FAIL_MODE: "${KHAOS_RANGE_FAIL_MODE:-closed}"
       KHAOS_RANGE_CACHE_TTL: "${KHAOS_RANGE_CACHE_TTL:-2s}"
-      # Re-resolve the dependency's name on EVERY request, which only this
-      # gateway does. Go's http.Transport keeps connections alive, so a pooled
-      # client resolves once and never again: measured on this fixture, 46
-      # probes produced TWO queries to khaos's resolver, both at the first
+      # By default it re-resolves the dependency's name on EVERY request, which
+      # only this gateway does. Go's http.Transport keeps connections alive, so
+      # a pooled client resolves once and never again: measured on this fixture,
+      # 46 probes produced TWO queries to khaos's resolver, both at the first
       # request, and every DNS fault armed afterwards was inert. That is a real
       # property of the fault class rather than a fixture defect, and khaos
       # reports it when it measures it -- but a fixture that can never
       # experience the fault cannot be what an exit gate asserts against.
-      KHAOS_RANGE_RERESOLVE: "${KHAOS_RANGE_RERESOLVE:-true}"
+      # `pinned` is that pooled client, and `cached` keeps an answer for its TTL.
+      KHAOS_RANGE_DNS_MODE: "${KHAOS_RANGE_DNS_MODE:-reresolve}"
     labels:
       khaos.target: "true"
       khaos.range: "true"
@@ -313,12 +313,11 @@ services:
     # The data directory is a TMPFS, which is not a performance choice. These
     # images apply the administrative password only when they INITIALISE an
     # empty data directory, and compose carries an anonymous volume over to the
-    # recreated container, so a second `range up` produced a container whose
-    # environment held the password khaos had just minted and whose database
-    # still held the previous one - measured, as an authentication failure
-    # against khaos's own range. A tmpfs makes "empty every time" structural,
-    # leaves nothing on disk after `range down`, and removes the anonymous
-    # volume the image would otherwise declare.
+    # recreated container. After a second `range up` the environment would then
+    # hold the password khaos has just minted and the database another one, and
+    # khaos could not log in to its own range. A tmpfs makes "empty every time"
+    # structural, leaves nothing on disk after `range down`, and removes the
+    # anonymous volume the image would otherwise declare.
     tmpfs:
       - /var/lib/postgresql
     image: postgres:18
@@ -346,12 +345,11 @@ services:
     # The data directory is a TMPFS, which is not a performance choice. These
     # images apply the administrative password only when they INITIALISE an
     # empty data directory, and compose carries an anonymous volume over to the
-    # recreated container, so a second `range up` produced a container whose
-    # environment held the password khaos had just minted and whose database
-    # still held the previous one - measured, as an authentication failure
-    # against khaos's own range. A tmpfs makes "empty every time" structural,
-    # leaves nothing on disk after `range down`, and removes the anonymous
-    # volume the image would otherwise declare.
+    # recreated container. After a second `range up` the environment would then
+    # hold the password khaos has just minted and the database another one, and
+    # khaos could not log in to its own range. A tmpfs makes "empty every time"
+    # structural, leaves nothing on disk after `range down`, and removes the
+    # anonymous volume the image would otherwise declare.
     tmpfs:
       - /var/lib/mysql
     image: mysql:8.4
@@ -377,12 +375,11 @@ services:
     # The data directory is a TMPFS, which is not a performance choice. These
     # images apply the administrative password only when they INITIALISE an
     # empty data directory, and compose carries an anonymous volume over to the
-    # recreated container, so a second `range up` produced a container whose
-    # environment held the password khaos had just minted and whose database
-    # still held the previous one - measured, as an authentication failure
-    # against khaos's own range. A tmpfs makes "empty every time" structural,
-    # leaves nothing on disk after `range down`, and removes the anonymous
-    # volume the image would otherwise declare.
+    # recreated container. After a second `range up` the environment would then
+    # hold the password khaos has just minted and the database another one, and
+    # khaos could not log in to its own range. A tmpfs makes "empty every time"
+    # structural, leaves nothing on disk after `range down`, and removes the
+    # anonymous volume the image would otherwise declare.
     tmpfs:
       - /var/lib/mysql
     image: mariadb:11.4
@@ -413,12 +410,11 @@ services:
     # The data directory is a TMPFS, which is not a performance choice. These
     # images apply the administrative password only when they INITIALISE an
     # empty data directory, and compose carries an anonymous volume over to the
-    # recreated container, so a second `range up` produced a container whose
-    # environment held the password khaos had just minted and whose database
-    # still held the previous one - measured, as an authentication failure
-    # against khaos's own range. A tmpfs makes "empty every time" structural,
-    # leaves nothing on disk after `range down`, and removes the anonymous
-    # volume the image would otherwise declare.
+    # recreated container. After a second `range up` the environment would then
+    # hold the password khaos has just minted and the database another one, and
+    # khaos could not log in to its own range. A tmpfs makes "empty every time"
+    # structural, leaves nothing on disk after `range down`, and removes the
+    # anonymous volume the image would otherwise declare.
     tmpfs:
       - /data
     image: redis:7.4-alpine

@@ -87,6 +87,12 @@ func (a *Authority) staple(
 		chain.Staple = der
 
 	default:
+		if a.unstapled {
+			chain.Staple = nil
+
+			return chain, nil
+		}
+
 		der, err := a.ocspGood(chain, now, now.Add(DefaultWindow))
 		if err != nil {
 			return nil, err
@@ -179,7 +185,12 @@ func (a *Authority) ocspFor(
 		)
 
 	case OCSPWrongSigner:
-		signer = a.undelegated
+		undelegated, err := a.undelegatedResponder()
+		if err != nil {
+			return nil, err
+		}
+
+		signer = undelegated
 
 	default:
 		// Every other kind leaves the response honest.

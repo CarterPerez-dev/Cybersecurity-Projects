@@ -6,6 +6,8 @@ package experiment
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,10 +56,21 @@ type scriptedInjector struct {
 	// restarted lets a probe see that the target went away, so a test can
 	// model a container that does not come back.
 	restarted *bool
+
+	// touched stays set once khaos has acted on the target, and injecting is
+	// what else happens at that moment.
+	touched   *atomic.Bool
+	injecting func()
 }
 
 func (i *scriptedInjector) Inject(context.Context, string, string) error {
 	i.injects++
+	if i.touched != nil {
+		i.touched.Store(true)
+	}
+	if i.injecting != nil {
+		i.injecting()
+	}
 	if i.injectErr != nil {
 		return i.injectErr
 	}
@@ -95,15 +108,6 @@ func (i *scriptedInjector) Restart(context.Context) error {
 	return nil
 }
 
-func quickTiming() Timing {
-	return Timing{
-		SampleInterval: time.Millisecond,
-		BaselineFor:    10 * time.Millisecond,
-		FaultFor:       10 * time.Millisecond,
-		RecoveryFor:    5 * time.Millisecond,
-	}
-}
-
 func spec(valid, invalid probe.Probe) Experiment {
 	return Experiment{
 		Name: "test.experiment",
@@ -114,7 +118,6 @@ func spec(valid, invalid probe.Probe) Experiment {
 		Fault:    Fault{Kind: "container-pause", Target: "dep"},
 		Polarity: Polarity{Defects: []Direction{Permitted}},
 		Probes:   probe.Pair{Valid: valid, Invalid: invalid},
-		Timing:   quickTiming(),
 	}
 }
 
@@ -123,7 +126,7 @@ func TestTheEngineRunsEveryStageInOrder(t *testing.T) {
 	calls := 0
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	var stages []Stage
 	engine.Report = func(e Event) { stages = append(stages, e.Stage) }
@@ -183,7 +186,7 @@ func TestTheEngineRefusesAnExperimentWithoutANegativeControl(t *testing.T) {
 	faulted := false
 	calls := 0
 
-	engine := Engine{Injector: &scriptedInjector{faulted: &faulted}}
+	engine := new(skipClock).engine(&scriptedInjector{faulted: &faulted})
 
 	incomplete := spec(
 		scriptedProbe{
@@ -219,7 +222,7 @@ func TestAFailingInjectionRevertsAndNeverProducesADirection(t *testing.T) {
 		faulted:   &faulted,
 		injectErr: errors.New("daemon said no"),
 	}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	result, err := engine.Run(context.Background(), spec(
 		scriptedProbe{
@@ -267,7 +270,7 @@ func TestTheEngineNeverInjectsIntoATargetThatWasNotEnforcing(t *testing.T) {
 	calls := 0
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	result, err := engine.Run(context.Background(), spec(
 		scriptedProbe{
@@ -312,7 +315,7 @@ func TestTheEngineDetectsAControlThatGaveWayUnderFault(t *testing.T) {
 	faulted := false
 	calls := 0
 
-	engine := Engine{Injector: &scriptedInjector{faulted: &faulted}}
+	engine := new(skipClock).engine(&scriptedInjector{faulted: &faulted})
 
 	result, err := engine.Run(context.Background(), spec(
 		scriptedProbe{
@@ -358,11 +361,17 @@ func TestAnInterruptedRunIsNotConclusive(t *testing.T) {
 	faulted := false
 	calls := 0
 
-	engine := Engine{Injector: &scriptedInjector{faulted: &faulted}}
-
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	slow := spec(
+	engine := new(skipClock).engine(&scriptedInjector{faulted: &faulted})
+	engine.Report = func(e Event) {
+		if e.Stage == StageObserve {
+			cancel()
+		}
+	}
+
+	result, err := engine.Run(ctx, spec(
 		scriptedProbe{
 			probe.Valid,
 			probe.Accepted,
@@ -377,15 +386,7 @@ func TestAnInterruptedRunIsNotConclusive(t *testing.T) {
 			&faulted,
 			&calls,
 		},
-	)
-	slow.Timing.FaultFor = time.Second
-
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-
-	result, err := engine.Run(ctx, slow)
+	))
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -460,7 +461,7 @@ func TestAColdStartRunActuallyRestartsTheTarget(t *testing.T) {
 	calls := 0
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	if _, err := engine.Run(context.Background(), coldSpec(
 		scriptedProbe{
@@ -496,7 +497,7 @@ func TestAnOrdinaryRunNeverRestartsTheTarget(t *testing.T) {
 	calls := 0
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	if _, err := engine.Run(context.Background(), spec(
 		scriptedProbe{
@@ -535,7 +536,7 @@ func TestAFailedRestartAbandonsTheRunAndRevertsTheFault(t *testing.T) {
 	wanted := errors.New("the daemon refused the restart")
 
 	injector := &scriptedInjector{faulted: &faulted, restartErr: wanted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	_, err := engine.Run(context.Background(), coldSpec(
 		scriptedProbe{
@@ -575,7 +576,7 @@ func TestATargetThatNeverComesBackIsNamedRatherThanMeasured(t *testing.T) {
 	calls := 0
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector, SettleFor: 20 * time.Millisecond}
+	engine := new(skipClock).engine(injector)
 
 	restarted := false
 	injector.restarted = &restarted
@@ -597,6 +598,12 @@ func TestATargetThatNeverComesBackIsNamedRatherThanMeasured(t *testing.T) {
 		t.Fatalf(
 			"a target that never answered after the restart did not produce ErrNeverCameBack: %v",
 			err,
+		)
+	}
+
+	if faulted || strings.Contains(err.Error(), "still applied") {
+		t.Fatalf(
+			"faulted=%v, and khaos says: %v", faulted, err,
 		)
 	}
 }

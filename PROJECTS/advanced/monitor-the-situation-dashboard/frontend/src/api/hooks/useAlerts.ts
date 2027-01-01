@@ -11,7 +11,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { apiClient } from '@/core/api'
+import { apiClient, describeFailure } from '@/core/api'
 
 export interface AlertRule {
   id: string
@@ -89,11 +89,38 @@ export const useDeleteAlertRule = (): UseMutationResult<void, Error, string> => 
   })
 }
 
+const performRestoreRules = async (): Promise<AlertRule[]> => {
+  const res = await apiClient.post<AlertRule[]>('/v1/me/alerts/defaults')
+  return res.data
+}
+
+export const useRestoreAlertRules = (): UseMutationResult<
+  AlertRule[],
+  Error,
+  void
+> => {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: performRestoreRules,
+    onSuccess: () => {
+      toast.success('Default rules restored')
+    },
+    onError: (error: Error) => {
+      toast.error(describeFailure('Failed to restore the default rules', error))
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ALERT_RULES_KEY })
+    },
+  })
+}
+
 export interface AlertHistoryEntry {
   id: number
   rule_id: string
   fired_at: string
-  delivered_to: string[] | null
+  payload: Record<string, unknown>
+  delivered_to: string[]
+  delivery_errors: Record<string, string>
 }
 
 const fetchHistory = async (): Promise<AlertHistoryEntry[]> => {

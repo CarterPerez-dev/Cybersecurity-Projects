@@ -5,6 +5,7 @@ package turnstile_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -134,6 +135,35 @@ func TestVerifier_FailedSiteverifyReturnsErrVerifyFailed(t *testing.T) {
 	err := v.Verify(context.Background(), "tok", "fp")
 	require.Error(t, err)
 	require.ErrorIs(t, err, turnstile.ErrVerifyFailed)
+}
+
+func TestVerifier_BlamesTheVisitorOnlyForTheirOwnMistakes(t *testing.T) {
+	for code, visitorsFault := range map[string]bool{
+		"missing-input-response": true,
+		"invalid-input-response": true,
+		"timeout-or-duplicate":   true,
+		"missing-input-secret":   false,
+		"invalid-input-secret":   false,
+		"bad-request":            false,
+		"internal-error":         false,
+	} {
+		t.Run(code, func(t *testing.T) {
+			url, _ := startMockSiteverify(t, false, []string{code})
+			v := turnstile.NewVerifier(turnstile.Config{
+				SecretKey: "secret",
+				VerifyURL: url,
+			}, &fakeRedis{})
+
+			err := v.Verify(context.Background(), "tok", "fp")
+
+			require.ErrorContains(t, err, code)
+			require.Equal(
+				t,
+				visitorsFault,
+				errors.Is(err, turnstile.ErrVerifyFailed),
+			)
+		})
+	}
 }
 
 func TestVerifier_NilRedisStillWorks(t *testing.T) {

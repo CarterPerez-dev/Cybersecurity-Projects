@@ -6,26 +6,33 @@ package token_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/pixel"
 )
 
 type triggerGen struct {
-	tokenType token.Type
-	artifact  generators.Artifact
-	resp      *generators.TriggerResponse
-	evt       *event.Event
+	tokenType  token.Type
+	artifact   generators.Artifact
+	resp       *generators.TriggerResponse
+	evt        *event.Event
+	triggerErr error
 }
 
 func (g *triggerGen) Type() token.Type { return g.tokenType }
@@ -43,18 +50,23 @@ func (g *triggerGen) Trigger(
 	_ *token.Token,
 	_ *http.Request,
 ) (*event.Event, *generators.TriggerResponse, error) {
-	return g.evt, g.resp, nil
+	return g.evt, g.resp, g.triggerErr
 }
 
 type recordingEvents struct {
+	tokens []*token.Token
 	events []*event.Event
 }
 
 func (r *recordingEvents) Record(
-	_ context.Context,
-	_ *token.Token,
+	ctx context.Context,
+	t *token.Token,
 	e *event.Event,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.tokens = append(r.tokens, t)
 	r.events = append(r.events, e)
 	return nil
 }
@@ -72,7 +84,10 @@ func newWebbugHandler(
 	rec := &recordingEvents{}
 	svc := token.NewService(
 		repo,
-		token.MapRegistry{token.TypeWebbug: gen},
+		token.MapRegistry{
+			token.TypeWebbug:     gen,
+			token.TypeKubeconfig: gen,
+		},
 		token.ServiceConfig{
 			BaseURL:   "https://canary.example.com",
 			ManageURL: "https://canary.example.com",
@@ -188,6 +203,146 @@ func TestCreateToken_ValidationFailure(t *testing.T) {
 	require.Contains(t, w.Body.String(), "VALIDATION_ERROR")
 }
 
+func postToken(
+	t *testing.T,
+	h *token.Handler,
+	body string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	r := chi.NewRouter()
+	h.RegisterAPIRoutes(r)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(
+		http.MethodPost, "/tokens", strings.NewReader(body),
+	))
+	return w
+}
+
+func TestCreateToken_RefusedWebhookURLIsABadRequest(t *testing.T) {
+	repo := newFakeRepo()
+	svc := token.NewService(
+		repo,
+		token.MapRegistry{token.TypeWebbug: &triggerGen{}},
+		token.ServiceConfig{
+			ValidateWebhook: func(context.Context, string) error {
+				return errors.New("intranet.example -> 10.1.2.3")
+			},
+		},
+	)
+	h := token.NewHandler(svc, nil, nil, nil, nil, quietHandlerLogger(), false)
+
+	w := postToken(t, h, `{"type":"webbug","alert_channel":"webhook",`+
+		`"webhook_url":"https://intranet.example/hook"}`)
+
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "webhook_url")
+	require.NotContains(t, w.Body.String(), "10.1.2.3",
+		"the answer must not reveal what internal names resolve to")
+	require.Empty(t, repo.inserted)
+}
+
+func TestCreateToken_OnlyDataErrorsAreTheCallersFault(t *testing.T) {
+	for name, tc := range map[string]struct {
+		insertErr error
+		want      int
+		logged    bool
+	}{
+		"value Postgres refuses": {
+			&pgconn.PgError{Code: "22021"}, http.StatusBadRequest, false,
+		},
+		"disk is full": {
+			&pgconn.PgError{Code: "53100"}, http.StatusInternalServerError, true,
+		},
+		"connection is gone": {
+			io.ErrUnexpectedEOF, http.StatusInternalServerError, true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newFakeRepo()
+			repo.insertErr = tc.insertErr
+			svc := token.NewService(
+				repo,
+				token.MapRegistry{token.TypeWebbug: &triggerGen{}},
+				token.ServiceConfig{},
+			)
+			var log strings.Builder
+			h := token.NewHandler(
+				svc, nil, nil, nil, nil,
+				slog.New(slog.NewTextHandler(&log, nil)), false,
+			)
+
+			w := postToken(t, h, `{"type":"webbug","alert_channel":"webhook",`+
+				`"webhook_url":"https://example.com/h"}`)
+
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+			require.Equal(
+				t, tc.logged, strings.Contains(log.String(), "level=ERROR"),
+			)
+		})
+	}
+}
+
+func TestCreateToken_MySQLNeedsTheListener(t *testing.T) {
+	const body = `{"type":"mysql","alert_channel":"webhook",` +
+		`"webhook_url":"https://example.com/h"}`
+	for _, listening := range []bool{false, true} {
+		t.Run(strconv.FormatBool(listening), func(t *testing.T) {
+			repo := newFakeRepo()
+			svc := token.NewService(
+				repo,
+				token.MapRegistry{token.TypeMySQL: &triggerGen{}},
+				token.ServiceConfig{},
+			)
+			h := token.NewHandler(
+				svc, nil, nil, nil, nil, quietHandlerLogger(), listening,
+			)
+
+			w := postToken(t, h, body)
+
+			if listening {
+				require.Equal(t, http.StatusCreated, w.Code)
+				return
+			}
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), "MYSQL_FAKE_ENABLED")
+			require.Empty(t, repo.inserted)
+		})
+	}
+}
+
+func TestTokenViews_MySQLHasNoTriggerURL(t *testing.T) {
+	const url = "https://canary.example.com/c/abc"
+	mysqlToken := &token.Token{ID: "abc", Type: token.TypeMySQL}
+	require.Empty(t, mysqlToken.ToResponse(url, "").TriggerURL)
+	require.Empty(t, mysqlToken.ToManageView(url).TriggerURL)
+
+	webbug := &token.Token{ID: "abc", Type: token.TypeWebbug}
+	require.Equal(t, url, webbug.ToResponse(url, "").TriggerURL)
+	require.Equal(t, url, webbug.ToManageView(url).TriggerURL)
+}
+
+func TestTokenViews_SendTimesInUTC(t *testing.T) {
+	easternTime := time.FixedZone("EST", -5*60*60)
+	at := time.Date(2026, time.December, 22, 20, 35, 24, 0, easternTime)
+	tok := &token.Token{CreatedAt: at, LastTriggered: &at}
+	for name, view := range map[string]any{
+		"create response": tok.ToResponse("", ""),
+		"manage page":     tok.ToManageView(""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.Contains(
+				t, string(body), `"created_at":"2026-12-23T01:35:24Z"`,
+			)
+			require.Contains(
+				t, string(body), `"last_triggered":"2026-12-23T01:35:24Z"`,
+			)
+		})
+	}
+	require.Nil(t, (&token.Token{}).ToManageView("").LastTriggered)
+}
+
 func TestHandleTrigger_KnownTokenReturnsResponseAndRecordsEvent(t *testing.T) {
 	gen := &triggerGen{
 		tokenType: token.TypeWebbug,
@@ -251,33 +406,133 @@ func TestHandleTrigger_TrimsTrailingUnderscoresFromPaddedID(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Len(t, rec.events, 1,
 		"trailing-underscore padded id must still resolve to the real token "+
-			"so PDFs already in the field (carrying padded URLs) record events "+
-			"instead of silently no-opping (audit finding F2)")
+			"so PDFs already in the field (carrying padded URLs) record events")
 }
 
-func TestHandleTrigger_UnknownTokenStillReturnsArtifactShape(t *testing.T) {
-	gen := &triggerGen{
-		tokenType: token.TypeWebbug,
-		resp: &generators.TriggerResponse{
-			StatusCode:  200,
-			ContentType: "image/gif",
-			Body:        []byte{0x47, 0x49, 0x46},
-		},
-	}
-	h, _, rec := newWebbugHandler(t, gen)
+func requirePixel(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, pixel.ContentType, w.Header().Get("Content-Type"))
+	require.Equal(t, pixel.Clone(), w.Body.Bytes())
+	require.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+}
 
+func TestHandleTrigger_UnknownTokenGetsThePixel(t *testing.T) {
+	h, _, rec := newWebbugHandler(t, &triggerGen{
+		tokenType: token.TypeWebbug,
+		resp:      &generators.TriggerResponse{StatusCode: http.StatusTeapot},
+	})
 	r := chi.NewRouter()
 	h.RegisterTriggerRoutes(r)
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/nonexistent1", nil))
 
-	require.Equal(t, http.StatusOK, w.Code,
-		"unknown tokens still return artifact shape (defense in depth)")
-	require.Empty(t, rec.events, "no event recorded for unknown token")
+	requirePixel(t, w)
+	require.Empty(t, rec.events)
 }
 
-func TestHandleTrigger_DisabledTokenIsTreatedAsUnknown(t *testing.T) {
+func TestHandleTrigger_GeneratorErrorLooksLikeAnUnknownToken(t *testing.T) {
+	h, repo, rec := newWebbugHandler(t, &triggerGen{
+		tokenType:  token.TypeWebbug,
+		triggerErr: errors.New("cannot be triggered over HTTP"),
+	})
+	require.NoError(t, repo.Insert(context.Background(), &token.Token{
+		ID: "abcdef012345", Type: token.TypeWebbug, Enabled: true,
+	}))
+	r := chi.NewRouter()
+	h.RegisterTriggerRoutes(r)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/abcdef012345", nil))
+
+	requirePixel(t, w)
+	require.Empty(t, rec.events)
+}
+
+func afterHangUp(method, path, body string) *http.Request {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequestWithContext(
+		ctx, method, path, strings.NewReader(body),
+	)
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+func TestTriggerRoutes_FinishAfterTheClientHangsUp(t *testing.T) {
+	const id = "abcdef012345"
+	repo := newFakeRepo()
+	require.NoError(t, repo.Insert(context.Background(), &token.Token{
+		ID: id, Type: token.TypeWebbug, Enabled: true,
+	}))
+	rec := &recordingEvents{}
+	fingerprints := &capturedFingerprints{}
+	svc := token.NewService(
+		repo,
+		token.MapRegistry{token.TypeWebbug: &triggerGen{
+			resp: &generators.TriggerResponse{StatusCode: http.StatusOK},
+			evt:  &event.Event{SourceIP: "1.2.3.4"},
+		}},
+		token.ServiceConfig{},
+	)
+	h := token.NewHandler(
+		svc, rec, fingerprints, nil, nil, quietHandlerLogger(), false,
+	)
+	r := chi.NewRouter()
+	h.RegisterTriggerRoutes(r)
+
+	r.ServeHTTP(
+		httptest.NewRecorder(),
+		afterHangUp(http.MethodGet, "/c/"+id, ""),
+	)
+	require.Len(t, rec.events, 1)
+
+	r.ServeHTTP(
+		httptest.NewRecorder(),
+		afterHangUp(
+			http.MethodPost, "/c/"+id+"/fingerprint", `{"tz":"UTC"}`,
+		),
+	)
+	require.Len(t, fingerprints.bodies, 1)
+}
+
+type hangingRepo struct{ *fakeRepo }
+
+func (hangingRepo) GetByID(
+	ctx context.Context,
+	_ string,
+) (*token.Token, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHandleTrigger_GivesUpOnADatabaseThatHangs(t *testing.T) {
+	const patience = 5 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		svc := token.NewService(
+			hangingRepo{newFakeRepo()},
+			token.MapRegistry{},
+			token.ServiceConfig{},
+		)
+		h := token.NewHandler(
+			svc, nil, nil, nil, nil, quietHandlerLogger(), false,
+		)
+		r := chi.NewRouter()
+		h.RegisterTriggerRoutes(r)
+		start := time.Now()
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(
+			w, httptest.NewRequest(http.MethodGet, "/c/abcdef012345", nil),
+		)
+
+		requirePixel(t, w)
+		require.Equal(t, patience, time.Since(start))
+	})
+}
+
+func TestHandleTrigger_DisabledTokenIsRecordedAsMuted(t *testing.T) {
 	gen := &triggerGen{
 		tokenType: token.TypeWebbug,
 		resp: &generators.TriggerResponse{
@@ -303,7 +558,142 @@ func TestHandleTrigger_DisabledTokenIsTreatedAsUnknown(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/disabled1234", nil))
 
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Empty(t, rec.events, "disabled token must not record events")
+	require.Len(t, rec.events, 1, "a disabled token keeps its history")
+	require.True(t, rec.tokens[0].NotifyInfo().Muted)
+}
+
+func TestTriggerRoutes_AcceptEveryMethodAndSubPath(t *testing.T) {
+	const id = "abcdef012345"
+	cases := []struct{ method, path string }{
+		{http.MethodGet, "/c/" + id},
+		{http.MethodPost, "/c/" + id},
+		{http.MethodHead, "/c/" + id},
+		{http.MethodOptions, "/c/" + id},
+		{http.MethodPut, "/c/" + id},
+		{http.MethodPost, "/c/" + id + "/api/v1/series"},
+		{http.MethodGet, "/c/" + id + "/fingerprint"},
+		{http.MethodGet, "/k/" + id + "/api/v1/pods"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			h, repo, rec := newWebbugHandler(t, &triggerGen{
+				tokenType: token.TypeWebbug,
+				resp:      &generators.TriggerResponse{StatusCode: 200},
+				evt:       &event.Event{SourceIP: "1.2.3.4"},
+			})
+			require.NoError(t, repo.Insert(context.Background(), &token.Token{
+				ID: id, ManageID: "m", Type: token.TypeWebbug, Enabled: true,
+			}))
+			r := chi.NewRouter()
+			h.RegisterTriggerRoutes(r)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Len(t, rec.events, 1)
+		})
+	}
+}
+
+type capturedFingerprints struct{ bodies []string }
+
+func (c *capturedFingerprints) AttachFingerprint(
+	ctx context.Context,
+	_, _ string,
+	fingerprint json.RawMessage,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.bodies = append(c.bodies, string(fingerprint))
+	return nil
+}
+
+func postFingerprint(t *testing.T, contentType, body string) []string {
+	t.Helper()
+	captured := &capturedFingerprints{}
+	svc := token.NewService(
+		newFakeRepo(), token.MapRegistry{}, token.ServiceConfig{},
+	)
+	h := token.NewHandler(
+		svc, nil, captured, nil, nil, quietHandlerLogger(), false,
+	)
+	r := chi.NewRouter()
+	h.RegisterTriggerRoutes(r)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/c/abcdef012345/fingerprint",
+		strings.NewReader(body),
+	)
+	req.Header.Set("Content-Type", contentType)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusNoContent, w.Code)
+	return captured.bodies
+}
+
+func TestHandleFingerprint_TakesOnlyWhatIsDeclaredAsJSON(t *testing.T) {
+	const body = `{"tz":"UTC"}`
+	for contentType, want := range map[string][]string{
+		"application/json":                {body},
+		"Application/JSON; charset=utf-8": {body},
+		"application/jsonp":               nil,
+		"text/plain":                      nil,
+		"":                                nil,
+	} {
+		t.Run(contentType, func(t *testing.T) {
+			require.Equal(t, want, postFingerprint(t, contentType, body))
+		})
+	}
+}
+
+func TestHandleFingerprint_IgnoresBodiesNoBrowserSends(t *testing.T) {
+	const (
+		longestReferrer = 4096
+		oversized       = 60_000
+	)
+	for name, tc := range map[string]struct {
+		referrerLen int
+		want        int
+	}{
+		"longest referrer a browser reports": {longestReferrer, 1},
+		"tens of kilobytes":                  {oversized, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := postFingerprint(t, "application/json",
+				`{"tz":"UTC","referrer":"`+
+					strings.Repeat("r", tc.referrerLen)+`"}`)
+
+			require.Len(t, got, tc.want)
+		})
+	}
+}
+
+func TestHandleFingerprint_ForwardsOnlyObjects(t *testing.T) {
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{`{"tz":"UTC"}`, []string{`{"tz":"UTC"}`}},
+		{` {"tz":"UTC"} `, []string{`{"tz":"UTC"}`}},
+		{`{}`, nil},
+		{`[]`, nil},
+		{`1`, nil},
+		{`null`, nil},
+		{`"x"`, nil},
+		{`not json`, nil},
+		{``, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.body, func(t *testing.T) {
+			require.Equal(
+				t, tc.want, postFingerprint(t, "application/json", tc.body),
+			)
+		})
+	}
 }
 
 func TestHandleFingerprint_Returns204WithNoRecorder(t *testing.T) {
@@ -313,9 +703,11 @@ func TestHandleFingerprint_Returns204WithNoRecorder(t *testing.T) {
 	r := chi.NewRouter()
 	h.RegisterTriggerRoutes(r)
 
+	req := httptest.NewRequest(http.MethodPost,
+		"/c/anything/fingerprint", strings.NewReader(`{"x":1}`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
-		"/c/anything/fingerprint", strings.NewReader(`{"x":1}`)))
+	r.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
@@ -560,6 +952,122 @@ func TestGetManage_404OnUnknownManageID(t *testing.T) {
 	)
 	require.Equal(t, http.StatusNotFound, w.Code)
 	require.Contains(t, w.Body.String(), "NOT_FOUND")
+}
+
+func TestManageRoutes_AcceptOnlyWhatTheColumnStores(t *testing.T) {
+	t.Parallel()
+	const stored = "88888888-8888-8888-8888-888888888888"
+	cases := []struct {
+		id   string
+		want int
+	}{
+		{"88888888-8888-8888", http.StatusNotFound},
+		{"urn:uuid:99999999-9999-9999-9999-999999999999", http.StatusNotFound},
+		{"urn:uuid:" + stored, http.StatusOK},
+		{stored, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			h, repo := newManageHandler(
+				t, &fakeEventQuery{}, &fakeDedupCounter{},
+			)
+			seedToken(t, repo, stored)
+			r := chi.NewRouter()
+			h.RegisterManageRoutes(r)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(
+				http.MethodGet, "/m/"+tc.id, nil,
+			))
+
+			require.Equal(t, tc.want, w.Code, "body=%s", w.Body.String())
+		})
+	}
+}
+
+func TestManageRoutes_TheLinkInAnAlertCannotDelete(t *testing.T) {
+	t.Parallel()
+	h, repo := newManageHandler(t, &fakeEventQuery{}, &fakeDedupCounter{})
+	tok := seedToken(t, repo, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+	inAlert := tok.NotifyInfo().ViewID
+	r := chi.NewRouter()
+	h.RegisterManageRoutes(r)
+	send := func(method, linkID string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, "/m/"+linkID, nil))
+		return w
+	}
+
+	for _, link := range []struct {
+		id        string
+		canDelete bool
+	}{
+		{tok.ManageID, true},
+		{inAlert, false},
+	} {
+		w := send(http.MethodGet, link.id)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(
+			t,
+			link.canDelete,
+			decodeManage(t, w.Body.Bytes()).Data.Token.CanDelete,
+		)
+	}
+	require.Equal(
+		t, http.StatusNotFound, send(http.MethodDelete, inAlert).Code,
+	)
+	require.Equal(
+		t, http.StatusNoContent, send(http.MethodDelete, tok.ManageID).Code,
+	)
+}
+
+func TestGetManage_500WhenTheEventLogIsUnreadable(t *testing.T) {
+	t.Parallel()
+	queryErr := errors.New("connection reset")
+	cases := map[string]*fakeEventQuery{
+		"listing fails":  {listErr: queryErr, countN: 3},
+		"counting fails": {countErr: queryErr},
+	}
+	for name, eq := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, repo := newManageHandler(t, eq, &fakeDedupCounter{})
+			tok := seedToken(t, repo, "99999999-9999-9999-9999-999999999999")
+			r := chi.NewRouter()
+			h.RegisterManageRoutes(r)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(
+				http.MethodGet, "/m/"+tok.ManageID, nil,
+			))
+
+			require.Equal(t, http.StatusInternalServerError, w.Code)
+			require.Contains(t, w.Body.String(), "INTERNAL_ERROR")
+		})
+	}
+}
+
+func TestGetManage_SilencedCountIsBestEffort(t *testing.T) {
+	t.Parallel()
+	h, repo := newManageHandler(
+		t,
+		&fakeEventQuery{countN: 2},
+		&fakeDedupCounter{err: errors.New("redis down")},
+	)
+	tok := seedToken(t, repo, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+	r := chi.NewRouter()
+	h.RegisterManageRoutes(r)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "/m/"+tok.ManageID, nil,
+	))
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(
+		t, int64(2), decodeManage(t, w.Body.Bytes()).Data.EventsTotal,
+	)
 }
 
 func TestGetManage_400OnBadCursor(t *testing.T) {

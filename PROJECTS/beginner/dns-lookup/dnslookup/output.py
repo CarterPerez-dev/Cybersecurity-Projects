@@ -9,8 +9,28 @@ WHOIS results. Uses Rich tables, panels, and tree structures with color
 coding per record type. Also provides JSON serialization used when the
 --json flag is passed from the CLI.
 
+Names and values come from servers that anyone can run, so both consoles
+treat every string as text. Markup and emoji codes are off, because Rich would
+hide "[text]" in a record, crash on "[/]", and turn ":b:" in an IPv6 address
+into an emoji. Control characters are written out as escape codes, because a
+terminal obeys them: they can clear the screen or rewrite what was printed.
+Rich leaves a ready-made Text object alone, so a value that needs a style has
+to go through plain(). Only fixed_label() reads markup.
+
+A narrow terminal cuts the batch table off on the right and keeps the domains.
+Rich takes the missing width from the columns that may wrap, and one that is
+alone in this can lose all of it, whatever its minimum width. So the counts may
+wrap as well, with a minimum that never lets them. MIN_DOMAIN_WIDTH is what 80
+columns leave for the domain when every other cell is as wide as it gets.
+
 Key exports:
-  console - Shared Rich Console instance imported by cli.py
+  console - Shared console for results on stdout
+  error_console - Shared console on stderr for warnings, errors, and progress
+  fixed_label - Builds styled text from markup written in this code base
+  plain - Builds styled text from a name or value that was looked up
+  print_warning - Prints a warning to stderr
+  print_json - Writes JSON to stdout exactly as serialized
+  print_header - Prints the heading above the output of every command
   print_results_table - Renders DNS records as a color-coded rounded table
   print_reverse_result - Renders PTR lookup output with hostname table
   print_trace_result - Renders the DNS resolution path as a Rich tree
@@ -21,17 +41,22 @@ Key exports:
 Connects to:
   resolver.py - imports DNSResult, TraceResult, RecordType for type annotations
   cli.py - all print_* functions and JSON serializers called in command handlers
+  whois_lookup.py - prints WHOIS results on the shared console
 """
 
 from __future__ import annotations
 
 import json
+import sys
+import unicodedata
+from itertools import groupby
 from typing import Any
 
 from rich import box
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 from rich.tree import Tree
 
 from dnslookup.resolver import (
@@ -41,7 +66,10 @@ from dnslookup.resolver import (
 )
 
 
-console = Console()
+CONTROL_CATEGORY = "C"
+LAYOUT_CHARACTERS = "\t\n"
+MIN_DOMAIN_WIDTH = 11
+NO_HOST = "."
 
 RECORD_COLORS: dict[RecordType,
                     str] = {
@@ -54,6 +82,38 @@ RECORD_COLORS: dict[RecordType,
                         RecordType.SOA: "white",
                         RecordType.PTR: "bright_cyan",
                     }
+
+
+def escape_controls(text: str) -> str:
+    """
+    Write control characters as escape codes, except for tabs and line breaks
+    """
+    shown = ""
+    for char in text.replace("\r\n", "\n"):
+        is_control = unicodedata.category(char).startswith(CONTROL_CATEGORY)
+        if is_control and char not in LAYOUT_CHARACTERS:
+            char = char.encode("unicode_escape").decode()
+        shown += char
+
+    return shown
+
+
+class PlainConsole(Console):
+    """
+    Console that shows every string as text, whatever it contains
+    """
+    def __init__(self, stderr: bool = False) -> None:
+        super().__init__(markup = False, emoji = False, stderr = stderr)
+
+    def render_str(self, text: str, **options: Any) -> Text:
+        """
+        Convert a string to text, which Rich does for each string it is given
+        """
+        return super().render_str(escape_controls(text), **options)
+
+
+console = PlainConsole()
+error_console = PlainConsole(stderr = True)
 
 
 def get_record_color(record_type: RecordType) -> str:
@@ -79,13 +139,50 @@ def format_ttl(ttl: int) -> str:
     return f"{ttl}s"
 
 
-def print_header(domain: str, icon: str = ":globe_showing_americas:") -> None:
+def fixed_label(markup: str) -> Text:
     """
-    Print a styled header for DNS lookup
+    Build styled text from markup, which must not contain a name or value that was looked up
+    """
+    return Text.from_markup(markup)
+
+
+def plain(value: str, style: str = "") -> Text:
+    """
+    Build styled text from a name or value that was looked up
+    """
+    return Text(escape_controls(value), style = style)
+
+
+def print_warning(message: str) -> None:
+    """
+    Print a warning to stderr
+    """
+    error_console.print(fixed_label("[yellow]Warning:[/yellow]"), message)
+
+
+def print_json(payload: str) -> None:
+    """
+    Write JSON to stdout without wrapping it, in color only on a terminal
+    """
+    if sys.stdout.isatty():
+        console.out(payload)
+    else:
+        print(payload)
+
+
+def print_header(
+    subject: str,
+    title: str = "DNS Lookup",
+    icon: str = ":globe_showing_americas:",
+) -> None:
+    """
+    Print a styled header that names what was looked up
     """
     console.print()
     console.print(
-        f"{icon} [bold cyan]DNS Lookup:[/bold cyan] [bold white]{domain}[/bold white]"
+        fixed_label(f"{icon} [bold cyan]{title}:[/bold cyan]"),
+        plain(subject,
+              "bold white"),
     )
     console.rule(style = "blue")
 
@@ -95,18 +192,21 @@ def print_results_table(result: DNSResult) -> None:
     Display DNS results in a nice table
     """
     if not result.records:
-        console.print(
-            Panel(
-                f"[yellow]No records found for {result.domain}[/yellow]",
-                title = "[yellow]Warning[/yellow]",
-                border_style = "yellow",
-                expand = False,
+        if not result.errors:
+            console.print(
+                Panel(
+                    plain(f"No records found for {result.domain}",
+                          "yellow"),
+                    title = "[yellow]Warning[/yellow]",
+                    border_style = "yellow",
+                    expand = False,
+                )
             )
-        )
         return
 
     table = Table(
-        title = "[bold]DNS Records[/bold]",
+        title = "DNS Records",
+        title_style = "bold italic",
         box = box.ROUNDED,
         border_style = "blue",
         row_styles = ["",
@@ -116,18 +216,19 @@ def print_results_table(result: DNSResult) -> None:
     )
 
     table.add_column("Type", width = 8, no_wrap = True)
-    table.add_column("Value", style = "green", min_width = 30)
+    table.add_column("Value", style = "green", min_width = 30, overflow = "fold")
     table.add_column("TTL", justify = "right", style = "dim", width = 8)
 
     for record in result.records:
         color = get_record_color(record.record_type)
-        value = record.value
+        value = plain(record.value)
 
         if record.priority is not None:
-            value = f"{value} [dim](priority: {record.priority})[/dim]"
+            value.append(f" (priority: {record.priority})", style = "dim")
 
         table.add_row(
-            f"[{color}]{record.record_type}[/{color}]",
+            Text(record.record_type,
+                 style = color),
             value,
             format_ttl(record.ttl),
         )
@@ -144,13 +245,17 @@ def print_summary(result: DNSResult) -> None:
 
     if record_count > 0:
         console.print(
-            f"\n[green]:heavy_check_mark:[/green] Found [bold]{record_count}[/bold] record(s) in [cyan]{time_str}[/cyan]"
+            fixed_label(
+                f"\n[green]:heavy_check_mark:[/green] Found [bold]{record_count}[/bold] record(s) in [cyan]{time_str}[/cyan]"
+            )
         )
-    else:
-        console.print(f"\n[yellow]:warning:[/yellow] No records found ({time_str})")
+    elif not result.errors:
+        console.print(
+            fixed_label(f"\n[yellow]:warning:[/yellow] No records found ({time_str})")
+        )
 
     if result.nameserver:
-        console.print(f"[dim]Nameserver: {result.nameserver}[/dim]")
+        console.print(plain(f"Nameserver: {result.nameserver}", "dim"))
 
     console.print()
 
@@ -159,29 +264,25 @@ def print_errors(result: DNSResult) -> None:
     """
     Print any errors that occurred
     """
-    if result.errors:
-        for error in result.errors:
-            console.print(f"[red]:x:[/red] {error}")
+    for error in result.errors:
+        console.print(fixed_label("[red]:x:[/red]"), error)
 
 
 def print_reverse_result(result: DNSResult) -> None:
     """
     Display reverse DNS lookup results
     """
-    console.print()
-    console.print(
-        f":mag: [bold cyan]Reverse Lookup:[/bold cyan] [bold white]{result.domain}[/bold white]"
-    )
-    console.rule(style = "blue")
+    print_header(result.domain, "Reverse Lookup", ":mag:")
 
     if result.records:
         table = Table(
-            title = "[bold]PTR Records[/bold]",
+            title = "PTR Records",
+            title_style = "bold italic",
             box = box.ROUNDED,
             border_style = "blue",
         )
-        table.add_column("IP Address", style = "cyan")
-        table.add_column("Hostname", style = "green")
+        table.add_column("IP Address", style = "cyan", overflow = "fold")
+        table.add_column("Hostname", style = "green", overflow = "fold")
         table.add_column("TTL", justify = "right", style = "dim", width = 8)
 
         for record in result.records:
@@ -195,67 +296,66 @@ def print_reverse_result(result: DNSResult) -> None:
         print_summary(result)
     else:
         print_errors(result)
-        console.print(
-            Panel(
-                f"[yellow]No PTR record found for {result.domain}[/yellow]",
-                border_style = "yellow",
-                expand = False,
-            )
-        )
         console.print()
+
+
+def get_zone_label(zone: str) -> str:
+    """
+    Get the label that places a zone in the DNS hierarchy
+    """
+    if zone == ".":
+        return "[.] Root"
+
+    level = "Authoritative" if "." in zone else "TLD"
+    return f"[{zone}.] {level}"
 
 
 def print_trace_result(result: TraceResult) -> None:
     """
     Display DNS trace as a tree visualization
     """
-    console.print()
-    console.print(
-        f":mag_right: [bold cyan]DNS Trace:[/bold cyan] [bold white]{result.domain}[/bold white]"
-    )
-    console.rule(style = "blue")
+    print_header(result.domain, "DNS Trace", ":mag_right:")
+
+    if result.hops:
+        tree = Tree(
+            fixed_label(
+                "[bold blue]:globe_showing_americas: DNS Resolution Path[/bold blue]"
+            ),
+            guide_style = "blue",
+        )
+
+        for zone, hops in groupby(result.hops, key = lambda hop: hop.zone):
+            zone_node = tree.add(plain(get_zone_label(zone), "bold yellow"))
+
+            for hop in hops:
+                server_style = "green" if hop.is_authoritative else "cyan"
+                server_line = fixed_label(f"[{server_style}]:arrow_right:[/] ")
+                server_line.append_text(plain(hop.server, server_style))
+                server_line.append_text(
+                    plain(f" ({hop.server_ip or 'no address'})",
+                          "dim")
+                )
+                zone_node.add(server_line).add(plain(hop.response, "dim"))
+
+        console.print(tree)
+        console.print()
 
     if result.error:
-        console.print(f"[red]:x:[/red] {result.error}")
-        console.print()
-        return
-
-    tree = Tree(
-        "[bold blue]:globe_showing_americas: DNS Resolution Path[/bold blue]",
-        guide_style = "blue",
-    )
-
-    zone_nodes: dict[str, Any] = {}
-
-    for hop in result.hops:
-        if hop.zone not in zone_nodes:
-            if hop.zone == ".":
-                zone_display = "[bold yellow][.] Root[/bold yellow]"
-            elif hop.zone.endswith("."):
-                zone_display = f"[bold yellow][{hop.zone}] TLD[/bold yellow]"
-            else:
-                zone_display = f"[bold yellow][{hop.zone}.] Authoritative[/bold yellow]"
-
-            zone_node = tree.add(zone_display)
-            zone_nodes[hop.zone] = zone_node
-        else:
-            zone_node = zone_nodes[hop.zone]
-
-        server_style = "green" if hop.is_authoritative else "cyan"
-        server_branch = zone_node.add(
-            f"[{server_style}]:arrow_right: {hop.server}[/{server_style}] [dim]({hop.server_ip})[/dim]"
-        )
-        server_branch.add(f"[dim]{hop.response}[/dim]")
-
-    console.print(tree)
-
-    if result.final_answer:
+        console.print(fixed_label("[red]:x:[/red]"), result.error)
+    elif result.final_answer and result.hops[-1].is_authoritative:
         console.print(
-            f"\n[green]:heavy_check_mark:[/green] Resolution complete: [bold green]{result.final_answer}[/bold green]"
+            fixed_label("[green]:heavy_check_mark:[/green] Resolution complete:"),
+            plain(result.final_answer,
+                  "bold green"),
+        )
+    elif result.final_answer:
+        console.print(
+            fixed_label("[yellow]Warning:[/yellow] Cached or intercepted answer:"),
+            plain(result.final_answer,
+                  "bold yellow"),
         )
 
-    hop_count = len(result.hops)
-    console.print(f"[dim]Total hops: {hop_count}[/dim]")
+    console.print(Text(f"Total hops: {len(result.hops)}", style = "dim"))
     console.print()
 
 
@@ -263,91 +363,109 @@ def print_batch_progress_header(total: int) -> None:
     """
     Print header for batch operations
     """
-    console.print()
-    console.print(
-        f":package: [bold cyan]Batch Lookup:[/bold cyan] [bold white]{total} domains[/bold white]"
-    )
-    console.rule(style = "blue")
+    print_header(f"{total} domains", "Batch Lookup", ":package:")
 
 
-def print_batch_results(results: list[DNSResult]) -> None:
+def get_batch_cell(result: DNSResult, record_type: RecordType) -> Text:
     """
-    Display batch lookup results in a summary table
+    Get the first address for A records and the number of records for other types
+    """
+    if record_type in result.failed_types:
+        return Text("err", style = "red")
+
+    values = [
+        r.value
+        for r in result.records
+        if r.record_type == record_type and r.value != NO_HOST
+    ]
+    if not values:
+        return Text("-", style = "dim")
+
+    return plain(values[0] if record_type == RecordType.A else str(len(values)))
+
+
+def print_batch_results(
+    results: list[DNSResult],
+    record_types: list[RecordType],
+    elapsed_ms: float
+) -> None:
+    """
+    Display batch lookup results in a summary table with one column per record type
     """
     table = Table(
-        title = "[bold]Batch Results[/bold]",
+        title = "Batch Results",
+        title_style = "bold italic",
         box = box.ROUNDED,
         border_style = "blue",
         row_styles = ["",
                       "dim"],
     )
 
-    table.add_column("Domain", style = "cyan", min_width = 25)
-    table.add_column("A", justify = "center", width = 15)
-    table.add_column("MX", justify = "center", width = 5)
-    table.add_column("NS", justify = "center", width = 5)
-    table.add_column("Time", justify = "right", style = "dim", width = 8)
+    table.add_column(
+        "Domain",
+        style = "cyan",
+        min_width = MIN_DOMAIN_WIDTH,
+        overflow = "fold"
+    )
+    for record_type in record_types:
+        table.add_column(
+            record_type.value,
+            justify = "center",
+            min_width = len(record_type.value),
+            no_wrap = record_type == RecordType.A,
+        )
+    table.add_column("Time", justify = "right", style = "dim", no_wrap = True)
 
     for result in results:
-        a_records = [r for r in result.records if r.record_type == RecordType.A]
-        mx_count = len([r for r in result.records if r.record_type == RecordType.MX])
-        ns_count = len([r for r in result.records if r.record_type == RecordType.NS])
-
-        a_value = a_records[0].value if a_records else "[dim]-[/dim]"
-        mx_value = str(mx_count) if mx_count else "[dim]-[/dim]"
-        ns_value = str(ns_count) if ns_count else "[dim]-[/dim]"
-
-        table.add_row(
-            result.domain,
-            a_value,
-            mx_value,
-            ns_value,
-            f"{result.query_time_ms:.0f}ms",
-        )
+        cells = [get_batch_cell(result, record_type) for record_type in record_types]
+        table.add_row(result.domain, *cells, f"{result.query_time_ms:.0f}ms")
 
     console.print(table)
 
+    for result in results:
+        for error in result.errors:
+            console.print(fixed_label("[red]Error:[/red]"), f"{result.domain}: {error}")
+
     total_records = sum(len(r.records) for r in results)
-    total_time = sum(r.query_time_ms for r in results)
     console.print(
-        f"\n[green]:heavy_check_mark:[/green] {len(results)} domains, {total_records} total records in {total_time:.0f}ms"
+        fixed_label(
+            f"\n[green]:heavy_check_mark:[/green] {len(results)} domains, {total_records} total records in {elapsed_ms:.0f}ms"
+        )
     )
     console.print()
 
 
+def result_to_dict(result: DNSResult) -> dict[str, Any]:
+    """
+    Convert one lookup result to the object that represents it in JSON
+    """
+    records = [
+        {
+            "type": r.record_type.value,
+            "value": r.value,
+            "ttl": r.ttl,
+            "priority": r.priority,
+        } for r in result.records
+    ]
+
+    return {
+        "domain": result.domain,
+        "records": records,
+        "errors": result.errors,
+        "query_time_ms": round(result.query_time_ms,
+                               2),
+        "nameserver": result.nameserver,
+    }
+
+
 def results_to_json(results: list[DNSResult] | DNSResult) -> str:
     """
-    Convert results to JSON string
+    Convert one result to a JSON object, or a list of any length to a JSON array
     """
     if isinstance(results, DNSResult):
-        results = [results]
+        return json.dumps(result_to_dict(results), indent = 2)
 
-    data = []
-    for result in results:
-        record_data = [
-            {
-                "type": r.record_type.value,
-                "value": r.value,
-                "ttl": r.ttl,
-                "priority": r.priority,
-            } for r in result.records
-        ]
-
-        data.append(
-            {
-                "domain": result.domain,
-                "records": record_data,
-                "errors": result.errors,
-                "query_time_ms": round(result.query_time_ms,
-                                       2),
-                "nameserver": result.nameserver,
-            }
-        )
-
-    if len(data) == 1:
-        return json.dumps(data[0], indent = 2)
-
-    return json.dumps(data, indent = 2)
+    return json.dumps([result_to_dict(result) for result in results], indent = 2)
 
 
 def trace_to_json(result: TraceResult) -> str:

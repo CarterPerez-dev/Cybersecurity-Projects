@@ -80,9 +80,6 @@ func (s *Service) UpdatePassword(
 	return s.repo.UpdatePassword(ctx, userID, passwordHash)
 }
 
-// SetRole flips a user's role. Used by ADMIN_EMAIL bootstrapping in
-// auth.Service: the configured email gets promoted to admin on every
-// login/register so a fresh DB after env changes still has an admin.
 func (s *Service) SetRole(ctx context.Context, userID, role string) error {
 	if role != RoleUser && role != RoleAdmin {
 		return fmt.Errorf(
@@ -252,7 +249,7 @@ func (s *Service) AdminCreateUser(
 }
 
 func (s *Service) DeleteUser(ctx context.Context, id string) error {
-	return s.repo.SoftDelete(ctx, id)
+	return s.repo.Delete(ctx, id)
 }
 
 func (s *Service) ListUsers(
@@ -292,7 +289,7 @@ func (s *Service) DeleteMe(ctx context.Context, userID string) error {
 		return fmt.Errorf("delete me: %w", core.ErrUnauthorized)
 	}
 
-	return s.repo.SoftDelete(ctx, userID)
+	return s.repo.Delete(ctx, userID)
 }
 
 func (s *Service) EmailExists(

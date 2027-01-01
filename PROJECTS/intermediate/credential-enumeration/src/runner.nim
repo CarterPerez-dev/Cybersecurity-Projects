@@ -5,14 +5,19 @@
 #
 # Maps each Category enum value to its collector proc via getCollector,
 # then runCollectors iterates the enabled modules from HarvestConfig,
-# invokes each collector, collects results with monotonic timing, and
+# runs each collector, collects results with monotonic timing, and
 # builds the final Report with aggregated severity counts across all
-# findings. The metadata timestamp is left empty for the caller
-# (harvester.nim) to fill with wall-clock time.
+# findings. runCollector keeps modules apart: a Defect in one collector,
+# which raises: [] does not rule out, becomes an error of that module and
+# the others still report. It also adds the paths the module looks at,
+# and drops repeated errors, since two searches of one module can meet
+# the same closed directory. The metadata timestamp is left empty for the
+# caller (harvester.nim) to fill with wall-clock time.
 #
 # Connects to:
 #   types.nim             - HarvestConfig, Report, CollectorResult, Severity
 #   config.nim            - AppVersion, ModuleNames
+#   collectors/base.nim   - newCollectorResult, scanTargets
 #   collectors/ssh.nim    - ssh.collect
 #   collectors/git.nim    - git.collect
 #   collectors/cloud.nim  - cloud.collect
@@ -23,9 +28,10 @@
 
 {.push raises: [].}
 
-import std/[monotimes, times]
+import std/[monotimes, sequtils, sets, times]
 import types
 import config
+import collectors/base
 import collectors/ssh
 import collectors/git
 import collectors/cloud
@@ -44,6 +50,17 @@ proc getCollector(cat: Category): CollectorProc =
   of catGit: git.collect
   of catApptoken: apptoken.collect
 
+proc runCollector*(
+    cat: Category, collector: CollectorProc, config: HarvestConfig
+): CollectorResult =
+  try:
+    result = collector(config)
+  except Defect as e:
+    result = newCollectorResult(ModuleNames[cat], cat)
+    result.errors.add("Module stopped before it finished: " & e.msg)
+  result.targets = scanTargets(config, cat)
+  result.errors = result.errors.toOrderedSet.toSeq
+
 proc runCollectors*(config: HarvestConfig): Report =
   let start = getMonoTime()
 
@@ -52,9 +69,7 @@ proc runCollectors*(config: HarvestConfig): Report =
 
   for cat in config.enabledModules:
     moduleNames.add(ModuleNames[cat])
-    let collector = getCollector(cat)
-    let res = collector(config)
-    results.add(res)
+    results.add(runCollector(cat, getCollector(cat), config))
 
   let elapsed = getMonoTime() - start
 

@@ -18,8 +18,17 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test-package.yml
+    with:
+      directory: PROJECTS/beginner/base64-tool
+      pythons: '["3.14"]'
+      smoke: b64tool --help
+
   pypi-publish:
     name: Upload b64tool to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi

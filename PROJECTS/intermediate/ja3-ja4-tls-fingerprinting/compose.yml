@@ -3,14 +3,12 @@
 # compose.yml
 # =============================================================================
 # Production compose: nginx serves the built React app and proxies /api to the
-# tlsfp backend. The backend lives under the `backend` profile and is not
-# started by default until the serve command is implemented.
-#   docker compose --env-file .env up
-#   docker compose --env-file .env --profile backend up
-#   docker compose -f compose.yml -f cloudflared.compose.yml up
+# tlsfp backend.
+#   just up
+#   just tunnel-up    with cloudflared.compose.yml on top
 # =============================================================================
 
-name: ${APP_NAME:-tlsfp}
+name: tlsfp
 
 services:
   nginx:
@@ -19,10 +17,11 @@ services:
       dockerfile: infra/docker/vite.prod.dockerfile
       args:
         - VITE_API_URL=${VITE_API_URL:-/api}
-        - VITE_APP_TITLE=${VITE_APP_TITLE:-JA3/JA4 TLS Fingerprinting}
-    container_name: ${APP_NAME:-tlsfp}-nginx
+        - VITE_APP_TITLE=${VITE_APP_TITLE:-}
+        - VITE_SITE_URL=${VITE_SITE_URL:-}
+    container_name: tlsfp-nginx
     ports:
-      - "${NGINX_HOST_PORT:-11790}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-11790}:80"
     networks:
       - app
     deploy:
@@ -39,18 +38,19 @@ services:
     build:
       context: .
       dockerfile: infra/docker/tlsfp.prod.dockerfile
-    container_name: ${APP_NAME:-tlsfp}-backend
+    container_name: tlsfp-backend
     # Demo posture: seed the bundled corpus, then serve while replaying a
     # vendored capture on a loop so the dashboard is alive the moment it boots.
-    # For a real sensor instead, set command back to ["serve", "0.0.0.0:8080"]
-    # and feed it from `tlsfp live --detect` against the shared /data volume.
+    # To watch real traffic instead, drop --replay and everything after it, and
+    # start a sensor that writes to the same database. In a container it has to
+    # be root to capture, and needs the host's network to see more than its own:
+    #   docker run --rm --network host --user root -v tlsfp_tlsfp_data:/data \
+    #     tlsfp-tlsfp live any --detect --db /data/intel.db
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         tlsfp intel seed --db /data/intel.db || true
         exec tlsfp serve 0.0.0.0:8080 --db /data/intel.db --replay /demo/demo.pcap --loop --interval-ms 600
-    profiles:
-      - backend
     environment:
       - RUST_LOG=${RUST_LOG:-tlsfp=info}
     volumes:

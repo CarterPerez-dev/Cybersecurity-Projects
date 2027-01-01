@@ -124,10 +124,12 @@ func buildForbiddenBody(resource, verb string) ([]byte, error) {
 
 func buildKubectlExtra(r *http.Request) (json.RawMessage, error) {
 	extra := map[string]string{
-		extraKubectlPath:   r.URL.Path,
-		extraKubectlMethod: r.Method,
-		extraKubectlQuery:  r.URL.RawQuery,
-		extraKubectlUA:     r.Header.Get(headerUserAgent),
+		extraKubectlPath:   middleware.StorableText(r.URL.Path),
+		extraKubectlMethod: middleware.StorableText(r.Method),
+		extraKubectlQuery:  middleware.StorableText(r.URL.RawQuery),
+		extraKubectlUA: middleware.StorableText(
+			r.Header.Get(headerUserAgent),
+		),
 	}
 	body, err := json.Marshal(extra)
 	if err != nil {

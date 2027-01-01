@@ -1,12 +1,17 @@
 // ©AngelaMos | 2026
 // event.rs
 
-use std::fmt;
+use std::borrow::Cow;
+use std::fmt::{self, Write as _};
 use std::net::SocketAddr;
 
 use serde::Serialize;
 
 use crate::fingerprint::{Ja3, Ja4Family};
+use crate::ja3::{ja3, ja3_string, ja3s, ja3s_string};
+use crate::ja4::{Transport, ja4, ja4s};
+use crate::parse::{ClientHello, ServerHello};
+use crate::printable::Escaping;
 
 /// A fingerprint produced by one direction of one flow, without addressing.
 ///
@@ -47,6 +52,33 @@ pub enum StreamEvent {
     },
 }
 
+impl StreamEvent {
+    /// Fingerprints a ClientHello, whichever transport carried it.
+    #[must_use]
+    pub fn client_hello(hello: &ClientHello<'_>, transport: Transport) -> Self {
+        Self::ClientHello {
+            ja3: ja3(hello),
+            ja3_raw: ja3_string(hello),
+            ja4: ja4(hello, transport),
+            sni: hello.server_name().map(Cow::into_owned),
+            alpn: hello
+                .alpn_protocols()
+                .first()
+                .map(|p| String::from_utf8_lossy(p).into_owned()),
+        }
+    }
+
+    /// Fingerprints a ServerHello, whichever transport carried it.
+    #[must_use]
+    pub fn server_hello(hello: &ServerHello<'_>, transport: Transport) -> Self {
+        Self::ServerHello {
+            ja3s: ja3s(hello),
+            ja3s_raw: ja3s_string(hello),
+            ja4s: ja4s(hello, transport),
+        }
+    }
+}
+
 /// One fingerprint observation, addressed and timestamped.
 ///
 /// `src` is always the party that sent the fingerprinted bytes: the client
@@ -60,8 +92,10 @@ pub struct FingerprintEvent {
     pub event: StreamEvent,
 }
 
+/// One line of readable text. All of it is escaped.
 impl fmt::Display for FingerprintEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let f = &mut Escaping(f);
         let secs = self.ts_nanos / 1_000_000_000;
         let millis = self.ts_nanos % 1_000_000_000 / 1_000_000;
         write!(f, "{secs}.{millis:03} {} -> {} ", self.src, self.dst)?;
@@ -109,7 +143,7 @@ impl fmt::Display for FingerprintEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{FingerprintEvent, StreamEvent};
+    use super::{FingerprintEvent, Ja3, Ja4Family, StreamEvent};
 
     #[test]
     fn json_shape_is_tagged_and_flat() {
@@ -141,5 +175,47 @@ mod tests {
             event.to_string(),
             "1.234 10.0.0.1:40000 -> 10.0.0.2:443 tcp_syn ja4t=64240_2-1-3-1-1-4_1460_8"
         );
+    }
+
+    #[test]
+    fn no_field_can_break_out_of_the_line() {
+        const HOSTILE: &str = "\u{1b}[2J\nforged";
+        let text = || HOSTILE.to_owned();
+        let hash = || Ja4Family::new(text(), String::new());
+        for event in [
+            StreamEvent::ClientHello {
+                ja3: Ja3::from_digest([0; 16]),
+                ja3_raw: String::new(),
+                ja4: hash(),
+                sni: Some(text()),
+                alpn: Some(text()),
+            },
+            StreamEvent::ServerHello {
+                ja3s: Ja3::from_digest([0; 16]),
+                ja3s_raw: String::new(),
+                ja4s: hash(),
+            },
+            StreamEvent::Certificate { ja4x: text() },
+            StreamEvent::HttpRequest {
+                ja4h: hash(),
+                method: text(),
+                host: Some(text()),
+                user_agent: Some(text()),
+            },
+            StreamEvent::TcpSyn { ja4t: text() },
+            StreamEvent::TcpSynAck { ja4ts: text() },
+        ] {
+            let event = FingerprintEvent {
+                ts_nanos: 0,
+                src: "10.0.0.1:40000".parse().unwrap(),
+                dst: "10.0.0.2:443".parse().unwrap(),
+                event,
+            };
+            let line = event.to_string();
+            assert!(!line.chars().any(char::is_control), "{line:?}");
+            let json = serde_json::to_string(&event).unwrap();
+            let sent = serde_json::to_string(HOSTILE).unwrap();
+            assert!(json.contains(&sent), "JSON keeps what was sent: {json}");
+        }
     }
 }

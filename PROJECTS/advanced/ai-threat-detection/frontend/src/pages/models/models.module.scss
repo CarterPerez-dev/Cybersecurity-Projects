@@ -7,7 +7,8 @@
 // Styles a status banner with loaded (green) and not-loaded
 // (amber) severity-themed variants, a retrain button with
 // accent-muted background and spinning icon animation during
-// pending state, an empty-state placeholder, and a
+// pending state, the outcome of the last retrain beside it
+// (red if it failed), an empty-state placeholder, and a
 // responsive 3-column grid (collapsing to 2/1) of model
 // cards showing type, version, training samples, threshold,
 // and a metrics section with tabular-nums monospace values
@@ -56,6 +57,20 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: $space-4;
+}
+
+.retrainStatus {
+  min-width: 0;
+  color: $text-light;
+  font-size: $font-size-sm;
+  overflow-wrap: anywhere;
+}
+
+.retrainFailed {
+  color: $error-light;
 }
 
 .retrainBtn {

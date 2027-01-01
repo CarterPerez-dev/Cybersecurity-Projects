@@ -16,7 +16,6 @@ import Aenebris.Backend
   , rbWeight
   , recordFailure
   , recordSuccess
-  , trackConnection
   , transitionToHealthy
   , transitionToRecovering
   , transitionToUnhealthy
@@ -24,16 +23,23 @@ import Aenebris.Backend
 import Aenebris.Config
   ( Config(..)
   , DDoSConfig(..)
+  , HealthCheck(..)
+  , Interval(..)
   , ListenConfig(..)
   , PathRoute(..)
   , Route(..)
+  , SNIDomain(..)
+  , SecurityPreset(..)
   , Server(..)
+  , TLSConfig(..)
   , Upstream(..)
   , defaultDDoSConfig
+  , loadConfig
   , validateConfig
   )
 import Aenebris.DDoS.ConnLimit
-  ( currentCount
+  ( ConnLimitConfig(..)
+  , currentCount
   , defaultConnLimitConfig
   , defaultPerIPLimit
   , ipBytesFromSockAddr
@@ -50,6 +56,7 @@ import Aenebris.DDoS.EarlyData
 import Aenebris.DDoS.IPJail
   ( JailedEntry(..)
   , defaultJailCooldown
+  , ipJailMiddleware
   , isJailed
   , jail
   , newIPJail
@@ -64,7 +71,6 @@ import Aenebris.DDoS.MemoryShed
 import Aenebris.Fingerprint.JA4H
   ( acceptLanguagePrefix
   , computeJA4H
-  , emptyHashPlaceholder
   , methodCode
   , parseCookieNames
   , parseCookiePairs
@@ -102,10 +108,11 @@ import Aenebris.Honeypot
   ( HoneypotAction(..)
   , HoneypotConfig(..)
   , HoneypotConfigYaml(..)
+  , TrapPattern(..)
   , buildHoneypotConfig
   , defaultHoneypotConfig
-  , defaultLabyrinthFanout
   , defaultTrapPatterns
+  , honeypotActionName
   , honeypotMiddleware
   , isAllowed
   , labyrinthBody
@@ -220,8 +227,7 @@ import Aenebris.ML.IForest
   , scoreIForest
   )
 import Aenebris.ML.Inference
-  ( kZeroThreshold
-  , predictProba
+  ( predictProba
   , predictRaw
   , predictScore
   , sigmoidLink
@@ -232,7 +238,8 @@ import Aenebris.ML.Loader
   , parseEnsemble
   )
 import Aenebris.Net.IP (sockAddrToIPBytes)
-import Aenebris.Middleware.Redirect (httpsRedirect, httpsRedirectWithPort)
+import Aenebris.Middleware.Framing (framingGuard)
+import Aenebris.Middleware.Redirect (httpsRedirect)
 import Aenebris.Middleware.Security
   ( addSecurityHeaders
   , defaultSecurityConfig
@@ -241,13 +248,17 @@ import Aenebris.Middleware.Security
   )
 import Aenebris.RateLimit
   ( Decision(..)
+  , RateLimiter
   , checkLimit
   , createRateLimiter
+  , maxClassesPerClient
   , parseRateSpec
+  , purgeRefilled
   , rateLimitMiddleware
   )
 import Aenebris.WAF.Engine
-  ( WafDecision(..)
+  ( MatchResult(..)
+  , WafDecision(..)
   , detectAmbiguousFraming
   , detectDuplicateHost
   , detectObsoleteLineFolding
@@ -256,12 +267,24 @@ import Aenebris.WAF.Engine
   )
 import Aenebris.WAF.Patterns (defaultRuleSet)
 import Aenebris.WAF.Rule
-  ( RuleSet(..)
+  ( Rule(..)
+  , RuleSet(..)
   , Severity(..)
   , compileRegex
   , runRegex
   , severityScore
   )
+
+import CommandSpec (commandSpec)
+import Harness
+  ( capturingStderr
+  , occurrences
+  , withTemporaryDirectory
+  , yamlConfig
+  , yamlListening
+  )
+import ProxySpec (proxySpec)
+import TunnelSpec (tunnelSpec)
 
 import Control.Concurrent.STM
   ( atomically
@@ -270,6 +293,8 @@ import Control.Concurrent.STM
   , readTVar
   , readTVarIO
   )
+import Control.Exception (evaluate, try)
+import Control.Monad (forM, forM_, replicateM_, unless, void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as LBS
@@ -281,11 +306,12 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Either (isLeft)
-import Data.Int (Int8)
+import Data.Int (Int8, Int64)
+import Data.List (isInfixOf, isSuffixOf)
 import Data.Maybe (isJust, isNothing)
-import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Data.Word (Word32)
-import Data.Yaml (decodeThrow)
+import Data.Yaml (ParseException, decodeThrow)
 import Network.HTTP.Types
   ( http10
   , http11
@@ -294,6 +320,7 @@ import Network.HTTP.Types
   , methodPost
   , status200
   , status301
+  , status400
   , status403
   , status429
   , status503
@@ -306,33 +333,43 @@ import Network.Socket
 import Network.Wai
   ( Application
   , Request
+  , httpVersion
+  , isSecure
   , queryString
+  , rawPathInfo
+  , rawQueryString
   , remoteHost
   , requestHeaders
   , requestMethod
   , responseLBS
   )
 import Network.Wai.Test
-  ( defaultRequest
+  ( SResponse
+  , defaultRequest
   , request
   , runSession
   , setPath
   , simpleHeaders
   , simpleStatus
   )
+import System.Directory (listDirectory)
+import System.Exit (ExitCode(..), exitWith)
+import System.IO (hPutStr, stderr)
+import System.Mem (getAllocationCounter)
 import Test.Hspec
   ( Expectation
   , Spec
   , describe
   , expectationFailure
-  , hspec
   , it
   , runIO
   , shouldBe
   , shouldNotBe
   , shouldReturn
   , shouldSatisfy
+  , shouldThrow
   )
+import Test.Hspec.Runner (evaluateSummary, hspecResult, isSuccess)
 
 okApp :: Application
 okApp _ respond = respond (responseLBS status200 [("Content-Type", "text/plain")] "ok")
@@ -345,6 +382,31 @@ ipv4Addr (a, b, c, d) port =
 
 requestFromIP :: SockAddr -> Request
 requestFromIP addr = Network.Wai.Test.defaultRequest { remoteHost = addr }
+
+visitorAddress :: BS.ByteString
+visitorAddress = "203.0.113.9"
+
+visitorAt :: BS.ByteString -> Request
+visitorAt = setPath (requestFromIP (ipv4Addr (203, 0, 113, 9) 40000))
+
+loggedAboutClient :: Application -> Request -> IO ([String], SResponse)
+loggedAboutClient app req = do
+  (text, response) <- capturingStderr (runSession (request req) app)
+  pure (filter (("ip=" <> client) `isInfixOf`) (lines text), response)
+  where
+    client = BC.unpack (sockAddrToIPBytes (remoteHost req))
+
+shouldMention :: [String] -> [String] -> Expectation
+shouldMention logged parts = case logged of
+  [line] -> filter (not . (`isInfixOf` line)) parts `shouldBe` []
+  _      -> expectationFailure ("expected one line, got " <> show logged)
+
+announcedHeaders :: SResponse -> [BS.ByteString]
+announcedHeaders response =
+  [ CI.original name
+  | (name, _) <- simpleHeaders response
+  , "x-aenebris" `BS.isPrefixOf` CI.foldedCase name
+  ]
 
 countryDbPath, asnDbPath :: FilePath
 countryDbPath = "test/fixtures/geo/GeoLite2-Country-Test.mmdb"
@@ -366,13 +428,20 @@ baseGeoConfig = GeoConfig
   }
 
 main :: IO ()
-main = hspec $ do
+main = do
+  (logged, result) <- capturingStderr (try (hspecResult allSpecs))
+  unless (either (== ExitSuccess) isSuccess result) $ hPutStr stderr logged
+  either exitWith evaluateSummary result
+
+allSpecs :: Spec
+allSpecs = do
   configSpec
   loadBalancerSpec
   backendSpec
   securitySpec
   redirectSpec
   rateLimitSpec
+  framingSpec
   earlyDataSpec
   ipJailSpec
   memoryShedSpec
@@ -390,93 +459,308 @@ main = hspec $ do
   mlIForestSpec
   mlEngineSpec
   mlMiddlewareSpec
+  proxySpec
+  tunnelSpec
+  commandSpec
+
+routesWith :: BS.ByteString -> [BS.ByteString]
+routesWith pathOptions =
+  [ "upstreams: [{name: api, servers: [{host: 'localhost:9000', weight: 1}]}]"
+  , "routes: [{host: example.com, paths: [{path: /, upstream: api"
+      <> pathOptions <> "}]}]"
+  ]
+
+configWith :: BS.ByteString -> [BS.ByteString] -> IO Config
+configWith pathOptions extra = yamlConfig (routesWith pathOptions <> extra)
 
 configSpec :: Spec
 configSpec = describe "Config" $ do
   it "validates a minimal valid config" $ do
-    let cfg = Config
-          { configVersion = 1
-          , configListen = [ListenConfig 8080 Nothing Nothing]
-          , configUpstreams = [Upstream "api" [Server "localhost:9000" 1] Nothing]
-          , configRoutes = [Route "example.com" [PathRoute "/" "api" Nothing]]
-          , configRateLimit = Nothing
-          , configDDoS = Nothing
-          , configHoneypot = Nothing
-          , configGeo = Nothing
-          }
+    cfg <- configWith "" []
     validateConfig cfg `shouldBe` Right ()
 
   it "rejects unsupported version" $ do
-    let cfg = Config
-          { configVersion = 2
-          , configListen = [ListenConfig 8080 Nothing Nothing]
-          , configUpstreams = [Upstream "api" [Server "localhost:9000" 1] Nothing]
-          , configRoutes = [Route "example.com" [PathRoute "/" "api" Nothing]]
-          , configRateLimit = Nothing
-          , configDDoS = Nothing
-          , configHoneypot = Nothing
-          , configGeo = Nothing
-          }
-    validateConfig cfg `shouldSatisfy` isLeftWith "Unsupported"
+    cfg <- configWith "" []
+    validateConfig cfg { configVersion = 2 }
+      `shouldSatisfy` isLeftWith "Unsupported"
 
-  it "rejects invalid port numbers" $ do
-    let cfg = Config
-          { configVersion = 1
-          , configListen = [ListenConfig 0 Nothing Nothing]
-          , configUpstreams = [Upstream "api" [Server "localhost:9000" 1] Nothing]
-          , configRoutes = [Route "example.com" [PathRoute "/" "api" Nothing]]
-          , configRateLimit = Nothing
-          , configDDoS = Nothing
-          , configHoneypot = Nothing
-          , configGeo = Nothing
-          }
-    validateConfig cfg `shouldSatisfy` isLeftWith "Invalid port"
+  it "rejects invalid port numbers" $
+    forM_ ["{port: 0}", "{port: 80, redirect_https: true, redirect_port: 0}"] $
+      \listener -> do
+        cfg <- yamlListening listener (routesWith "")
+        validateConfig cfg `shouldSatisfy` isLeftWith "Invalid port"
+
+  it "rejects a redirect_port on a listener that does not redirect" $
+    forM_ ["", ", redirect_https: false"] $ \redirect -> do
+      cfg <- yamlListening ("{port: 80, redirect_port: 443" <> redirect <> "}")
+                           (routesWith "")
+      validateConfig cfg
+        `shouldSatisfy` isLeftWith "redirect_port needs redirect_https"
 
   it "rejects unknown upstream references" $ do
-    let cfg = Config
-          { configVersion = 1
-          , configListen = [ListenConfig 8080 Nothing Nothing]
-          , configUpstreams = [Upstream "api" [Server "localhost:9000" 1] Nothing]
-          , configRoutes = [Route "example.com" [PathRoute "/" "missing" Nothing]]
-          , configRateLimit = Nothing
-          , configDDoS = Nothing
-          , configHoneypot = Nothing
-          , configGeo = Nothing
-          }
-    validateConfig cfg `shouldSatisfy` isLeftWith "Unknown upstream"
+    cfg <- configWith "" []
+    let routes = [Route "example.com" [PathRoute "/" "missing" Nothing]]
+    validateConfig cfg { configRoutes = routes }
+      `shouldSatisfy` isLeftWith "Unknown upstream"
 
   it "rejects duplicate upstream names" $ do
-    let cfg = Config
-          { configVersion = 1
-          , configListen = [ListenConfig 8080 Nothing Nothing]
-          , configUpstreams =
-              [ Upstream "api" [Server "localhost:9000" 1] Nothing
-              , Upstream "api" [Server "localhost:9001" 1] Nothing
-              ]
-          , configRoutes = [Route "example.com" [PathRoute "/" "api" Nothing]]
-          , configRateLimit = Nothing
-          , configDDoS = Nothing
-          , configHoneypot = Nothing
-          , configGeo = Nothing
-          }
-    validateConfig cfg `shouldSatisfy` isLeftWith "unique"
+    cfg <- configWith "" []
+    let twice = configUpstreams cfg <> configUpstreams cfg
+    validateConfig cfg { configUpstreams = twice }
+      `shouldSatisfy` isLeftWith "unique"
+
+  it "rejects a strategy or a set of security headers it does not know" $ do
+    let naming name = isInfixOf name . (show :: ParseException -> String)
+    configWith "" ["security_headers: strikt"] `shouldThrow` naming "strikt"
+    yamlConfig
+      ["upstreams: [{name: api, servers: [], strategy: fastest}]", "routes: []"]
+      `shouldThrow` naming "fastest"
+
+  it "rejects a rate_limit it cannot parse" $ do
+    global <- configWith "" ["rate_limit: 2 per minute"]
+    validateConfig global `shouldSatisfy` isLeftWith "2 per minute"
+    onPath <- configWith ", rate_limit: lots" []
+    validateConfig onPath `shouldSatisfy` isLeftWith "lots"
+    valid <- configWith ", rate_limit: 5/second" ["rate_limit: 100/minute"]
+    validateConfig valid `shouldBe` Right ()
+
+  it "rejects an unknown honeypot or geo action" $ do
+    forM_ ["honeypot", "geo"] $ \section -> do
+      misspelled <- configWith "" [section <> ": {action: jial}"]
+      validateConfig misspelled `shouldSatisfy` isLeftWith "jial"
+      valid <- configWith "" [section <> ": {action: Jail}"]
+      validateConfig valid `shouldBe` Right ()
+
+  it "accepts every example and the configuration in the README" $ do
+    examples <- concat <$> forM ["examples", "examples/websockets"] yamlFilesIn
+    readme   <- filter ("version:" `T.isPrefixOf`) . yamlBlocks . TE.decodeUtf8
+      <$> BS.readFile "README.md"
+    (null examples, null readme) `shouldBe` (False, False)
+    verdicts <- (<>) <$> mapM verdictOnFile examples <*> mapM verdictOn readme
+    filter (/= Right ()) verdicts `shouldBe` []
+
+  it "reads every key of every section into its own field" $ do
+    loaded <- written everySection loadConfig
+    loaded `shouldBe` Right everyValue
+    (loaded >>= validateConfig) `shouldBe` Right ()
+
+  forM_ sections $ \(marker, place) ->
+    it ("names a key it does not know, and where it stands: " <> place) $ do
+      verdict <- verdictOn (T.replace marker "tpyo: 1" everySection)
+      verdict `shouldSatisfy` isLeftWith (place <> ": Unknown key 'tpyo'")
+
+  it "refuses a ddos key that it could not apply" $
+    forM_ ["max_concurrent_streams", "reuse_port"] $ \key -> do
+      verdict <- verdictOn (T.replace "#ddos" (key <> ": 100") everySection)
+      verdict `shouldSatisfy` isLeftWith ("Unknown key '" <> T.unpack key <> "'")
+
+  it "refuses a key that stands twice in one section" $ do
+    verdict <- verdictOn (T.replace "#ddos" "per_ip_connections: 5" everySection)
+    verdict `shouldSatisfy`
+      isLeftWith "$.ddos['per_ip_connections']: This key appears more than once"
+
+  it "refuses a second entry for a name, whatever its case" $
+    forM_ secondEntries $ \(marker, entry, name) -> do
+      verdict <- verdictOn (T.replace marker entry everySection)
+      verdict `shouldSatisfy` isLeftWith ("'" <> name <> "' appears more than once")
+
+  it "reads an interval in seconds, minutes or hours, and nothing else" $ do
+    let seconds = fmap (map intervalSeconds) . decodeThrow :: BS.ByteString -> IO [Int]
+    seconds "[1s, 90s, 5m, 24h, 2 M]" `shouldReturn` [1, 90, 300, 86400, 120]
+    forM_ ["banana", "10", "s", "0s", "-5s", "1.5s", "10ms", "25h", "20000000000000s"] $
+      \text -> do
+        verdict <- verdictOn $
+          T.replace "interval: 10s" ("interval: " <> text) everySection
+        verdict `shouldSatisfy` isLeftWith ".interval: Expected a time"
 
   it "parses ddos config from yaml" $ do
     let yaml = BC.pack $ unlines
-          [ "early_data_reject: true"
+          [ "early_data_reject: false"
           , "per_ip_connections: 32"
-          , "reuse_port: true"
           ]
     parsed <- decodeThrow yaml :: IO DDoSConfig
     ddosPerIPConnections parsed `shouldBe` Just 32
-    ddosReusePort parsed `shouldBe` True
-    ddosEarlyDataReject parsed `shouldBe` True
+    ddosEarlyDataReject parsed `shouldBe` False
 
-  it "uses defaults for missing ddos fields" $ do
-    let cfg = defaultDDoSConfig
-    ddosEarlyDataReject cfg `shouldBe` True
-    ddosReusePort cfg `shouldBe` False
-    ddosPerIPConnections cfg `shouldBe` Nothing
+  it "uses defaults for missing ddos fields" $
+    (decodeThrow "{}" :: IO DDoSConfig) `shouldReturn` defaultDDoSConfig
+  where
+    yamlFilesIn directory =
+      map ((directory <> "/") <>) . filter (".yaml" `isSuffixOf`)
+        <$> listDirectory directory
+
+    yamlBlocks = map (fst . T.breakOn "```") . drop 1 . T.splitOn "```yaml\n"
+
+    verdictOnFile path = (>>= validateConfig) <$> loadConfig path
+
+    verdictOn text = written text verdictOnFile
+
+    written text action = withTemporaryDirectory $ \directory -> do
+      let path = directory <> "/config.yaml"
+      BS.writeFile path (TE.encodeUtf8 text)
+      action path
+
+    sections =
+      [ ("#top",          "$")
+      , ("#listener",     "$.listen[0]")
+      , ("#tls",          "$.listen[0].tls")
+      , ("#domain",       "$.listen[0].tls.sni[0]")
+      , ("#upstream",     "$.upstreams[0]")
+      , ("#health_check", "$.upstreams[0]['health_check']")
+      , ("#server",       "$.upstreams[0].servers[0]")
+      , ("#route",        "$.routes[0]")
+      , ("#path",         "$.routes[0].paths[0]")
+      , ("#ddos",         "$.ddos")
+      , ("#honeypot",     "$.honeypot")
+      , ("#geo",          "$.geo")
+      ]
+
+    secondEntries =
+      [ ("#another-domain", "- {domain: API.test, cert: b.crt, key: b.key}", "api.test")
+      , ("#another-route", "- {host: App.Test, paths: [{path: /b, upstream: app}]}", "app.test")
+      , ("#another-path", "- {path: /, upstream: app}", "/")
+      ]
+
+    everySection = T.unlines
+      [ "version: 1"
+      , "#top"
+      , "listen:"
+      , "  - port: 8443"
+      , "    #listener"
+      , "    tls:"
+      , "      default_cert: default.crt"
+      , "      default_key: default.key"
+      , "      #tls"
+      , "      sni:"
+      , "        - domain: api.test"
+      , "          cert: api.crt"
+      , "          key: api.key"
+      , "          #domain"
+      , "        #another-domain"
+      , "  - port: 9443"
+      , "    tls: {cert: one.crt, key: one.key}"
+      , "  - port: 8080"
+      , "    redirect_https: true"
+      , "    redirect_port: 443"
+      , "upstreams:"
+      , "  - name: app"
+      , "    #upstream"
+      , "    strategy: least_connections"
+      , "    health_check:"
+      , "      path: /health"
+      , "      interval: 10s"
+      , "      #health_check"
+      , "    servers:"
+      , "      - host: 127.0.0.1:8000"
+      , "        weight: 3"
+      , "        #server"
+      , "routes:"
+      , "  - host: app.test"
+      , "    #route"
+      , "    paths:"
+      , "      - path: /"
+      , "        upstream: app"
+      , "        rate_limit: 10/second"
+      , "        #path"
+      , "      #another-path"
+      , "  #another-route"
+      , "rate_limit: 100/minute"
+      , "security_headers: strict"
+      , "ddos:"
+      , "  early_data_reject: false"
+      , "  per_ip_connections: 11"
+      , "  memory_shed_bytes: 12"
+      , "  memory_shed_high_water: 0.5"
+      , "  max_header_bytes: 13"
+      , "  slowloris_seconds: 14"
+      , "  jail_cooldown_seconds: 15"
+      , "  #ddos"
+      , "honeypot:"
+      , "  enabled: false"
+      , "  action: log"
+      , "  cooldown_seconds: 16"
+      , "  response_delay_millis: 17"
+      , "  extra_exact_paths: [/exact]"
+      , "  extra_prefix_paths: [/prefix]"
+      , "  use_default_traps: false"
+      , "  allowed_ips: [192.0.2.1]"
+      , "  serve_robots_txt: false"
+      , "  labyrinth_fanout: 18"
+      , "  #honeypot"
+      , "geo:"
+      , "  enabled: true"
+      , "  country_db: country.mmdb"
+      , "  asn_db: asn.mmdb"
+      , "  blocked_countries: [AA]"
+      , "  allowed_countries: [BB]"
+      , "  flagged_asns: [19]"
+      , "  window_seconds: 20"
+      , "  threshold: 21"
+      , "  jail_cooldown_seconds: 22"
+      , "  action: jail"
+      , "  annotate_header: true"
+      , "  language: de"
+      , "  #geo"
+      ]
+
+    everyValue = Config
+      { configVersion = 1
+      , configListen =
+          [ ListenConfig 8443
+              (Just (TLSConfig Nothing Nothing
+                (Just [SNIDomain "api.test" "api.crt" "api.key"])
+                (Just "default.crt") (Just "default.key")))
+              Nothing Nothing
+          , ListenConfig 9443
+              (Just (TLSConfig (Just "one.crt") (Just "one.key")
+                Nothing Nothing Nothing))
+              Nothing Nothing
+          , ListenConfig 8080 Nothing (Just True) (Just 443)
+          ]
+      , configUpstreams =
+          [ Upstream "app" [Server "127.0.0.1:8000" 3] (Just LeastConnections)
+              (Just (HealthCheck "/health" (Interval 10)))
+          ]
+      , configRoutes =
+          [Route "app.test" [PathRoute "/" "app" (Just "10/second")]]
+      , configRateLimit = Just "100/minute"
+      , configSecurityHeaders = SecurityStrict
+      , configDDoS = Just DDoSConfig
+          { ddosEarlyDataReject = False
+          , ddosPerIPConnections = Just 11
+          , ddosMemoryShedBytes = Just 12
+          , ddosMemoryShedHighWater = Just 0.5
+          , ddosMaxHeaderBytes = Just 13
+          , ddosSlowlorisSeconds = Just 14
+          , ddosJailCooldownSeconds = Just 15
+          }
+      , configHoneypot = Just HoneypotConfigYaml
+          { hpyEnabled = False
+          , hpyAction = "log"
+          , hpyCooldownSeconds = Just 16
+          , hpyResponseDelayMillis = Just 17
+          , hpyExtraExact = ["/exact"]
+          , hpyExtraPrefix = ["/prefix"]
+          , hpyUseDefaults = False
+          , hpyAllowedIPs = ["192.0.2.1"]
+          , hpyServeRobotsTxt = False
+          , hpyLabyrinthFanout = Just 18
+          }
+      , configGeo = Just GeoConfigYaml
+          { gcyEnabled = True
+          , gcyCountryDb = Just "country.mmdb"
+          , gcyAsnDb = Just "asn.mmdb"
+          , gcyBlockedCountries = ["AA"]
+          , gcyAllowedCountries = ["BB"]
+          , gcyFlaggedAsns = [19]
+          , gcyWindowSeconds = Just 20
+          , gcyThreshold = Just 21
+          , gcyJailCooldownSeconds = Just 22
+          , gcyAction = Just "jail"
+          , gcyAnnotateHeader = True
+          , gcyLanguage = Just "de"
+          }
+      }
 
 loadBalancerSpec :: Spec
 loadBalancerSpec = describe "LoadBalancer" $ do
@@ -566,51 +850,40 @@ backendSpec = describe "Backend" $ do
 
 securitySpec :: Spec
 securitySpec = describe "Security headers" $ do
-  it "adds HSTS header in production preset" $ do
-    let app = addSecurityHeaders defaultSecurityConfig okApp
-    resp <- runSession (request Network.Wai.Test.defaultRequest) app
-    let hs = simpleHeaders resp
-    lookup "Strict-Transport-Security" hs `shouldSatisfy` isJust
+  forM_ presets $ \(name, config, lifetime) ->
+    it ("promises HTTPS over TLS only: " <> name) $ do
+      let promised req = lookup "Strict-Transport-Security" . simpleHeaders
+            <$> runSession (request req) (addSecurityHeaders config okApp)
+      promised defaultRequest { isSecure = True } `shouldReturn` Just lifetime
+      promised defaultRequest `shouldReturn` Nothing
 
   it "adds CSP header" $ do
     let app = addSecurityHeaders defaultSecurityConfig okApp
     resp <- runSession (request Network.Wai.Test.defaultRequest) app
     lookup "Content-Security-Policy" (simpleHeaders resp) `shouldSatisfy` isJust
-
-  it "uses short HSTS max-age in testing preset" $ do
-    let app = addSecurityHeaders testingSecurityConfig okApp
-    resp <- runSession (request Network.Wai.Test.defaultRequest) app
-    case lookup "Strict-Transport-Security" (simpleHeaders resp) of
-      Just v -> v `shouldSatisfy` BS.isInfixOf "300"
-      Nothing -> error "missing HSTS"
-
-  it "applies strict preset with preload" $ do
-    let app = addSecurityHeaders strictSecurityConfig okApp
-    resp <- runSession (request Network.Wai.Test.defaultRequest) app
-    case lookup "Strict-Transport-Security" (simpleHeaders resp) of
-      Just v -> v `shouldSatisfy` BS.isInfixOf "preload"
-      Nothing -> error "missing HSTS"
+  where
+    presets =
+      [ ("testing", testingSecurityConfig, "max-age=300")
+      , ("default", defaultSecurityConfig, "max-age=2592000; includeSubDomains")
+      , ( "strict"
+        , strictSecurityConfig
+        , "max-age=63072000; includeSubDomains; preload"
+        )
+      ]
 
 redirectSpec :: Spec
 redirectSpec = describe "HTTPS redirect" $ do
-  it "redirects insecure requests to https" $ do
-    let app = httpsRedirect okApp
-        req = setPath Network.Wai.Test.defaultRequest "/secret"
-    resp <- runSession (request req) app
+  it "keeps the path and the query" $ do
+    let req = setPath Network.Wai.Test.defaultRequest "/p?x=1"
+    resp <- runSession (request req) (httpsRedirect 8443 okApp)
     simpleStatus resp `shouldBe` status301
-    case lookup "Location" (simpleHeaders resp) of
-      Just loc -> loc `shouldSatisfy` BS.isPrefixOf "https://"
-      Nothing -> error "missing location"
+    lookup "Location" (simpleHeaders resp)
+      `shouldBe` Just "https://localhost:8443/p?x=1"
 
-  it "preserves path and query in redirect" $ do
-    let app = httpsRedirectWithPort (Just 8443) okApp
-        req = setPath Network.Wai.Test.defaultRequest "/p?x=1"
-    resp <- runSession (request req) app
-    case lookup "Location" (simpleHeaders resp) of
-      Just loc -> do
-        loc `shouldSatisfy` BS.isInfixOf ":8443"
-        loc `shouldSatisfy` BS.isInfixOf "/p"
-      Nothing -> error "missing location"
+  it "lets a request over TLS through" $ do
+    let req = Network.Wai.Test.defaultRequest { isSecure = True }
+    resp <- runSession (request req) (httpsRedirect 8443 okApp)
+    simpleStatus resp `shouldBe` status200
 
 rateLimitSpec :: Spec
 rateLimitSpec = describe "RateLimit" $ do
@@ -663,6 +936,72 @@ rateLimitSpec = describe "RateLimit" $ do
     resp <- runSession (request Network.Wai.Test.defaultRequest) app
     simpleStatus resp `shouldBe` status429
     lookup "Retry-After" (simpleHeaders resp) `shouldSatisfy` isJust
+
+  it "remembers a long limit however many other clients there are" $ do
+    rl <- limiterFor "1/hour"
+    now <- getPOSIXTime
+    void (atomically (checkLimit rl ("ip", "/login") now))
+    visitedBy rl 10000 (now + 200)
+    visitedBy rl 1 (now + 301)
+    again <- atomically (checkLimit rl ("ip", "/login") (now + 302))
+    again `shouldSatisfy` isDenied
+
+  it "spends the same on a request however many clients it knows" $ do
+    let costAmong clients = do
+          rl <- limiterFor "100/minute"
+          now <- getPOSIXTime
+          visitedBy rl clients now
+          allocatedBy (atomically (checkLimit rl ("ip", "/") now))
+    few  <- costAmong 100
+    many <- costAmong 20000
+    many `shouldSatisfy` (< 10 * few)
+
+  it "gives a client that invents paths a bounded number of budgets" $ do
+    rl <- limiterFor "1/hour"
+    now <- getPOSIXTime
+    decisions <- forM [1 .. 2 * maxClassesPerClient] $ \n ->
+      atomically (checkLimit rl ("ip", BC.pack ('/' : show n)) now)
+    length (filter (not . isDenied) decisions)
+      `shouldBe` maxClassesPerClient + 1
+
+  it "forgets a bucket once it has refilled, and not before" $ do
+    rl <- limiterFor "1/hour"
+    now <- getPOSIXTime
+    void (atomically (checkLimit rl ("ip", "/") now))
+    mapM (purgeRefilled rl . (now +)) [1800, 3601, 3601] `shouldReturn` [0, 1, 0]
+
+  it "logs the client a limit refuses" $ do
+    rl <- limiterFor "1/hour"
+    let app = rateLimitMiddleware rl okApp
+    void (runSession (request (visitorAt "/login")) app)
+    (logged, _) <- loggedAboutClient app (visitorAt "/login")
+    logged `shouldMention` ["[RATELIMIT]", "/login"]
+
+limiterFor :: T.Text -> IO RateLimiter
+limiterFor = maybe (fail "rate spec") createRateLimiter . parseRateSpec
+
+isDenied :: Aenebris.RateLimit.Decision -> Bool
+isDenied (Denied _) = True
+isDenied _          = False
+
+visitedBy :: RateLimiter -> Int -> POSIXTime -> IO ()
+visitedBy rl clients now = forM_ [1 .. clients] $ \n ->
+  atomically (checkLimit rl (BC.pack (show n), "/") now)
+
+allocatedBy :: IO a -> IO Int64
+allocatedBy action = do
+  before <- getAllocationCounter
+  void (action >>= evaluate)
+  after <- getAllocationCounter
+  pure (before - after)
+
+framingSpec :: Spec
+framingSpec = describe "Framing" $
+  it "refuses an HTTP/2 request without ending its connection" $ do
+    let req = Network.Wai.Test.defaultRequest
+          { httpVersion = http20, requestMethod = "G T" }
+    resp <- runSession (request req) (framingGuard okApp)
+    simpleStatus resp `shouldBe` status400
 
 earlyDataSpec :: Spec
 earlyDataSpec = describe "EarlyData" $ do
@@ -732,6 +1071,14 @@ ipJailSpec = describe "IPJail" $ do
   it "default cooldown is 300s" $
     defaultJailCooldown `shouldBe` 300
 
+  it "logs who it refuses and what for" $ do
+    j <- newIPJail
+    now <- getPOSIXTime
+    atomically (jail j visitorAddress 60 "honeypot:/.env" now)
+    (logged, resp) <- loggedAboutClient (ipJailMiddleware j okApp) (visitorAt "/")
+    simpleStatus resp `shouldBe` status403
+    logged `shouldMention` ["[JAIL]", "honeypot:/.env"]
+
 memoryShedSpec :: Spec
 memoryShedSpec = describe "MemoryShed" $ do
   it "starts not shedding" $ do
@@ -765,25 +1112,33 @@ connLimitSpec = describe "ConnLimit" $ do
     let addr = ipv4Addr (10, 0, 0, 1) 1234
     ipBytesFromSockAddr addr `shouldBe` "10.0.0.1"
 
-  it "tryAcquire succeeds under limit" $ do
-    cl <- newConnLimiter defaultConnLimitConfig
-    ok <- atomically (tryAcquire cl "1.2.3.4")
-    ok `shouldBe` True
+  it "lets an address have as many connections as the limit says" $ do
+    limiter <- newConnLimiter defaultConnLimitConfig
+    let ports = [1 .. defaultPerIPLimit + 1]
+    forM ports (atomically . tryAcquire limiter . connection)
+      `shouldReturn` map (<= defaultPerIPLimit) ports
+    atomically (tryAcquire limiter (listener, ipv4Addr (9, 9, 9, 9) 1))
+      `shouldReturn` True
 
-  it "tryAcquire fails after limit" $ do
-    cl <- newConnLimiter defaultConnLimitConfig
-    let go 0 = pure ()
-        go n = atomically (tryAcquire cl "9.9.9.9") >> go (n - 1)
-    go defaultPerIPLimit
-    res <- atomically (tryAcquire cl "9.9.9.9")
-    res `shouldBe` False
+  it "takes back a slot only from a connection that has one" $ do
+    limiter <- newConnLimiter (ConnLimitConfig 1)
+    let held = atomically (currentCount limiter "1.2.3.4")
+    forM [1, 2] (atomically . tryAcquire limiter . connection)
+      `shouldReturn` [True, False]
+    atomically (release limiter (connection 2))
+    held `shouldReturn` 1
+    atomically (release limiter (connection 1))
+    held `shouldReturn` 0
 
-  it "release decrements counter back to 0" $ do
-    cl <- newConnLimiter defaultConnLimitConfig
-    _ <- atomically (tryAcquire cl "1.2.3.4")
-    atomically (currentCount cl "1.2.3.4") `shouldReturn` 1
-    atomically (release cl "1.2.3.4")
-    atomically (currentCount cl "1.2.3.4") `shouldReturn` 0
+  it "tells two listeners apart that a client reaches from one port" $ do
+    limiter <- newConnLimiter defaultConnLimitConfig
+    let (_, client) = connection 40000
+    forM_ [80, 443] $ \port -> atomically (tryAcquire limiter (port, client))
+    atomically (currentCount limiter "1.2.3.4") `shouldReturn` 2
+  where
+    listener = 8081
+
+    connection port = (listener, ipv4Addr (1, 2, 3, 4) port)
 
 ja4hSpec :: Spec
 ja4hSpec = describe "JA4H fingerprint" $ do
@@ -798,23 +1153,19 @@ ja4hSpec = describe "JA4H fingerprint" $ do
     versionCode http11 `shouldBe` "11"
     versionCode http10 `shouldBe` "10"
 
-  it "computes JA4H for a basic request" $ do
-    let req = Network.Wai.Test.defaultRequest
-          { requestMethod = "GET"
-          , requestHeaders =
-              [ ("User-Agent", "curl/8.0")
-              , ("Accept-Language", "en-US,en;q=0.9")
-              ]
-          }
-        f = computeJA4H req
-        rendered = renderJA4H f
-    BS.length rendered `shouldSatisfy` (> 0)
+  forM_ published $ \(capture, headers, expected) ->
+    it ("computes the fingerprint FoxIO publishes for " <> capture) $
+      renderJA4H (computeJA4H defaultRequest
+        { httpVersion = http11, requestHeaders = headers }) `shouldBe` expected
+
+  it "counts the Host of an HTTP/2 request only if the client sent one" $ do
+    let counted names = BS.take 8 . renderJA4H $ computeJA4H defaultRequest
+          { httpVersion = http20, requestHeaders = [(name, "x") | name <- names] }
+    counted ["Host", "User-Agent", "Accept"] `shouldBe` "ge20nn02"
+    counted ["User-Agent", "Host", "Accept"] `shouldBe` "ge20nn03"
 
   it "extracts accept-language prefix" $
     acceptLanguagePrefix "en-US,en;q=0.9" `shouldBe` "enus"
-
-  it "produces empty hash placeholder for empty inputs" $
-    BS.length emptyHashPlaceholder `shouldSatisfy` (> 0)
 
   it "parses cookie names" $ do
     let names = parseCookieNames [("Cookie", "a=1; b=2; c=3")]
@@ -823,6 +1174,20 @@ ja4hSpec = describe "JA4H fingerprint" $ do
   it "parses cookie pairs" $ do
     let pairs = parseCookiePairs [("Cookie", "a=1; b=2")]
     length pairs `shouldBe` 2
+  where
+    published =
+      [ ( "http1-with-cookies.pcapng"
+        , [ ("Host", "a.test"), ("User-Agent", "b"), ("Accept", "*/*")
+          , ("Accept-Language", "da"), ("Referer", "http://a.test/")
+          , ("Cookie", "yummy_cookie=choco; tasty_cookie=strawberry")
+          ]
+        , "ge11cr04da00_8ddaef5d77af_280f366eaa04_c2fb0fe53442"
+        )
+      , ( "http-accept-language.pcap"
+        , [("Host", "a.test"), ("User-Agent", "b"), ("Accept-Language", "en-US,en")]
+        , "ge11nn03enus_ea59799162d6_000000000000_000000000000"
+        )
+      ]
 
 wafSpec :: Spec
 wafSpec = describe "WAF" $ do
@@ -854,23 +1219,26 @@ wafSpec = describe "WAF" $ do
       (Right r1, Right r2) -> (r1 == r2) `shouldBe` False
       _ -> expectationFailure "expected both to compile"
 
-  it "default ruleset includes rules" $
-    length (rsRules defaultRuleSet) `shouldSatisfy` (> 0)
+  it "has a sample attack for every rule, and the rule recognises it" $ do
+    map fst attacks `shouldBe` map ruleName (rsRules defaultRuleSet)
+    [rule | (rule, req) <- attacks, rule `notElem` tripped req] `shouldBe` []
 
-  it "evaluatePhase1 returns a decision for clean request" $ do
-    let req = Network.Wai.Test.defaultRequest
-          { requestHeaders = [("Host", "example.com")] }
-        (_, dec) = evaluatePhase1 defaultRuleSet req
-        valid = case dec of
-                  Allow -> True
-                  Deny _ _ -> True
-    valid `shouldBe` True
+  it "refuses a request whose rules add up to the threshold" $ do
+    let climbing = asking "/files?name=../../notes"
+    tripped climbing `shouldBe` ["traversal-1", "traversal-5"]
+    map (`refusalAt` climbing) [8, 9] `shouldBe` [Just 8, Nothing]
 
-  it "wafMiddleware allows clean GET" $ do
+  it "refuses a protocol violation whatever the threshold" $
+    refusalAt maxBound (sending [("Host", "a"), ("Host", "b")])
+      `shouldBe` Just 4
+
+  it "names the rules behind a block to the operator, not to the visitor" $ do
     tv <- newTVarIO defaultRuleSet
-    let app = wafMiddleware tv okApp
-    resp <- runSession (request Network.Wai.Test.defaultRequest) app
-    simpleStatus resp `shouldBe` status200
+    (logged, resp) <- loggedAboutClient (wafMiddleware tv okApp)
+                                        (visitorAt "/search?q=%3Cscript%3E")
+    simpleStatus resp `shouldBe` status403
+    logged `shouldMention` ["[WAF]", "xss-1", "/search"]
+    announcedHeaders resp `shouldBe` []
 
   it "detects ambiguous framing (CL+TE)" $ do
     let req = Network.Wai.Test.defaultRequest
@@ -890,6 +1258,50 @@ wafSpec = describe "WAF" $ do
     let req = Network.Wai.Test.defaultRequest
           { requestHeaders = [("X-Custom", "first\r\n continued")] }
     detectObsoleteLineFolding req `shouldBe` True
+  where
+    asking target = Network.Wai.Test.defaultRequest
+      { rawPathInfo = path, rawQueryString = query }
+      where
+        (path, query) = BC.break (== '?') target
+
+    sending headers = Network.Wai.Test.defaultRequest { requestHeaders = headers }
+
+    tripped = map mrRuleName . fst . evaluatePhase1 defaultRuleSet
+
+    refusalAt threshold req =
+      case evaluatePhase1 defaultRuleSet { rsInboundThreshold = threshold } req of
+        (_, Allow)        -> Nothing
+        (_, Deny score _) -> Just score
+
+    attacks =
+      [ ( "ambiguous-framing-cl-te"
+        , sending [("Content-Length", "1"), ("Transfer-Encoding", "chunked")]
+        )
+      , ("obsolete-line-folding", sending [("X-Note", "one\r\n two")])
+      , ("duplicate-host-header", sending [("Host", "a"), ("Host", "b")])
+      , ("sqli-1", asking "/items?id=1%20union%20all%20select%20name")
+      , ("sqli-2", asking "/items?id=1;drop%20old%20table")
+      , ("sqli-3", asking "/items?id=1%20or%201=1")
+      , ("sqli-4", asking "/items?id=1%20and%201=1")
+      , ("sqli-5", asking "/items?id=1';")
+      , ("sqli-6", asking "/items?id=sleep(5)")
+      , ("sqli-7", asking "/items?id=load_file('a')")
+      , ("sqli-8", asking "/items?id=information_schema")
+      , ("xss-1", asking "/search?q=%3Cscript%3E")
+      , ("xss-2", asking "/search?q=javascript:x")
+      , ("xss-3", asking "/search?q=x%20onerror=y")
+      , ("xss-4", asking "/search?q=%3Csvg%20x")
+      , ("xss-5", asking "/search?q=alert(1)")
+      , ("xss-6", asking "/search?q=data:text/html,x")
+      , ("xss-7", asking "/search?q=vbscript:x")
+      , ("traversal-1", asking "/files?name=../notes")
+      , ("traversal-2", asking "/files?name=%2e%2e%2fnotes")
+      , ("traversal-3", asking "/files?name=/etc/passwd")
+      , ("traversal-4", asking "/files?name=/proc/self/environ")
+      , ("traversal-5", asking "/files?name=../../notes")
+      , ("crlf-1", asking "/go?to=a%0d%0ab")
+      , ("crlf-2", asking "/go?to=a%20set-cookie:%20b")
+      ]
 
 honeypotSpec :: Spec
 honeypotSpec = describe "Honeypot" $ do
@@ -946,13 +1358,15 @@ honeypotSpec = describe "Honeypot" $ do
         length (hpAllowedIPs cfg) `shouldBe` 1
       Nothing -> error "expected config"
 
-  it "labyrinth body has content" $ do
-    let body = labyrinthBody "/_labyrinth/abc" defaultLabyrinthFanout
-    LBS.length body `shouldSatisfy` (> 0)
+  it "fills a labyrinth page with links that lead further in" $ do
+    let page = LBS.toStrict (labyrinthBody "/_labyrinth/abc" 24)
+    occurrences "<a href=\"/_labyrinth/" page `shouldBe` 24
+    page `shouldNotBe` LBS.toStrict (labyrinthBody "/_labyrinth/abd" 24)
 
-  it "robots.txt body has content" $ do
-    let body = robotsTxtBody defaultHoneypotConfig
-    BS.length body `shouldSatisfy` (> 0)
+  it "lists every trap in robots.txt" $ do
+    let listed = BC.lines (robotsTxtBody defaultHoneypotConfig)
+        rules  = ["Disallow: " <> path | path <- map trapPath defaultTrapPatterns]
+    filter (`notElem` listed) rules `shouldBe` []
 
   it "honeypot middleware traps env path" $ do
     let app = honeypotMiddleware defaultHoneypotConfig Nothing okApp
@@ -960,11 +1374,32 @@ honeypotSpec = describe "Honeypot" $ do
     resp <- runSession (request req) app
     simpleStatus resp `shouldNotBe` status200
 
+  forM_ [minBound .. maxBound] $ \action ->
+    it ("reports a hit to the operator, not to the visitor: " <> show action) $ do
+      jailed <- newIPJail
+      let cfg = defaultHoneypotConfig { hpAction = action }
+          app = honeypotMiddleware cfg (Just jailed) okApp
+      (logged, resp) <- loggedAboutClient app (visitorAt "/.env")
+      logged `shouldMention`
+        [ "[HONEYPOT]", "trap=/.env", "path=\"/.env\""
+        , "action=" <> T.unpack (honeypotActionName action)
+        , if action == HoneypotLog then "jailed=no" else "jailed=yes"
+        ]
+      announcedHeaders resp `shouldBe` []
+
+  it "does not mark the generated robots.txt" $ do
+    let app = honeypotMiddleware defaultHoneypotConfig Nothing okApp
+    resp <- runSession (request (visitorAt "/robots.txt")) app
+    announcedHeaders resp `shouldBe` []
+
   it "honeypot middleware passes clean path" $ do
     let app = honeypotMiddleware defaultHoneypotConfig Nothing okApp
         req = setPath Network.Wai.Test.defaultRequest "/api/users"
     resp <- runSession (request req) app
     simpleStatus resp `shouldBe` status200
+  where
+    trapPath (TrapExact path)  = path
+    trapPath (TrapPrefix path) = path
 
 geoSpec :: Spec
 geoSpec = describe "Geo/ASN" $ do
@@ -1237,6 +1672,29 @@ geoSpec = describe "Geo/ASN" $ do
         req = requestFromIP (ipv4Addr (1, 128, 0, 0) 0)
     resp <- runSession (request req) app
     simpleStatus resp `shouldBe` status403
+
+  forM_ [GeoActionLog, GeoActionJail] $ \action ->
+    it ("reports a flagged network once per window: " <> show action) $ do
+      g <- openGeo baseGeoConfig
+        { gcFlaggedAsns = [1221]
+        , gcAction = action
+        , gcConcentrationThreshold = 3
+        }
+      let app = geoMiddleware g Nothing okApp
+          visit = runSession (request (requestFromIP (ipv4Addr (1, 128, 0, 1) 0))) app
+      (logged, ()) <- capturingStderr (replicateM_ 5 visit)
+      filter ("flagged network AS1221 reached 3" `isInfixOf`) (lines logged)
+        `shouldMention` ["[GEO]"]
+
+  it "logs the client and country it refuses" $ do
+    g <- openGeo baseGeoConfig { gcBlockedCountries = ["GB"] }
+    (logged, _) <- loggedAboutClient (geoMiddleware g Nothing okApp)
+      (requestFromIP (ipv4Addr (2, 125, 160, 216) 0))
+    logged `shouldMention` ["[GEO]", "country GB"]
+
+  it "keeps network statistics out of responses unless asked" $ do
+    parsed <- decodeThrow "enabled: true" :: IO GeoConfigYaml
+    gcyAnnotateHeader parsed `shouldBe` False
 
   it "geoMiddleware does not annotate when annotate_header=false" $ do
     let cfg = baseGeoConfig { gcAnnotateHeader = False }
@@ -1879,6 +2337,12 @@ mlModelSpec = describe "ML.Model" $ do
     validateTree 20 bad `shouldSatisfy`
       (\r -> case r of { Left _ -> True; Right _ -> False })
 
+  it "validateTree rejects category boundaries that lead out of the bitmap" $
+    forM_ [[0, 5, 2], [-1, 2], [1, 2]] $ \boundaries -> do
+      let base = makeCategoricalStumpTree 3 [1 :: Word32, 0] (-0.5) 0.5
+      validateTree 20 base { treeCatBoundaries = VU.fromList boundaries }
+        `shouldSatisfy` isLeft
+
   it "validateTree rejects a categorical node whose threshold indexes outside cat_boundaries" $ do
     let base = makeCategoricalStumpTree 3 [1 :: Word32] (-0.5) 0.5
         bad  = base { treeThreshold = VU.fromList [99.0, 0.0, 0.0] }
@@ -1902,9 +2366,7 @@ netIpSpec = describe "Net.IP" $ do
           0
           (tupleToHostAddress6 (0x2001, 0xdb8, 0, 0, 0, 0, 0, 1))
           0
-        result = sockAddrToIPBytes addr
-    BS.length result `shouldSatisfy` (> 0)
-    BC.count ':' result `shouldBe` 7
+    sockAddrToIPBytes addr `shouldBe` "2001:db8:0:0:0:0:0:1"
 
 mlLoaderModel :: T.Text
 mlLoaderModel = T.unlines
@@ -1933,6 +2395,22 @@ mlLoaderModelBytes = TE.encodeUtf8 mlLoaderModel
 mlLoaderSubst :: T.Text -> T.Text -> BS.ByteString
 mlLoaderSubst needle replacement =
   TE.encodeUtf8 (T.replace needle replacement mlLoaderModel)
+
+mlTreeModel :: T.Text -> T.Text -> T.Text -> T.Text -> BS.ByteString
+mlTreeModel thresholds decisions lefts rights = mlLoaderSubst
+  "num_leaves=1\nnum_cat=0\nleaf_value=0.5\n" $ T.unlines
+    [ "num_leaves=" <> T.pack (show (splits + 1))
+    , "num_cat=0"
+    , "split_feature=" <> perNode splits "0"
+    , "threshold=" <> thresholds
+    , "decision_type=" <> decisions
+    , "left_child=" <> lefts
+    , "right_child=" <> rights
+    , "leaf_value=" <> perNode (splits + 1) "0.5"
+    ]
+  where
+    splits = length (T.words thresholds)
+    perNode count = T.unwords . replicate count
 
 parseFailsAt :: T.Text -> Either ParseError Ensemble -> Bool
 parseFailsAt expectedKey (Left e) = peKey e == expectedKey
@@ -2142,6 +2620,60 @@ mlLoaderSpec = describe "ML.Loader" $ do
         (TE.encodeUtf8 (T.replace "num_leaves=1" "num_leaves=0" mlLoaderModel))
         `shouldSatisfy` parseFailsAt "num_leaves"
 
+    it "loads a tree whose nodes all hang from the root" $
+      parseEnsemble (mlTreeModel "0.5 0.7" "2 2" "1 -1" "-3 -2")
+        `shouldSatisfy` parseSucceeds
+
+    it "reads a number to its last digit" $ do
+      let thresholds = take 2 . VU.toList . treeThreshold . V.head . ensembleTrees
+          model = mlTreeModel "-0.37798454339883075 1e+20" "2 2" "1 -1" "-3 -2"
+      fmap thresholds (parseEnsemble model)
+        `shouldBe` Right [-0.37798454339883075, 1.0e20]
+
+    forM_
+      [ ("leads back to an ancestor", "0.5 0.7", "2 2", "1 0", "-1 -2")
+      , ("uses a node twice", "0.5 0.7", "2 2", "1 -1", "-1 -2")
+      , ( "has a loop beside the root"
+        , "0.5 0.7 0.9", "2 2 2", "-1 2 1", "-2 -3 -4"
+        )
+      ] $ \(defect, thresholds, decisions, lefts, rights) ->
+        it ("rejects a tree that " <> defect) $
+          parseEnsemble (mlTreeModel thresholds decisions lefts rights)
+            `shouldSatisfy` parseFailsAt "<validation>"
+
+    it "knows the decision types LightGBM defines and no others" $ do
+      let tree = makeCategoricalStumpTree 0 [5] (-1.0) 1.0
+          known dt = validateTree 1
+            tree { treeDecisionType = VU.fromList [dt, 0, 0] } == Right ()
+      filter known [minBound .. maxBound] `shouldBe` [0 .. 11]
+
+    it "accepts an infinite threshold, and no other value that is not a number" $ do
+      let withThreshold value = mlTreeModel (value <> " 0.7") "10 2" "1 -1" "-3 -2"
+          loads = parseSucceeds . parseEnsemble . withThreshold
+      filter loads ["inf", "-inf", "nan", "NaN", "Infinity", "0x1F", "1.5e", "1,5"]
+        `shouldBe` ["inf", "-inf"]
+      map (parseSucceeds . parseEnsemble . mlLoaderSubst "leaf_value=0.5")
+        ["leaf_value=inf", "leaf_value=-inf", "leaf_value=nan", "leaf_value=1e999"]
+        `shouldBe` replicate 4 False
+
+  describe "incomplete files" $ do
+    model <- runIO (BS.readFile "test/fixtures/ml/lightgbm_missing_zero.txt")
+
+    it "refuses a real model that breaks off anywhere before its end" $ do
+      let marker   = "end of trees"
+          complete = BS.length (fst (BS.breakSubstring marker model))
+            + BS.length marker
+          loads size = parseSucceeds (parseEnsemble (BS.take size model))
+      filter loads [0 .. complete - 1] `shouldBe` []
+      loads complete `shouldBe` True
+
+    it "refuses a model with fewer or more trees than its header announces" $ do
+      let announcing sizes = TE.encodeUtf8 $
+            T.replace "tree_sizes=868 880 879 879" sizes (TE.decodeUtf8 model)
+      map (parseFailsAt "tree_sizes" . parseEnsemble . announcing)
+        ["tree_sizes=868 880 879 879 879", "tree_sizes=868 880 879"]
+        `shouldBe` [True, True]
+
   describe "feature_names containing '='" $
     it "accepts feature_names with '=' in a name" $
       parseEnsemble
@@ -2231,13 +2763,19 @@ mlInferenceSpec = describe "ML.Inference" $ do
     it "0.0 with defaultLeft=False hits right branch (ignoring threshold)" $
       predictRaw (binaryEnsemble [rightTree]) (singletonFv 0.0) `shouldBe` (-7.0)
 
-    it "tiny non-zero (2e-36) is treated as zero by IsZero(kZeroThreshold=1e-35)" $
-      predictRaw (binaryEnsemble [leftTree]) (singletonFv 2.0e-36)
-        `shouldBe` 7.0
+    it "counts a value as zero up to 1e-35 as a 32-bit float, bound included" $ do
+      let routed  = map (predictRaw (binaryEnsemble [leftTree]) . singletonFv)
+          zeros   = [2.0e-36, 1.0e-35, 1.0000000180025095e-35]
+          nonzero = [1.0000000180025096e-35, 1.0e-30]
+      routed (zeros <> map negate zeros) `shouldBe` replicate 6 7.0
+      routed (nonzero <> map negate nonzero) `shouldBe` replicate 4 (-7.0)
 
-    it "value just above kZeroThreshold is NOT treated as zero" $
-      predictRaw (binaryEnsemble [leftTree]) (singletonFv 1.0e-30)
-        `shouldBe` (-7.0)
+    it "compares such a value as zero, whatever the missing type" $
+      forM_ [MissingTypeNone, MissingTypeZero, MissingTypeNaN] $ \missing -> do
+        let belowZero = -1.0000000180025095e-35
+            tree = makeStumpTreeWithMissing 0 belowZero 7.0 (-7.0) False missing
+        map (predictRaw (binaryEnsemble [tree]) . singletonFv)
+          [-1.0000000180025096e-35, belowZero, 0.0] `shouldBe` [7.0, -7.0, -7.0]
 
   describe "MissingType=NaN routes only when feature is NaN" $ do
     let nanTree = makeStumpTreeWithMissing 0 0.5 (-1.0) 1.0 True MissingTypeNaN
@@ -2278,10 +2816,28 @@ mlInferenceSpec = describe "ML.Inference" $ do
                  (singletonFv (-1.0))
         `shouldBe` 2.0
 
-    it "categorical NaN with MissingTypeZero routes via default-left" $
-      predictRaw (binaryEnsemble [mkCatStump True MissingTypeZero bitmap5 (-2.0) 2.0])
-                 (singletonFv (0.0 / 0.0))
-        `shouldBe` (-2.0)
+    it "reads the category as LightGBM does, whatever the missing type" $ do
+      let intoBitmap = [0.0, 0.7, 2.9, -0.5]
+          outside    = [1.5, -1.0, 32.0, 1.0e10, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0]
+          routed defaultLeft missing = predictRaw
+            (binaryEnsemble [mkCatStump defaultLeft missing bitmap5 (-2.0) 2.0])
+            . singletonFv
+      forM_ [False, True] $ \defaultLeft ->
+        forM_ [MissingTypeNone, MissingTypeZero, MissingTypeNaN] $ \missing -> do
+          map (routed defaultLeft missing) intoBitmap
+            `shouldBe` map (const (-2.0)) intoBitmap
+          map (routed defaultLeft missing) outside
+            `shouldBe` map (const 2.0) outside
+
+  describe "agreement with LightGBM 4.6.0 on rows with gaps" $
+    forM_ ["lightgbm_missing_nan", "lightgbm_missing_zero"] $ \name ->
+      it ("gives the scores it gives: " <> name) $ do
+        let fixture = "test/fixtures/ml/" <> name
+        ens  <- BS.readFile (fixture <> ".txt")
+          >>= either (fail . show) pure . parseEnsemble
+        rows <- map (map read . words) . lines <$> readFile (fixture <> ".scores")
+        length rows `shouldBe` 60
+        map (predictRaw ens . VU.fromList . init) rows `shouldBe` map last rows
 
   describe "multi-tree ensemble sums leaf contributions" $ do
     let t1 = makeStumpTreeWithMissing 0 0.0 (-0.3) 0.3 False MissingTypeNone
@@ -2336,10 +2892,6 @@ mlInferenceSpec = describe "ML.Inference" $ do
     it "regression returns the score directly (no sigmoid)" $ do
       let ens = mkSingleFeatureEnsemble ObjectiveRegression 1.0 False [makeLeafTree 7.5]
       predictProba ens (singletonFv 0.0) `shouldBe` 7.5
-
-  describe "kZeroThreshold matches LightGBM" $
-    it "is exactly 1e-35" $
-      kZeroThreshold `shouldBe` 1.0e-35
 
   describe "end-to-end against the tiny LightGBM v4 fixture" $ do
     case parseEnsemble tinyBytes of

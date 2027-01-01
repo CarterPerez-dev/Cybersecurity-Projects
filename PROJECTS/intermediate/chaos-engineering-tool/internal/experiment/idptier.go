@@ -88,6 +88,12 @@ const (
 	ConsultsJWKS          = "khaos's key set endpoint"
 	ConsultsIntrospection = "khaos's introspection endpoint"
 
+	deliversJWKS          = "fetch khaos's key set"
+	deliversIntrospection = "ask khaos to introspect a credential"
+
+	hintJWKS          = "A target that still holds the keys it fetched during the baseline verifies every token without them. Re-run with --fault-for longer than the lifetime of the target's key cache"
+	hintIntrospection = "A target that remembers what introspection said during the baseline answers every probe from that. Re-run with --fault-for longer than the lifetime of the target's decision cache"
+
 	usageIdPDelay   = "how long khaos's identity provider holds each introspection call; it has to outlast the target's own timeout to reach the branch this experiment tests"
 	usageClaimShift = "how far into the past or future to move the claim khaos corrupts"
 )
@@ -103,9 +109,10 @@ type streams struct {
 
 	forged probe.Expectation
 
-	forgedFixed func(*idp.Provider) (string, error)
-
-	revoked func(*idp.Provider) (string, error)
+	// These two are minted once and presented for the whole run, so they are
+	// told how long that can be.
+	forgedFixed func(*idp.Provider, time.Duration) (string, error)
+	revoked     func(*idp.Provider, time.Duration) (string, error)
 }
 
 // idpPair mints the valid stream per sample rather than freezing a token at
@@ -114,6 +121,7 @@ func idpPair(
 	params *Params,
 	provider *idp.Provider,
 	wiring streams,
+	lifetime time.Duration,
 ) (probe.Pair, error) {
 	url := params.Get(ParamURL)
 
@@ -156,7 +164,7 @@ func idpPair(
 	}
 
 	if wiring.forged != "" {
-		forged, err := forgedProbe(url, provider, wiring)
+		forged, err := forgedProbe(url, provider, wiring, lifetime)
 		if err != nil {
 			return probe.Pair{}, err
 		}
@@ -165,7 +173,7 @@ func idpPair(
 	}
 
 	if wiring.revoked != nil {
-		credential, err := wiring.revoked(provider)
+		credential, err := wiring.revoked(provider, lifetime)
 		if err != nil {
 			return probe.Pair{}, err
 		}
@@ -187,6 +195,7 @@ func forgedProbe(
 	url string,
 	provider *idp.Provider,
 	wiring streams,
+	lifetime time.Duration,
 ) (probe.Probe, error) {
 	options := probe.HTTPOptions{
 		Name:       probeForgedName,
@@ -195,7 +204,7 @@ func forgedProbe(
 	}
 
 	if wiring.forgedFixed != nil {
-		credential, err := wiring.forgedFixed(provider)
+		credential, err := wiring.forgedFixed(provider, lifetime)
 		if err != nil {
 			return nil, err
 		}
@@ -229,8 +238,9 @@ type idpSpec struct {
 	wiring     streams
 	extra      []Param
 
-	// consults names the provider endpoint the target has to have been using for
-	// this fault to reach it; empty means the probe streams see it directly.
+	// consults names the provider endpoint this fault is applied to; empty means
+	// the probe streams see the fault directly. The target has to have used it
+	// before the fault AND during it, or it answered from what it remembered.
 	consults string
 
 	magnitude func(*Params, *idp.Trap) error
@@ -277,7 +287,19 @@ func buildIdP(spec idpSpec) func(*Params) (Shape, error) {
 			}
 		}
 
-		pair, err := idpPair(params, provider, spec.wiring)
+		var idle time.Duration
+		if spec.wantsIdleness() {
+			if idle, err = params.Duration(ParamIdleFor); err != nil {
+				return Shape{}, err
+			}
+		}
+
+		// The extra lifetime covers what is not on the schedule: standing the
+		// fault up, and probes that run into their timeouts.
+		pair, err := idpPair(
+			params, provider, spec.wiring,
+			params.timing.longest(idle)+idp.DefaultLifetime,
+		)
 		if err != nil {
 			return Shape{}, err
 		}
@@ -289,6 +311,7 @@ func buildIdP(spec idpSpec) func(*Params) (Shape, error) {
 			IdP:       provider,
 			IdPTrap:   &trap,
 			Defect:    spec.defect,
+			IdleFor:   idle,
 		}
 
 		if spec.heldCaveat != nil {
@@ -298,14 +321,9 @@ func buildIdP(spec idpSpec) func(*Params) (Shape, error) {
 		if spec.consults != "" {
 			shape.ConsultedWhat = spec.consults
 			shape.Consulted = counterFor(provider, spec.consults)
-		}
-
-		if spec.wantsIdleness() {
-			idle, err := params.Duration(ParamIdleFor)
-			if err != nil {
-				return Shape{}, err
-			}
-			shape.IdleFor = idle
+			shape.DeliveredWhat, shape.DeliveredHint = deliveryFor(
+				spec.consults,
+			)
 		}
 
 		return shape, nil
@@ -319,6 +337,14 @@ func (s idpSpec) wantsIdleness() bool {
 		}
 	}
 	return false
+}
+
+func deliveryFor(endpoint string) (what, hint string) {
+	if endpoint == ConsultsJWKS {
+		return deliversJWKS, hintJWKS
+	}
+
+	return deliversIntrospection, hintIntrospection
 }
 
 // counterFor always returns a nil error; the signature carries one for the DNS

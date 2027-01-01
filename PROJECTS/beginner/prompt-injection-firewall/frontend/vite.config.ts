@@ -3,6 +3,8 @@
  * vite.config.ts
  */
 
+/// <reference types="vitest/config" />
+
 import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
@@ -39,7 +41,6 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: env.VITE_API_TARGET || 'http://localhost:8000',
           changeOrigin: true,
-          rewrite: (p) => p.replace(/^\/api/, ''),
         },
       },
     },
@@ -75,6 +76,10 @@ export default defineConfig(({ mode }) => {
 
     preview: {
       port: 4173,
+    },
+
+    test: {
+      environment: 'happy-dom',
     },
   }
 })

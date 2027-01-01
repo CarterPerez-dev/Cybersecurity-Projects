@@ -311,7 +311,7 @@ test "AES-256-CBC single-block matches a NIST SP800-38A vector" {
 
 test "CBC-PAD round-trips arbitrary lengths" {
     const key = testKey();
-    const iv = [_]u8{1} ** 16;
+    const iv: [16]u8 = @splat(1);
     for ([_]usize{ 0, 1, 15, 16, 17, 100 }) |len| {
         var pt: [100]u8 = undefined;
         for (0..len) |j| pt[j] = @intCast((j * 7) & 0xff);
@@ -337,7 +337,7 @@ test "CBC-PAD round-trips arbitrary lengths" {
 
 test "CBC-PAD streaming in small chunks equals one-shot" {
     const key = testKey();
-    const iv = [_]u8{2} ** 16;
+    const iv: [16]u8 = @splat(2);
     var pt: [70]u8 = undefined;
     for (0..70) |j| pt[j] = @intCast(j);
 
@@ -367,7 +367,7 @@ test "GCM round-trips and rejects a tampered tag" {
     const key = testKey();
     var c: Cipher = .{ .mode = .gcm, .encrypt = true, .key_len = 32 };
     c.key_buf = key;
-    c.iv = [_]u8{7} ** 12;
+    c.iv = @splat(7);
     const pt = "authenticated secret";
     var ct: [64]u8 = undefined;
     const cn = c.gcmEncrypt(pt, &ct);
@@ -375,7 +375,7 @@ test "GCM round-trips and rejects a tampered tag" {
 
     var d: Cipher = .{ .mode = .gcm, .encrypt = false, .key_len = 32 };
     d.key_buf = key;
-    d.iv = [_]u8{7} ** 12;
+    d.iv = @splat(7);
     var back: [64]u8 = undefined;
     const bn = try d.gcmDecrypt(ct[0..cn], &back);
     try std.testing.expectEqualSlices(u8, pt, back[0..bn]);
@@ -383,7 +383,7 @@ test "GCM round-trips and rejects a tampered tag" {
     ct[0] ^= 0x01;
     var d2: Cipher = .{ .mode = .gcm, .encrypt = false, .key_len = 32 };
     d2.key_buf = key;
-    d2.iv = [_]u8{7} ** 12;
+    d2.iv = @splat(7);
     try std.testing.expectError(Error.EncryptedDataInvalid, d2.gcmDecrypt(ct[0..cn], &back));
 }
 
@@ -423,9 +423,10 @@ test "AES-256 key wrap round-trips 256-bit key material and rejects tampering" {
 
 test "AES key wrap rejects bad input and KEK lengths" {
     const kek = testKey();
+    const zeros: [24]u8 = @splat(0);
     var out: [64]u8 = undefined;
-    try std.testing.expectError(WrapError.DataLen, aesKeyWrap(&kek, &[_]u8{0} ** 8, &out));
-    try std.testing.expectError(WrapError.DataLen, aesKeyWrap(&kek, &[_]u8{0} ** 20, &out));
-    try std.testing.expectError(WrapError.DataLen, aesKeyUnwrap(&kek, &[_]u8{0} ** 16, &out));
-    try std.testing.expectError(WrapError.KeySize, aesKeyWrap(&[_]u8{0} ** 24, &[_]u8{0} ** 16, &out));
+    try std.testing.expectError(WrapError.DataLen, aesKeyWrap(&kek, zeros[0..8], &out));
+    try std.testing.expectError(WrapError.DataLen, aesKeyWrap(&kek, zeros[0..20], &out));
+    try std.testing.expectError(WrapError.DataLen, aesKeyUnwrap(&kek, zeros[0..16], &out));
+    try std.testing.expectError(WrapError.KeySize, aesKeyWrap(zeros[0..24], zeros[0..16], &out));
 }

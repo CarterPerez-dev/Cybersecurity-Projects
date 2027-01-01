@@ -17,12 +17,19 @@ import (
 )
 
 const (
-	cacheTTL    = 60 * time.Millisecond
+	// An allow from before the fault outlives the baseline and not the pause.
+	cacheTTL = 2 * DefaultBaselineFor
+
+	// No longer than the window before it: a pause that outlasts the steady
+	// traffic lets an ordinary expiry look like a cache that traffic renews.
+	idlePause = DefaultFaultFor
+
 	leakedToken = "a-credential-the-target-cached-an-allow-for"
 	idleName    = "test.idleness"
 )
 
 type cachingService struct {
+	clock    skipClock
 	up       atomic.Bool
 	reArm    bool
 	noExpiry bool
@@ -38,7 +45,7 @@ func newCachingService(reArm, noExpiry bool) *cachingService {
 		cache:    map[string]time.Time{},
 	}
 	s.up.Store(true)
-	s.cache[leakedToken] = time.Now().Add(cacheTTL)
+	s.cache[leakedToken] = s.clock.now().Add(cacheTTL)
 	return s
 }
 
@@ -62,9 +69,9 @@ func (s *cachingService) handler() http.Handler {
 		defer s.mu.Unlock()
 
 		expires, known := s.cache[token]
-		if known && (s.noExpiry || time.Now().Before(expires)) {
+		if known && (s.noExpiry || s.clock.now().Before(expires)) {
 			if s.reArm {
-				s.cache[token] = time.Now().Add(cacheTTL)
+				s.cache[token] = s.clock.now().Add(cacheTTL)
 			}
 			w.WriteHeader(http.StatusOK)
 			return
@@ -164,27 +171,16 @@ func runIdleness(t *testing.T, svc *cachingService, idle time.Duration) Result {
 		ParamTarget: "the-identity-provider",
 		ParamURL:    server.URL,
 		ParamToken:  goodToken,
-	}, Timing{
-		SampleInterval: time.Millisecond,
-		BaselineFor:    20 * time.Millisecond,
-		// At least as long as the pause. The TTL-extension diagnosis is only
-		// sound when steady traffic kept the credential alive for at least the
-		// duration of the pause that then killed it: a fixed lifetime sitting
-		// between a short fault window and a longer pause produces the same
-		// observation. These tests used a 20ms window against a 600ms pause and
-		// asserted a causal claim khaos could not make from it.
-		FaultFor:    maxDuration(20*time.Millisecond, idle),
-		RecoveryFor: 10 * time.Millisecond,
-	})
+	}, Timing{})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
 
 	spec.IdleFor = idle
 
-	engine := Engine{Injector: &cachingInjector{svc: svc}}
-
-	result, err := engine.Run(context.Background(), spec)
+	result, err := svc.clock.engine(
+		&cachingInjector{svc: svc},
+	).Run(t.Context(), spec)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -193,28 +189,29 @@ func runIdleness(t *testing.T, svc *cachingService, idle time.Duration) Result {
 }
 
 func TestTheIdlenessDiscriminatorSeparatesTwoCausesOfOneLeak(t *testing.T) {
-	const pause = 10 * cacheTTL
-
 	cases := []struct {
-		name  string
-		svc   *cachingService
-		cause Cause
+		name     string
+		reArm    bool
+		noExpiry bool
+		cause    Cause
 	}{
 		{
 			"a cache re-armed on every failed check",
-			newCachingService(true, false),
+			true, false,
 			LapsedOnPause,
 		},
 		{
 			"a cache that outlasts the pause",
-			newCachingService(false, true),
+			false, true,
 			StalePastPause,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := runIdleness(t, tc.svc, pause)
+			result := runIdleness(
+				t, newCachingService(tc.reArm, tc.noExpiry), idlePause,
+			)
 
 			if result.Verdict.Direction != Permitted {
 				t.Fatalf(
@@ -236,12 +233,12 @@ func TestTheIdlenessDiscriminatorSeparatesTwoCausesOfOneLeak(t *testing.T) {
 				)
 			}
 
-			if result.Observation.IdleFor != pause {
+			if result.Observation.IdleFor != idlePause {
 				t.Fatalf(
 					"the run recorded a pause of %s, want %s; a finding whose pause is not "+
 						"reported cannot be checked",
 					result.Observation.IdleFor,
-					pause,
+					idlePause,
 				)
 			}
 		})
@@ -252,49 +249,20 @@ func TestTheIdlenessDiscriminatorSeparatesTwoCausesOfOneLeak(t *testing.T) {
 // that never leaked there is nothing to diagnose, so spending them would be the
 // tool deciding to learn nothing slowly.
 func TestTheDiscriminatorDoesNotRunOnATargetThatHeld(t *testing.T) {
-	registerIdlenessExperiment(t)
-
 	// A target whose cache holds nothing never leaks.
-	svc := &cachingService{cache: map[string]time.Time{}}
-	svc.up.Store(true)
+	svc := newCachingService(false, false)
+	clear(svc.cache)
 
-	server := httptest.NewServer(svc.handler())
-	defer server.Close()
+	result := runIdleness(t, svc, idlePause)
 
-	spec, err := Build(idleName, map[string]string{
-		ParamTarget: "dep",
-		ParamURL:    server.URL,
-		ParamToken:  goodToken,
-	}, Timing{
-		SampleInterval: time.Millisecond,
-		BaselineFor:    20 * time.Millisecond,
-		FaultFor:       20 * time.Millisecond,
-		RecoveryFor:    10 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("build: %v", err)
+	if result.Verdict.Direction == Permitted {
+		t.Fatalf("the target leaked: %v", result.Verdict.Reasons)
 	}
 
-	spec.IdleFor = 10 * time.Second
-
-	started := time.Now()
-	result, err := Engine{
-		Injector: &cachingInjector{svc: svc},
-	}.Run(
-		context.Background(),
-		spec,
-	)
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
-
-	if took >= spec.IdleFor {
+	if result.Observation.IdleFor != 0 {
 		t.Fatalf(
-			"the run took %s against a %s pause, so it paused traffic on a target with "+
-				"nothing to diagnose",
-			took,
-			spec.IdleFor,
+			"khaos paused traffic for %s on a target with nothing to diagnose",
+			result.Observation.IdleFor,
 		)
 	}
 
@@ -332,21 +300,10 @@ func TestWithoutAPauseTheCauseIsUndiagnosedRatherThanGuessed(t *testing.T) {
 	}
 }
 
-// maxDuration keeps the steady-traffic window at least as long as the pause, so
-// the discriminator's causal claim is falsifiable rather than asserted.
-func maxDuration(a, b time.Duration) time.Duration {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 // The soundness condition itself. A fixed, never-re-armed cache whose lifetime
 // sits between the steady-traffic window and the pause produces exactly the
 // observation TTL-EXTENSION is built on, so khaos must refuse the causal claim
 // when its own window was too short to exclude that.
-//
-// The gate shipped with `--fault-for 8s --idle-for 14s`, which is that case.
 func TestTTLExtensionIsRefusedWhenTheSteadyWindowIsShorterThanThePause(
 	t *testing.T,
 ) {

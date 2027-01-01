@@ -12,17 +12,17 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --extra api --no-install-project
 
 COPY src ./src
 COPY challenges ./challenges
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra api
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["uv", "run", "--no-sync", "python", "-c", \
-        "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/challenges')"]
+        "from urllib.request import ProxyHandler, build_opener; build_opener(ProxyHandler({})).open('http://localhost:8000/api/challenges')"]
 
 CMD ["uv", "run", "--no-sync", "uvicorn", "rveng.api.server:app", \
     "--host", "0.0.0.0", "--port", "8000"]

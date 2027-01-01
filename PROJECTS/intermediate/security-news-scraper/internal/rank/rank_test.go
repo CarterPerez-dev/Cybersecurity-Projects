@@ -19,11 +19,11 @@ func TestScoreGoldenOrder(t *testing.T) {
 
 	a := Signals{
 		AgeHours: 2, MaxCVSS: 9.8, KEV: true, MaxEPSS: 0.97,
-		ClusterSize: 5, ClusterAgeHours: 6, SourceWeight: 1.0, KeywordMatch: true,
+		Outlets: 5, ClusterAgeHours: 6, SourceWeight: 1.0, KeywordMatch: true,
 	}
 	b := Signals{
 		AgeHours: 120, MaxCVSS: 4.3, KEV: false, MaxEPSS: 0.02,
-		ClusterSize: 1, ClusterAgeHours: 0, SourceWeight: 0.6, KeywordMatch: false,
+		Outlets: 1, ClusterAgeHours: 0, SourceWeight: 0.6, KeywordMatch: false,
 	}
 
 	sa, sb := Score(a, cfg), Score(b, cfg)
@@ -86,6 +86,28 @@ func TestRankOrdersByScore(t *testing.T) {
 	}
 }
 
+func TestVelocityCountsOutletsNotArticles(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	story := func(id int64, spanHours int64, outlets ...string) store.DigestCluster {
+		c := store.DigestCluster{ClusterID: id, Size: len(outlets), FirstSeen: now.Unix() - spanHours*3600, LastSeen: now.Unix()}
+		for _, outlet := range outlets {
+			c.Articles = append(c.Articles, store.DigestArticle{SourceName: outlet, SourceWeight: 0.9})
+		}
+		return c
+	}
+	single, followUp, wide := story(1, 0, "a"), story(2, 2, "a", "a"), story(3, 24, "a", "b", "c")
+	scores := map[int64]float64{}
+	for _, s := range Rank([]store.DigestCluster{single, followUp, wide}, config.Default().Rank, nil, now) {
+		scores[s.Cluster.ClusterID] = s.Score
+	}
+	if scores[2] != scores[1] {
+		t.Errorf("a follow-up by the same outlet changed the score from %.3f to %.3f", scores[1], scores[2])
+	}
+	if scores[3] <= scores[2] {
+		t.Errorf("three outlets score %.3f, one outlet posting twice %.3f", scores[3], scores[2])
+	}
+}
+
 func TestKeywordMatch(t *testing.T) {
 	c := store.DigestCluster{
 		Articles: []store.DigestArticle{{Title: "Fortinet FortiOS flaw exploited"}},
@@ -102,5 +124,47 @@ func TestKeywordMatch(t *testing.T) {
 	}
 	if matchesWatchlist(c, nil) {
 		t.Error("empty watchlist should not match")
+	}
+}
+
+func TestWatchlistTermStartsAWord(t *testing.T) {
+	for _, tc := range []struct {
+		term, title string
+		want        bool
+	}{
+		{"sap", "WhatsApp rolls out passkeys", false},
+		{"sap", "SAP NetWeaver zero-day under attack", true},
+		{"sap", "WhatsApp and SAP ship fixes", true},
+		{" sap ", "Attackers target SAP", true},
+		{"ios", "BIOS flaw affects millions of laptops", false},
+		{"cisco ios", "Cisco IOS XE bug exploited", true},
+		{"forti", "FortiOS flaw exploited", true},
+		{"ios 20", "Apple ships iOS 20.1", true},
+		{"ios 2", "Apple ships iOS 20.1", false},
+		{".net", "Critical bug in ASP.NET Core", true},
+		{".net", "Netgear routers hijacked", false},
+		{"c++", "Memory bug in a C++ library", true},
+		{"c++", "Cisco patches a critical flaw", false},
+		{"fortinet", "米Fortinet製品に脆弱性", true},
+		{"脆弱性", "重大な脆弱性を修正", true},
+		{" ", "Attackers target SAP", false},
+	} {
+		c := store.DigestCluster{Articles: []store.DigestArticle{{Title: tc.title}}}
+		if got := matchesWatchlist(c, []string{tc.term}); got != tc.want {
+			t.Errorf("watchlist %q on %q = %v, want %v", tc.term, tc.title, got, tc.want)
+		}
+	}
+	for id, want := range map[string]bool{"CVE-2026-1234": true, "CVE-2026-12345": false} {
+		c := store.DigestCluster{CVEs: []store.DigestCVE{{ID: id}}}
+		if got := matchesWatchlist(c, []string{"cve-2026-1234"}); got != want {
+			t.Errorf("watchlist cve-2026-1234 on a story about %s = %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestWatchlistTermDoesNotSpanTwoHeadlines(t *testing.T) {
+	c := store.DigestCluster{Articles: []store.DigestArticle{{Title: "Bug hits crypto exchange"}, {Title: "Server vendor breached"}}}
+	if matchesWatchlist(c, []string{"exchange server"}) {
+		t.Error("the end of one headline and the start of the next were read as one text")
 	}
 }

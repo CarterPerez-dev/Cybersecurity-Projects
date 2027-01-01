@@ -15,33 +15,19 @@ RUN nim c -d:release --opt:size --passL:-static -o:/build/credenum src/harvester
 
 FROM ubuntu:24.04
 
-RUN useradd -m -s /bin/bash testuser
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssh-client && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -s /bin/bash testuser && \
+    chmod 0755 /home/testuser
 
 COPY --from=builder /build/credenum /usr/local/bin/credenum
-COPY tests/docker/planted/ /home/testuser/
-
-RUN chown -R testuser:testuser /home/testuser
-
-RUN chmod 0644 /home/testuser/.ssh/id_rsa_unprotected && \
-    chmod 0600 /home/testuser/.ssh/id_ed25519_encrypted && \
-    chmod 0700 /home/testuser/.ssh && \
-    chmod 0644 /home/testuser/.ssh/config && \
-    chmod 0644 /home/testuser/.ssh/authorized_keys && \
-    chmod 0644 /home/testuser/.ssh/known_hosts
-
-RUN chmod 0644 /home/testuser/.aws/credentials && \
-    chmod 0644 /home/testuser/.git-credentials && \
-    chmod 0644 /home/testuser/.pgpass && \
-    chmod 0644 /home/testuser/.my.cnf && \
-    chmod 0644 /home/testuser/.netrc && \
-    chmod 0644 /home/testuser/.npmrc && \
-    chmod 0644 /home/testuser/.pypirc && \
-    chmod 0644 /home/testuser/.vault-token
-
-COPY tests/docker/validate.sh /validate.sh
-RUN chmod +x /validate.sh
+COPY tests/docker/plant.sh tests/docker/validate.sh /usr/local/bin/
 
 USER testuser
 WORKDIR /home/testuser
 
-CMD ["/validate.sh"]
+RUN plant.sh homes
+
+CMD ["validate.sh", "homes"]

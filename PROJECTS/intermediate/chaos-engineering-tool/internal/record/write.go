@@ -19,6 +19,15 @@ import (
 const (
 	dirMode = 0o755
 
+	// PrivateMode is for the record and for what is built from its reasons. A
+	// probe outcome's Detail carries whatever the target answered, and a reason
+	// can quote an error it caused.
+	PrivateMode = 0o600
+
+	// MetricsMode is for a file of counts and names, which node_exporter opens
+	// as a user of its own.
+	MetricsMode = 0o644
+
 	tempPattern = ".khaos-*"
 
 	errWriteDir  = "create the directory for the run record: %w"
@@ -60,6 +69,7 @@ func Write(dir string, rec Record, events []Event) (Record, error) {
 	if err := writeAtomic(
 		filepath.Join(dir, EventsFile),
 		encoded,
+		PrivateMode,
 	); err != nil {
 		return rec, fmt.Errorf(errWriteFile, EventsFile, err)
 	}
@@ -84,6 +94,7 @@ func WriteRecord(dir string, rec Record) error {
 	if err := writeAtomic(
 		filepath.Join(dir, RecordFile),
 		body,
+		PrivateMode,
 	); err != nil {
 		return fmt.Errorf(errWriteFile, RecordFile, err)
 	}
@@ -137,7 +148,7 @@ func encodeEvents(events []Event) ([]byte, error) {
 // into place. Same directory because rename is only atomic within one
 // filesystem, and atomic because a reader that opens a half-written record
 // gets no error, just a truncated one.
-func writeAtomic(path string, body []byte) error {
+func writeAtomic(path string, body []byte, mode os.FileMode) error {
 	path = filepath.Clean(path)
 	dir := filepath.Dir(path)
 
@@ -151,6 +162,11 @@ func writeAtomic(path string, body []byte) error {
 	// Removed on every failure path below, so a run that could not finish
 	// writing does not leave litter next to the record it failed to produce.
 	defer func() { _ = os.Remove(name) }()
+
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return err
+	}
 
 	if _, err := temp.Write(body); err != nil {
 		_ = temp.Close()
@@ -168,10 +184,6 @@ func writeAtomic(path string, body []byte) error {
 		return err
 	}
 
-	// Left at the 0600 os.CreateTemp gives it, deliberately. A probe
-	// outcome's Detail carries whatever the target answered, so the record
-	// is not a file to widen by default, and the operator khaos runs as is
-	// the operator CI runs as.
 	//nolint:gosec // the operator's own --record destination, cleaned above;
 	// khaos holds no privilege they do not, so there is no boundary here to
 	// traverse
@@ -229,14 +241,14 @@ func eventsOfWindow(window string, from probe.Window) []Event {
 // atomic rename the record gets: node_exporter reading a half-written
 // metrics file ships corrupted data rather than an error, and a CI reporter
 // parsing a half-written XML file reports a broken suite.
-func WriteFile(path string, body []byte) error {
+func WriteFile(path string, body []byte, mode os.FileMode) error {
 	dir := filepath.Dir(filepath.Clean(path))
 
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf(errWriteDir, err)
 	}
 
-	if err := writeAtomic(path, body); err != nil {
+	if err := writeAtomic(path, body, mode); err != nil {
 		return fmt.Errorf(errWriteFile, filepath.Base(path), err)
 	}
 

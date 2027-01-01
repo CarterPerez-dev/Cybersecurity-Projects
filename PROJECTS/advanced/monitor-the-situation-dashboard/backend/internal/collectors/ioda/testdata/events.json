@@ -1,0 +1,56 @@
+{
+  "type": "outages.events",
+  "metadata": {
+    "requestTime": "2026-12-26T17:36:40+00:00",
+    "responseTime": "2026-12-26T17:36:41+00:00"
+  },
+  "requestParameters": {
+    "from": "1795973700",
+    "until": "1798306500",
+    "datasource": "ping-slash24",
+    "includeAlerts": false,
+    "format": "ioda",
+    "limit": 5000,
+    "page": null,
+    "relatedTo": null,
+    "entityType": "country",
+    "entityCode": null,
+    "orderBy": null,
+    "overall": false,
+    "ignoreMethods": null,
+    "extendWindow": 1209600
+  },
+  "error": null,
+  "perf": null,
+  "data": [
+    {
+      "entity": {
+        "code": "XA",
+        "name": "Example Islands",
+        "type": "country",
+        "subnames": [],
+        "attrs": {}
+      },
+      "from": 1798263000,
+      "until": 1798306500,
+      "score": 18125,
+      "datasource": "ping-slash24",
+      "method": "median"
+    },
+    {
+      "entity": {
+        "code": "XB",
+        "name": "Example Republic",
+        "type": "country",
+        "subnames": [],
+        "attrs": {}
+      },
+      "from": 1798270200,
+      "until": 1798274400,
+      "score": 2800,
+      "datasource": "ping-slash24",
+      "method": "median"
+    }
+  ],
+  "copyright": "This data is Copyright (c) 2021-2026 Georgia Tech Research Corporation. All Rights Reserved."
+}

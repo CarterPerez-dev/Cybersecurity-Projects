@@ -16,7 +16,6 @@ ALIAS="api-under-test"
 
 KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
-JOURNAL="${KHAOS_STATE_DIR}/journal.jsonl"
 
 failures=0
 children=()
@@ -46,7 +45,7 @@ networks_of() {
 {{end}}' "$1" 2>/dev/null
 }
 
-attached() { networks_of "$1" | grep -qx "$NET"; }
+attached() { grep -qx "$NET" <<<"$(networks_of "$1")"; }
 
 aliases_of() {
     docker inspect -f "{{range \$n, \$cfg := .NetworkSettings.Networks}}{{if eq \$n \"$NET\"}}{{\$cfg.Aliases}}{{end}}{{end}}" "$1" 2>/dev/null
@@ -230,7 +229,7 @@ if await "! attached $TARGET"; then
     else
         fail "disconnect altered endpoint was treated as restored: $mismatch"
     fi
-    if aliases_of "$TARGET" | grep -q changed-by-operator; then
+    if grep -q changed-by-operator <<<"$(aliases_of "$TARGET")"; then
         pass "disconnect recovery did not overwrite an altered endpoint"
     else
         fail "disconnect recovery overwrote an altered endpoint"

@@ -6,9 +6,17 @@ Terminal reporter with ANSI color-coded severity output and grouped
 findings
 
 Groups findings by category, sorts each group from highest to lowest
-severity, and prints each finding with colored severity labels. ANSI
-codes are stripped when writing to a file. Prints a severity count
-summary after all findings.
+severity, and prints each finding with colored severity labels. A file
+gets the same text without ANSI codes. Prints a severity count
+summary after all findings, and only that summary in quiet mode. Targets
+that could not be scanned are listed last in either mode.
+
+Names, paths, and errors come from the files being scanned. A control
+character in them could clear the screen or hide the lines that follow,
+so print replaces every character that has no visible form.
+
+The buffered writer keeps its first error and drops what comes after it,
+so Report has to return the result of Flush.
 
 Key exports:
   TerminalReporter - implements Reporter for terminal output
@@ -21,10 +29,11 @@ Connects to:
 package report
 
 import (
+	"bufio"
 	"fmt"
-	"io"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
@@ -43,28 +52,41 @@ const (
 )
 
 type TerminalReporter struct {
-	w       io.Writer
-	closer  func() error
-	colored bool
+	w          *bufio.Writer
+	colored    bool
+	quiet      bool
+	severities []string
 }
 
-func (r *TerminalReporter) Report(findings finding.Collection) error {
-	defer func() {
-		if r.closer != nil {
-			_ = r.closer()
-		}
-	}()
-
-	if len(findings) == 0 {
-		r.printLine(colorGreen, "No security issues found.")
-		return nil
+func (r *TerminalReporter) Report(
+	findings finding.Collection,
+	failures []error,
+) error {
+	if len(findings) == 0 && len(failures) == 0 {
+		message := describeEmptyReport(
+			"No security issues found",
+			r.severities,
+		)
+		r.printLine(colorGreen, message+".")
 	}
 
-	r.printHeader(findings)
-	r.printFindings(findings)
-	r.printSummary(findings)
+	if len(findings) > 0 {
+		if !r.quiet {
+			r.printHeader(findings)
+			r.printFindings(findings)
+		}
+		r.printSummary(findings)
+	}
+	r.printFailures(failures)
 
-	return nil
+	return r.w.Flush()
+}
+
+func (r *TerminalReporter) printFailures(failures []error) {
+	for _, failure := range failures {
+		r.print(colorRed, "Not scanned: ")
+		r.printLine(colorWhite, failure.Error())
+	}
 }
 
 func (r *TerminalReporter) printHeader(findings finding.Collection) {
@@ -233,19 +255,23 @@ func (r *TerminalReporter) severityColor(sev finding.Severity) string {
 }
 
 func (r *TerminalReporter) print(color, text string) {
+	text = strings.Map(visible, text)
 	if r.colored {
-		_, _ = fmt.Fprint(r.w, color, text, colorReset)
-	} else {
-		_, _ = fmt.Fprint(r.w, text)
+		text = color + text + colorReset
 	}
+	_, _ = fmt.Fprint(r.w, text)
 }
 
 func (r *TerminalReporter) printLine(color, text string) {
-	if r.colored {
-		_, _ = fmt.Fprintln(r.w, color, text, colorReset)
-	} else {
-		_, _ = fmt.Fprintln(r.w, text)
+	r.print(color, text)
+	_, _ = fmt.Fprintln(r.w)
+}
+
+func visible(c rune) rune {
+	if unicode.IsGraphic(c) {
+		return c
 	}
+	return unicode.ReplacementChar
 }
 
 func (r *TerminalReporter) wrapText(text string, width int) []string {

@@ -3,14 +3,13 @@
 # audit_log.cr
 # ===================
 
-require "json"
+require "log"
 require "uuid"
-require "openssl/hmac"
+require "./batch_chain"
+require "./canonical"
 require "./hash_chain"
 require "./hmac_ratchet"
-require "./merkle"
 require "./signing"
-require "../crypto/random"
 require "../persistence/persistence"
 require "../persistence/repos"
 
@@ -19,124 +18,136 @@ module CRE::Audit
   # AuditSubscriber. Verification is split across three layers, each
   # callable independently:
   #
-  #   verify_hash_chain         SHA-256 chain over (prev_hash || payload)
+  #   verify_hash_chain         SHA-256 chain over (prev_hash || record),
+  #                             and every plain column against its record
   #   verify_hmac_ratchet       HMAC-SHA256 of every content_hash, with
   #                             the ratcheting key replayed from the
   #                             initial seed
-  #   verify_batches            Ed25519-signed Merkle-root batches
+  #   batch_problem             Ed25519-signed Merkle-root batches
   #
   # Together they answer 'has this log been mutated since it was written':
-  #   - hash chain catches edits to any single row (recompute everything),
+  #   - hash chain catches a row that was edited, replaced or taken out of
+  #     the middle, unless every hash behind it was recomputed,
   #   - HMAC ratchet catches edits an attacker who recomputed hashes might
   #     have made (they don't have the seed key),
   #   - Merkle batches give an external auditor an O(1) commitment to a
   #     range of entries that they can verify offline with a public key.
   class AuditLog
-    @ratchet : HmacRatchet
-    @mutex : Mutex
-    @initial_hmac_key : Bytes
+    Log = ::Log.for("cre.audit")
 
-    def initialize(@persistence : Persistence::Persistence, initial_hmac_key : Bytes, @hmac_version : Int32, @ratchet_every : Int32)
-      @initial_hmac_key = initial_hmac_key.dup
-      @ratchet = HmacRatchet.new(initial_hmac_key, @hmac_version, @ratchet_every)
-      @mutex = Mutex.new
+    FIRST_KEY_VERSION =    1
+    RATCHET_EVERY     = 1024
+
+    @seed : Bytes
+
+    def initialize(
+      @persistence : Persistence::Persistence,
+      seed : Bytes,
+      @hmac_version : Int32 = FIRST_KEY_VERSION,
+      @ratchet_every : Int32 = RATCHET_EVERY,
+    )
+      raise ArgumentError.new("seed key must be 32 bytes") unless seed.size == 32
+      @seed = seed.dup
     end
 
+    # The previous hash and the ratchet position come from the stored entries, never from memory:
+    # another process may have appended since this one last did.
     def append(event_type : String, actor : String, target_id : UUID?, payload : Hash) : Persistence::AuditEntry
-      @mutex.synchronize do
-        prev = @persistence.audit.latest_hash
-        canonical = canonical_json(event_type, actor, target_id, payload)
-        content_hash = HashChain.next_hash(prev, canonical.to_slice)
-        hmac = @ratchet.sign(content_hash)
+      @persistence.audit.exclusively do |audit|
+        event_id = UUID.random
+        occurred_at = now
+        record = Canonical.build(event_id, occurred_at, event_type, actor, target_id, payload)
+        prev_hash = audit.latest_hash
+        content_hash = HashChain.next_hash(prev_hash, record.to_slice)
+        ratchet = ratchet_after(audit)
+        hmac = ratchet.sign(content_hash)
 
         entry = Persistence::AuditEntry.new(
           seq: 0_i64,
-          event_id: UUID.random,
-          occurred_at: Time.utc,
+          event_id: event_id,
+          occurred_at: occurred_at,
           event_type: event_type,
           actor: actor,
           target_id: target_id,
-          payload: canonical,
-          prev_hash: prev,
+          payload: record,
+          prev_hash: prev_hash,
           content_hash: content_hash,
           hmac: hmac,
-          hmac_key_version: @ratchet.version,
+          hmac_key_version: ratchet.version,
         )
-        @persistence.audit.append(entry)
+        audit.append(entry)
         entry
       end
     end
 
-    # Backwards-compatible alias: returns true iff hash chain + HMAC ratchet
-    # both verify against the seed key the log was constructed with.
     def verify_chain : Bool
-      verify_hash_chain && verify_hmac_ratchet(@initial_hmac_key)
+      verify_hash_chain && verify_hmac_ratchet(@seed)
     end
 
-    # Verify only the SHA-256 chain. Catches tampering when an attacker
-    # didn't recompute hashes; doesn't catch tampering when they did.
+    # seq may have gaps, because Postgres burns a sequence value for every insert that is rolled
+    # back. A missing entry shows up as a broken link instead.
     def verify_hash_chain : Bool
-      latest = @persistence.audit.latest_seq
-      return true if latest == 0
-      entries = @persistence.audit.range(1_i64, latest)
-      return false if entries.size != latest
-      pairs = entries.map { |e| {e.prev_hash, e.content_hash} }
-      payloads = entries.map(&.payload).map(&.to_slice)
-      HashChain.verify(pairs, payloads)
+      entries = all_entries
+      return false unless entries.all? { |entry| Canonical.covers?(entry) }
+      pairs = entries.map { |entry| {entry.prev_hash, entry.content_hash} }
+      HashChain.verify(pairs, entries.map(&.payload.to_slice))
     end
 
-    # Verify the HMAC ratchet by replaying it from the seed key. An
-    # attacker who modified rows AND recomputed hashes still doesn't have
-    # the seed key, so any HMAC mismatch is dispositive evidence of
-    # tampering.
-    def verify_hmac_ratchet(seed_key : Bytes) : Bool
-      raise ArgumentError.new("seed key must be 32 bytes") unless seed_key.size == 32
-      latest = @persistence.audit.latest_seq
-      return true if latest == 0
+    # An entry may stay on the current key, move to the next one, or start over at version 1.
+    # Starting over happens when a writer begins a new ratchet, under the same seed or a later
+    # one, so previous_seeds has to be in the order the seeds were used.
+    def verify_hmac_ratchet(seed_key : Bytes, previous_seeds : Array(Bytes) = [] of Bytes) : Bool
+      seeds = previous_seeds + [seed_key]
+      raise ArgumentError.new("seed key must be 32 bytes") unless seeds.all? { |seed| seed.size == 32 }
 
-      ratchet = HmacRatchet.new(seed_key, version: 1, ratchet_every: @ratchet_every)
-      entries = @persistence.audit.range(1_i64, latest)
-
-      entries.each do |entry|
-        return false unless entry.hmac_key_version == ratchet.version
-        expected = OpenSSL::HMAC.digest(:sha256, ratchet.current_key, entry.content_hash)
-        return false unless CRE::Crypto::Random.constant_time_equal?(expected, entry.hmac)
-        ratchet.sign(entry.content_hash) # advance counter; trigger rotation at threshold
+      ratchet = nil
+      all_entries.each do |entry|
+        next if ratchet && ratchet.accepts?(entry.hmac_key_version, entry.content_hash, entry.hmac)
+        ratchet = start_over(seeds, entry)
+        return false if ratchet.nil?
       end
       true
     end
 
-    # Verify all sealed Merkle batches against a public key. Each batch
-    # commits to a Merkle root over content_hashes from start_seq..end_seq;
-    # we re-derive the root from the live entries and check the signature.
-    def verify_batches(verifier : Signing::Ed25519Verifier) : Bool
-      batches = @persistence.audit.all_batches
-      return true if batches.empty?
-
-      batches.each do |batch|
-        entries = @persistence.audit.range(batch.start_seq, batch.end_seq)
-        return false if entries.size != (batch.end_seq - batch.start_seq + 1)
-        leaves = entries.map(&.content_hash)
-        recomputed_root = Merkle.root(leaves)
-        return false unless CRE::Crypto::Random.constant_time_equal?(recomputed_root, batch.merkle_root)
-
-        msg = BatchSealer.pack_message(batch.start_seq, batch.end_seq, batch.merkle_root)
-        return false unless verifier.verify(msg, batch.signature)
+    def batch_problem(verifiers : Array(Signing::Ed25519Verifier)) : String?
+      problem, _ = BatchChain.check(@persistence.audit.all_batches, @persistence.audit.latest_seq, verifiers) do |start_seq, end_seq|
+        @persistence.audit.range(start_seq, end_seq).map(&.content_hash)
       end
-      true
+      problem
     end
 
     def ratchet_version : Int32
-      @ratchet.version
+      @persistence.audit.newest.try(&.hmac_key_version) || @hmac_version
     end
 
-    private def canonical_json(event_type, actor, target_id, payload) : String
-      {
-        event_type: event_type,
-        actor:      actor,
-        target_id:  target_id.try(&.to_s),
-        payload:    payload,
-      }.to_json
+    # Postgres keeps microseconds and rounds the rest, so the time is cut to what it can return.
+    private def now : Time
+      time = Time.utc
+      time - (time.nanosecond % 1000).nanoseconds
+    end
+
+    private def ratchet_after(audit : Persistence::AuditRepo) : HmacRatchet
+      if newest = audit.newest
+        version = newest.hmac_key_version
+        ratchet = HmacRatchet.resume(@seed, version, audit.rows_under_key(version), @ratchet_every)
+        return ratchet if ratchet.accepts?(version, newest.content_hash, newest.hmac)
+        Log.warn { "the newest entry does not verify under the current HMAC key, so a new ratchet starts; the key it replaces is needed to verify the older entries" }
+      end
+      HmacRatchet.new(@seed, @hmac_version, @ratchet_every)
+    end
+
+    # Drops every seed the entry does not verify under, so a seed that was replaced cannot come back.
+    private def start_over(seeds : Array(Bytes), entry : Persistence::AuditEntry) : HmacRatchet?
+      while seed = seeds.first?
+        ratchet = HmacRatchet.new(seed, FIRST_KEY_VERSION, @ratchet_every)
+        return ratchet if entry.hmac_key_version == FIRST_KEY_VERSION &&
+                          ratchet.accepts?(entry.hmac_key_version, entry.content_hash, entry.hmac)
+        seeds.shift
+      end
+    end
+
+    private def all_entries : Array(Persistence::AuditEntry)
+      @persistence.audit.range(1_i64, @persistence.audit.latest_seq)
     end
   end
 end

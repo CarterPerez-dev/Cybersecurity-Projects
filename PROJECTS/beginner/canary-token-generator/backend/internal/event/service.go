@@ -12,14 +12,27 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/clientip"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/geoip"
 )
 
 const (
 	dedupKeyPrefix    = "dedup:trigger:"
 	dedupActivePrefix = "dedup:active:"
-	defaultDedupTTL   = 15 * time.Minute
+	undeliveredTTL    = 30 * time.Second
+	recordTimeout     = 5 * time.Second
+	redisTimeout      = 2 * time.Second
 )
+
+var claimWindow = redis.NewScript(`
+if redis.call('SET', KEYS[1], 1, 'NX', 'PX', ARGV[1]) then
+	return 1
+end
+redis.call('INCR', KEYS[1])
+redis.call('SADD', KEYS[2], ARGV[2])
+redis.call('PEXPIRE', KEYS[2], ARGV[1])
+return 0
+`)
 
 type Service struct {
 	repo     Store
@@ -44,9 +57,6 @@ func NewService(
 	notifier Notifier,
 	cfg ServiceConfig,
 ) *Service {
-	if cfg.DedupTTL <= 0 {
-		cfg.DedupTTL = defaultDedupTTL
-	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -62,7 +72,7 @@ func NewService(
 }
 
 func DedupKey(tokenID, sourceIP string) string {
-	return dedupKeyPrefix + tokenID + ":" + sourceIP
+	return dedupKeyPrefix + tokenID + ":" + clientip.Network(sourceIP)
 }
 
 func (s *Service) Record(
@@ -70,11 +80,18 @@ func (s *Service) Record(
 	info NotifyInfo,
 	evt *Event,
 ) error {
-	s.enrichGeo(evt)
+	ctx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		recordTimeout,
+	)
+	defer cancel()
 
-	if err := s.repo.Insert(ctx, evt); err != nil {
-		return fmt.Errorf("insert event: %w", err)
-	}
+	s.enrichGeo(evt)
+	evt.TriggeredAt = time.Now().UTC()
+	evt.NotifyStatus = s.initialStatus(ctx, info, evt.SourceIP)
+	alert := evt.NotifyStatus == NotifyPending && s.notifier != nil
+
+	insertErr := s.repo.Insert(ctx, evt)
 
 	if s.tokens != nil {
 		if err := s.tokens.IncrementTriggerCount(
@@ -86,21 +103,28 @@ func (s *Service) Record(
 		}
 	}
 
-	first := s.dedupGate(ctx, info.TokenID, evt.SourceIP)
-	if !first {
-		if err := s.repo.UpdateNotifyStatus(
-			ctx, evt.ID, NotifyDeduped, nil,
-		); err != nil {
-			s.logger.WarnContext(ctx, "update notify status deduped",
-				"error", err, "event_id", evt.ID)
-		}
-		return nil
-	}
-
-	if s.notifier != nil {
+	if alert {
 		s.notifier.Notify(info, evt)
 	}
+	if insertErr != nil {
+		return fmt.Errorf("insert event: %w", insertErr)
+	}
 	return nil
+}
+
+func (s *Service) initialStatus(
+	ctx context.Context,
+	info NotifyInfo,
+	sourceIP string,
+) NotifyStatus {
+	switch {
+	case info.Muted:
+		return NotifyMuted
+	case s.dedupGate(ctx, info.TokenID, sourceIP):
+		return NotifyPending
+	default:
+		return NotifyDeduped
+	}
 }
 
 func (s *Service) enrichGeo(evt *Event) {
@@ -117,32 +141,35 @@ func (s *Service) dedupGate(
 	if s.rdb == nil {
 		return true
 	}
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
 	key := DedupKey(tokenID, sourceIP)
-	set, err := s.rdb.SetNX(ctx, key, 1, s.dedupTTL).Result()
+	claimed, err := claimWindow.Run(
+		ctx,
+		s.rdb,
+		[]string{key, dedupActivePrefix + tokenID},
+		s.dedupTTL.Milliseconds(),
+		clientip.Network(sourceIP),
+	).Bool()
 	if err != nil {
-		s.logger.WarnContext(ctx, "dedup setnx failed (fail-open)",
+		s.logger.WarnContext(ctx, "dedup claim failed (fail-open)",
 			"error", err, "key", key)
 		return true
 	}
-	if set {
-		return true
+	return claimed
+}
+
+func (s *Service) DeliveryFailed(info NotifyInfo, evt *Event) {
+	if s.rdb == nil {
+		return
 	}
-	if _, iErr := s.rdb.Incr(ctx, key).Result(); iErr != nil {
-		s.logger.WarnContext(ctx, "dedup incr failed",
-			"error", iErr, "key", key)
+	ctx, cancel := context.WithTimeout(context.Background(), redisTimeout)
+	defer cancel()
+	key := DedupKey(info.TokenID, evt.SourceIP)
+	if err := s.rdb.ExpireLT(ctx, key, undeliveredTTL).Err(); err != nil {
+		s.logger.WarnContext(ctx, "dedup window not shortened",
+			"error", err, "key", key)
 	}
-	trackKey := dedupActivePrefix + tokenID
-	if _, sErr := s.rdb.SAdd(ctx, trackKey, sourceIP).Result(); sErr != nil {
-		s.logger.WarnContext(ctx, "dedup track add",
-			"error", sErr, "key", trackKey)
-	}
-	if _, eErr := s.rdb.Expire(
-		ctx, trackKey, s.dedupTTL,
-	).Result(); eErr != nil {
-		s.logger.WarnContext(ctx, "dedup track expire",
-			"error", eErr, "key", trackKey)
-	}
-	return false
 }
 
 func (s *Service) CountActiveDedup(

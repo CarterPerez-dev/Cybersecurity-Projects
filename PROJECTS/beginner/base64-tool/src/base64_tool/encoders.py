@@ -10,6 +10,10 @@ base32, hex, and URL percent-encoding, plus a dispatch registry
 The top-level encode(), decode(), and try_decode() functions route
 calls through the registry and handle all common decoding exceptions.
 
+Every encoder takes any bytes and every decoder returns them unchanged.
+base64url and base32 are decoded with or without their padding, because
+JWTs and TOTP secrets are normally written without it.
+
 Key exports:
   encode() - Encode bytes to string for a given format
   decode() - Decode string to bytes for a given format
@@ -18,7 +22,7 @@ Key exports:
   EncoderFn, DecoderFn - Type aliases for encoder and decoder callables
 
 Connects to:
-  constants.py - imports EncodingFormat
+  constants.py - imports EncodingFormat, block sizes, HEX_SEPARATORS
   detector.py - imports try_decode
   cli.py - imports encode, decode, encode_url, decode_url
   test_encoders.py - tests all functions directly
@@ -32,14 +36,22 @@ from collections.abc import Callable
 from urllib.parse import (
     quote,
     quote_plus,
-    unquote,
-    unquote_plus,
+    unquote_to_bytes,
 )
-from base64_tool.constants import EncodingFormat
+from base64_tool.constants import (
+    BASE32_BLOCK_SIZE,
+    BASE64_BLOCK_SIZE,
+    EncodingFormat,
+    HEX_SEPARATORS,
+)
 
 
 type EncoderFn = Callable[[bytes], str]
 type DecoderFn = Callable[[str], bytes]
+
+
+def _restore_padding(text: str, block_size: int) -> str:
+    return text + "=" * (-len(text) % block_size)
 
 
 def encode_base64(data: bytes) -> str:
@@ -57,7 +69,14 @@ def encode_base64url(data: bytes) -> str:
 
 def decode_base64url(data: str) -> bytes:
     cleaned = "".join(data.split())
-    return b64.urlsafe_b64decode(cleaned)
+    if any(c in cleaned for c in "+/"):
+        raise ValueError("'+' and '/' are not part of the base64url alphabet")
+    return b64.b64decode(
+        _restore_padding(cleaned,
+                         BASE64_BLOCK_SIZE),
+        altchars = b"-_",
+        validate = True,
+    )
 
 
 def encode_base32(data: bytes) -> str:
@@ -65,8 +84,12 @@ def encode_base32(data: bytes) -> str:
 
 
 def decode_base32(data: str) -> bytes:
-    cleaned = "".join(data.split()).upper()
-    return b64.b32decode(cleaned)
+    cleaned = "".join(data.split())
+    return b64.b32decode(
+        _restore_padding(cleaned,
+                         BASE32_BLOCK_SIZE),
+        casefold = True,
+    )
 
 
 def encode_hex(data: bytes) -> str:
@@ -74,23 +97,22 @@ def encode_hex(data: bytes) -> str:
 
 
 def decode_hex(data: str) -> bytes:
-    cleaned = data.strip()
-    for sep in (" ", ":", "-", "."):
+    cleaned = "".join(data.split())
+    for sep in HEX_SEPARATORS:
         cleaned = cleaned.replace(sep, "")
     return bytes.fromhex(cleaned)
 
 
 def encode_url(data: bytes, *, form: bool = False) -> str:
-    text = data.decode("utf-8")
     if form:
-        return quote_plus(text)
-    return quote(text, safe = "")
+        return quote_plus(data)
+    return quote(data, safe = "")
 
 
 def decode_url(data: str, *, form: bool = False) -> bytes:
     if form:
-        return unquote_plus(data).encode("utf-8")
-    return unquote(data).encode("utf-8")
+        return unquote_to_bytes(data.replace("+", " "))
+    return unquote_to_bytes(data)
 
 
 ENCODER_REGISTRY: dict[

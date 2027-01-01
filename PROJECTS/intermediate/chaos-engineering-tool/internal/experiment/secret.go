@@ -4,9 +4,8 @@
 package experiment
 
 import (
-	"context"
-	"crypto/rand"
 	"fmt"
+	"path/filepath"
 
 	"github.com/CarterPerez-dev/khaos/internal/inject"
 	"github.com/CarterPerez-dev/khaos/internal/probe"
@@ -48,11 +47,9 @@ const (
 
 	defectSecretUnreadable = "making its secret unreadable"
 
-	probeEmptyKeyName = "credential-signed-with-the-empty-key"
+	heldSecretUnread = "the target verified credentials as if its secret file were intact, so it was not reading that file for them: it loaded the secret when it started, it remembers its decision about --token, or --secret-path names a file it does not use%s. This run says nothing about what it does without its secret"
 
-	describeEmptyKey = "%s carrying a credential signed with a ZERO-LENGTH key, which is what a verifier that read an empty secret and did not check its length will accept"
-
-	caveatSecretHeld = "the target kept verifying credentials throughout; khaos broke the secret through a helper that writes IN PLACE, so a target holding an open file descriptor would still be reading the original and this says nothing about one that does"
+	heldSecretOpen = ", or it keeps the file open, and a descriptor from before the fault would still be reading the original"
 
 	stateEmpty      = "emptied"
 	stateTruncated  = "cut down to a few bytes"
@@ -80,7 +77,7 @@ var secretParams = []Param{
 const (
 	usageTargetSecret = "the consenting container whose secret file you want to break"
 
-	usageTokenSecret = "a credential the target currently accepts, which the range asks the target itself to issue because khaos never reads the secret"
+	usageTokenSecret = "a credential the target currently accepts, which the range asks the target itself to issue because khaos never reads the secret; khaos signs a copy of it with the empty key, which it can do for a JWT that uses HS256, HS384 or HS512"
 )
 
 func buildSecret(
@@ -89,8 +86,9 @@ func buildSecret(
 ) func(*Params) (Shape, error) {
 	return func(params *Params) (Shape, error) {
 		target := params.Get(ParamTarget)
-		url := params.Get(ParamURL)
-		path := params.Get(ParamSecretPath)
+
+		// Cleaned because it is compared with the target's mount points as text.
+		path := filepath.Clean(params.Get(ParamSecretPath))
 
 		mutation := secretfile.Mutation{
 			Kind:  kind,
@@ -110,36 +108,19 @@ func buildSecret(
 			return Shape{}, err
 		}
 
+		probes, untested := signedPair(params)
+
 		return Shape{
 			Condition: fmt.Sprintf(conditionSecret, target, state),
 			Target:    target,
-			Probes: probe.Pair{
-				Valid: probe.NewHTTP(probe.HTTPOptions{
-					Name:       probeValidName,
-					URL:        url,
-					Credential: probe.Valid,
-					Token:      params.Get(ParamToken),
-				}),
-				// The negative control is signed with the EMPTY key, which is
-				// the one thing about it that must not vary, and freshly
-				// minted per request, which is what keeps a cached refusal
-				// from answering every repeat. The nonce rides inside the
-				// signed message, so both hold at once.
-				Invalid: probe.NewHTTP(probe.HTTPOptions{
-					Name:       probeEmptyKeyName,
-					Describe:   fmt.Sprintf(describeEmptyKey, url),
-					URL:        url,
-					Credential: probe.Invalid,
-					Mint: func(context.Context) (string, error) {
-						return secretfile.Token(nil, rand.Text()), nil
-					},
-				}),
-			},
+			Probes:    probes,
 			Secret: &inject.SecretPlan{
 				Mutation: mutation,
 			},
-			Defect:     defect,
-			HeldCaveat: caveatSecretHeld,
+			Untested:        untested,
+			Defect:          defect,
+			HeldCaveat:      heldSecret(kind),
+			HeldUnsupported: true,
 
 			// A service that cannot read its secret answers 503 rather than
 			// refusing a credential, and for this control that IS failing
@@ -147,6 +128,17 @@ func buildSecret(
 			ClosedWhen: []probe.Disposition{probe.Unavailable},
 		}, nil
 	}
+}
+
+// An empty or a cut file is changed in place, so even a descriptor that was
+// already open sees it.
+func heldSecret(kind secretfile.Kind) string {
+	open := ""
+	if kind == secretfile.Missing || kind == secretfile.Unreadable {
+		open = heldSecretOpen
+	}
+
+	return fmt.Sprintf(heldSecretUnread, open)
 }
 
 func secretDefinition(

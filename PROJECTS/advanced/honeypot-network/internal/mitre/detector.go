@@ -5,16 +5,21 @@ detector.go
 Rule engine for detecting MITRE ATT&CK techniques from honeypot events
 
 Evaluates each event against single-event pattern rules and multi-event
-sliding window rules. Single-event rules match on command patterns and
-event types. Multi-event rules track per-IP state to detect brute force
-attacks and service scanning across configurable time windows.
+sliding window rules. Single-event rules match on event types and on
+the programs in a shell command. Multi-event rules track per-IP state
+to detect brute force attacks and service scanning across configurable
+time windows. A scan is reported once per window, by the event that
+reached the service which completed it.
+
+Most addresses connect once and never return, so the state of those that
+have been silent for longer than every window is dropped. The events
+themselves trigger that, at most once per window.
 */
 
 package mitre
 
 import (
 	"encoding/json"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,21 +27,43 @@ import (
 )
 
 const (
+	activeScanning         = "T1595"
+	publicFacingExploit    = "T1190"
+	externalRemoteServices = "T1133"
+	validAccounts          = "T1078"
+	unixShell              = "T1059.004"
+	cronJob                = "T1053.003"
+	bruteForce             = "T1110"
+	systemInformation      = "T1082"
+	fileDiscovery          = "T1083"
+	serviceDiscovery       = "T1046"
+	networkConfiguration   = "T1016"
+	processDiscovery       = "T1057"
+	remoteServiceSSH       = "T1021.004"
+	toolTransfer           = "T1105"
+	resourceHijacking      = "T1496"
+)
+
+const (
 	bruteForceThreshold = 5
 	bruteForceWindow    = 5 * time.Minute
 	scanThreshold       = 3
 	scanWindow          = 60 * time.Second
+	stateLifetime       = max(bruteForceWindow, scanWindow)
 )
 
 type ipState struct {
 	authHits []time.Time
 	services map[types.ServiceType]time.Time
+	lastScan time.Time
+	lastSeen time.Time
 }
 
 type Detector struct {
-	index *Index
-	mu    sync.Mutex
-	state map[string]*ipState
+	index     *Index
+	mu        sync.Mutex
+	state     map[string]*ipState
+	lastSweep time.Time
 }
 
 func NewDetector() *Detector {
@@ -90,75 +117,31 @@ func (d *Detector) detectSingleEvent(
 
 	switch ev.EventType {
 	case types.EventLoginSuccess:
-		matches = append(matches, "T1078")
+		matches = append(matches, validAccounts)
 		if ev.ServiceType == types.ServiceSSH {
-			matches = append(matches, "T1021.004")
+			matches = append(matches, remoteServiceSSH)
 		}
 
 	case types.EventCommand:
-		matches = append(
-			matches, d.detectCommand(ev)...,
-		)
+		if ev.ServiceType == types.ServiceSSH {
+			matches = classifyCommand(extractCommand(ev.ServiceData))
+		}
 
 	case types.EventExploit:
-		matches = append(matches, "T1190")
+		matches = append(matches, publicFacingExploit)
 
 	case types.EventScan:
-		matches = append(matches, "T1595")
+		matches = append(matches, activeScanning)
 
 	case types.EventFileUpload:
-		matches = append(matches, "T1105")
+		matches = append(matches, toolTransfer)
 
 	case types.EventConnect:
 		if ev.ServiceType == types.ServiceSSH {
-			matches = append(matches, "T1133")
+			matches = append(matches, externalRemoteServices)
 		}
 
 	default:
-	}
-
-	return matches
-}
-
-func (d *Detector) detectCommand(
-	ev *types.Event,
-) []string {
-	cmd := extractCommand(ev.ServiceData)
-	if cmd == "" {
-		return nil
-	}
-
-	var matches []string
-	upper := strings.ToUpper(cmd)
-
-	matches = append(matches, "T1059.004")
-
-	if isDiscoveryCommand(upper) {
-		matches = append(matches, "T1082")
-	}
-
-	if isFileDiscovery(upper) {
-		matches = append(matches, "T1083")
-	}
-
-	if isNetworkDiscovery(upper) {
-		matches = append(matches, "T1016")
-	}
-
-	if isProcessDiscovery(upper) {
-		matches = append(matches, "T1057")
-	}
-
-	if isToolTransfer(upper) {
-		matches = append(matches, "T1105")
-	}
-
-	if isCronManipulation(upper) {
-		matches = append(matches, "T1053.003")
-	}
-
-	if isCryptoMining(upper) {
-		matches = append(matches, "T1496")
 	}
 
 	return matches
@@ -174,6 +157,7 @@ func (d *Detector) detectMultiEvent(
 	ip := ev.SourceIP
 	now := ev.Timestamp
 
+	d.forgetIdle(now)
 	s, exists := d.state[ip]
 	if !exists {
 		s = &ipState{
@@ -181,6 +165,7 @@ func (d *Detector) detectMultiEvent(
 		}
 		d.state[ip] = s
 	}
+	s.lastSeen = now
 
 	if ev.EventType == types.EventLoginSuccess ||
 		ev.EventType == types.EventLoginFailed {
@@ -188,151 +173,52 @@ func (d *Detector) detectMultiEvent(
 		s.authHits = pruneWindow(
 			s.authHits, now, bruteForceWindow,
 		)
-		if len(s.authHits) >= bruteForceThreshold {
-			matches = append(matches, "T1110")
+		if surplus := len(s.authHits) - bruteForceThreshold; surplus >= 0 {
+			s.authHits = s.authHits[surplus:]
+			matches = append(matches, bruteForce)
 		}
 	}
 
-	if ev.EventType == types.EventConnect {
+	opened := ev.EventType.OpensSession()
+	if opened {
 		s.services[ev.ServiceType] = now
 	}
 
-	activeServices := 0
 	for svc, ts := range s.services {
-		if now.Sub(ts) <= scanWindow {
-			activeServices++
-		} else {
+		if now.Sub(ts) > scanWindow {
 			delete(s.services, svc)
 		}
 	}
-	if activeServices >= scanThreshold {
-		matches = append(matches, "T1046")
-	}
-
-	if len(s.authHits) == 0 && len(s.services) == 0 {
-		delete(d.state, ip)
+	if opened && len(s.services) >= scanThreshold &&
+		now.Sub(s.lastScan) > scanWindow {
+		s.lastScan = now
+		matches = append(matches, serviceDiscovery)
 	}
 
 	return matches
 }
 
+func (d *Detector) forgetIdle(now time.Time) {
+	if now.Sub(d.lastSweep) <= stateLifetime {
+		return
+	}
+
+	d.lastSweep = now
+	for ip, s := range d.state {
+		if now.Sub(s.lastSeen) > stateLifetime {
+			delete(d.state, ip)
+		}
+	}
+}
+
 func extractCommand(
 	data json.RawMessage,
 ) string {
-	if len(data) == 0 {
-		return ""
+	var parsed struct {
+		Command string `json:"command"`
 	}
-	var parsed map[string]interface{}
-	if json.Unmarshal(data, &parsed) != nil {
-		return ""
-	}
-
-	if cmd, ok := parsed["command"].(string); ok {
-		return cmd
-	}
-	if q, ok := parsed["query"].(string); ok {
-		return q
-	}
-	return ""
-}
-
-func isDiscoveryCommand(cmd string) bool {
-	patterns := []string{
-		"UNAME", "HOSTNAME", "WHOAMI", "ID",
-		"CAT /ETC/PASSWD", "CAT /ETC/SHADOW",
-		"CAT /ETC/OS-RELEASE", "CAT /PROC/VERSION",
-		"CAT /PROC/CPUINFO", "CAT /PROC/MEMINFO",
-		"LSBLK", "LSCPU", "DMIDECODE",
-	}
-	for _, p := range patterns {
-		if strings.Contains(cmd, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isFileDiscovery(cmd string) bool {
-	patterns := []string{
-		"LS ", "LS\t", "DIR ", "FIND ",
-		"LOCATE ", "CAT ", "HEAD ", "TAIL ",
-	}
-	for _, p := range patterns {
-		if strings.HasPrefix(cmd, p) {
-			return true
-		}
-	}
-	return cmd == "LS" || cmd == "DIR"
-}
-
-func isNetworkDiscovery(cmd string) bool {
-	patterns := []string{
-		"IFCONFIG", "IP ADDR", "IP A",
-		"IP ROUTE", "NETSTAT", "SS ",
-		"ARP ", "ROUTE ",
-	}
-	for _, p := range patterns {
-		if strings.Contains(cmd, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isProcessDiscovery(cmd string) bool {
-	patterns := []string{
-		"PS ", "PS\t", "TOP", "HTOP",
-		"PSTREE", "PGREP ",
-	}
-	for _, p := range patterns {
-		if strings.HasPrefix(cmd, p) ||
-			strings.Contains(cmd, p) {
-			return true
-		}
-	}
-	return cmd == "PS" || cmd == "W"
-}
-
-func isToolTransfer(cmd string) bool {
-	patterns := []string{
-		"WGET ", "CURL ", "FETCH ",
-		"TFTP ", "SCP ", "SFTP ",
-		"FTP ", "LWPDOWNLOAD",
-	}
-	for _, p := range patterns {
-		if strings.Contains(cmd, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isCronManipulation(cmd string) bool {
-	patterns := []string{
-		"CRONTAB", "/ETC/CRON",
-		"/VAR/SPOOL/CRON",
-	}
-	for _, p := range patterns {
-		if strings.Contains(cmd, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isCryptoMining(cmd string) bool {
-	patterns := []string{
-		"XMRIG", "MINERD", "CPUMINER",
-		"STRATUM+TCP", "CRYPTONIGHT",
-		"RANDOMX", "KTHREADD",
-		"DOTA", ".X11-UNIX",
-	}
-	for _, p := range patterns {
-		if strings.Contains(cmd, p) {
-			return true
-		}
-	}
-	return false
+	_ = json.Unmarshal(data, &parsed)
+	return parsed.Command
 }
 
 func pruneWindow(

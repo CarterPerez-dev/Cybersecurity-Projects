@@ -7,27 +7,18 @@ Main.hs
 module Main (main) where
 
 import Aenebris.Config
-import Aenebris.Connection
-  ( defaultTimeoutConfig
-  , microsPerSecond
-  , tcUpstreamReadSeconds
-  )
+import Aenebris.Connection (defaultTimeoutConfig)
 import Aenebris.Proxy
-import Network.HTTP.Client
-  ( ManagerSettings(..)
-  , defaultManagerSettings
-  , newManager
-  , responseTimeoutMicro
-  )
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
-import System.IO (hPutStrLn, stderr)
+import System.IO (BufferMode(..), hPutStrLn, hSetBuffering, stderr, stdout)
 
 defaultConfigPath :: FilePath
 defaultConfigPath = "config.yaml"
 
 main :: IO ()
 main = do
+  mapM_ (`hSetBuffering` LineBuffering) [stdout, stderr]
   args <- getArgs
   let configPath = case args of
         (path:_) -> path
@@ -50,11 +41,4 @@ main = do
 
       Right () -> do
         putStrLn "Configuration loaded and validated successfully"
-        let upstreamMicros = tcUpstreamReadSeconds defaultTimeoutConfig
-                           * microsPerSecond
-            managerSettings = defaultManagerSettings
-              { managerResponseTimeout = responseTimeoutMicro upstreamMicros
-              }
-        manager    <- newManager managerSettings
-        proxyState <- initProxyState config manager
-        startProxy proxyState
+        initProxyState defaultTimeoutConfig config >>= startProxy

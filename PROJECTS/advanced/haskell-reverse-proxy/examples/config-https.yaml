@@ -2,7 +2,7 @@ version: 1
 
 # HTTPS with single certificate + HTTP redirect
 listen:
-  - port: 8080  # HTTP with redirect
+  - port: 8080  # HTTP, redirects to the HTTPS port below
     redirect_https: true
 
   - port: 8443  # HTTPS

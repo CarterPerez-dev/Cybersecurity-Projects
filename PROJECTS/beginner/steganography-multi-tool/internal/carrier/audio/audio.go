@@ -16,8 +16,6 @@ import (
 
 	"github.com/CarterPerez-dev/crypha/internal/bitio"
 	"github.com/CarterPerez-dev/crypha/internal/carrier"
-	goaudio "github.com/go-audio/audio"
-	"github.com/go-audio/wav"
 	"github.com/mewkiz/flac"
 )
 
@@ -28,26 +26,38 @@ const (
 	lengthPrefixBytes = 4
 	lengthPrefixBits  = lengthPrefixBytes * bitsPerByte
 
-	supportedBitDepth = 16
-	wavFormatPCM      = 1
+	supportedBitDepth   = 16
+	bytesPerSample      = supportedBitDepth / bitsPerByte
+	wavFormatPCM        = 1
+	wavFormatExtensible = 0xFFFE
 
 	riffTagBytes     = 4
 	riffSizeBytes    = 4
 	waveTagOffset    = riffTagBytes + riffSizeBytes
 	waveTagBytes     = 4
 	sniffHeaderBytes = waveTagOffset + waveTagBytes
+	chunkHeaderBytes = riffTagBytes + riffSizeBytes
 )
 
 var (
 	riffTag = []byte("RIFF")
 	waveTag = []byte("WAVE")
+	fmtTag  = []byte("fmt ")
+	dataTag = []byte("data")
 	flacTag = []byte("fLaC")
+
+	pcmSubFormat = [16]byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}
+
+	maxSamples = 1 << 29
 )
 
 var (
 	ErrEmptyPayload        = errors.New("crypha/audio: empty payload")
 	ErrUnsupportedFormat   = errors.New("crypha/audio: cover must be a 16-bit PCM WAV or a FLAC file")
 	ErrUnsupportedBitDepth = errors.New("crypha/audio: audio must be 16-bit, provide 16-bit PCM WAV or 16-bit FLAC")
+	ErrMalformedWAV        = errors.New("crypha/audio: WAV header is incomplete or invalid")
+	ErrMalformedFLAC       = errors.New("crypha/audio: FLAC frames have a different number of channels than the header says")
+	ErrTooManySamples      = errors.New("crypha/audio: FLAC covers over 536 million samples are not supported, convert the file to WAV first")
 	ErrNotPCM              = errors.New("crypha/audio: WAV must be uncompressed PCM")
 	ErrNoSamples           = errors.New("crypha/audio: cover contains no audio samples")
 	ErrPayloadTooLarge     = errors.New("crypha/audio: payload exceeds carrier capacity")
@@ -56,7 +66,7 @@ var (
 )
 
 type pcm struct {
-	samples     []int
+	samples     []int16
 	numChannels int
 	sampleRate  int
 }
@@ -97,7 +107,7 @@ func (audioCarrier) Hide(cover io.Reader, payload []byte, out io.Writer) error {
 		if rerr != nil {
 			return rerr
 		}
-		src.samples[slot] = (src.samples[slot] &^ 1) | int(bit)
+		src.samples[slot] = (src.samples[slot] &^ 1) | int16(bit)
 	}
 
 	return encodeWAV(out, src)
@@ -162,34 +172,6 @@ func decodeCover(data []byte) (pcm, error) {
 	}
 }
 
-func decodeWAV(data []byte) (pcm, error) {
-	dec := wav.NewDecoder(bytes.NewReader(data))
-	dec.ReadInfo()
-	if err := dec.Err(); err != nil {
-		return pcm{}, fmt.Errorf("crypha/audio: decode wav: %w", err)
-	}
-	if dec.WavAudioFormat != wavFormatPCM {
-		return pcm{}, ErrNotPCM
-	}
-	if dec.BitDepth != supportedBitDepth {
-		return pcm{}, ErrUnsupportedBitDepth
-	}
-
-	buf, err := dec.FullPCMBuffer()
-	if err != nil {
-		return pcm{}, fmt.Errorf("crypha/audio: read wav samples: %w", err)
-	}
-	if len(buf.Data) == 0 {
-		return pcm{}, ErrNoSamples
-	}
-
-	return pcm{
-		samples:     buf.Data,
-		numChannels: buf.Format.NumChannels,
-		sampleRate:  buf.Format.SampleRate,
-	}, nil
-}
-
 func decodeFLAC(data []byte) (pcm, error) {
 	stream, err := flac.New(bytes.NewReader(data))
 	if err != nil {
@@ -202,7 +184,8 @@ func decodeFLAC(data []byte) (pcm, error) {
 	}
 
 	numChannels := int(stream.Info.NChannels)
-	samples := make([]int, 0, int(stream.Info.NSamples)*numChannels)
+	claimed := stream.Info.NSamples * uint64(numChannels)
+	samples := make([]int16, 0, min(claimed, uint64(len(data))))
 	for {
 		f, ferr := stream.ParseNext()
 		if ferr == io.EOF {
@@ -211,13 +194,16 @@ func decodeFLAC(data []byte) (pcm, error) {
 		if ferr != nil {
 			return pcm{}, fmt.Errorf("crypha/audio: read flac frame: %w", ferr)
 		}
-		if len(f.Subframes) == 0 {
-			continue
+		if len(f.Subframes) != numChannels {
+			return pcm{}, ErrMalformedFLAC
 		}
 		block := len(f.Subframes[0].Samples)
+		if len(samples)+block*numChannels > maxSamples {
+			return pcm{}, ErrTooManySamples
+		}
 		for i := 0; i < block; i++ {
 			for _, sub := range f.Subframes {
-				samples = append(samples, int(sub.Samples[i]))
+				samples = append(samples, int16(sub.Samples[i]))
 			}
 		}
 	}
@@ -230,25 +216,6 @@ func decodeFLAC(data []byte) (pcm, error) {
 		numChannels: numChannels,
 		sampleRate:  int(stream.Info.SampleRate),
 	}, nil
-}
-
-func encodeWAV(out io.Writer, src pcm) error {
-	ws := &memWriteSeeker{}
-	enc := wav.NewEncoder(ws, src.sampleRate, supportedBitDepth, src.numChannels, wavFormatPCM)
-	buf := &goaudio.IntBuffer{
-		Format:         &goaudio.Format{NumChannels: src.numChannels, SampleRate: src.sampleRate},
-		Data:           src.samples,
-		SourceBitDepth: supportedBitDepth,
-	}
-	if err := enc.Write(buf); err != nil {
-		return fmt.Errorf("crypha/audio: encode wav: %w", err)
-	}
-	if err := enc.Close(); err != nil {
-		return fmt.Errorf("crypha/audio: finalize wav: %w", err)
-	}
-
-	_, err := out.Write(ws.buf)
-	return err
 }
 
 func capacityFromSlots(slots int) int {
@@ -266,7 +233,7 @@ func frame(payload []byte) []byte {
 	return framed
 }
 
-func readBits(samples []int, startSlot, count int) []byte {
+func readBits(samples []int16, startSlot, count int) []byte {
 	writer := bitio.NewWriter()
 	for slot := startSlot; slot < startSlot+count; slot++ {
 		writer.WriteBit(byte(samples[slot] & 1))

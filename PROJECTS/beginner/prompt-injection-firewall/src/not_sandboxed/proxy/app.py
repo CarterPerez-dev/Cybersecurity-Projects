@@ -3,13 +3,14 @@
 app.py
 """
 
+import json
 import logging
 import secrets
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from pydantic import BaseModel, ConfigDict
 
 from not_sandboxed import config
@@ -36,6 +37,7 @@ class ChatRequest(BaseModel):
 
     model: str = config.PROXY_MODEL_NAME
     messages: list[ChatMessage] = []
+    stream: bool | None = None
 
 
 def _verdict_payload(verdict: Verdict) -> dict[str, Any]:
@@ -55,41 +57,95 @@ def _verdict_payload(verdict: Verdict) -> dict[str, Any]:
     }
 
 
+def _identifier(prefix: str) -> str:
+    return f"{prefix}{secrets.token_hex(config.PROXY_ID_BYTES)}"
+
+
+def _message(reply: AgentReply, *, stream: bool) -> dict[str, Any]:
+    if not reply.tool_calls:
+        return {"role": "assistant", "content": reply.text}
+
+    return {
+        "role":
+        "assistant",
+        "content":
+        reply.text or None,
+        "tool_calls": [
+            {
+                **({
+                    "index": index
+                } if stream else {}),
+                "id":
+                _identifier(config.PROXY_CALL_ID_PREFIX),
+                "type":
+                "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": json.dumps(call.args),
+                },
+            } for index, call in enumerate(reply.tool_calls)
+        ],
+    }
+
+
 def _completion(
-    text: str,
+    reply: AgentReply,
     finish_reason: str,
     verdict: Verdict,
-) -> dict[str,
-          Any]:
-    return {
-        "id":
-        f"{config.PROXY_ID_PREFIX}"
-        f"{secrets.token_hex(config.PROXY_ID_BYTES)}",
-        "object":
-        config.PROXY_OBJECT_NAME,
-        "created":
-        int(time.time()),
-        "model":
-        config.PROXY_MODEL_NAME,
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": text,
-                },
-                "finish_reason": finish_reason,
-                "logprobs": None,
-            }
-        ],
-        "usage": {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-        },
-        config.PROXY_VERDICT_FIELD:
-        _verdict_payload(verdict),
-    }
+    *,
+    stream: bool,
+) -> Response:
+    """
+    Send a reply in the shape the client asked for
+
+    A streaming client gets all of it in one chunk, because egress has
+    to see the whole reply before any of it leaves. The body is escaped
+    to ASCII, because a model can emit half a surrogate pair and UTF-8
+    cannot carry one
+    """
+    body = json.dumps(
+        {
+            "id":
+            _identifier(config.PROXY_ID_PREFIX),
+            "object":
+            config.PROXY_CHUNK_NAME if stream else config.PROXY_OBJECT_NAME,
+            "created":
+            int(time.time()),
+            "model":
+            config.PROXY_MODEL_NAME,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta" if stream else "message": _message(reply,
+                                                               stream = stream),
+                    "finish_reason": finish_reason,
+                    "logprobs": None,
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+            },
+            config.PROXY_VERDICT_FIELD:
+            _verdict_payload(verdict),
+        }
+    )
+    if stream:
+        return Response(
+            config.PROXY_STREAM.format(chunk = body),
+            media_type = config.STREAM_MEDIA_TYPE,
+        )
+    return Response(body, media_type = config.JSON_MEDIA_TYPE)
+
+
+def _refusal(verdict: Verdict, *, stream: bool) -> Response:
+    return _completion(
+        AgentReply(text = config.PROXY_BLOCK_MESSAGE),
+        config.PROXY_FINISH_REASON_BLOCKED,
+        verdict,
+        stream = stream,
+    )
 
 
 def build_app(
@@ -101,9 +157,12 @@ def build_app(
 ) -> FastAPI:
     """
     Build the OpenAI-compatible proxy, announcing on the way up that
-    provenance here is inferred rather than declared
+    provenance here is inferred rather than declared, and that nothing
+    but the scripted agent answers when no upstream was given
     """
     _log.warning(config.PROXY_WEAK_MODE_WARNING)
+    if upstream is None:
+        _log.warning(config.PROXY_SCRIPTED_AGENT_WARNING)
 
     app = FastAPI(title = config.PROXY_MODEL_NAME)
     agent = upstream or MockAgent(
@@ -121,35 +180,28 @@ def build_app(
         }
 
     @app.post("/v1/chat/completions")
-    def completions(request: ChatRequest) -> dict[str, Any]:
+    def completions(request: ChatRequest) -> Response:
+        stream = bool(request.stream)
         ctx = infer_context(request.messages)
 
         inbound = firewall.inspect(ctx)
         log.write(inbound, ctx)
 
         if inbound.decision is Decision.BLOCK:
-            return _completion(
-                config.PROXY_BLOCK_MESSAGE,
-                config.PROXY_FINISH_REASON_BLOCKED,
-                inbound,
-            )
+            return _refusal(inbound, stream = stream)
 
         reply = _ask(agent, firewall, ctx)
         outbound = firewall.inspect_egress(reply, ctx)
         log.write(outbound, ctx)
 
         if outbound.decision is Decision.BLOCK:
-            return _completion(
-                config.PROXY_BLOCK_MESSAGE,
-                config.PROXY_FINISH_REASON_BLOCKED,
-                outbound,
-            )
+            return _refusal(outbound, stream = stream)
 
-        return _completion(
-            reply.text,
-            config.PROXY_FINISH_REASON_OK,
-            outbound,
+        finish_reason = (
+            config.PROXY_FINISH_REASON_TOOLS
+            if reply.tool_calls else config.PROXY_FINISH_REASON_OK
         )
+        return _completion(reply, finish_reason, outbound, stream = stream)
 
     return app
 

@@ -12,12 +12,15 @@ from pydantic import (
 from config import (
     UserRole,
     FULL_NAME_MAX_LENGTH,
-    PASSWORD_MAX_LENGTH,
-    PASSWORD_MIN_LENGTH,
 )
 from core.base_schema import (
     BaseSchema,
     BaseResponseSchema,
+)
+from core.field_types import (
+    NewPassword,
+    NormalizedEmail,
+    require_value,
 )
 
 
@@ -25,24 +28,9 @@ class UserCreate(BaseSchema):
     """
     Schema for user registration
     """
-    email: EmailStr
-    password: str = Field(
-        min_length = PASSWORD_MIN_LENGTH,
-        max_length = PASSWORD_MAX_LENGTH
-    )
+    email: NormalizedEmail
+    password: NewPassword
     full_name: str | None = Field(default = None, max_length = FULL_NAME_MAX_LENGTH)
-
-    @field_validator("password")
-    @classmethod
-    def validate_password_strength(cls, v: str) -> str:
-        """
-        Ensure password has minimum complexity
-        """
-        if not any(c.isupper() for c in v):
-            raise ValueError("Password must contain at least one uppercase letter")
-        if not any(c.isdigit() for c in v):
-            raise ValueError("Password must contain at least one digit")
-        return v
 
 
 class UserUpdate(BaseSchema):
@@ -56,21 +44,25 @@ class UserUpdateAdmin(UserUpdate):
     """
     Schema for admin updating user
     """
-    email: EmailStr | None = None
+    email: NormalizedEmail | None = None
     is_active: bool | None = None
     is_verified: bool | None = None
     role: UserRole | None = None
+
+    refuse_null = field_validator(
+        "email",
+        "is_active",
+        "is_verified",
+        "role",
+    )(require_value)
 
 
 class AdminUserCreate(BaseSchema):
     """
     Schema for admin creating a user
     """
-    email: EmailStr
-    password: str = Field(
-        min_length = PASSWORD_MIN_LENGTH,
-        max_length = PASSWORD_MAX_LENGTH
-    )
+    email: NormalizedEmail
+    password: NewPassword
     full_name: str | None = Field(default = None, max_length = FULL_NAME_MAX_LENGTH)
     role: UserRole = UserRole.USER
     is_active: bool = True

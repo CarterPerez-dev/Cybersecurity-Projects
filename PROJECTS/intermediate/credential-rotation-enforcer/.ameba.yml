@@ -5,12 +5,22 @@
 # - Naming/BlockParameterName: idiomatic Crystal uses short block params like |c|, |b|
 # - Lint/NotNil: .not_nil! used as explicit runtime contract assertion after upstream
 #   validation; raising NilAssertionError is the desired crash mode for misconfiguration
+# - Style/VerboseBlock in policies/: a match block names its credential, so that a rule with
+#   one condition reads like a rule with three
+# - Style/HeredocIndent: a page of text starts where its marker does, SQL is indented
 # Raised thresholds match the natural shape of dispatch/subscriber handlers
 Naming/BlockParameterName:
   Enabled: false
 
+Style/HeredocIndent:
+  Enabled: false
+
 Lint/NotNil:
   Enabled: false
+
+Style/VerboseBlock:
+  Excluded:
+    - policies/*
 
 Metrics/CyclomaticComplexity:
   MaxComplexity: 20

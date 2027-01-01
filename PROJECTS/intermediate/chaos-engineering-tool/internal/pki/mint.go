@@ -137,19 +137,27 @@ func leafTemplate(host string, now time.Time, days int) (
 		return nil, err
 	}
 
-	return &x509.Certificate{
+	template := &x509.Certificate{
 		SerialNumber: number,
 		Subject:      pkix.Name{CommonName: host},
-		DNSNames:     []string{host},
-
-		// A loopback IP SAN, so NoIPSAN has something to REMOVE.
-		IPAddresses: []net.IP{net.ParseIP(loopbackSAN)},
-
-		NotBefore: now.Add(-clockSlack),
-		NotAfter:  now.AddDate(0, 0, days),
+		NotBefore:    now.Add(-clockSlack),
+		NotAfter:     now.AddDate(0, 0, days),
 		KeyUsage: x509.KeyUsageDigitalSignature |
 			x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-	}, nil
+	}
+
+	// A client that dials an address looks for it among the IP SANs alone.
+	if address := net.ParseIP(host); address != nil {
+		template.IPAddresses = []net.IP{address}
+
+		return template, nil
+	}
+
+	// The loopback IP SAN is there for NoIPSAN to have something to REMOVE.
+	template.DNSNames = []string{host}
+	template.IPAddresses = []net.IP{net.ParseIP(loopbackSAN)}
+
+	return template, nil
 }

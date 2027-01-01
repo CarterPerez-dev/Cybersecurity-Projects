@@ -27,6 +27,7 @@ type DShieldEnrichment struct {
 	Actor          string
 }
 
+// Lookup returns what it has found, also together with an error.
 type Enricher interface {
 	Lookup(ctx context.Context, ip string) (DShieldEnrichment, error)
 }
@@ -108,11 +109,17 @@ func (c *Collector) tick(ctx context.Context) {
 		return
 	}
 
+	var failed error
 	merged := map[string]json.RawMessage{"ts": tsRaw}
 	for _, s := range snaps {
 		payload := s.Payload
 		if s.Kind == KindTopIPs {
-			payload = c.enrichSources(ctx, payload)
+			enriched, eerr := c.enrichSources(ctx, payload)
+			if eerr != nil {
+				c.logger.Warn("dshield enrichment failed", "err", eerr)
+				failed = eerr
+			}
+			payload = enriched
 		}
 		if perr := c.cfg.Persister.PutSnapshot(
 			ctx,
@@ -121,6 +128,7 @@ func (c *Collector) tick(ctx context.Context) {
 			payload,
 		); perr != nil {
 			c.logger.Warn("dshield persist failed", "kind", s.Kind, "err", perr)
+			failed = perr
 		}
 		merged[s.Kind] = payload
 	}
@@ -138,38 +146,44 @@ func (c *Collector) tick(ctx context.Context) {
 		Source:    Name,
 		Payload:   json.RawMessage(body),
 	})
+	if failed != nil {
+		c.cfg.State.RecordError(ctx, Name, failed.Error())
+		return
+	}
 	c.cfg.State.RecordSuccess(ctx, Name, 1)
 }
 
 func (c *Collector) enrichSources(
 	ctx context.Context,
 	raw json.RawMessage,
-) json.RawMessage {
+) (json.RawMessage, error) {
 	if c.cfg.Enricher == nil {
-		return raw
+		return raw, nil
 	}
 	var srcs []RawSource
 	if err := json.Unmarshal(raw, &srcs); err != nil {
-		return raw
+		return raw, err
 	}
+	var failed error
 	enriched := make([]EnrichedSource, 0, len(srcs))
 	for _, s := range srcs {
-		e := EnrichedSource{
-			Rank:    s.Rank,
-			Source:  s.Source,
-			Reports: s.Reports,
-			Targets: s.Targets,
+		info, err := c.cfg.Enricher.Lookup(ctx, s.Source)
+		if err != nil {
+			failed = err
 		}
-		if info, err := c.cfg.Enricher.Lookup(ctx, s.Source); err == nil {
-			e.Country = info.Country
-			e.Classification = info.Classification
-			e.Actor = info.Actor
-		}
-		enriched = append(enriched, e)
+		enriched = append(enriched, EnrichedSource{
+			Rank:           s.Rank,
+			Source:         s.Source,
+			Reports:        s.Reports,
+			Targets:        s.Targets,
+			Country:        info.Country,
+			Classification: info.Classification,
+			Actor:          info.Actor,
+		})
 	}
 	out, err := json.Marshal(enriched)
 	if err != nil {
-		return raw
+		return raw, err
 	}
-	return out
+	return out, failed
 }

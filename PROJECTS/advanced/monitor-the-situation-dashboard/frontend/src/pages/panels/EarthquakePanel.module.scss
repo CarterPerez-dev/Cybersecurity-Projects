@@ -13,18 +13,26 @@
   text-transform: uppercase;
   color: var(--fg-3);
   text-align: left;
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) var(--col-px);
   border-bottom: 1px solid var(--fg-4);
   font-weight: 400;
 }
 
 .table tbody td {
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) var(--col-px);
   font-size: var(--type-body);
   color: var(--fg-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.table tr > :first-child {
+  padding-left: var(--row-px);
+}
+
+.table tr > :last-child {
+  padding-right: var(--row-px);
 }
 
 .table tbody tr:hover {
@@ -34,12 +42,11 @@
 .mag {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  width: 16%;
+  width: calc(4ch + var(--row-px) + var(--col-px));
   text-align: right;
 }
 
 .place {
-  width: 64%;
   color: var(--fg-1);
 }
 
@@ -47,7 +54,7 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--fg-3);
-  width: 20%;
+  width: calc(4ch + var(--col-px) + var(--row-px));
   text-align: right;
 }
 

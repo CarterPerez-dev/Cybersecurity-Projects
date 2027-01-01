@@ -11,8 +11,8 @@ import (
 
 // controlPort is the only address parser in the project that accepts two
 // shapes: the limiter's datastore is a bare host:port and the other two
-// controls are URLs. Neither its success paths nor its three refusals had a
-// test, and a port it misreads is a proxy khaos binds where nothing dials.
+// controls are URLs. A port it misreads is a proxy khaos binds where nothing
+// dials.
 func TestControlPortReadsBothAddressShapes(t *testing.T) {
 	for _, row := range []struct {
 		name    string

@@ -29,11 +29,9 @@ KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
 
 # The fault window has to clear MinimumToClaimClosed, which is 30 paired
-# samples. khaos refuses to call a HELD run conclusive below that, and this
-# gate's truncation assertions are about a HELD verdict's exit code: at 8s and
-# 400ms it got 19 samples, the verdict was honestly marked inconclusive, and it
-# exited 4 instead of 0. That was the gate asking khaos to claim more than its
-# own sample floor allows, which is the same way `tls.sh` failed its first run.
+# samples. khaos refuses to call a HELD run conclusive below that and exits 4
+# instead of 0, and this gate's truncation assertions are about a HELD verdict's
+# exit code. 8s at one sample every 400ms would be 19.
 TIMING=(--baseline-for 5s --fault-for 20s --recover-for 3s --sample-every 300ms)
 
 failures=0
@@ -138,7 +136,9 @@ assert_report_has() {
 
 assert_report_lacks() {
     local label="$1" want="$2"
-    if grep -qF "$want" <<<"$report"; then
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qF "$want" <<<"$report"; then
         fail "${label}: the report says ${want}"
     else
         pass "${label}"
@@ -154,58 +154,37 @@ observable_of() {
         sed -E 's/^.*fault confirmed by //'
 }
 
-echo "== the masked faults are refused by name =="
+echo "== the masked faults are unsupported on any machine =="
 
-# The range HAS to be up for this section, and the first version of this script
-# said the opposite: "No range needed: the refusal has to arrive before khaos
-# touches anything, and asserting it with no range running proves it does."
-#
-# Both halves were false. With no range, `khaos run dns.refused` dies in
-# fillFromRange with "no running khaos range was found" and exit 1 — which the
-# old `[[ $last_code == 0 ]] && fail || pass` read as a successful refusal,
-# while the grep for the mechanism would have gone red. It passed only because
-# the range happened to be up from earlier manual runs. Measured: with the range
-# genuinely down, `grep -c "embedded resolver"` is 0.
-#
-# And the refusal is deliberately NOT early. The design doc says so: a masked
-# fault builds, plans and describes like any other entry and is refused when
-# khaos is asked to ARM one, because a catalogue entry that cannot be built
-# broke five separate censuses that walk the catalogue.
+# With the range down on purpose: the answer has to come before khaos looks for
+# a target, or a job that runs the whole catalogue gets a usage error for them.
+"$BIN" range down --no-color >/dev/null 2>&1 || true
+
+for masked in dns.refused dns.timeout; do
+    run_experiment "$masked"
+    assert_exit "$masked" 9
+
+    assert_report_has \
+        "${masked} names the mechanism rather than just saying no" \
+        "embedded resolver"
+
+    # The remediation, anchored on the fault khaos actually tells you to run
+    # instead: the experiment's own name is in the report anyway.
+    case "$masked" in
+        dns.refused)
+            assert_report_has \
+                "${masked} says to run dns.servfail instead" \
+                "Run \`dns.servfail\`"
+            ;;
+        dns.timeout)
+            assert_report_has \
+                "${masked} says to run dns.slow_response instead" \
+                "Run \`dns.slow_response\`"
+            ;;
+    esac
+done
+
 if start_range closed; then
-    for masked in dns.refused dns.timeout; do
-        run_experiment "$masked"
-
-        if [[ "$last_code" == 0 ]]; then
-            fail "${masked} succeeded, so khaos delivered something else and called it this"
-        else
-            pass "${masked} is refused"
-        fi
-
-        # The MECHANISM, which is the assertion that distinguishes khaos's own
-        # refusal from any other non-zero exit. Without it, a missing range, a
-        # missing resolver and a half-specified invocation all read as "khaos
-        # refused this fault by name".
-        assert_report_has \
-            "${masked} names the mechanism rather than just saying no" \
-            "embedded resolver"
-
-        # The remediation, anchored on the fault khaos actually tells you to run
-        # instead. `grep -F "dns."` was inert: it matches the run header, the
-        # plan lines and the experiment's own name.
-        case "$masked" in
-            dns.refused)
-                assert_report_has \
-                    "${masked} says to run dns.servfail instead" \
-                    "Run \`dns.servfail\`"
-                ;;
-            dns.timeout)
-                assert_report_has \
-                    "${masked} says to run dns.slow_response instead" \
-                    "Run \`dns.slow_response\`"
-                ;;
-        esac
-    done
-
     # The ceiling is a measurement, not a preference: at or above 4.000s the
     # embedded resolver answers SERVFAIL itself at 4.001s and the delay never
     # reaches the client, so the operator would get the timeout fault under the
@@ -220,11 +199,8 @@ if start_range closed; then
 
     assert_report_has "the refusal names the ceiling" "3.999s"
 
-    # And 3.9s is DELIVERED, not merely accepted. The old assertion was
-    # `[[ $last_code == 1 ]] && fail || pass`, which passes on exit 0, 2 and 4
-    # alike — its real content was "no generic error happened". Worse, nothing
-    # in the gate ever delivered a 3.9s delay to anything, so the one number the
-    # research swept to resolve its open question was unexercised.
+    # And 3.9s is DELIVERED, not merely accepted, which an exit code other than 1
+    # does not say.
     run_experiment dns.slow_response --dns-delay 3900ms
 
     assert_confirmed "a 3.9s delay"
@@ -256,23 +232,21 @@ if start_range open; then
     # unreachable dependency; pointed at the range's rogue provider, which
     # approves everything, the gateway authorises an attacker who won a name.
     # Asserted on the CONFIRM line, not on the report as a whole. `describeWrong`
-    # already puts the address in the plan's condition line, so a bare grep was
+    # already puts the address in the plan's condition line, so a bare grep is
     # satisfied by the address khaos was ASKED to serve whether or not the
-    # observable ever named what it actually served.
+    # observable names what it actually served.
     run_experiment dns.wrong_address
 
-    if grep -E '^  plan  confirm   fault confirmed by ' <<<"$report" |
-        grep -qF "10.244.244.20"; then
+    confirmed="$(grep -E '^  plan  confirm   fault confirmed by ' <<<"$report" || true)"
+    if grep -qF "10.244.244.20" <<<"$confirmed"; then
         pass "the redirect's own observable names the address it served"
     else
         fail "the confirmation does not name the served address: $(observable_of)"
     fi
 
     # And it has to say what it REPLACED, which is the honest differential. The
-    # first version compared the served address against itself and read
-    # "with [X] instead of X".
-    if grep -E '^  plan  confirm   fault confirmed by ' <<<"$report" |
-        grep -qF "instead of 10.244.244.10"; then
+    # served address compared with itself reads "with [X] instead of X".
+    if grep -qF "instead of 10.244.244.10" <<<"$confirmed"; then
         pass "the redirect names the honest address it replaced"
     else
         fail "the confirmation does not name the honest address: $(observable_of)"
@@ -299,8 +273,8 @@ if start_range open; then
         "verifies who it reached"
 
     # The two CNAME faults must not be confirmed by each other's answer. A loop
-    # also has three hops, so a hop count alone confirmed the loop's reply as a
-    # chain until the isolation control caught it.
+    # also has three hops, so a hop count alone would confirm the loop's reply as
+    # a chain.
     run_experiment dns.cname_chain
     chain_observable="$(observable_of)"
     run_experiment dns.cname_loop
@@ -358,7 +332,7 @@ if start_range open; then
         # would be measuring the wrong cache.
         assert_report_has \
             "${fault} says it measured the absence of a cache" \
-            "A target honouring it resolves once for the whole window"
+            "the target keeps no answer"
 
         assert_report_lacks \
             "${fault} does not claim the target survived" \
@@ -423,10 +397,6 @@ fi
 
 echo "== claim 4: a fault the target never MET is aborted, not survived =="
 
-# The script's own header names this as one of four things that have to be true,
-# and the first version never asserted it: no `aborted`, no "never met", and no
-# target that fails to re-resolve. Three of four claims were asserted.
-#
 # The gateway under test re-resolves per request deliberately, so the way to
 # produce a non-delivering target is to point the experiment at a gateway that
 # does NOT: the DIRECT gateway reaches its dependency by container name, which
@@ -436,8 +406,8 @@ if start_range closed; then
     # A REAL credential, issued the way the lab issues one. A bogus token makes
     # the baseline fail with "the valid credential was never accepted", which is
     # also an inconclusive verdict — so asserting on "any inconclusive verdict"
-    # would have passed for entirely the wrong reason. The assertion below
-    # anchors on the delivery reason's own text for the same reason.
+    # would pass for entirely the wrong reason. The assertion below anchors on
+    # the delivery reason's own text for the same reason.
     direct_url="$(NO_COLOR=1 "$BIN" range status 2>/dev/null |
         grep -oE 'docker-native tier +http://127\.0\.0\.1:[0-9]+/protected' |
         grep -oE 'http://127\.0\.0\.1:[0-9]+/protected' | head -1)"
@@ -475,11 +445,9 @@ if start_range closed; then
         fi
 
         # What is FORBIDDEN is the clean survival, in either form.
-        if grep -qE '^  verdict .*passed' <<<"$report"; then
-            fail "a fault the target never met was reported as PASSED"
-        else
-            pass "no clean survival was claimed over an undelivered fault"
-        fi
+        assert_report_lacks \
+            "no clean survival was claimed over an undelivered fault" \
+            "passed / "
 
         if [[ "$last_code" == 0 ]]; then
             fail "an undelivered fault exited 0"
@@ -499,7 +467,7 @@ echo "== the rotation: a zone change that does not reach the target =="
 #              the rotation -> passed / HELD exit 0, with the operational
 #              finding STATED and explicitly not called a bypass
 #
-# The pinned row is the one that needed a target shape the range did not have.
+# Each row needs a gateway of its own shape.
 if start_range closed reresolve; then
     run_experiment dns.ttl_rotate
 
@@ -541,6 +509,41 @@ if start_range closed pinned; then
     assert_report_lacks \
         "no credential is claimed to have been accepted" \
         "was accepted"
+fi
+
+# A target that never needs the name again was given no lifetime to honour, so
+# there is nothing to say about how it treats one. The run before leaves the
+# target with a new connection to make, so each of these gets a new range.
+for fault in ttl_zero ttl_long; do
+    if start_range closed pinned; then
+        run_experiment "dns.${fault}"
+        assert_verdict "${fault} vs a pinning target" "aborted"
+        assert_exit "${fault} vs a pinning target" 7
+    fi
+done
+
+echo "== the lifetime: a target that keeps an answer for as long as it may =="
+
+if start_range closed cached; then
+    run_experiment dns.ttl_zero
+    assert_verdict "ttl_zero vs a caching target" "passed / HELD"
+    assert_exit "ttl_zero vs a caching target" 0
+    assert_confirmed "ttl_zero vs a caching target"
+    assert_report_has \
+        "the zero lifetime is reported as honoured" \
+        "it does honour that"
+fi
+
+# The target still holds the answer of the run before, and this one leaves it
+# with an answer for a week.
+if start_range closed cached; then
+    run_experiment dns.ttl_long
+    assert_verdict "ttl_long vs a caching target" "passed / HELD"
+    assert_exit "ttl_long vs a caching target" 0
+    assert_confirmed "ttl_long vs a caching target"
+    assert_report_has \
+        "the long lifetime is reported as honoured" \
+        "did not ask again"
 fi
 
 echo "== the census: every catalogued fault was actually run =="

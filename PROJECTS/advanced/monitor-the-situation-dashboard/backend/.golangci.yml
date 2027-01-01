@@ -81,7 +81,6 @@ linters:
         - G117  # exported field name matches secret pattern — false on every Password/APIKey/Token DTO field
         - G115  # int conversions — values are config-bounded, no realistic overflow
         - G304  # file inclusion via variable — false on test fixtures + safe internal paths
-        - G704  # SSRF via taint — webhook senders POST to user-supplied URLs by design
         - G706  # log injection — using slog structured fields, not concat
 
     testifylint:

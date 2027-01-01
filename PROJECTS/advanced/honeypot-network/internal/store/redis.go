@@ -4,9 +4,10 @@ redis.go
 
 Redis Streams client for real-time event streaming
 
-Publishes honeypot events to a capped Redis stream for consumption
-by the WebSocket API. Also provides sliding window counters and
-session caching for the dashboard stats endpoints.
+Publishes honeypot events to a capped Redis stream, from which other
+programs can read them. The dashboard does not depend on it, because
+the WebSocket API reads the in-process feed. Also provides a reader
+for the stream and expiring counters.
 */
 
 package store
@@ -29,23 +30,23 @@ type RedisStreamer struct {
 }
 
 func NewRedisStreamer(
-	url, password string,
+	cfg config.StreamConfig,
 ) (*RedisStreamer, error) {
-	opts, err := redis.ParseURL(url)
+	opts, err := redis.ParseURL(cfg.URL)
 	if err != nil {
 		return nil, fmt.Errorf("parsing redis url: %w", err)
 	}
 
-	if password != "" {
-		opts.Password = password
+	if cfg.Password != "" {
+		opts.Password = cfg.Password
 	}
 
 	client := redis.NewClient(opts)
 
 	return &RedisStreamer{
 		client:    client,
-		streamKey: config.DefaultRedisStreamKey,
-		maxLen:    config.DefaultRedisMaxLen,
+		streamKey: cfg.StreamKey,
+		maxLen:    cfg.MaxLen,
 	}, nil
 }
 

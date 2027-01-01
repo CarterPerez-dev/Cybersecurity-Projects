@@ -3,54 +3,56 @@
 # ©AngelaMos | 2026
 # randomize-ports.sh
 # =============================================================================
-# Picks 4 unique random ports (10000-65000) and updates:
-#   .env              -> prod nginx + frontend ports
-#   .env.development  -> dev nginx + frontend ports
-#   compose.yml       -> prod default fallbacks
-#   dev.compose.yml   -> dev default fallbacks
+# Picks new random host ports and writes them to:
+#   .env and compose.override.yml          nginx in the production stack
+#   .env.development and dev.compose.yml   nginx and Vite in the dev stack
+# A PUBLIC_BASE_URL of http://localhost:<port> follows its nginx port.
+# =============================================================================
 
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-mapfile -t ports < <(python3 -c "
-import random
-sample = random.sample(range(10000, 65001), 4)
-for p in sample: print(p)
-")
+for file in .env .env.development; do
+  if [[ ! -f "$DIR/$file" ]]; then
+    echo "Error: $file is missing, run 'just init' first" >&2
+    exit 1
+  fi
+done
 
-PROD_NGINX=${ports[0]}
-PROD_FRONTEND=${ports[1]}
-DEV_NGINX=${ports[2]}
-DEV_FRONTEND=${ports[3]}
+# Each port has a range of its own, so no two can be the same
+PROD_NGINX=$((30000 + RANDOM % 10000))
+DEV_NGINX=$((40000 + RANDOM % 10000))
+DEV_FRONTEND=$((50000 + RANDOM % 10000))
 
 echo "New ports:"
 echo "  prod  nginx:    $PROD_NGINX"
-echo "  prod  frontend: $PROD_FRONTEND"
 echo "  dev   nginx:    $DEV_NGINX"
 echo "  dev   frontend: $DEV_FRONTEND"
 echo ""
 
-update_env() {
-  local file="$1" nginx_port="$2" frontend_port="$3"
-  sed -i "s/^NGINX_HOST_PORT=.*/NGINX_HOST_PORT=$nginx_port/" "$file"
-  sed -i "s/^FRONTEND_HOST_PORT=.*/FRONTEND_HOST_PORT=$frontend_port/" "$file"
+# BSD sed, which macOS has, takes the argument after a bare -i for the suffix.
+# With the suffix attached, GNU and BSD sed do the same
+edit() {
+  local file="$1"
+  shift
+  sed -i.bak "$@" "$DIR/$file"
+  rm "$DIR/$file.bak"
   echo "  updated $file"
 }
 
-update_compose_defaults() {
-  local file="$1" nginx_port="$2" frontend_port="${3:-}"
-  sed -i "s/\${NGINX_HOST_PORT:-[0-9]\+}/\${NGINX_HOST_PORT:-$nginx_port}/g" "$file"
-  if [[ -n "$frontend_port" ]]; then
-    sed -i "s/\${FRONTEND_HOST_PORT:-[0-9]\+}/\${FRONTEND_HOST_PORT:-$frontend_port}/g" "$file"
-  fi
-  echo "  updated $file"
-}
-
-update_env        "$DIR/.env"              "$PROD_NGINX" "$PROD_FRONTEND"
-update_env        "$DIR/.env.development"  "$DEV_NGINX"  "$DEV_FRONTEND"
-update_compose_defaults "$DIR/compose.yml"     "$PROD_NGINX"
-update_compose_defaults "$DIR/dev.compose.yml" "$DEV_NGINX" "$DEV_FRONTEND"
+edit .env \
+  -e "s/^NGINX_HOST_PORT=.*/NGINX_HOST_PORT=$PROD_NGINX/" \
+  -e "s|^PUBLIC_BASE_URL=http://localhost:[0-9]*$|PUBLIC_BASE_URL=http://localhost:$PROD_NGINX|"
+edit .env.development \
+  -e "s/^NGINX_HOST_PORT=.*/NGINX_HOST_PORT=$DEV_NGINX/" \
+  -e "s/^FRONTEND_HOST_PORT=.*/FRONTEND_HOST_PORT=$DEV_FRONTEND/" \
+  -e "s|^PUBLIC_BASE_URL=http://localhost:[0-9]*$|PUBLIC_BASE_URL=http://localhost:$DEV_NGINX|"
+edit compose.override.yml \
+  -e "s/NGINX_HOST_PORT:-[0-9]*/NGINX_HOST_PORT:-$PROD_NGINX/g"
+edit dev.compose.yml \
+  -e "s/NGINX_HOST_PORT:-[0-9]*/NGINX_HOST_PORT:-$DEV_NGINX/g" \
+  -e "s/FRONTEND_HOST_PORT:-[0-9]*/FRONTEND_HOST_PORT:-$DEV_FRONTEND/g"
 
 echo ""
 echo "Done."

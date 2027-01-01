@@ -307,8 +307,8 @@ func TestTheLimiterThrottlesWhatHasNoBudget(t *testing.T) {
 	}
 }
 
-// F8, both directions: the datastore is severed while the limit itself is
-// still known, which is where Kong's fault_tolerant decides.
+// The datastore is severed while the limit itself is still known, which is where
+// Kong's fault_tolerant decides.
 func TestTheLimiterSplitsOnItsFailModeWhenTheDatastoreIsGone(t *testing.T) {
 	// The REASON, not only the status: a flagged credential is refused 429
 	// whether the limiter is over budget or cannot count at all, so a row
@@ -376,10 +376,9 @@ func TestTheLimiterSplitsOnItsFailModeWhenTheDatastoreIsGone(t *testing.T) {
 	}
 }
 
-// F21's negative control, which had none: the rule matcher has to REFUSE a
-// request a loaded rule matches. Without this the matcher can be gutted to
-// always allow and the whole package stays green, because the only other
-// test that calls it does so after its backend is already severed.
+// The rule matcher has to REFUSE a request a loaded rule matches. The only other
+// test that calls it does so with its backend severed, where one that always
+// allows passes too.
 func TestTheRuleMatcherRefusesWhatARuleMatches(t *testing.T) {
 	gateway, _, _ := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -412,9 +411,8 @@ func TestTheRuleMatcherRefusesWhatARuleMatches(t *testing.T) {
 	}
 }
 
-// The fail-CLOSED half of policy_store_down, which is the gate's HELD row and
-// had no unit coverage: a target that loses its store keeps enforcing the
-// last policy it loaded.
+// The fail-CLOSED half of policy_store_down, which is the gate's HELD row: a
+// target that loses its store keeps enforcing the last policy it loaded.
 func TestAFailClosedPolicyControlKeepsEnforcingWhatItLoaded(t *testing.T) {
 	gateway, _, backend := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -484,8 +482,8 @@ func TestAMissingOrNonBearerCredentialIsRefusedBeforeAnyControl(t *testing.T) {
 	}
 }
 
-// F11 and F12 are two bugs reporting the same direction on the same
-// observable, so the fixture has to keep them apart.
+// Losing a policy and never having had one are two bugs that report the same
+// direction on the same observable, so the fixture has to keep them apart.
 func TestThePolicyControlSeparatesLostFromNeverLoaded(t *testing.T) {
 	gateway, _, backend := controlFixture(t, FailOpen)
 	mux := gateway.routes()
@@ -526,8 +524,7 @@ func TestThePolicyControlSeparatesLostFromNeverLoaded(t *testing.T) {
 	}
 }
 
-// The cold start, which is the reading the F12 row is about: an empty policy
-// set usually means nothing is denied.
+// An empty policy set usually means that nothing is denied.
 func TestAColdStartedPolicyControlSplitsOnItsFailMode(t *testing.T) {
 	for _, row := range []struct {
 		mode   string
@@ -570,11 +567,9 @@ func TestAColdStartedPolicyControlSplitsOnItsFailMode(t *testing.T) {
 				t.Errorf("reason was %q, want %q", reason, row.reason)
 			}
 
-			// The STATE, not the first sample. Both rows above would hold
-			// for the first millisecond even against a reachable store,
-			// because the refresh goroutine has not run yet: this is what
-			// proves the gateway can never load rather than has not yet.
-			time.Sleep(3 * controlRefresh)
+			// Before its first refresh a gateway answers like this against a
+			// reachable store as well, so one refresh has to finish here.
+			gateway.refreshOnce()
 
 			gateway.mu.Lock()
 			everLoaded := gateway.loadedPolicy
@@ -592,10 +587,9 @@ func TestAColdStartedPolicyControlSplitsOnItsFailMode(t *testing.T) {
 // The cold-start experiment restarts this container mid-run, so a credential
 // khaos was issued before the restart has to still authenticate after it.
 //
-// Measured on a live range: with the credentials held in memory, the restart
-// left every one of them unknown, the valid stream went 401 for the whole
-// fault window, and khaos reported `deviated / DENIED` on a run that had
-// measured its own restart rather than the policy.
+// A gateway that held them in memory would know none of them afterwards: the
+// valid stream would go 401 for the whole fault window, and khaos would report
+// `deviated / DENIED` for its own restart rather than for the policy.
 func TestACredentialSurvivesARestartOfTheGateway(t *testing.T) {
 	before, store, backend := controlFixture(t, FailOpen)
 	credential := token(t, before.routes(), issuePath)
@@ -621,8 +615,8 @@ func TestACredentialSurvivesARestartOfTheGateway(t *testing.T) {
 	}
 }
 
-// F21. The rule path must be severable on its own even though it terminates
-// at the same backend as the policy path.
+// The rule path must be severable on its own even though it terminates at the
+// same backend as the policy path.
 func TestTheRuleAndPolicyPathsAreSeveredIndependently(t *testing.T) {
 	store := newStubStore(t)
 

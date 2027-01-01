@@ -58,10 +58,13 @@ export const CATEGORY_LABEL: Record<Category, string> = {
 }
 
 export const CATEGORY_HINT: Record<Category, string> = {
-  [CATEGORY.FOUND_VALUE]: 'Submit the value in decimal or hex (0x...)',
+  [CATEGORY.FOUND_VALUE]:
+    'Submit a number in decimal or hex (0x...), or text exactly as it appears',
   [CATEGORY.IDENTIFIED_SYMBOL]: 'Submit the exact symbol name',
-  [CATEGORY.PATCHED_BYTES]: 'Submit the replacement bytes as hex (e.g. 9090)',
+  [CATEGORY.PATCHED_BYTES]: 'Submit the replacement bytes as hex (e.g. 1a2b)',
 }
+
+export const PREFERRED_FUNCTIONS = ['main', '_start'] as const
 
 export const HEX = {
   DEFAULT_LENGTH: 256,

@@ -1,6 +1,6 @@
 # Network Traffic Analyzer
 
-Two implementations of the same network traffic analyzer — one in Python, one in C++. Both capture packets at the kernel level, parse protocol headers, and display real-time statistics.
+Two implementations of the same network traffic analyzer — one in Python, one in C++. Both receive packets from the kernel, parse the protocol headers, and count protocols, hosts, and bandwidth. The C++ version shows the statistics live on an interactive screen, the Python version prints a report when the capture ends.
 
 **[Screenshots & demo →](DEMO.md)**
 
@@ -8,7 +8,7 @@ Two implementations of the same network traffic analyzer — one in Python, one 
 
 | Implementation | Stack | Highlights |
 |---|---|---|
-| [**C++**](./cpp) | C++20 • libpcap • FTXUI | Interactive TUI, polymorphic IP parser, mutex-protected stats engine |
+| [**C++**](./cpp) | C++20 • libpcap • FTXUI | Interactive TUI, bounds-checked IPv4/IPv6 parser, mutex-protected stats engine |
 | [**Python**](./python) | Python 3.14 • Scapy • Rich | Producer-consumer threading, BPF filter builder, Matplotlib chart export |
 
 ## Quick Start
@@ -26,7 +26,7 @@ just run -i eth0
 ```bash
 cd python
 uv sync
-sudo netanal capture -i eth0
+sudo .venv/bin/netanal capture -i eth0
 ```
 
-Both require root or `CAP_NET_RAW` capability for packet capture.
+Both require root or `CAP_NET_RAW` capability for packet capture. `sudo` has its own `PATH`, which leaves out `.venv/bin`, so the Python command names the full path.

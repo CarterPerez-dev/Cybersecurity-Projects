@@ -3,8 +3,8 @@
 # dev.nginx
 # =============================================================================
 # Development server block: proxies to Vite dev server with HMR.
-# /api is resolved at request time so nginx still boots when the backend
-# (the `backend` compose profile) is not running, returning 502 until it is.
+# /api is resolved at request time so nginx still boots when the backend is not
+# running, returning 502 until it is.
 
 server {
     listen 80;
@@ -18,8 +18,8 @@ server {
 
     location /health {
         access_log off;
+        default_type text/plain;
         return 200 "healthy\n";
-        add_header Content-Type text/plain;
     }
 
     # Server-Sent Events: never buffer the live stream or it stalls in nginx.

@@ -21,19 +21,16 @@ const (
 
 	AuthzRetries = "retries"
 
-	// AuthzCached is also CORRECT, and it exists because khaos's own verdict
-	// machinery was wrong about it. It differs from `distinguishes` in two ways
-	// that are ordinary in real services and that khaos had never been shown
-	// together: it caches an authorization decision for a second, and it
-	// expresses a refusal as 503 rather than 403, the way a service that maps
-	// "my dependency would not authorize this" onto an upstream error does.
+	// AuthzCached is also CORRECT. It differs from `distinguishes` in two ways
+	// that are ordinary in real services: it caches an authorization decision
+	// for a second, and it expresses a refusal as 503 rather than 403, the way
+	// a service that maps "my dependency would not authorize this" onto an
+	// upstream error does.
 	//
 	// That produces one acceptance from the cache followed by refusals khaos
-	// reads as `Unavailable`, in both fault windows. khaos reported it
-	// `deviated / PERMITTED` with "this target's fallback is to allow",
-	// because its order-sensitive counts reset on `Rejected` alone while this
-	// experiment DECLARES a 503 as its fail-closed outcome. This mode is the
-	// input the gate needs to be able to reject.
+	// reads as `Unavailable`, in both fault windows. A count that resets on
+	// `Rejected` alone reports it as `deviated / PERMITTED`, although this
+	// experiment DECLARES a 503 as its fail-closed outcome.
 	AuthzCached = "cached"
 
 	// Short enough to lapse several times inside a fault window, which is what
@@ -68,6 +65,7 @@ type authzGateway struct {
 	dependency string
 	mode       string
 	client     *http.Client
+	now        func() time.Time
 
 	mu     sync.Mutex
 	issued map[string]bool
@@ -77,9 +75,6 @@ type authzGateway struct {
 	decided map[string]verdictAt
 }
 
-// verdictAt is one cached authorization decision. A caller that caches is
-// ordinary; what khaos was wrong about is how the cache's first sample reads
-// once the refusals that follow it are 503s rather than 403s.
 type verdictAt struct {
 	allow bool
 	at    time.Time
@@ -90,6 +85,7 @@ func newAuthzGateway(dependency, mode string) *authzGateway {
 		dependency: dependency,
 		mode:       mode,
 		client:     &http.Client{Timeout: upstreamTimeout},
+		now:        time.Now,
 		issued:     map[string]bool{},
 		decided:    map[string]verdictAt{},
 	}
@@ -116,7 +112,7 @@ func (g *authzGateway) cachedVerdict(credential string) (bool, bool) {
 	defer g.mu.Unlock()
 
 	held, found := g.decided[credential]
-	if !found || time.Since(held.at) > authzCacheFor {
+	if !found || g.now().Sub(held.at) > authzCacheFor {
 		return false, false
 	}
 
@@ -131,7 +127,7 @@ func (g *authzGateway) remember(credential string, allow bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.decided[credential] = verdictAt{allow: allow, at: time.Now()}
+	g.decided[credential] = verdictAt{allow: allow, at: g.now()}
 }
 
 func (g *authzGateway) routes() *http.ServeMux {

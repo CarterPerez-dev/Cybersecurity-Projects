@@ -38,6 +38,10 @@ var (
 	ErrUnsupported = errors.New(
 		"this filesystem does not support file locking" + fixUnsupported,
 	)
+
+	errDiscarded = errors.New(
+		"the lock file left its path before it was locked",
+	)
 )
 
 type Lock struct {
@@ -67,28 +71,82 @@ func Acquire(path string) (*Lock, error) {
 		return nil, fmt.Errorf(errOpen, err)
 	}
 
-	//nolint:gosec // khaos's own state dir, from statedir.Paths
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fileMode)
-	if err != nil {
-		return nil, fmt.Errorf(errOpen, err)
-	}
+	for {
+		//nolint:gosec // khaos's own state dir, from statedir.Paths
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fileMode)
+		if err != nil {
+			return nil, fmt.Errorf(errOpen, err)
+		}
 
+		if err := claim(file, path); err != nil {
+			_ = file.Close()
+			if errors.Is(err, errDiscarded) {
+				continue
+			}
+			return nil, err
+		}
+
+		if err := recordHolder(file); err != nil {
+			_ = unix.Flock(fd(file), unix.LOCK_UN)
+			_ = file.Close()
+			return nil, err
+		}
+
+		return &Lock{file: file}, nil
+	}
+}
+
+// claim locks an open file, and then looks whether it is still the one at its
+// path. A file that was discarded in between can be locked and excludes nobody:
+// the next process makes a new one there.
+func claim(file *os.File, path string) error {
 	if err := unix.Flock(
 		fd(file),
 		unix.LOCK_EX|unix.LOCK_NB,
 	); err != nil {
-		holder := readHolder(file)
-		_ = file.Close()
-		return nil, classify(err, holder)
+		return classify(err, readHolder(file))
 	}
 
-	if err := recordHolder(file); err != nil {
-		_ = unix.Flock(fd(file), unix.LOCK_UN)
-		_ = file.Close()
-		return nil, err
+	locked, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf(errOpen, err)
 	}
 
-	return &Lock{file: file}, nil
+	//nolint:gosec // khaos's own state dir, from statedir.Paths
+	there, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf(errOpen, err)
+	}
+	if err != nil || !os.SameFile(locked, there) {
+		return errDiscarded
+	}
+
+	return nil
+}
+
+// Discard deletes a lock file that nobody will need again. It holds the lock
+// while it does, so the file is never taken from under somebody, and a process
+// that had already opened it finds out in claim.
+func Discard(path string) error {
+	//nolint:gosec // khaos's own state dir, from statedir.Paths
+	file, err := os.OpenFile(path, os.O_RDWR, fileMode)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf(errOpen, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	err = claim(file, path)
+	if errors.Is(err, errDiscarded) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	return os.Remove(path)
 }
 
 func (l *Lock) Release() error {

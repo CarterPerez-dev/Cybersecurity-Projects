@@ -1,6 +1,7 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
 set shell := ["bash", "-cu"]
 
 binary := "nadezhda"
@@ -9,10 +10,10 @@ default:
     @just --list
 
 build:
-    go build -o {{binary}} ./cmd/nadezhda
+    CGO_ENABLED=0 go build -o {{binary}} ./cmd/nadezhda
 
 run *args:
-    go run ./cmd/nadezhda {{args}}
+    go run ./cmd/nadezhda "$@"
 
 test:
     go test ./...
@@ -21,17 +22,17 @@ vet:
     go vet ./...
 
 fmt:
-    gofmt -w .
+    golangci-lint fmt
 
-lint: vet
-    test -z "$(gofmt -l .)"
+lint:
+    golangci-lint run
 
 tidy:
     go mod tidy
 
 ollama-up:
     docker compose -f internal/setup/ollama.compose.yml up -d
-    @echo "ollama starting on 127.0.0.1:39847 (override with OLLAMA_HOST_PORT) — the first run pulls qwen2.5:7b (a few minutes). watch progress with: just ollama-logs"
+    @echo "ollama starting on 127.0.0.1:${OLLAMA_HOST_PORT:-39847} (override with OLLAMA_HOST_PORT) — the first run pulls qwen2.5:7b (a few minutes). watch progress with: just ollama-logs"
 
 ollama-down:
     docker compose -f internal/setup/ollama.compose.yml down
@@ -40,17 +41,17 @@ ollama-logs:
     docker compose -f internal/setup/ollama.compose.yml logs -f
 
 watch *args:
-    go run ./cmd/nadezhda watch {{args}}
+    go run ./cmd/nadezhda watch "$@"
 
-publish target="~/dev/nadezhda":
+publish target=(home_directory() / "dev/nadezhda"):
     rsync -a --delete \
       --exclude='.git/' --exclude='docs/' --exclude='/{{binary}}' \
       --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' \
       --exclude='/bin/' --exclude='*.test' --exclude='*.out' --exclude='*.prof' \
       --exclude='testdata/kev/kev-full.json' \
-      ./ {{target}}/
-    @echo "synced this project -> {{target}} (docs/ + build artifacts excluded)"
-    @echo "review, then: cd {{target}} && git add -A && git commit && git push"
+      ./ {{quote(target)}}
+    @echo "synced this project ->" {{quote(target)}} "(docs/ + build artifacts excluded)"
+    @echo "review, then: cd" {{quote(quote(target))}} "&& git add -A && git commit && git push"
 
 clean:
     rm -f {{binary}} *.db *.db-wal *.db-shm

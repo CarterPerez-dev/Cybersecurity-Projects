@@ -17,9 +17,9 @@ The signal is usually some combination of the same factors. A vulnerability that
 
 The cost of missing the signal is not hypothetical.
 
-- **Log4Shell, December 2021.** CVE-2021-44228, a remote code execution flaw in Apache Log4j 2, went from a GitHub issue to every security outlet on earth within hours. Its CVSS base score is a perfect 10.0, it landed on the CISA KEV catalog almost immediately, and its EPSS score sat near the top of the scale. A tool that ranks by cross outlet velocity plus KEV plus EPSS would have floated it to the top of the list on the first scrape, which is exactly the behavior this project is built to produce.
-- **The Equifax breach, 2017.** Attackers walked in through a known Apache Struts vulnerability, CVE-2017-5638, that had a patch available for months. The information needed to prioritize that patch existed in public feeds the whole time. The failure was one of triage, not of intelligence.
-- **MOVEit, 2023.** The Cl0p group mass exploited CVE-2023-34362 in the MOVEit Transfer product and hit hundreds of organizations. The advisories, the KEV listing, and the outlet coverage all arrived in a tight window. Velocity was the tell.
+- **Log4Shell, December 2021.** CVE-2021-44228, a remote code execution flaw in Apache Log4j 2, went from a tweet with a link to exploit code to every security outlet on earth within hours. Its CVSS base score is a perfect 10.0, it landed on the CISA KEV catalog almost immediately, and its EPSS score climbed from 0.16 on 11 December to 0.92 on 17 December. A tool that ranks by cross outlet velocity plus KEV plus EPSS would have floated it to the top of the list on the first scrape, which is exactly the behavior this project is built to produce.
+- **The Equifax breach, 2017.** Attackers walked in through a known Apache Struts vulnerability, CVE-2017-5638, that had a patch available for months. The information needed to prioritize that patch existed in public feeds the whole time. Equifax even rated the flaw critical and ordered the patch within 48 hours, but the notice went to an outdated mailing list and a scan missed the server. The failure was one of follow-through, not of intelligence.
+- **MOVEit, 2023.** The Cl0p group mass exploited CVE-2023-34362 in the MOVEit Transfer product and hit more than 2,700 organizations. The theft began four days before the advisory, and then the advisory, the outlet coverage, and the KEV listing all arrived within three days. Velocity was the tell for everyone who still had to check whether they had been hit.
 
 **Real world scenarios where this applies:**
 - **Threat intelligence triage.** An analyst runs one scrape each morning and reads the top of a ranked dossier instead of forty browser tabs.
@@ -43,7 +43,7 @@ This project teaches how a real aggregation and prioritization pipeline is built
 - **A decoupled daemon.** Designing a scheduler that knows nothing about the work it runs, so it can be unit tested with a fake clock.
 
 **Tools and techniques:**
-- **`gofeed`** for RSS and Atom parsing, and **`goquery`** for the HTML fallback path.
+- **`gofeed`** for RSS and Atom parsing, and the tokenizer of **`golang.org/x/net/html`** for turning the HTML inside a feed item into plain text.
 - **`modernc.org/sqlite`**, a cgo free SQLite, in WAL mode so a reader and a writer coexist.
 - **`bubbletea`** and **`lipgloss`** for the terminal UI.
 - **Ollama** for a local, keyless language model, with OpenAI, Gemini, and Anthropic available as opt in alternatives.
@@ -58,8 +58,8 @@ You do not need prior threat intelligence experience. You do need some comfort w
 - **What a CVE is.** That CVE-2021-44228 names one vulnerability, that CVSS scores its severity, and that a patch usually exists. The rest is explained in [01-CONCEPTS.md](./01-CONCEPTS.md).
 
 **Tools you'll need:**
-- **A Go toolchain**, 1.25 or newer. The `install.sh` script installs one for you if it is missing.
-- **Nothing else to run the core.** No API keys, no database server, no Docker. The default enrichment sources are all keyless.
+- **A Go toolchain**, 1.26 or newer, if you build the code yourself. When `install.sh` has to build from source and finds no Go, one older than 1.21, or one whose build fails, it downloads one for that build, verifies its checksum, and deletes it afterwards. A Go from 1.21 to 1.25 downloads 1.26 by itself and keeps it in its module cache.
+- **Nothing else to run the core.** No API keys, no database server, no Docker.
 
 **Helpful but not required:**
 - **Docker**, only if you want the optional local language model, which runs as an Ollama container.
@@ -71,7 +71,7 @@ You do not need prior threat intelligence experience. You do need some comfort w
 # Install (grabs a prebuilt binary, no Go needed):
 curl -fsSL https://angelamos.com/nadezhda/install.sh | bash
 # or, with a Go toolchain:
-go install github.com/CarterPerez-dev/nadezhda/cmd/nadezhda@latest
+CGO_ENABLED=0 go install github.com/CarterPerez-dev/nadezhda/cmd/nadezhda@latest
 
 # Pull the latest news, cluster it, and enrich every CVE:
 nadezhda scrape
@@ -83,7 +83,11 @@ nadezhda tui
 nadezhda digest --top 20
 ```
 
-Expected output: `scrape` prints a per source table (parsed, new, duplicate, CVE counts), then a line like `132 clusters (14 multi-source, largest 5)`, then an enrichment summary like `enriched 80/80 CVEs (14 KEV, 0 not found)`. `tui` opens a colored, scrollable list where each story shows its rank, its outlets, and its worst CVE, and pressing a key opens the full dossier for the selected cluster.
+The terminal you installed from may not find `nadezhda` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `nadezhda scrape`.
+
+Expected output: `scrape` prints a per source table (parsed, new, duplicate, CVE counts), then a line like `191 clusters (13 multi-source, largest 8)`, then the path of the database it wrote to, then an enrichment summary like `enriched 126/126 CVEs (51 KEV, 0 not found)`. `tui` opens a colored, scrollable list where each story shows its rank, its outlets, and its worst CVE. Enter opens the full dossier for the selected cluster, and `?` lists the keys.
+
+None of this needs a config file. The [Configuration section of the README](../README.md#configuration) shows how to write one when you want your own feeds, other ranking weights, or webhook alerts.
 
 ## Project Structure
 
@@ -92,20 +96,20 @@ security-news-scraper/
 ├── cmd/nadezhda/          # the CLI: one file per command, plus the shared pipeline seam
 ├── internal/
 │   ├── fetch/             # concurrent, rate-limited, conditional HTTP
-│   ├── parse/             # RSS/Atom via gofeed, HTML fallback via goquery
-│   ├── normalize/         # canonical URLs, content hashing, time parsing
+│   ├── parse/             # RSS/Atom via gofeed, publish date parsing
+│   ├── normalize/         # canonical URLs, HTML and control character stripping, hashing
 │   ├── ingest/            # the fan-out orchestrator (fail soft per source)
-│   ├── cluster/           # union-find clustering by title and shared CVE
-│   ├── cve/               # keyless CVE clients: CVE list, KEV, EPSS (+ optional NVD)
+│   ├── cluster/           # union-find clustering by shared names and shared CVEs
+│   ├── cve/               # keyless CVE clients: CVE list, KEV, EPSS
 │   ├── enrich/            # enrichment orchestration and the TTL cache
 │   ├── rank/              # the deterministic weighted scoring model
 │   ├── store/             # SQLite: connection, migrations, typed queries
 │   ├── ai/                # the opt-in ideation layer (four providers)
-│   ├── setup/             # the in-binary credential wizard
+│   ├── setup/             # the in-binary credential wizard, and where the database lives
 │   ├── watch/             # the daemon scheduler (pure, injected pipeline)
 │   ├── tui/               # the bubbletea browser
 │   └── export/            # Markdown and JSON digest renderers
-├── testdata/              # captured feed and API fixtures (drive offline tests)
+├── testdata/              # captured feeds, API answers, and hand-sorted headlines (drive offline tests)
 ├── install.sh             # the one-shot installer
 └── justfile
 ```
@@ -117,24 +121,31 @@ The single most important thing to understand first is the pipeline in `cmd/nade
 1. **Understand the ideas.** Read [01-CONCEPTS.md](./01-CONCEPTS.md) for the CVE intelligence stack, clustering as a signal, and the ranking model, each grounded in a real incident.
 2. **See the design.** Read [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) for the package layout, the keyless enrichment decision, and the data flow from feed to dossier.
 3. **Walk the code.** Read [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) to trace one CVE from a feed item to a ranked, enriched cluster.
-4. **Extend it.** Read [04-CHALLENGES.md](./04-CHALLENGES.md) for projects from "add a source" to "replace the clustering with SimHash".
+4. **Extend it.** Read [04-CHALLENGES.md](./04-CHALLENGES.md) for projects from "add a source" to "cluster ten thousand headlines without comparing every pair".
 
 ## Common Issues
 
 **`scrape` shows a source with an error**
 ```
-  theregister: fetch theregister: context deadline exceeded
+  theregister: fetch https://www.theregister.com/security/headlines.atom: status 404
 ```
-Solution: one slow or broken feed never aborts a run. The other sources still ingest, the failed one is reported at the bottom, and the next scrape retries it. A persistent failure usually means the feed URL moved. Check `nadezhda sources`.
+Solution: one slow or broken feed never aborts a run. The other sources still ingest, the failed one is reported at the bottom, and the next scrape tries it again. A persistent failure usually means the feed URL moved. If the message is `the answer is not a feed`, something else answers at that address now, such as an error message. Check `nadezhda sources`. If the run ends with `Error: every source failed`, look at your own network first.
+
+**`scrape` says that CVE records or EPSS scores wait for the next run**
+```
+  6 CVE records wait for the next run, 3 lookups failed, last: cve: GET https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2026/1xxx/CVE-2026-1003.json: status 403
+```
+Solution: the news is complete, and the store keeps what it already knew about these CVEs. The next `scrape` goes on with them, and `nadezhda enrich` does it right away. The last error says why the lookups fail. If the run gave up on the source, that error is the reason. If it ends with `retry after 15m0s`, the source asks for a break of that length, so give it that time first. If it is the same few CVEs every time and the others arrive, something is wrong with those records. If nothing arrives, the source is down or refuses you, so try again later.
 
 **`tui` says there is nothing to show**
 ```
-no clusters yet. run: nadezhda scrape
+no stories in the store yet — run nadezhda scrape
+        /home/you/.local/share/nadezhda/nadezhda.db
 ```
-Solution: the TUI reads what is already in the store. Run `nadezhda scrape` once first. Scrape enriches automatically, so there is no separate step.
+Solution: the TUI reads what is already in the store. Run `nadezhda scrape` once first. Scrape enriches automatically, so there is no separate step. If you did scrape, compare the path with the one `scrape` printed: `--db`, `db_path`, or a `nadezhda.db` in the current directory make a command use a different database.
 
-**`ideate` says AI is not configured**
-Solution: the AI layer is opt in and off by default. Run `nadezhda ai` to set up a provider (paste one key, or point it at a local Ollama). The aggregator is fully useful with AI disabled.
+**`ideate` says AI is not set up, or that it is turned off**
+Solution: the AI layer is opt in and off by default. Run `nadezhda ai` to set up a provider (paste one key, or point it at a local Ollama). If the message says that AI is set up but turned off, your config file has `ai.enabled: false`. The aggregator is fully useful with AI disabled.
 
 ## Related Projects
 

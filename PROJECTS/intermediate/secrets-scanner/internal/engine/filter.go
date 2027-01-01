@@ -9,30 +9,98 @@ placeholder patterns, known stopwords, path-based allowlists, rule-level value
 allowlists, and environment variable reference patterns. Each check is also
 exported individually so tests and custom integrations can call them directly.
 
+The stopword dictionary recognizes identifiers such as module_controller_name.
+No identifier has both a digit and a symbol, but what a password policy asks for
+does, as in Backup-Server-2024!, so there a word in it says nothing. The
+dictionary and the reference check are skipped for rules that match a fixed
+format, meaning rules without an entropy threshold: github_pat_ and sk_test_ are
+made of dictionary words, and so are most database host names.
+
+What stands in brackets is a placeholder only if it reads like a description or
+a variable: <your token>, {password}, {$password}, {2}. ODBC puts a password in
+braces when it has symbols in it, and Windows writes a UUID that way. So a
+symbol in the middle of a word is the sign of a secret, and so is a random word,
+unless a secret is named next to it as in {b64encode(self.secret)}.
+
+A program puts queries and commands together from strings, as in
+"SET PASSWORD = '" + password + "'". For a pattern that goes by quotes, the code
+between two strings looks like a text in quotes. It starts with an operator. If
+a quote follows, it stays a finding, because ' + "s3cret" + ' has a secret in
+it. A shell command such as "$(vault read "$path")" ends at its inner quote, so
+its start has to be enough to know it.
+
+A text without a digit that ends in a colon is what a program asks with, as in
+"Passphrase: ", and not what it expects for an answer. Like the dictionary, that
+only holds for rules without a fixed format. A log line can have a colon right
+behind a database URL, and the URL is a secret all the same.
+
+A value without quotes can have the next name in it, as in the command
+sed "/^DB_PASSWORD=/c\DB_PASSWORD=s3cretw0rd", and the secret is behind that one.
+A password in quotes is what somebody has chosen, so "deploy-token:Winter2024!"
+is one as a whole. That does not hold for a text with blanks, which describes an
+option of a command, or for tokens and keys, which nobody chooses:
+"urn:ietf:params:oauth:token-type:jwt" only names a kind of them. Between
+backticks, name:"text" is the tag of a field in Go.
+
+A dotted name is a reference only if its last part names a secret, as in
+settings.db.password. Winter.2024 and john.smith1980 have the same shape, and
+those are passwords. The port of a URL is no random part: nginx calls the
+address of a server proxy_pass, and http://127.0.0.1:8080 is no password. $NAME,
+%NAME%, and @NAME@ are templates only if the name is in capitals, has the form
+db_pass, or names a secret, because a password can start like $ecretP4ss.
+
+Without quotes, a value with brackets in it is a call or a type more often than
+a password. IsCode tells them apart, and the detector asks it where a rule takes
+an unquoted value with any symbol.
+
 Key exports:
   FilterFinding - applies all filters; returns true if the finding is genuine
-  IsPlaceholder - checks for known fake-secret patterns (template vars, nulls, stars)
-  IsTemplated - checks for env-var and config-lookup references
-  IsStopword - checks against the built-in stopword dictionary
+  IsPlaceholder - checks for known fake-secret patterns (template vars, nulls,
+    stars) and for descriptions in brackets
+  IsTemplated - checks for env-var and config-lookup references, shell commands,
+    and code between two strings
+  IsReference - true for a path, URL, or dotted name of a secret without a random
+    part, which says where a secret is kept but is not one
+  IsCode - true for a call, an index, a type, and a literal with a prefix as in
+    r"..."
+  EndsCall - true for the last argument of a call with its bracket, as in
+    password1)
+  IsTranslation - true for a word whose only digits belong to escaped letters, as
+    in Contrase\u00f1a
+  IsAddress - true for user@host and for a selector such as input#password1
+  IsStopword - true if a delimited part of the value is a dictionary word,
+    unless another part mixes letters and digits like random text, or the value
+    has a digit and a symbol. A value with a slash is a path or URL, where such
+    a part is only an ID
   IsAllowedPath - checks a path against a set of allowlist regexps
   HasAssignmentOperator - checks whether a line contains an assignment context
 
 Connects to:
-  engine/detector.go - calls FilterFinding after each regex match
+  engine/detector.go - calls FilterFinding, IsCode, EndsCall, IsTranslation, and
+    IsAddress after each regex match
   rules/registry.go - reads GlobalPathAllowlist and GlobalValueAllowlist
 */
 
 package engine
 
 import (
+	"html"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/CarterPerez-dev/portia/internal/rules"
 	"github.com/CarterPerez-dev/portia/pkg/types"
 )
 
-const stopwordPlaceholder = "placeholder"
+const (
+	stopwordPlaceholder = "placeholder"
+
+	digits  = "0123456789"
+	symbols = "!@#$%^&*"
+)
 
 var templatePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^\$\{.+\}$`),
@@ -46,9 +114,94 @@ var templatePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)config\.get\s*\(`),
 	regexp.MustCompile(`(?i)config\[`),
 	regexp.MustCompile(`@Value\s*\(\s*"\$\{`),
-	regexp.MustCompile(`<%=\s*ENV\[`),
+	regexp.MustCompile(`<%=|<\?(?:=|php\s)`),
+	regexp.MustCompile(
+		`^\{?['"]+\s*[+.&|]{1,2}\s*[^\s'"].*[+.&|]\s*['"]*\}?$`,
+	),
+	regexp.MustCompile(`^['"]*\s+[+.&|]{1,2}\s+[^\s'"]`),
+	regexp.MustCompile(`^\+[\w$.\[\]()'"]*\+$|^\.\$\w`),
+	regexp.MustCompile(
+		`^(?:[+.]|\)+[.,;:)\]}]).*\w\((?:.*[+.,;:(=\[{&|])?$`,
+	),
+	regexp.MustCompile(`^\s*\)\s*[{;]\s|^,\s`),
+	regexp.MustCompile(
+		`(?:&&|\|\|)[\w$.]+\.\w*` + secretNamePattern.String() + `\w*$`,
+	),
+	regexp.MustCompile(`^\{?\$\w+(?:->|\[)`),
 	regexp.MustCompile(`\{\{\s*\.Values\.`),
+	regexp.MustCompile(
+		`://[^\s/]*:(?:%[a-z]|\$\(?[a-zA-Z_]+\d*\)?|<[^>]*>|` +
+			`\[[^\]]*\]|\*+)@`,
+	),
+	regexp.MustCompile(`^(?:\$\(.+\)|\x60.+\x60|\(\(.+\)\)|#\{.+\}#?)$`),
+	regexp.MustCompile(`^(?:\$\(|\x60)[\w./\-]+\s`),
+	regexp.MustCompile(`(?i)^@microsoft\.(?:keyvault|appconfiguration)\(`),
+	regexp.MustCompile(`^(?:%\(\w+\)s|\{[\w.]+![rsa]\}|\$\w+:\$\w+)$`),
+	regexp.MustCompile(
+		`^"?(?:\$(?:env:)?` + variable + `|%` + variable + `%|@` + variable +
+			`@|@[a-z]+(?:_[a-z]+)+(?:_?\d+)?)"?$`,
+	),
 }
+
+var fieldTagPattern = regexp.MustCompile(`^\w+:"[^"]*"$`)
+
+var bracketedPattern = regexp.MustCompile(
+	`^(?:\{[^{}]+\}|<[^<>]+>|\[[^\[\]]+\]|\([^()]+\))$`,
+)
+
+var promptPattern = regexp.MustCompile(`^\D*:\s*$`)
+
+var (
+	escapedCharacter = regexp.MustCompile(`\\u[0-9a-fA-F]{4}`)
+	labelPattern     = regexp.MustCompile(
+		`^[\p{L}\p{M}¡¿«»\x{a0}\x{2010}-\x{2026}\x{3000}-\x{3002}` +
+			`\x{ff01}-\x{ff1f}\x{fffd}]+[:*.?!]?$`,
+	)
+)
+
+var addressPattern = regexp.MustCompile(
+	`^(?:(?:a|button|div|form|input|label|p|section|select|span|td|` +
+		`textarea|ul)#[\w\-]+|` +
+		`[\w.\-]+@(?:(?:[\w\-]+\.)+[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3})` +
+		`(?::\d+)?)$`,
+)
+
+var innerSymbolPattern = regexp.MustCompile(`\S[!#$%&*+;<=>?@\\^\x60|~]`)
+
+var secretNamePattern = regexp.MustCompile(
+	`(?i:passw(?:or)?d|pwd|secret|token|api[\s_\-]?key)`,
+)
+
+var nestedPattern = regexp.MustCompile(
+	`(?:^(?:[\w.\-]*[_.\-])?` + secretNamePattern.String() +
+		`|^(?:\w+\.)+\w*` + secretNamePattern.String() +
+		`\w*|[^\w\s&;,.\-][\w.\-]*` + secretNamePattern.String() +
+		`[\w\-]*)[=:][^=:]`,
+)
+
+var variable = `(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z]+)+\d*|\w*` +
+	secretNamePattern.String() + `\w*)`
+
+var referencePattern = regexp.MustCompile(
+	`^(?:[a-zA-Z_]\w*(?:(?:\.|::)\w+)*(?:\.|::)\w*` +
+		secretNamePattern.String() + `\w*|` +
+		`(?:~|\.{1,2})?/.*|[a-zA-Z]:\\.*|` +
+		`[a-zA-Z][a-zA-Z0-9+.\-]*:(?://.*|/[\w./\-]*))$`,
+)
+
+var portPattern = regexp.MustCompile(`:\d+(?:[/?#]|$)`)
+
+var codePattern = regexp.MustCompile(
+	`[\w$)\]][(\[{<].*[)\]}>]|` +
+		`^!*(?:[\w$#.,()\[\]{}]|->|::)*[(\[{](?:[\w$.,]*,)?$|` +
+		`^!+[a-zA-Z_$.]+$|^(?i:[bfrulne]|[br][br])['"]`,
+)
+
+var closedNamePattern = regexp.MustCompile(`^([\w.$:]*)[)\]}>]+$`)
+
+var yearAndBracketPattern = regexp.MustCompile(
+	`^[a-zA-Z]+(?:19\d|20[0-3])\d[()\[\]{}<>]$`,
+)
 
 var assignmentPattern = regexp.MustCompile(
 	`(?:=|:|=>|:=|\|\||,)\s*['"\x60]?\s*\S`,
@@ -58,26 +211,62 @@ func IsStopword(
 	secret string, extra []string,
 ) bool {
 	lower := strings.ToLower(secret)
-	if _, ok := stopwords[lower]; ok {
+	if stopwords[lower] || containsWord(secret, extra) {
 		return true
 	}
 
-	for _, sw := range extra {
-		if len(sw) >= 4 &&
-			strings.Contains(lower, strings.ToLower(sw)) {
-			return true
-		}
+	if !strings.Contains(secret, "/") &&
+		(hasRandomPart(secret) || hasDigitAndSymbol(secret)) {
+		return false
 	}
 
-	parts := strings.FieldsFunc(lower, func(r rune) bool {
+	return slices.ContainsFunc(
+		splitWords(lower),
+		func(word string) bool { return stopwords[word] },
+	)
+}
+
+func hasDigitAndSymbol(value string) bool {
+	return strings.ContainsAny(value, digits) &&
+		strings.ContainsAny(value, symbols)
+}
+
+func splitWords(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool {
 		return r == '_' || r == '-' || r == '.' || r == '/'
 	})
-	for _, part := range parts {
-		if _, ok := stopwords[part]; ok {
+}
+
+func hasRandomPart(value string) bool {
+	return slices.ContainsFunc(splitWords(value), looksRandom)
+}
+
+func looksRandom(word string) bool {
+	switches := 0
+	for i := 1; i < len(word); i++ {
+		if isDigit(word[i]) != isDigit(word[i-1]) {
+			switches++
+		}
+	}
+	return switches >= 2
+}
+
+func isDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func hasFixedFormat(rule *types.Rule) bool {
+	return rule.Pattern != nil && rule.Entropy == nil
+}
+
+func containsWord(secret string, words []string) bool {
+	lower := strings.ToLower(secret)
+	for _, word := range words {
+		if len(word) >= types.MinStopwordLength &&
+			strings.Contains(lower, strings.ToLower(word)) {
 			return true
 		}
 	}
-
 	return false
 }
 
@@ -87,7 +276,24 @@ func IsPlaceholder(secret string) bool {
 			return true
 		}
 	}
-	return false
+	return isBracketedDescription(secret)
+}
+
+func isBracketedDescription(secret string) bool {
+	secret = html.UnescapeString(secret)
+	if !bracketedPattern.MatchString(secret) {
+		return false
+	}
+	text := secret[1 : len(secret)-1]
+	if innerSymbolPattern.MatchString(text) {
+		return false
+	}
+
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return !slices.ContainsFunc(words, looksRandom) ||
+		secretNamePattern.MatchString(text)
 }
 
 func IsTemplated(secret string) bool {
@@ -97,6 +303,37 @@ func IsTemplated(secret string) bool {
 		}
 	}
 	return false
+}
+
+func IsReference(secret string) bool {
+	return referencePattern.MatchString(secret) &&
+		!hasRandomPart(portPattern.ReplaceAllString(secret, "/"))
+}
+
+func IsCode(value string) bool {
+	return codePattern.MatchString(value) &&
+		!yearAndBracketPattern.MatchString(value)
+}
+
+func EndsCall(value string) bool {
+	closed := closedNamePattern.FindStringSubmatch(value)
+	return closed != nil && !hasRandomPart(closed[1]) &&
+		!yearAndBracketPattern.MatchString(value)
+}
+
+func IsTranslation(value string) bool {
+	word := escapedCharacter.ReplaceAllStringFunc(value, func(e string) string {
+		code, err := strconv.ParseUint(e[len(`\u`):], 16, 16)
+		if err != nil {
+			return e
+		}
+		return string(rune(code))
+	})
+	return word != value && labelPattern.MatchString(word)
+}
+
+func IsAddress(value string) bool {
+	return addressPattern.MatchString(value)
 }
 
 func HasAssignmentOperator(line string) bool {
@@ -126,14 +363,12 @@ func FilterFinding(
 		return false
 	}
 
-	if IsStopword(finding.Secret, rule.Allowlist.Stopwords) {
+	if !hasFixedFormat(rule) &&
+		(IsReference(finding.Secret) ||
+			promptPattern.MatchString(finding.Secret) ||
+			isAnotherName(finding, rule) ||
+			IsStopword(finding.Secret, rule.Allowlist.Stopwords)) {
 		return false
-	}
-
-	for _, re := range rule.Allowlist.Values {
-		if re.MatchString(finding.Secret) {
-			return false
-		}
 	}
 
 	if IsAllowedPath(
@@ -143,13 +378,34 @@ func FilterFinding(
 		return false
 	}
 
-	for _, re := range rule.Allowlist.Paths {
-		if re.MatchString(finding.FilePath) {
-			return false
+	return !matchesAllowlist(finding, rule.Allowlist)
+}
+
+func isAnotherName(finding *types.Finding, rule *types.Rule) bool {
+	front, _, _ := strings.Cut(finding.Match, finding.Secret)
+	if strings.HasSuffix(front, "`") &&
+		fieldTagPattern.MatchString(finding.Secret) {
+		return true
+	}
+	isQuoted := front != "" && strings.ContainsAny(front[len(front)-1:], "\"'`")
+	isChosen := rule.SecretType == types.SecretTypePassword &&
+		!strings.ContainsFunc(finding.Secret, unicode.IsSpace)
+	return !(isQuoted && isChosen) && nestedPattern.MatchString(finding.Secret)
+}
+
+func matchesAllowlist(
+	finding *types.Finding, allowlist types.Allowlist,
+) bool {
+	if containsWord(finding.Secret, allowlist.Stopwords) ||
+		IsAllowedPath(finding.FilePath, allowlist.Paths) {
+		return true
+	}
+	for _, re := range allowlist.Values {
+		if re.MatchString(finding.Secret) {
+			return true
 		}
 	}
-
-	return true
+	return false
 }
 
 var stopwords = map[string]bool{

@@ -19,5 +19,6 @@ pub use cert::{CertificateList, certificate_der_list};
 pub use hello::{ClientHello, Extension, ServerHello, parse_client_hello, parse_server_hello};
 pub use reader::Reader;
 pub use record::{
-    first_handshake_message, handshake_bytes, is_sslv2_client_hello, parse_sslv2_client_hello,
+    Record, first_handshake_message, first_record, handshake_bytes, is_sslv2_client_hello,
+    message_header, parse_sslv2_client_hello,
 };

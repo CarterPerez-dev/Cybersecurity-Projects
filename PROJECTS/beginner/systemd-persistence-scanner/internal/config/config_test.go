@@ -6,6 +6,8 @@ config_test.go
 package config
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
@@ -52,6 +54,207 @@ ignore:
 			"rule[2].Path = %q",
 			list.Rules[2].Path,
 		)
+	}
+}
+
+func TestParseIgnoreFile_AcceptedForms(t *testing.T) {
+	const title = "Suspicious cron entry: download-and-execute chain"
+
+	known := types.Finding{
+		Scanner: "cron",
+		Path:    "/etc/cron.d/certbot",
+		Title:   title,
+	}
+	other := types.Finding{
+		Scanner: "cron",
+		Path:    "/etc/cron.d/updater",
+		Title:   "Suspicious cron entry: reverse shell pattern",
+	}
+
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			name:    "plain title with a colon in it",
+			content: "ignore:\n  - title: " + title + "\n",
+		},
+		{
+			name:    "double quotes",
+			content: "ignore:\n  - title: \"" + title + "\"\n",
+		},
+		{
+			name:    "single quotes",
+			content: "ignore:\n  - path: '/etc/cron.d/certbot'\n",
+		},
+		{
+			name: "comment after a plain value",
+			content: "ignore:\n" +
+				"  - path: /etc/cron.d/certbot  # renewals\n",
+		},
+		{
+			name: "comment after a quoted value",
+			content: "ignore:\n" +
+				"  - path: \"/etc/cron.d/certbot\"  # renewals\n",
+		},
+		{
+			name: "comment after the ignore key",
+			content: "ignore: # known good\n" +
+				"  - path: /etc/cron.d/certbot\n",
+		},
+		{
+			name: "document marker",
+			content: "---\n" +
+				"ignore:\n" +
+				"  - path: /etc/cron.d/certbot\n",
+		},
+		{
+			name: "list items at the margin",
+			content: "ignore:\n" +
+				"- path: /etc/cron.d/certbot\n" +
+				"  scanner: cron\n",
+		},
+		{
+			name: "tab indentation",
+			content: "ignore:\n" +
+				"\t- path: /etc/cron.d/certbot\n" +
+				"\t  scanner: cron\n",
+		},
+		{
+			name: "windows line endings",
+			content: "ignore:\r\n" +
+				"  - path: /etc/cron.d/certbot\r\n" +
+				"    scanner: cron\r\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			list, err := parseIgnoreFile([]byte(tt.content))
+			if err != nil {
+				t.Fatalf("parseIgnoreFile: %v", err)
+			}
+
+			kept := list.Filter([]types.Finding{known, other})
+			if len(kept) != 1 || kept[0] != other {
+				t.Errorf(
+					"rules %+v kept %+v, want only %+v",
+					list.Rules, kept, other,
+				)
+			}
+		})
+	}
+}
+
+func TestParseIgnoreFile_QuotedValueKeepsHashSign(t *testing.T) {
+	list, err := parseIgnoreFile([]byte(
+		"ignore:\n  - path: \"/home/a/my #1 file\"\n",
+	))
+	if err != nil {
+		t.Fatalf("parseIgnoreFile: %v", err)
+	}
+	if list.Rules[0].Path != "/home/a/my #1 file" {
+		t.Errorf("path = %q", list.Rules[0].Path)
+	}
+}
+
+func TestParseIgnoreFile_ReportsLineItCannotUse(t *testing.T) {
+	const cronRule = "ignore:\n  - scanner: cron\n"
+
+	tests := []struct {
+		name    string
+		content string
+		line    string
+	}{
+		{
+			name:    "unknown key",
+			content: cronRule + "    paths: /etc/cron.d/certbot\n",
+			line:    "line 3",
+		},
+		{
+			name:    "key in capitals",
+			content: cronRule + "    Path: /etc/cron.d/certbot\n",
+			line:    "line 3",
+		},
+		{
+			name:    "no space after the colon",
+			content: cronRule + "    path:/etc/cron.d/certbot\n",
+			line:    "line 3",
+		},
+		{
+			name:    "no value",
+			content: cronRule + "    path:\n",
+			line:    "line 3",
+		},
+		{
+			name:    "comment in place of a value",
+			content: cronRule + "    path: # certbot\n",
+			line:    "line 3",
+		},
+		{
+			name:    "empty quotes",
+			content: cronRule + "    path: \"\"\n",
+			line:    "line 3",
+		},
+		{
+			name:    "unclosed quote",
+			content: cronRule + "    path: \"/etc/cron.d/certbot\n",
+			line:    "line 3",
+		},
+		{
+			name:    "text after a quoted value",
+			content: cronRule + "    path: \"/etc/cron.d\" x\n",
+			line:    "line 3",
+		},
+		{
+			name:    "key repeated in one rule",
+			content: cronRule + "    scanner: systemd\n",
+			line:    "line 3",
+		},
+		{
+			name:    "field at the margin",
+			content: cronRule + "path: /etc/cron.d/certbot\n",
+			line:    "line 3",
+		},
+		{
+			name:    "field before the first list item",
+			content: "ignore:\n    path: /etc/cron.d/certbot\n",
+			line:    "line 2",
+		},
+		{
+			name:    "list item without fields",
+			content: "ignore:\n  -\n",
+			line:    "line 2",
+		},
+		{
+			name:    "rule without the ignore key",
+			content: "- path: /etc/cron.d/certbot\n",
+			line:    "line 1",
+		},
+		{
+			name: "misspelled ignore key",
+			content: "# known good\n" +
+				"ignored:\n" +
+				"  - path: /etc/cron.d/certbot\n",
+			line: "line 2",
+		},
+		{
+			name:    "text that is not a config",
+			content: "suppress everything\n",
+			line:    "line 1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			list, err := parseIgnoreFile([]byte(tt.content))
+			if err == nil {
+				t.Fatalf("accepted as %+v", list.Rules)
+			}
+			if !strings.Contains(err.Error(), tt.line+":") {
+				t.Errorf("error %q does not name %s", err, tt.line)
+			}
+		})
 	}
 }
 
@@ -125,6 +328,27 @@ func TestFilter_ByScannerAndTitle(t *testing.T) {
 			"remaining finding title = %q",
 			filtered[0].Title,
 		)
+	}
+}
+
+func TestFilter_EveryFieldOfARuleHasToMatch(t *testing.T) {
+	ignored := types.Finding{
+		Scanner: "cron", Path: "/etc/cron.d/app", Title: "known",
+	}
+	otherScanner, otherPath, otherTitle := ignored, ignored, ignored
+	otherScanner.Scanner = "systemd"
+	otherPath.Path = "/etc/cron.d/updater"
+	otherTitle.Title = "new"
+
+	list := IgnoreList{Rules: []IgnoreRule{{
+		Scanner: ignored.Scanner,
+		Path:    ignored.Path,
+		Title:   ignored.Title,
+	}}}
+	want := []types.Finding{otherScanner, otherPath, otherTitle}
+	got := list.Filter(append(want, ignored))
+	if !slices.Equal(got, want) {
+		t.Errorf("kept %+v, want %+v", got, want)
 	}
 }
 

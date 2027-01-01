@@ -5,7 +5,9 @@ FROM node:26-alpine
 
 RUN npm install -g pnpm@10.29.1
 
-ENV CI=true
+# Without a store of its own, pnpm would put one into /app, the source folder
+ENV CI=true \
+    npm_config_store_dir=/pnpm-store
 
 WORKDIR /app
 

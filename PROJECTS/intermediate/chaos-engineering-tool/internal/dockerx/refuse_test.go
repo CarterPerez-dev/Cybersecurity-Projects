@@ -301,10 +301,10 @@ func TestSocketIsRefusedThroughEveryReachablePath(t *testing.T) {
 }
 
 // TestDaemonStateContainmentIsDirectional is the control for the one narrow
-// allowance inside /var/lib/docker. The symmetric version of this test refused
-// every container holding a Docker-managed volume, which is every database,
-// cache and queue khaos could ever target, and the refusal told the operator to
-// remove a bind mount they never wrote.
+// allowance inside /var/lib/docker. A symmetric check would refuse every
+// container holding a Docker-managed volume, which is every database, cache and
+// queue khaos could ever target, and tell the operator to remove a bind mount
+// they never wrote.
 //
 // Every row in the refused list must stay refused: the allowance is one
 // volume's own data directory and nothing else.

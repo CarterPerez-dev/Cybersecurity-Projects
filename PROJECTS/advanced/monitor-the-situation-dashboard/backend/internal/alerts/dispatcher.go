@@ -31,6 +31,7 @@ func NewDispatcher(
 }
 
 func (d *Dispatcher) Run(ctx context.Context) error {
+	defer d.engine.Wait()
 	for {
 		select {
 		case <-ctx.Done():

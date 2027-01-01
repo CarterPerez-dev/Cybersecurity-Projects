@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	testDelay  = 300 * time.Millisecond
+	// A tenth of the delay may go missing before khaos stops believing it, and
+	// that tenth has to outlast whatever holds up a slow machine meanwhile.
+	testDelay  = 2 * time.Second
 	testIssuer = "http://khaos.test:1234"
 )
 
@@ -80,6 +82,8 @@ func TestEveryTrapIsConfirmedByItsOwnObservable(t *testing.T) {
 
 	for _, each := range cases {
 		t.Run(string(each.kind), func(t *testing.T) {
+			t.Parallel()
+
 			p := listening(t)
 
 			trap := each.trap(p)
@@ -115,11 +119,12 @@ func TestEveryTrapIsConfirmedByItsOwnObservable(t *testing.T) {
 
 // The negative control, and the reason Inert exists at all. Without a way to arm
 // a trap that does NOT happen, every assertion above is satisfied by an oracle
-// gutted to `return true`. Measured on the fault proxy: exactly that gut left
-// every package and the Docker gate green.
+// that always says yes.
 func TestEveryTrapRefusesConfirmationWhenItDidNotHappen(t *testing.T) {
 	for _, each := range everyTrap() {
 		t.Run(string(each.kind), func(t *testing.T) {
+			t.Parallel()
+
 			p := listening(t)
 
 			// Inert BEFORE arming, so the state-changing traps never perform
@@ -468,13 +473,12 @@ func TestHealthIsNeverFaulted(t *testing.T) {
 // way round, because it learns the issuer from the target's own environment
 // before it knows where it will be listening.
 //
-// Listen used to overwrite the pinned issuer with its own listener address, so
-// every token khaos minted was refused by the target on the issuer check and the
-// run reported `baseline-not-met / "the valid credential was never accepted"` —
-// a true statement that blamed the target for khaos sending the wrong thing.
+// With the listener's address in place of the pinned issuer, the target refuses
+// every token khaos mints on the issuer check, and the run blames the target for
+// khaos sending the wrong thing.
 //
-// No existing test saw it: a test that reads Issuer() after Listen() agrees with
-// itself whatever Listen did. This one states the expected string up front.
+// A test that reads Issuer() after Listen() agrees with itself whatever Listen
+// did, so this one states the expected string up front.
 func TestListenDoesNotOverwriteAPinnedIssuer(t *testing.T) {
 	p, err := New(Config{})
 	if err != nil {
@@ -625,10 +629,10 @@ func TestATargetsFetchIsStillCounted(t *testing.T) {
 	}
 }
 
-// A conforming RFC 7662 client has to work. khaos read the token only from the
-// query string and its own client sent it only that way, so the two agreed with
-// each other and with nothing else: an external client following the
-// specification got `active: false` for a perfectly valid credential.
+// A conforming RFC 7662 client has to work, and it sends the token in the form
+// body. A provider that reads only the query string agrees with a client that
+// sends it there and with nothing else: everybody else gets `active: false` for
+// a perfectly valid credential.
 //
 // This is a REQUEST-level contract test on purpose. Going through khaos's own
 // helper would exercise the same private convention on both sides and prove

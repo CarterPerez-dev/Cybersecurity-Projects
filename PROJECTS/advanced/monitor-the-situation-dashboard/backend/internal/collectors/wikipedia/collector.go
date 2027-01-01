@@ -5,9 +5,8 @@ package wikipedia
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -17,17 +16,20 @@ import (
 const (
 	Name                = "wikipedia"
 	defaultWikiInterval = 5 * time.Minute
-	idHashBytes         = 16
+	maxPageAge          = 7 * 24 * time.Hour
 )
 
 type Fetcher interface {
 	Fetch(ctx context.Context) (Response, error)
+	FetchEditTime(ctx context.Context, revID int64) (time.Time, error)
 }
 
 type Repository interface {
-	RememberRevID(ctx context.Context, revID int64) error
-	LastRevID(ctx context.Context) (int64, bool, error)
-	Insert(ctx context.Context, e Entry) error
+	StoreRevision(
+		ctx context.Context,
+		revID int64,
+		headlines []Headline,
+	) (changed []Headline, err error)
 }
 
 type Emitter interface {
@@ -80,59 +82,70 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
+	emitted, err := c.poll(ctx)
+	if err != nil {
+		c.logger.Warn("wikipedia poll", "err", err)
+		c.cfg.State.RecordError(ctx, Name, err.Error())
+		return
+	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+}
+
+// The page always has headlines. If there seem to be none, its layout has
+// changed.
+func (c *Collector) poll(ctx context.Context) (int64, error) {
+	now := time.Now().UTC()
 	resp, err := c.cfg.Fetcher.Fetch(ctx)
 	if err != nil {
-		c.logger.Warn("wikipedia fetch", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		return 0, err
 	}
-
-	last, found, err := c.cfg.Repo.LastRevID(ctx)
-	if err != nil {
-		c.logger.Warn("wikipedia revid lookup", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
-	}
-	if found && last == resp.RevID {
-		c.cfg.State.RecordSuccess(ctx, Name, 0)
-		return
-	}
-
 	entries := ParseEntries(resp.HTML)
-	now := time.Now().UTC()
-	emitted := int64(0)
-	for _, e := range entries {
-		id := entryID(e)
-		body, _ := json.Marshal(map[string]any{
-			"text": e.Text,
-			"slug": e.ArticleSlug,
-		})
-		entry := Entry{
-			ID:         id,
-			Headline:   e.Text,
-			OccurredAt: now,
-			Payload:    body,
-		}
-		if err := c.cfg.Repo.Insert(ctx, entry); err != nil {
-			c.logger.Warn("wikipedia insert", "id", id, "err", err)
-			continue
-		}
+	if len(entries) == 0 {
+		return 0, fmt.Errorf("wiki revision %d: no headlines", resp.RevID)
+	}
+	changed, err := c.cfg.Repo.StoreRevision(
+		ctx, resp.RevID, headlines(entries, now))
+	if err != nil {
+		return 0, err
+	}
+	for _, headline := range changed {
+		body, _ := json.Marshal(headline)
 		c.cfg.Emitter.Emit(events.Event{
 			Topic:     events.TopicWikipediaITN,
 			Timestamp: now,
 			Source:    Name,
 			Payload:   json.RawMessage(body),
 		})
-		emitted++
 	}
-
-	if err := c.cfg.Repo.RememberRevID(ctx, resp.RevID); err != nil {
-		c.logger.Warn("wikipedia remember revid", "err", err)
-	}
-	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+	return int64(len(changed)), c.checkAge(ctx, resp.RevID, now)
 }
 
-func entryID(e ITNEntry) string {
-	h := sha256.Sum256([]byte(e.Text + "|" + e.ArticleSlug))
-	return hex.EncodeToString(h[:idHashBytes])
+func (c *Collector) checkAge(
+	ctx context.Context,
+	revID int64,
+	now time.Time,
+) error {
+	editedAt, err := c.cfg.Fetcher.FetchEditTime(ctx, revID)
+	if err != nil {
+		return err
+	}
+	if now.Sub(editedAt) > maxPageAge {
+		return fmt.Errorf("wiki revision %d: no edit since %s",
+			revID, editedAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// The page lists the newest headline first and gives no times. So each one
+// gets a time one millisecond before the one above it.
+func headlines(entries []ITNEntry, now time.Time) []Headline {
+	out := make([]Headline, 0, len(entries))
+	for position, e := range entries {
+		out = append(out, Headline{
+			Slug:       e.ArticleSlug,
+			Text:       e.Text,
+			OccurredAt: now.Add(-time.Duration(position) * time.Millisecond),
+		})
+	}
+	return out
 }

@@ -32,13 +32,21 @@ services:
       context: .
       dockerfile: conf/docker/prod/fastapi.dockerfile
     container_name: apisec_backend_prod
+    # Every setting of backend/config.py. The values below win over the file.
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-apiuser}:${POSTGRES_PASSWORD:-apipass}@db:5432/${POSTGRES_DB:-apisecurity}
-      SECRET_KEY: ${SECRET_KEY}
+      SECRET_KEY: ${SECRET_KEY:?create one with the first command of the README Quick Start}
       DEBUG: "false"
-      BACKEND_HOST: ${BACKEND_HOST:-0.0.0.0}
-      BACKEND_PORT: ${BACKEND_PORT:-8000}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://yourdomain.com}
+      # Rate limits count per client address, which nginx passes on from the
+      # Docker network. "*" would let every client choose its own address.
+      FORWARDED_ALLOW_IPS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      # Scans reach public addresses only. With "true", everybody who can
+      # register could also probe the network this server is in.
+      SCANNER_ALLOW_PRIVATE_TARGETS: ${SCANNER_ALLOW_PRIVATE_TARGETS:-false}
     expose:
       - "8000"
     depends_on:
@@ -61,18 +69,14 @@ services:
       dockerfile: conf/docker/prod/vite.dockerfile
     container_name: apisec_frontend_prod
     ports:
+      # Plain HTTP for a proxy on the same machine, which adds TLS. "Deploy to
+      # Production" in learn/04-CHALLENGES.md shows how to set one up.
       - "127.0.0.1:${HOST_NGINX_PORT:-44380}:80"
-      # Uncomment for HTTPS - or dns proxy with Cloudfare:
-      # - "127.0.0.1:${HOST_NGINX_HTTPS_PORT:-44443}:443"
     depends_on:
       - backend
     networks:
       - apisec_network
     restart: always
-    # Optional: Mount SSL certificates for HTTPS -
-    # or dns proxy with Cloudfare (easier)
-    # volumes:
-    #   - ./ssl:/etc/nginx/ssl:ro
 
 volumes:
   postgres_data_prod:

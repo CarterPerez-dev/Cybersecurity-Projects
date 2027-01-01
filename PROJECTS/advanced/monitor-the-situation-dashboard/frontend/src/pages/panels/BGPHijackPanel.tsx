@@ -2,20 +2,21 @@
 // BGPHijackPanel.tsx
 
 import { useEffect, useRef, useState } from 'react'
-import { useBgpHijackData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import { useBgpHijackData, useCollectorStatus } from '@/api/hooks'
+import { hijackCountry } from '@/api/types'
 import styles from './BGPHijackPanel.module.scss'
 import { Panel } from './Panel'
 
 const HIJACK_ROW_LIMIT = 6
+const OFF_HINT = 'Needs a free Cloudflare API token (CF_RADAR_TOKEN)'
 const FLASH_DURATION_MS = 600
-const STALE_AFTER_MS = 600_000
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
 const HOURS_PER_DAY = 24
 
 export function BGPHijackPanel(): React.ReactElement {
   const { items } = useBgpHijackData()
+  const { isEnabled, isStale, lastTickAt } = useCollectorStatus('cfradar')
   const seenIds = useRef<Set<number>>(new Set())
   const [flashIds, setFlashIds] = useState<Set<number>>(new Set())
 
@@ -40,12 +41,6 @@ export function BGPHijackPanel(): React.ReactElement {
   const recent = items.slice(0, HIJACK_ROW_LIMIT)
   const now = Date.now()
 
-  const lastTickAt = useFreshness((s) => s.ts.bgp)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
-
   return (
     <Panel
       title="BGP"
@@ -58,35 +53,42 @@ export function BGPHijackPanel(): React.ReactElement {
       lastTickAt={lastTickAt}
       batch
     >
-      <table className={styles.table}>
-        <thead>
-          <tr>
-            <th className={styles.asn}>ASN</th>
-            <th className={styles.cc}>CC</th>
-            <th className={styles.isp}>ISP</th>
-            <th className={styles.pfx}>Pfx</th>
-            <th className={styles.ago}>Ago</th>
-          </tr>
-        </thead>
-        <tbody>
-          {recent.map((h) => {
-            const isFlashing = flashIds.has(h.id)
-            return (
-              <tr key={h.id} className={isFlashing ? styles.flash : undefined}>
-                <td className={styles.asn}>{fmtAsn(h.hijackerAsn)}</td>
-                <td className={styles.cc}>{h.enrichment?.country ?? '—'}</td>
-                <td className={styles.isp} title={h.enrichment?.isp ?? ''}>
-                  {h.enrichment?.isp ?? '—'}
-                </td>
-                <td className={styles.pfx} title={(h.prefixes ?? []).join(', ')}>
-                  {fmtPfx(h.prefixes)}
-                </td>
-                <td className={styles.ago}>{fmtAgo(h.detectedAt, now)}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
+      {isEnabled === false ? (
+        <p className={styles.off}>{OFF_HINT}</p>
+      ) : (
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th className={styles.asn}>ASN</th>
+              <th className={styles.cc}>CC</th>
+              <th className={styles.isp}>ISP</th>
+              <th className={styles.pfx}>Pfx</th>
+              <th className={styles.ago}>Ago</th>
+            </tr>
+          </thead>
+          <tbody>
+            {recent.map((h) => {
+              const isFlashing = flashIds.has(h.id)
+              return (
+                <tr key={h.id} className={isFlashing ? styles.flash : undefined}>
+                  <td className={styles.asn}>{fmtAsn(h.hijackerAsn)}</td>
+                  <td className={styles.cc}>{hijackCountry(h) ?? '—'}</td>
+                  <td className={styles.isp} title={h.enrichment?.isp ?? ''}>
+                    {h.enrichment?.isp ?? '—'}
+                  </td>
+                  <td
+                    className={styles.pfx}
+                    title={(h.prefixes ?? []).join(', ')}
+                  >
+                    {fmtPfx(h.prefixes)}
+                  </td>
+                  <td className={styles.ago}>{fmtAgo(h.detectedAt, now)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
     </Panel>
   )
 }

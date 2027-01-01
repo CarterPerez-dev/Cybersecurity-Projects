@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -15,16 +16,16 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
-	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/config"
 )
 
+const urlSchemeSeparator = "://"
+
 type Telemetry struct {
 	TracerProvider *sdktrace.TracerProvider
-	Tracer         trace.Tracer
 }
 
 func NewTelemetry(
@@ -33,15 +34,15 @@ func NewTelemetry(
 	appCfg config.AppConfig,
 ) (*Telemetry, error) {
 	if !otelCfg.Enabled || otelCfg.Endpoint == "" {
-		noopProvider := sdktrace.NewTracerProvider()
-		return &Telemetry{
-			TracerProvider: noopProvider,
-			Tracer:         noopProvider.Tracer(otelCfg.ServiceName),
-		}, nil
+		return &Telemetry{}, nil
 	}
 
+	endpoint := otlptracegrpc.WithEndpoint(otelCfg.Endpoint)
+	if strings.Contains(otelCfg.Endpoint, urlSchemeSeparator) {
+		endpoint = otlptracegrpc.WithEndpointURL(otelCfg.Endpoint)
+	}
 	opts := []otlptracegrpc.Option{
-		otlptracegrpc.WithEndpoint(otelCfg.Endpoint),
+		endpoint,
 		otlptracegrpc.WithTimeout(5 * time.Second),
 	}
 
@@ -99,10 +100,7 @@ func NewTelemetry(
 		propagation.Baggage{},
 	))
 
-	return &Telemetry{
-		TracerProvider: tp,
-		Tracer:         tp.Tracer(otelCfg.ServiceName),
-	}, nil
+	return &Telemetry{TracerProvider: tp}, nil
 }
 
 func (t *Telemetry) Shutdown(ctx context.Context) error {
@@ -118,30 +116,4 @@ func (t *Telemetry) Shutdown(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-func SpanFromContext(ctx context.Context) trace.Span {
-	return trace.SpanFromContext(ctx)
-}
-
-func TraceIDFromContext(ctx context.Context) string {
-	span := trace.SpanFromContext(ctx)
-	if span.SpanContext().IsValid() {
-		return span.SpanContext().TraceID().String()
-	}
-	return ""
-}
-
-func AddSpanEvent(
-	ctx context.Context,
-	name string,
-	attrs ...attribute.KeyValue,
-) {
-	span := trace.SpanFromContext(ctx)
-	span.AddEvent(name, trace.WithAttributes(attrs...))
-}
-
-func SetSpanError(ctx context.Context, err error) {
-	span := trace.SpanFromContext(ctx)
-	span.RecordError(err)
 }

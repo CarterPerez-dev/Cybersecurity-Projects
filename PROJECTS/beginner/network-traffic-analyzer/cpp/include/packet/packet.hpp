@@ -1,6 +1,7 @@
 #ifndef PACKET_HPP
 #define PACKET_HPP
 #include <cstdint>
+#include <span>
 #include <string>
 #include <utility>
 enum IPVersion {
@@ -41,19 +42,17 @@ struct Packet {
 	uint16_t dst_port;
 
 	uint32_t total_len;
-	uint16_t payload_len;
+	uint32_t payload_len;
 
-	const uint8_t *payload_ptr;
-
+	/* payload holds the captured part of the payload_len bytes and is only valid during the call */
 	Packet(IPVersion version, TransportProtocol protocol, std::string src, std::string dst, uint16_t src_port,
-		   uint16_t dst_port, uint32_t total_len, uint16_t payload, const uint8_t *payload_ptr)
+		   uint16_t dst_port, uint32_t total_len, uint32_t payload_len, std::span<const uint8_t> payload)
 		: ip_version(version), transport_protocol(protocol), src(std::move(src)), dst(std::move(dst)),
-		  src_port(src_port), dst_port(dst_port), total_len(total_len), payload_len(payload), payload_ptr(payload_ptr) {
-		application_protocol = get_application_protocol();
-		this->payload_ptr = nullptr;
+		  src_port(src_port), dst_port(dst_port), total_len(total_len), payload_len(payload_len) {
+		application_protocol = get_application_protocol(payload);
 	}
 
   private:
-	ApplicationProtocol get_application_protocol();
+	ApplicationProtocol get_application_protocol(std::span<const uint8_t> payload) const;
 };
 #endif // PACKET_HPP

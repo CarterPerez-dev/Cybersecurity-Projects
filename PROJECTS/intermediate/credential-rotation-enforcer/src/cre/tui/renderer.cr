@@ -32,6 +32,7 @@ module CRE::Tui
       render_active
       render_recent
       render_footer
+      @io << Ansi::CLEAR_BELOW
       @io.flush
     end
 
@@ -45,10 +46,14 @@ module CRE::Tui
 
     private def render_status : Nil
       header = " STATUS    CREDS    DUE-NOW    OVERDUE    ROTATED-24h    KEK"
-      values = " #{Ansi.green("● live")}   #{cell(@state.creds_total, 8)}#{cell(@state.due_now, 11)}#{cell(@state.overdue, 11)}#{cell(@state.completed_24h, 15)}v#{@state.kek_version}"
+      values = " #{Ansi.green("● live")}    #{cell(@state.creds_total, 9)}#{cell(@state.due_now, 11)}#{cell(@state.overdue, 11)}#{cell(@state.completed_24h, 15)}v#{@state.kek_version}"
       @io << PANEL_VL << pad(header, WIDTH - 2) << PANEL_VL << '\n'
       @io << PANEL_VL << pad(values, WIDTH - 2) << PANEL_VL << '\n'
-      @io << PANEL_LMID << " Active Rotations " << PANEL_HR * (WIDTH - 21) << PANEL_RMID << '\n'
+      render_divider(" Active Rotations ")
+    end
+
+    private def render_divider(title : String) : Nil
+      @io << PANEL_LMID << title << PANEL_HR * (WIDTH - 2 - title.size) << PANEL_RMID << '\n'
     end
 
     private def cell(n : Int, width : Int) : String
@@ -59,13 +64,14 @@ module CRE::Tui
       if @state.active.empty?
         @io << PANEL_VL << pad("  (no active rotations)", WIDTH - 2) << PANEL_VL << '\n'
       else
+        steps = State::STEPS.size
         @state.active.values.first(State::MAX_ACTIVE_ROTATIONS).each do |row|
-          progress = "▰" * row.progress + "▱" * (4 - row.progress)
-          line = "  [▶] #{row.rotator_kind.ljust(20)} #{progress}  step #{row.progress}/4: #{row.step}"
+          progress = "▰" * row.progress + "▱" * (steps - row.progress)
+          line = "  [▶] #{row.rotator_kind.ljust(20)} #{progress}  step #{row.progress}/#{steps}: #{row.step}"
           @io << PANEL_VL << pad(line, WIDTH - 2) << PANEL_VL << '\n'
         end
       end
-      @io << PANEL_LMID << " Recent Events " << PANEL_HR * (WIDTH - 18) << PANEL_RMID << '\n'
+      render_divider(" Recent Events ")
     end
 
     private def render_recent : Nil

@@ -3,9 +3,9 @@
 
 name: Phishing to C2 Beaconing
 description: >
-  Simulates a spear-phishing attack where a user opens a malicious
-  macro-enabled attachment, triggering PowerShell download cradle
-  execution, establishing persistent HTTP-based C2 beaconing, and
+  Simulates a spear-phishing attack where a user follows a link to a
+  malicious macro-enabled document, triggering PowerShell download
+  cradle execution, establishing persistent HTTP-based C2 beaconing, and
   performing discovery and data staging. Based on Emotet/TrickBot
   delivery patterns observed in TA542 campaigns.
 
@@ -16,7 +16,7 @@ mitre_tactics:
   - TA0007
   - TA0009
 mitre_techniques:
-  - T1566.001
+  - T1566.002
   - T1204.002
   - T1059.001
   - T1071.001
@@ -59,7 +59,7 @@ events:
     content_type: application/vnd.ms-excel.sheet.macroEnabled.12
     bytes_transferred: 48210
     mitre_tactic: TA0001
-    mitre_technique: T1566.001
+    mitre_technique: T1566.002
 
   - delay_seconds: 5.0
     source_type: endpoint
@@ -120,7 +120,7 @@ events:
     user_agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
     content_type: application/octet-stream
     bytes_transferred: 245760
-    mitre_tactic: TA0002
+    mitre_tactic: TA0011
     mitre_technique: T1105
 
   - delay_seconds: 2.0
@@ -136,7 +136,7 @@ events:
     command_line: C:\Users\jdoe\AppData\Local\Temp\update.exe
     file_path: C:\Users\jdoe\AppData\Local\Temp\update.exe
     mitre_tactic: TA0002
-    mitre_technique: T1204.002
+    mitre_technique: T1059.001
 
   - delay_seconds: 3.0
     source_type: dns
@@ -150,7 +150,7 @@ events:
     response: 203.0.113.99
     response_code: NOERROR
     mitre_tactic: TA0011
-    mitre_technique: T1071.004
+    mitre_technique: T1568.002
 
   - delay_seconds: 1.0
     source_type: firewall

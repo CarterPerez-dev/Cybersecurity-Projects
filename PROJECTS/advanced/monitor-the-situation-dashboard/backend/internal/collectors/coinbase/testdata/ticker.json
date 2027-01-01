@@ -1,8 +1,7 @@
 {
   "channel": "ticker",
-  "client_id": "",
-  "timestamp": "2026-05-01T22:30:00.000Z",
-  "sequence_num": 12345,
+  "timestamp": "2026-12-27T05:25:26.773537488Z",
+  "sequence_num": 4,
   "events": [
     {
       "type": "update",
@@ -10,9 +9,17 @@
         {
           "type": "ticker",
           "product_id": "BTC-USD",
-          "price": "42163.45",
-          "volume_24_h": "19834.9123",
-          "time": "2026-05-01T22:30:00.000Z"
+          "price": "60000.49",
+          "volume_24_h": "1234.60000001",
+          "low_24_h": "59000.25",
+          "high_24_h": "61000.75",
+          "low_52_w": "40000",
+          "high_52_w": "90000",
+          "price_percent_chg_24_h": "0.49998324974792",
+          "best_bid": "60000.49",
+          "best_ask": "60000.5",
+          "best_bid_quantity": "0.01",
+          "best_ask_quantity": "0.02"
         }
       ]
     }

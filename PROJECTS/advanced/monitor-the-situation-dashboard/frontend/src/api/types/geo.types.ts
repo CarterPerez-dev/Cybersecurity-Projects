@@ -40,9 +40,9 @@ export const internetOutageSchema = z.object({
   startDate: z.string().optional(),
   endDate: z.string().nullable().optional(),
   locations: z.array(z.string()).optional(),
-  asns: z.array(z.number()).optional(),
   reason: z.string().optional(),
   outageType: z.string().optional(),
+  networksDownPct: z.number().optional(),
 })
 
 export type InternetOutage = z.infer<typeof internetOutageSchema>

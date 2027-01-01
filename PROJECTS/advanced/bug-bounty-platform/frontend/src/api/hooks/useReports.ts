@@ -4,6 +4,7 @@
 // ===================
 
 import {
+  keepPreviousData,
   type UseMutationResult,
   type UseQueryResult,
   useMutation,
@@ -15,6 +16,8 @@ import { toast } from 'sonner'
 import {
   type Comment,
   type CommentCreate,
+  type CommentList,
+  isValidCommentList,
   isValidReportDetail,
   isValidReportList,
   isValidReportStats,
@@ -27,7 +30,7 @@ import {
   type ReportUpdate,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient } from '@/core/api'
+import { apiClient, getErrorMessage } from '@/core/api'
 
 export const reportQueries = {
   all: () => QUERY_KEYS.REPORTS.ALL,
@@ -35,6 +38,9 @@ export const reportQueries = {
   inbox: (page: number, size: number) => QUERY_KEYS.REPORTS.INBOX(page, size),
   stats: () => QUERY_KEYS.REPORTS.STATS(),
   byId: (id: string) => QUERY_KEYS.REPORTS.BY_ID(id),
+  comments: (id: string) => QUERY_KEYS.REPORTS.COMMENTS(id),
+  commentPage: (id: string, page: number) =>
+    QUERY_KEYS.REPORTS.COMMENT_PAGE(id, page),
   byProgram: (programId: string, page: number, size: number) =>
     QUERY_KEYS.REPORTS.BY_PROGRAM(programId, page, size),
 } as const
@@ -121,6 +127,35 @@ export const useReport = (id: string): UseQueryResult<ReportDetail, Error> => {
   })
 }
 
+const fetchComments = async (
+  reportId: string,
+  page: number
+): Promise<CommentList> => {
+  const response = await apiClient.get<unknown>(
+    API_ENDPOINTS.REPORTS.COMMENTS(reportId),
+    {
+      params: { page },
+    }
+  )
+
+  if (!isValidCommentList(response.data)) {
+    throw new Error('Invalid comment list response')
+  }
+
+  return response.data
+}
+
+export const useComments = (
+  reportId: string,
+  page: number = 1
+): UseQueryResult<CommentList, Error> => {
+  return useQuery({
+    queryKey: reportQueries.commentPage(reportId, page),
+    queryFn: () => fetchComments(reportId, page),
+    placeholderData: keepPreviousData,
+  })
+}
+
 const fetchProgramReports = async (
   programId: string,
   page: number,
@@ -176,8 +211,8 @@ export const useSubmitReport = (): UseMutationResult<
 
       toast.success('Report submitted successfully')
     },
-    onError: () => {
-      toast.error('Failed to submit report')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to submit report'))
     },
   })
 }
@@ -206,26 +241,18 @@ export const useUpdateReport = (): UseMutationResult<
   return useMutation({
     mutationFn: updateReport,
     onSuccess: (updatedReport) => {
-      const queries = queryClient.getQueriesData<ReportDetail>({
-        queryKey: reportQueries.all(),
-      })
-
-      for (const [key, data] of queries) {
-        if (data && 'comments' in data && data.id === updatedReport.id) {
-          queryClient.setQueryData<ReportDetail>(key, {
-            ...data,
-            ...updatedReport,
-          })
-        }
-      }
+      queryClient.setQueryData<ReportDetail>(
+        reportQueries.byId(updatedReport.id),
+        (old) => old && { ...old, ...updatedReport }
+      )
 
       queryClient.invalidateQueries({ queryKey: reportQueries.list(1, 20) })
       queryClient.invalidateQueries({ queryKey: reportQueries.inbox(1, 20) })
 
       toast.success('Report updated successfully')
     },
-    onError: () => {
-      toast.error('Failed to update report')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to update report'))
     },
   })
 }
@@ -254,18 +281,10 @@ export const useTriageReport = (): UseMutationResult<
   return useMutation({
     mutationFn: triageReport,
     onSuccess: (updatedReport) => {
-      const queries = queryClient.getQueriesData<ReportDetail>({
-        queryKey: reportQueries.all(),
-      })
-
-      for (const [key, data] of queries) {
-        if (data && 'comments' in data && data.id === updatedReport.id) {
-          queryClient.setQueryData<ReportDetail>(key, {
-            ...data,
-            ...updatedReport,
-          })
-        }
-      }
+      queryClient.setQueryData<ReportDetail>(
+        reportQueries.byId(updatedReport.id),
+        (old) => old && { ...old, ...updatedReport }
+      )
 
       queryClient.invalidateQueries({ queryKey: reportQueries.list(1, 20) })
       queryClient.invalidateQueries({ queryKey: reportQueries.inbox(1, 20) })
@@ -273,8 +292,8 @@ export const useTriageReport = (): UseMutationResult<
 
       toast.success('Report triaged successfully')
     },
-    onError: () => {
-      toast.error('Failed to triage report')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to triage report'))
     },
   })
 }
@@ -302,22 +321,15 @@ export const useAddComment = (): UseMutationResult<
 
   return useMutation({
     mutationFn: addComment,
-    onSuccess: (newComment, variables) => {
-      queryClient.setQueryData<ReportDetail>(
-        reportQueries.byId(variables.reportId),
-        (old) => {
-          if (!old || !('comments' in old)) return old
-          return {
-            ...old,
-            comments: [...old.comments, newComment],
-          }
-        }
-      )
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: reportQueries.comments(variables.reportId),
+      })
 
       toast.success('Comment added successfully')
     },
-    onError: () => {
-      toast.error('Failed to add comment')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to add comment'))
     },
   })
 }

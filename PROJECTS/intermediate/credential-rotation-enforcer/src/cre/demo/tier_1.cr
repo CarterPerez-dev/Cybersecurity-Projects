@@ -3,119 +3,118 @@
 # tier_1.cr
 # ===================
 
-require "../engine/event_bus"
+require "../engine/engine"
 require "../engine/rotation_orchestrator"
-require "../engine/subscribers/audit_subscriber"
+require "../engine/rotation_worker"
 require "../persistence/sqlite/sqlite_persistence"
+require "../policy/builder"
+require "../policy/evaluator"
 require "../rotators/env_file"
-require "../audit/audit_log"
 require "../tui/ansi"
 
 module CRE::Demo
   module Tier1
+    HMAC_KEY = Bytes.new(32, 0_u8)
+
     def self.run(io : IO) : Int32
-      tmp_env = File.tempname("cre-demo-", ".env")
-      File.write(tmp_env, "API_KEY=oldvalue-aaa\nOTHER=keep\n")
+      env_file = File.tempname("cre-demo-", ".env")
+      File.write(env_file, "API_KEY=oldvalue-aaa\nOTHER=keep\n")
+      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+      persist.migrate!
+      cred = credential(env_file)
+      persist.credentials.insert(cred)
 
       io.puts CRE::Tui::Ansi.cyan("Credential Rotation Enforcer - Tier 1 demo")
       io.puts "  (in-memory SQLite + ephemeral .env file rotator, zero external deps)"
-      io.puts ""
 
-      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
-      persist.migrate!
-      log = CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8), 1, 1024)
+      heading(io, "Step 1 - Inventory:")
+      io.puts "  - #{cred.kind} '#{cred.name}' (id=#{cred.id.to_s[0, 8]})"
+      io.puts "    created #{cred.created_at.to_rfc3339}, never rotated"
 
-      cred_id = UUID.random
-      cred = CRE::Domain::Credential.new(
-        id: cred_id,
-        external_id: "demo-#{tmp_env}",
-        kind: CRE::Domain::CredentialKind::EnvFile,
-        name: "API_KEY",
-        tags: {
-          "path"  => tmp_env,
-          "key"   => "API_KEY",
-          "bytes" => "16",
-        } of String => String,
-        updated_at: Time.utc - 60.days,
-      )
-      persist.credentials.insert(cred)
+      heading(io, "Step 2 - File contents BEFORE:")
+      File.each_line(env_file) { |line| io.puts "  #{line}" }
 
-      io.puts CRE::Tui::Ansi.bold("Step 1 - Inventory:")
-      io.puts "  - #{cred.kind} '#{cred.name}' (id=#{short(cred.id)})"
-      io.puts "    last updated #{cred.updated_at.to_rfc3339} (60 days ago - overdue)"
-      io.puts ""
+      engine = CRE::Engine::Engine.new(persist, HMAC_KEY)
+      events = engine.bus.subscribe(buffer: 256)
+      worker = CRE::Engine::RotationWorker.new(engine.bus, CRE::Engine::RotationOrchestrator.new(engine.bus, persist), persist)
+      worker.register(:env_file, CRE::Rotators::EnvFileRotator.new)
+      engine.start
+      worker.start
 
-      io.puts CRE::Tui::Ansi.bold("Step 2 - File contents BEFORE:")
-      File.read(tmp_env).each_line { |line| io.puts "  #{line}" }
-      io.puts ""
+      heading(io, "Step 3 - Policy check:")
+      CRE::Policy::Evaluator.new(engine.bus, persist, [policy]).evaluate_all
+      narrate(events, io) { |event| event.is_a?(CRE::Events::RotationScheduled) }
 
-      io.puts CRE::Tui::Ansi.bold("Step 3 - Rotating (4-step contract):")
-      bus = CRE::Engine::EventBus.new
-      ch = bus.subscribe(buffer: 256)
-      audit_sub = CRE::Engine::Subscribers::AuditSubscriber.new(bus, log)
-      audit_sub.start
-      bus.run
+      heading(io, "Step 4 - Rotating (4-step contract):")
+      outcome = narrate(events, io) { |event| event.is_a?(CRE::Events::RotationCompleted | CRE::Events::RotationFailed) }
+      worker.stop
+      engine.stop
 
-      rotator = CRE::Rotators::EnvFileRotator.new
-      orchestrator = CRE::Engine::RotationOrchestrator.new(bus, persist)
-      state = orchestrator.run(cred, rotator)
+      heading(io, "Step 5 - File contents AFTER:")
+      File.each_line(env_file) { |line| io.puts "  #{line}" }
 
-      sleep 0.15.seconds
-      drain_steps(ch, io)
-
-      audit_sub.stop
-      bus.stop
-
-      io.puts ""
-      io.puts CRE::Tui::Ansi.bold("Step 4 - File contents AFTER:")
-      File.read(tmp_env).each_line { |line| io.puts "  #{line}" }
-      io.puts ""
-
-      io.puts CRE::Tui::Ansi.bold("Step 5 - Audit chain verification:")
-      ok = log.verify_chain
-      latest_seq = persist.audit.latest_seq
-      if ok
-        io.puts "  #{CRE::Tui::Ansi.green("✓")} #{latest_seq} audit events, hash chain valid"
+      heading(io, "Step 6 - Audit chain verification:")
+      if engine.audit_log.verify_chain
+        io.puts "  - #{persist.audit.count} audit events, #{CRE::Tui::Ansi.green("hash chain valid")}"
       else
-        io.puts "  #{CRE::Tui::Ansi.red("✗")} audit chain BROKEN"
+        io.puts "  - #{CRE::Tui::Ansi.red("audit chain BROKEN")}"
       end
 
-      persist.close
-      File.delete(tmp_env) if File.exists?(tmp_env)
-
-      io.puts ""
-      io.puts CRE::Tui::Ansi.dim("Demo complete. State #{state}. Try 'cre run --db=sqlite:cre.db' for the daemon.")
-      state == CRE::Persistence::RotationState::Completed ? 0 : 1
+      io.puts "", CRE::Tui::Ansi.dim("Demo complete. 'cre run' does this for every credential in its database.")
+      outcome.is_a?(CRE::Events::RotationCompleted) ? 0 : 1
+    ensure
+      persist.try(&.close)
+      File.delete?(env_file) if env_file
     end
 
-    private def self.drain_steps(ch : ::Channel(CRE::Events::Event), io : IO) : Nil
+    private def self.credential(env_file : String) : CRE::Domain::Credential
+      CRE::Domain::Credential.new(
+        id: UUID.random,
+        external_id: "demo-#{env_file}",
+        kind: :env_file,
+        name: "API_KEY",
+        tags: {"path" => env_file, "key" => "API_KEY", "bytes" => "16"},
+        created_at: Time.utc - 60.days,
+      )
+    end
+
+    private def self.policy : CRE::Policy::Policy
+      builder = CRE::Policy::Builder.new("rotate-monthly")
+      builder.match(&.kind.env_file?)
+      builder.max_age(30.days)
+      builder.enforce(:rotate_immediately)
+      builder.build
+    end
+
+    private def self.heading(io : IO, text : String) : Nil
+      io.puts "", CRE::Tui::Ansi.bold(text)
+    end
+
+    private def self.narrate(events : ::Channel(CRE::Events::Event), io : IO, & : CRE::Events::Event -> Bool) : CRE::Events::Event
       loop do
-        select
-        when ev = ch.receive
-          narrate(ev, io)
-        else
-          break
-        end
+        event = events.receive
+        describe(event).try { |line| io.puts "  #{line}" }
+        return event if yield event
       end
     end
 
-    private def self.narrate(ev : CRE::Events::Event, io : IO) : Nil
-      case ev
+    private def self.describe(event : CRE::Events::Event) : String?
+      case event
+      when CRE::Events::PolicyViolation
+        "- #{CRE::Tui::Ansi.yellow("policy '#{event.policy_name}' violated")}: #{event.reason}"
+      when CRE::Events::RotationScheduled
+        "- rotation scheduled"
       when CRE::Events::RotationStepStarted
-        io.puts "  - step started: #{ev.step}"
+        "- step started: #{event.step}"
       when CRE::Events::RotationStepCompleted
-        io.puts "  #{CRE::Tui::Ansi.green("✓")} step completed: #{ev.step}"
+        "- #{CRE::Tui::Ansi.green("step completed")}: #{event.step}"
       when CRE::Events::RotationStepFailed
-        io.puts "  #{CRE::Tui::Ansi.red("✗")} step failed: #{ev.step} (#{ev.error})"
+        "- #{CRE::Tui::Ansi.red("step failed")}: #{event.step} (#{event.error})"
       when CRE::Events::RotationCompleted
-        io.puts "  #{CRE::Tui::Ansi.green("✓")} rotation completed"
+        "- #{CRE::Tui::Ansi.green("rotation completed")}"
       when CRE::Events::RotationFailed
-        io.puts "  #{CRE::Tui::Ansi.red("✗")} rotation failed: #{ev.reason}"
+        "- #{CRE::Tui::Ansi.red("rotation failed")}: #{event.reason}"
       end
-    end
-
-    private def self.short(uuid : UUID) : String
-      uuid.to_s[0, 8]
     end
   end
 end

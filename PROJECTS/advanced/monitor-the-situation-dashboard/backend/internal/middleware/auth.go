@@ -151,7 +151,7 @@ func handleAuthError(w http.ResponseWriter, err error) {
 	case errors.Is(err, core.ErrTokenInvalid):
 		core.JSONError(w, core.TokenInvalidError())
 	default:
-		core.JSONError(w, core.TokenInvalidError())
+		core.InternalServerError(w, err)
 	}
 }
 

@@ -14,12 +14,13 @@ IF 0.2), applies a 0.5 binary threshold, and computes
 precision, recall, F1, PR-AUC, and ROC-AUC. Quality
 gates require PR-AUC >= 0.85 and F1 >= 0.80 for
 passed_gates to be True. Returns a ValidationResult
-dataclass with all metrics, confusion matrix, and
-per-gate pass/fail details
+dataclass with all metrics, confusion matrix, per-gate
+pass/fail details, and the same metrics for each model
+alone
 
 Connects to:
-  core/detection/ensemble  - normalize_ae_score,
-                             normalize_if_score, fuse_scores
+  core/detection/ensemble  - normalize_predictions,
+                             fuse_scores, default weights
   core/detection/inference - InferenceEngine ONNX runtime
   ml/orchestrator          - called after training to gate
                              deployment
@@ -40,21 +41,14 @@ from sklearn.metrics import (
 )
 
 from app.core.detection.ensemble import (
+    DEFAULT_ENSEMBLE_WEIGHTS,
     fuse_scores,
-    normalize_ae_score,
-    normalize_if_score,
+    normalize_predictions,
 )
 from app.core.detection.inference import InferenceEngine
 
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_ENSEMBLE_WEIGHTS: dict[str,
-                               float] = {
-                                   "ae": 0.4,
-                                   "rf": 0.4,
-                                   "if": 0.2,
-                               }
 
 BINARY_THRESHOLD = 0.5
 
@@ -73,6 +67,29 @@ class ValidationResult:
     confusion_matrix: list[list[int]]
     passed_gates: bool
     gate_details: dict[str, bool] = field(default_factory = dict)
+    model_metrics: dict[str, dict[str, float]] = field(default_factory = dict)
+
+
+def classification_metrics(y_true: np.ndarray, scores: np.ndarray) -> dict[str, float]:
+    """
+    How well scores in [0, 1] tell attacks from ordinary requests
+    """
+    y_pred = (scores >= BINARY_THRESHOLD).astype(np.int32)
+    return {
+        "precision": float(precision_score(y_true,
+                                           y_pred,
+                                           zero_division = 0)),
+        "recall": float(recall_score(y_true,
+                                     y_pred,
+                                     zero_division = 0)),
+        "f1": float(f1_score(y_true,
+                             y_pred,
+                             zero_division = 0)),
+        "pr_auc": float(average_precision_score(y_true,
+                                                scores)),
+        "roc_auc": float(roc_auc_score(y_true,
+                                       scores)),
+    }
 
 
 def validate_ensemble(
@@ -85,7 +102,8 @@ def validate_ensemble(
     f1_gate: float = 0.80,
 ) -> ValidationResult:
     """
-    Run all 3 models on test data and compute classification metrics
+    Run all 3 models on test data and compute classification metrics for the
+    ensemble and for each model alone
     """
     weights = ensemble_weights or DEFAULT_ENSEMBLE_WEIGHTS
 
@@ -99,20 +117,23 @@ def validate_ensemble(
     if raw_scores is None:
         raise RuntimeError("Inference returned None")
 
-    fused = _compute_fused_scores(raw_scores, engine.threshold, weights)
+    normalized = normalize_predictions(raw_scores, engine.threshold)
+    fused = np.array([fuse_scores(scores, weights) for scores in normalized])
 
-    y_pred = (fused >= BINARY_THRESHOLD).astype(np.int32)
+    metrics = classification_metrics(y_test, fused)
+    model_metrics = {
+        model:
+        classification_metrics(
+            y_test,
+            np.array([scores[model]
+                      for scores in normalized]),
+        )
+        for model in raw_scores
+    }
+    cm = confusion_matrix(y_test, fused >= BINARY_THRESHOLD).tolist()
 
-    prec = float(precision_score(y_test, y_pred, zero_division = 0))
-    rec = float(recall_score(y_test, y_pred, zero_division = 0))
-    f1_val = float(f1_score(y_test, y_pred, zero_division = 0))
-    pr_auc_val = float(average_precision_score(y_test, fused))
-    roc_auc_val = float(roc_auc_score(y_test, fused))
-
-    cm = confusion_matrix(y_test, y_pred).tolist()
-
-    pr_auc_passed = pr_auc_val >= pr_auc_gate
-    f1_passed = f1_val >= f1_gate
+    pr_auc_passed = metrics["pr_auc"] >= pr_auc_gate
+    f1_passed = metrics["f1"] >= f1_gate
     gate_details = {
         "pr_auc": pr_auc_passed,
         "f1": f1_passed,
@@ -121,45 +142,13 @@ def validate_ensemble(
     logger.info(
         "Validation: precision=%.3f recall=%.3f "
         "f1=%.3f pr_auc=%.3f roc_auc=%.3f",
-        prec,
-        rec,
-        f1_val,
-        pr_auc_val,
-        roc_auc_val,
+        *metrics.values(),
     )
 
     return ValidationResult(
-        precision = prec,
-        recall = rec,
-        f1 = f1_val,
-        pr_auc = pr_auc_val,
-        roc_auc = roc_auc_val,
+        **metrics,
         confusion_matrix = cm,
         passed_gates = pr_auc_passed and f1_passed,
         gate_details = gate_details,
+        model_metrics = model_metrics,
     )
-
-
-def _compute_fused_scores(
-    raw_scores: dict[str,
-                     list[float]],
-    threshold: float,
-    weights: dict[str,
-                  float],
-) -> np.ndarray:
-    """
-    Normalize and fuse per-model raw scores into a single score array
-    """
-    n_samples = len(raw_scores["ae"])
-    fused = np.zeros(n_samples, dtype = np.float64)
-
-    for i in range(n_samples):
-        per_model: dict[str, float] = {}
-
-        per_model["ae"] = normalize_ae_score(raw_scores["ae"][i], threshold)
-        per_model["rf"] = raw_scores["rf"][i]
-        per_model["if"] = normalize_if_score(raw_scores["if"][i])
-
-        fused[i] = fuse_scores(per_model, weights)
-
-    return fused

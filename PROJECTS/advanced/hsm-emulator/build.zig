@@ -5,7 +5,7 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSafe });
+    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
 
     const lib = b.addLibrary(.{
         .name = "hsm",
@@ -78,7 +78,7 @@ pub fn build(b: *std.Build) void {
     });
     const run_smoke = b.addRunArtifact(smoke);
     run_smoke.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_smoke.addArgs(args);
+    run_smoke.addPassthruArgs();
     const smoke_step = b.step("smoke", "Load the built .so via dlopen and exercise the Cryptoki ABI");
     smoke_step.dependOn(&run_smoke.step);
 }

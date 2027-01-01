@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	cdrws "github.com/coder/websocket"
 
@@ -32,7 +31,9 @@ type Handler struct {
 	hub              *Hub
 	maxConnsPerIP    int
 	trustedProxyHops int
-	perIP            sync.Map
+
+	mu    sync.Mutex
+	conns map[string]int
 }
 
 func NewHandler(hub *Hub) *Handler {
@@ -47,18 +48,17 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 		hub:              cfg.Hub,
 		maxConnsPerIP:    cfg.MaxConnsPerIP,
 		trustedProxyHops: cfg.TrustedProxyHops,
+		conns:            make(map[string]int),
 	}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ip := middleware.ClientIP(r, h.trustedProxyHops)
-	counter := h.counterFor(ip)
-	if counter.Add(1) > int32(h.maxConnsPerIP) {
-		counter.Add(-1)
+	client := middleware.ClientKey(r, h.trustedProxyHops)
+	if !h.enter(client) {
 		http.Error(w, "too many connections", http.StatusTooManyRequests)
 		return
 	}
-	defer counter.Add(-1)
+	defer h.leave(client)
 
 	c, err := cdrws.Accept(w, r, &cdrws.AcceptOptions{
 		InsecureSkipVerify: false,
@@ -71,18 +71,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = h.hub.Serve(r.Context(), c, topics)
 }
 
-func (h *Handler) counterFor(ip string) *atomic.Int32 {
-	if existing, ok := h.perIP.Load(ip); ok {
-		if c, ok := existing.(*atomic.Int32); ok {
-			return c
-		}
+func (h *Handler) enter(client string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conns[client] >= h.maxConnsPerIP {
+		return false
 	}
-	fresh := &atomic.Int32{}
-	actual, _ := h.perIP.LoadOrStore(ip, fresh)
-	if c, ok := actual.(*atomic.Int32); ok {
-		return c
+	h.conns[client]++
+	return true
+}
+
+func (h *Handler) leave(client string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.conns[client]--
+	if h.conns[client] == 0 {
+		delete(h.conns, client)
 	}
-	return fresh
 }
 
 func parseTopics(raw string) []events.Topic {

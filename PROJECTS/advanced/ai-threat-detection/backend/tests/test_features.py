@@ -16,7 +16,9 @@ XSS, traversal), special char ratio, private IP, file
 extension, and country code passthrough. WindowAggregator
 tests use fakeredis to validate single/multi-request
 counts, error rate calculation, unique paths/UAs, TTL
-setting, and window boundary exclusion. Encoder tests
+setting, window boundary exclusion, and that a client with a
+long history is judged by a bounded number of its latest
+requests. Encoder tests
 validate 35-element output, method/status ordinal mapping,
 boolean-to-float, numerical passthrough, and unknown
 categorical fallback
@@ -35,7 +37,7 @@ from datetime import datetime, UTC
 import fakeredis.aioredis
 import pytest
 
-from app.core.features.aggregator import WindowAggregator
+from app.core.features.aggregator import MAX_WINDOW_MEMBERS, WindowAggregator
 from app.core.features.encoder import encode_for_inference
 from app.core.features.extractor import extract_request_features
 from app.core.features.mappings import FEATURE_ORDER, METHOD_MAP, STATUS_CLASS_MAP
@@ -478,6 +480,87 @@ async def test_aggregator_window_boundary(aggregator) -> None:
     )
     assert result["req_count_1m"] == 1
     assert result["req_count_5m"] == 2
+
+
+async def _preload(
+    agg: WindowAggregator,
+    ip: str,
+    statuses: list[int],
+    now: float,
+    interval: float,
+) -> None:
+    """
+    Fill a client's sorted sets with one request per status, the last at now
+    """
+    first = now - interval * len(statuses)
+    times = [first + interval * (i + 1) for i in range(len(statuses))]
+    values = {
+        "requests": lambda i: f"r-{i}",
+        "statuses": lambda i: f"{statuses[i]}:r-{i}",
+        "sizes": lambda i: f"1024:r-{i}",
+        "methods": lambda i: f"GET:r-{i}",
+        "depths": lambda i: f"2:r-{i}",
+    }
+    for name, member in values.items():
+        await agg._redis.zadd(
+            f"ip:{ip}:{name}",
+            {
+                member(i): moment
+                for i, moment in enumerate(times)
+            },
+        )
+
+
+async def test_aggregator_reads_back_a_bounded_window(
+    aggregator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A client with 20,000 recent requests costs no more to read than one with 500
+    """
+    now = time.time()
+    await _preload(aggregator, "10.0.0.1", [200] * 20_000, now, interval = 0.01)
+
+    replies: list[object] = []
+    open_pipeline = aggregator._redis.pipeline
+
+    def recording_pipeline() -> object:
+        pipe = open_pipeline()
+        execute = pipe.execute
+
+        async def record() -> list[object]:
+            replies.extend(await execute())
+            return replies
+
+        pipe.execute = record
+        return pipe
+
+    monkeypatch.setattr(aggregator._redis, "pipeline", recording_pipeline)
+    result = await _record(aggregator, timestamp = now)
+
+    sizes = [len(reply) for reply in replies if isinstance(reply, list)]
+    assert len(sizes) == 5
+    assert max(sizes) <= MAX_WINDOW_MEMBERS
+    assert result["req_count_5m"] == 20_001
+
+
+async def test_aggregator_judges_a_busy_client_by_its_latest_requests(
+    aggregator,
+) -> None:
+    """
+    Ratios and intervals come from the newest requests, counts from all of them
+    """
+    now = time.time()
+    statuses = [200] * 2000 + [401] * MAX_WINDOW_MEMBERS
+    await _preload(aggregator, "10.0.0.1", statuses, now - 0.05, interval = 0.05)
+
+    result = await _record(aggregator, status_code = 401, timestamp = now)
+
+    assert result["req_count_5m"] == len(statuses) + 1
+    assert result["error_rate_5m"] == 1.0
+    assert result["status_diversity_5m"] == 1.0
+    assert result["inter_request_time_mean"] == pytest.approx(50, abs = 0.1)
+    assert result["inter_request_time_std"] == pytest.approx(0, abs = 0.1)
 
 
 def _full_features() -> dict[str, int | float | bool | str]:

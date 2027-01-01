@@ -24,14 +24,12 @@ cd Cybersecurity-Projects
 Create a new directory in `/PROJECTS/{difficulty}` where difficulty is `beginner`, `intermediate`, or `advanced`. Use a descriptive, lowercase, hyphenated name for your project.
 
 **Naming Convention:**
-- ✅ `reverse-shell-handler`
-- ✅ `api-security-scanner`
-- ✅ `encrypted-p2p-chat`
-- ❌ `reverse_shell_handler` (no underscores)
-- ❌ `reverse.shell.handler` (no dots)
-- ❌ `reverseShellHandler` (no camelCase)
-- ❌ `ReverseShellHandler` (no PascalCase)
-- ❌ `Reverse-Shell-Handler` (no capital letters)
+- Good: `reverse-shell-handler`, `api-security-scanner`, `encrypted-p2p-chat`
+- Bad: `reverse_shell_handler` (no underscores)
+- Bad: `reverse.shell.handler` (no dots)
+- Bad: `reverseShellHandler` (no camelCase)
+- Bad: `ReverseShellHandler` (no PascalCase)
+- Bad: `Reverse-Shell-Handler` (no capital letters)
 
 **Difficulty Levels:**
 - **Beginner:** Basic tools, single-file scripts, foundational concepts
@@ -115,7 +113,7 @@ bun install
 ```
 
 
-### 6. README Requirements
+### 5. README Requirements
 
 Your project README should include:
 
@@ -130,7 +128,7 @@ Your project README should include:
 - **Security Considerations** - Any warnings or best practices
 - **License** - Project licensing information
 
-### 7. Code Quality Standards
+### 6. Code Quality Standards
 
 **Linting & Type Checking:**
 
@@ -153,7 +151,7 @@ Format your code using the repository's custom yang configuration. Copy the [.st
 uv run yang --recursive --in-place src tests
 ```
 
-yang comes with the dev group, so `uv sync` already installed it. Not using the template yet? `uv add --dev "yang-fmt @ git+https://github.com/CarterPerez-dev/yang" --tag v1.0.0`.
+yang comes with the dev group, so `uv sync` already installed it. Not using the template yet? `uv add --dev "yang-fmt @ https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz"`. An archive needs no git on the machines that install your project.
 
 More info: [yang, a maintained fork of Google's yapf](https://github.com/CarterPerez-dev/yang)
 
@@ -165,13 +163,13 @@ More info: [yang, a maintained fork of Google's yapf](https://github.com/CarterP
 - Dependencies from trusted sources
 - No oudtated dependencies (prefferably the current stable version)
 
-### 8. Full-Stack Projects
+### 7. Full-Stack Projects
 
 Building a full-stack application? Use the included template as a starting point:
 
-**[Fullstack Template](./TEMPLATES/fullstack-template)** - A production-ready template with FastAPI, React, Docker, and more. Check the [GitHub repository](https://github.com/CarterPerez-dev/fullstack-template) for the latest updates.
+**[Fullstack Template](../TEMPLATES/fullstack-template)** - A production-ready template with FastAPI, React, Docker, and more. Check the [GitHub repository](https://github.com/CarterPerez-dev/fullstack-template) for the latest updates.
 
-### 9. Submit a Pull Request
+### 8. Submit a Pull Request
 
 **Create a new branch:**
 ```bash

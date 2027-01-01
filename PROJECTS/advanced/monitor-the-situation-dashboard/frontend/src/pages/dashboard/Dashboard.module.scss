@@ -201,7 +201,7 @@
 }
 
 // ── Landscape ≤550px: base phone landscape ───────────────────
-// 3-column stays, timezone + status dropped, type scaled down.
+// 3-column stays, timezone dropped, type scaled down.
 
 @media (height <= 550px) and (orientation: landscape) and (width >= 500px) {
   :root {
@@ -213,15 +213,17 @@
     --type-col:             8.5px;
     --type-meta:            8.5px;
     --letter-spacing-label: 0.07em;
+    --row-px:               6px;
   }
 
   .root {
-    grid-template-rows: auto auto 1fr auto;
+    grid-template-rows: auto auto 1fr auto auto;
     grid-template-areas:
       'topstrip'
       'alertbanner'
       'main'
-      'bottomticker';
+      'bottomticker'
+      'statusfooter';
   }
 
   .left,

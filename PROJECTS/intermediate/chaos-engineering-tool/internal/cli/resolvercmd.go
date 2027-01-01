@@ -42,9 +42,9 @@ container's own address.`
 	resolverDownShort   = "remove khaos's chaos resolver from a network"
 	resolverStatusShort = "show khaos's chaos resolvers"
 
-	zoneUsage    = "a name this resolver answers authoritatively, as name=address; repeatable"
+	zoneUsage    = "a name this resolver answers authoritatively, as name=address with an IPv4 address; repeatable"
 	controlUsage = "the zone name no fault ever touches, used as the confirmation control"
-	networkUsage = "the Docker network to serve, which must be the target's own"
+	networkUsage = "the Docker network to serve, which must be the target's own and user-defined"
 
 	resolverNamePrefix = "khaos-resolver-"
 	nonceBytes         = dnsrv.NonceBytes
@@ -233,7 +233,14 @@ func runResolverUp(cmd *cobra.Command, _ []string) error {
 	}
 	if control == "" {
 		control = dockerx.ResolverControlName(networkName)
-		zone[control] = anyZoneAddress(zone)
+		zone[control] = dnsrv.ControlAddress
+	}
+
+	// The container refuses the same things, and there nobody sees it do that.
+	if _, err := dnsrv.New(dnsrv.Config{
+		Zone: zone, Control: control,
+	}); err != nil {
+		return err
 	}
 
 	ctx := cmd.Context()
@@ -406,12 +413,4 @@ func newNonce() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buffer), nil
-}
-
-// anyZoneAddress points a generated control name at a real zone's address.
-func anyZoneAddress(zone map[string]string) string {
-	for _, address := range zone {
-		return address
-	}
-	return ""
 }

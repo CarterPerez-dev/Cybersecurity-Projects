@@ -1,0 +1,1382 @@
+"""
+ⒸAngelaMos | 2026
+test_cli.py
+
+End-to-end tests for the dnslookup commands
+
+Runs each command through Typer's CliRunner against the scripted servers from
+fake_network.py and checks what a person or a script sees: stdout, stderr,
+the exit code, and the files that batch writes.
+
+Tests:
+  TestJsonOutput - every --json command prints JSON that parses and nothing else
+  TestExitCodes - failed lookups are shown and end with exit code 1
+  TestRecordTypeOption - unknown record types are skipped or rejected
+  TestServerOption - only an IP address is accepted as a server
+  TestBatch - columns, narrow terminals, failed cells, --output, and the JSON array
+  TestBatchFiles - lists that cannot be read and results that cannot be written
+  TestLongValues - tables wrap a value that does not fit and never cut it off
+  TestRecipes - every shortcut in the justfile runs a command that exists
+  TestTraceView - zone labels, failed hops, and the final line of a trace
+  TestUntrustedText - remote text reaches the terminal exactly as it was sent
+  TestControlCharacters - remote text cannot send commands to the terminal
+
+Connects to:
+  cli.py - app is run through the run fixture in conftest.py
+  output.py - print_json and all table output exercised here
+  resolver.py - imports the result classes to print them with hostile text
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from io import StringIO
+from pathlib import Path
+
+import dns.message
+import dns.rcode
+import dns.rdatatype
+import dns.reversename
+import pytest
+from typer.testing import Result
+
+from dnslookup.output import (
+    console,
+    print_batch_results,
+    print_json,
+    print_results_table,
+    print_trace_result,
+)
+from dnslookup.resolver import (
+    ALL_RECORD_TYPES,
+    DNSRecord,
+    DNSResult,
+    RecordType,
+    TraceHop,
+    TraceResult,
+)
+from tests.fake_network import (
+    SYSTEM_RESOLVER,
+    FakeNetwork,
+    Server,
+    answers,
+    delegates,
+    replies,
+)
+
+
+Run = Callable[..., Result]
+DomainFile = Callable[..., str]
+Just = Callable[..., list[str]]
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+COLOR_TERMINAL = {"FORCE_COLOR": "1", "TERM": "xterm-256color"}
+
+ROOT = "198.41.0.4"
+REGISTRY = "192.0.2.1"
+NS1 = "192.0.2.11"
+NS2 = "192.0.2.12"
+
+LONG_TXT = (
+    "v=spf1 include:_spf.example.com include:mail.example.net include:relay.example.org "
+    "ip4:203.0.113.0/24 ip4:198.51.100.0/24 ~all"
+)
+LONG_NAME = f"host-{'a' * 50}.pool-{'b' * 50}.customers.example.net"
+LONG_ADDRESS = "2001:db8:1111:2222:3333:4444:5555:6666"
+LONG_KEY = f"v=DKIM1;k=rsa;p={'MIIBIjANBgkqhkiG9w0B' * 11}"
+MARKUP = "[/] [hidden] [bold]x[/bold] :b: 2001:db8:1:b::10"
+ASCII_CONTROLS = "\x1b]0;owned\x07\x1b[2J\x1b[31m"
+CONTROLS = f"{ASCII_CONTROLS}\x9b2J\u202eknaB"
+RAW_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202e]")
+
+RECORDS = f"""
+example.com. 300 IN A 203.0.113.10
+example.com. 300 IN A 203.0.113.11
+example.com. 300 IN MX 10 mx1.example.com.
+example.com. 300 IN MX 20 mx2.example.com.
+example.com. 300 IN TXT "{LONG_TXT}"
+nomail.example. 300 IN A 203.0.113.13
+nomail.example. 300 IN MX 0 .
+key.example. 300 IN TXT "{LONG_KEY}"
+v6.example. 300 IN AAAA 2001:db8:1:b::10
+markup.example. 300 IN TXT "{MARKUP}"
+ho[/]st.example. 300 IN A 203.0.113.12
+11.113.0.203.in-addr.arpa. 300 IN PTR {LONG_NAME}.
+12.113.0.203.in-addr.arpa. 300 IN PTR ho[/]st.example.
+{dns.reversename.from_address(LONG_ADDRESS)} 300 IN PTR {LONG_NAME}.
+"""
+WHOIS = f"""Domain Name: EXAMPLE.COM
+Registrar: Example Registrar, Inc.
+Creation Date: 1995-08-14T04:00:00Z
+Domain Status: clientTransferProhibited (https://www.icann.org/epp#clientTransferProhibited)
+Domain Status: clientDeleteProhibited (https://www.icann.org/epp#clientDeleteProhibited)
+Registrant Organization: Acme {MARKUP} Ltd
+Name Server: NS1.EXAMPLE.NET
+"""
+HOSTILE_WHOIS = f"""Domain Name: HOSTILE.COM
+Registrar: Registrar {CONTROLS}
+Domain Status: Status {CONTROLS}
+Registrant Organization: Registrant {CONTROLS}
+Registrant Country: Country {CONTROLS}
+Name Server: ns1.example.net{CONTROLS}
+DNSSEC: unsigned{CONTROLS}
+"""
+
+
+def table_cells(text: str) -> list[list[str]]:
+    """
+    Split a rendered table into its rows of cells
+    """
+    rows = [
+        line.split("│")[1 :-1] for line in text.splitlines() if line.startswith("│")
+    ]
+    return [[cell.strip() for cell in row] for row in rows]
+
+
+def table_column(text: str, index: int) -> str:
+    """
+    Join the lines of a column below its header, as a value that was wrapped takes several
+    """
+    return "".join(row[index] for row in table_cells(text)[1 :])
+
+
+@pytest.fixture(autouse = True)
+def servers(network: FakeNetwork, whois_replies: dict[str, str]) -> None:
+    """
+    Script the system resolver, a healthy trace path, and one WHOIS reply
+    """
+    network.servers[SYSTEM_RESOLVER] = answers(RECORDS)
+    network.servers[ROOT] = delegates({"test.": {"ns.nic.test.": REGISTRY}})
+    network.servers[REGISTRY] = delegates(
+        {"shop.test.": {
+            "ns1.shop.test.": NS1,
+            "ns2.shop.test.": NS2
+        }}
+    )
+    network.servers[NS1] = answers(
+        f"""
+        www.shop.test. 300 IN A 203.0.113.50
+        shop.test. 300 IN TXT "{LONG_TXT} {MARKUP}"
+        """,
+        authoritative = True,
+    )
+    whois_replies["example.com"] = WHOIS
+
+
+@pytest.fixture
+def domain_file(tmp_path: Path) -> DomainFile:
+    """
+    Write a domain list for the batch command and return its path
+    """
+    def write(*lines: str) -> str:
+        path = tmp_path / "domains.txt"
+        path.write_text("\n".join(lines) + "\n", encoding = "utf-8")
+        return str(path)
+
+    return write
+
+
+class TestJsonOutput:
+    """
+    Tests for the --json flag
+    """
+    def test_query(self, run: Run) -> None:
+        """
+        A TXT value wider than the terminal survives unchanged
+        """
+        result = run("query", "example.com", "--type", "TXT", "--json")
+        assert json.loads(result.stdout)["records"][0]["value"] == f'"{LONG_TXT}"'
+
+    def test_reverse(self, run: Run) -> None:
+        """
+        A hostname wider than the terminal survives unchanged
+        """
+        result = run("reverse", "203.0.113.11", "--json")
+        assert json.loads(result.stdout)["records"][0]["value"] == LONG_NAME
+
+    def test_trace(self, run: Run) -> None:
+        """
+        A long final answer survives unchanged
+        """
+        result = run("trace", "shop.test", "--type", "TXT", "--json")
+        assert json.loads(result.stdout)["final_answer"] == f'"{LONG_TXT} {MARKUP}"'
+
+    def test_batch(self, run: Run, domain_file: DomainFile) -> None:
+        """
+        Every domain of a batch is in the array with its full values
+        """
+        path = domain_file("example.com", "v6.example")
+        result = run("batch", path, "--type", "TXT", "--json")
+        data = json.loads(result.stdout)
+        assert [entry["domain"] for entry in data] == ["example.com", "v6.example"]
+        assert data[0]["records"][0]["value"] == f'"{LONG_TXT}"'
+
+    def test_whois(self, run: Run) -> None:
+        """
+        Long status lines and names in brackets survive unchanged
+        """
+        data = json.loads(run("whois", "example.com", "--json").stdout)
+        assert data["registrant"] == f"Acme {MARKUP} Ltd"
+        assert data["status"][0].endswith(
+            "(https://www.icann.org/epp#clientTransferProhibited)"
+        )
+
+    def test_warning_goes_to_stderr(self, run: Run) -> None:
+        """
+        A skipped record type is mentioned without touching the JSON
+        """
+        result = run("query", "example.com", "--type", "A,SRV", "--json")
+        assert len(json.loads(result.stdout)["records"]) == 2
+        assert "Unknown record type 'SRV'" in result.stderr
+
+    def test_forced_color_does_not_reach_a_pipe(self, domain_file: DomainFile) -> None:
+        """
+        FORCE_COLOR colors terminals, not JSON that another program reads
+        """
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dnslookup",
+                "batch",
+                domain_file("# none"),
+                "--json"
+            ],
+            env = os.environ | COLOR_TERMINAL,
+            capture_output = True,
+            text = True,
+            check = True,
+        )
+        assert result.stdout == "[]\n"
+
+    def test_terminal_gets_unwrapped_json(
+        self,
+        monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        On a terminal only color codes may be added to the text
+        """
+        class Terminal(StringIO):
+            """
+            Text buffer that claims to be a terminal
+            """
+            def isatty(self) -> bool:
+                return True
+
+        terminal = Terminal()
+        monkeypatch.setattr(sys, "stdout", terminal)
+        payload = json.dumps({"value": f"{LONG_TXT} {MARKUP}"}, indent = 2)
+        print_json(payload)
+        assert re.sub(r"\x1b\[[\d;]*m", "", terminal.getvalue()) == f"{payload}\n"
+
+
+class TestExitCodes:
+    """
+    Tests for how each command reports a lookup that failed
+    """
+    def test_success(self, run: Run) -> None:
+        """
+        A lookup that found its records exits with 0
+        """
+        assert run("query", "example.com", "--type", "A").exit_code == 0
+
+    def test_missing_record_type_is_a_success(self, run: Run) -> None:
+        """
+        A domain without the requested type was still looked up correctly
+        """
+        result = run("query", "example.com", "--type", "CNAME")
+        assert result.exit_code == 0
+        assert "No records found for example.com" in result.stdout
+
+    @pytest.mark.parametrize(
+        ("server",
+         "reason"),
+        [
+            (replies(rcode = dns.rcode.SERVFAIL),
+             "SERVFAIL"),
+            (replies(rcode = dns.rcode.NXDOMAIN),
+             "does not exist"),
+            (
+                delegates({"com.": {
+                    "ns.nic.com.": REGISTRY
+                }}),
+                "only refers to other servers"
+            ),
+        ],
+        ids = ["servfail",
+               "nxdomain",
+               "referral"],
+    )
+    def test_failed_query(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        server: Server,
+        reason: str
+    ) -> None:
+        """
+        A failure prints its reason and never the claim that no records exist
+        """
+        network.servers[SYSTEM_RESOLVER] = server
+        result = run("query", "example.com", "--type", "A")
+        assert result.exit_code == 1
+        assert "No records found" not in result.stdout
+        assert reason in result.stdout
+
+    def test_failed_reverse(self, run: Run, network: FakeNetwork) -> None:
+        """
+        A timeout is not reported as a missing PTR record
+        """
+        del network.servers[SYSTEM_RESOLVER]
+        result = run("reverse", "203.0.113.11", "--timeout", "0.01", width = 200)
+        assert result.exit_code == 1
+        assert "timed out" in result.stdout
+        assert "No PTR record found" not in result.stdout
+
+    def test_failed_trace(self, run: Run) -> None:
+        """
+        A trace that ends without an answer exits with 1
+        """
+        assert run("trace", "missing.shop.test").exit_code == 1
+
+    def test_failed_whois(self, run: Run, whois_replies: dict[str, str]) -> None:
+        """
+        A domain without WHOIS data exits with 1
+        """
+        whois_replies["missing.com"] = 'No match for "MISSING.COM".'
+        result = run("whois", "missing.com")
+        assert result.exit_code == 1
+        assert "No match for" in result.stdout
+
+    @pytest.mark.parametrize("flags", [[], ["--json"]])
+    def test_failed_batch(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        flags: list[str]
+    ) -> None:
+        """
+        One failed domain is counted on stderr and the others are still shown
+        """
+        path = domain_file("example.com", "missing.example")
+        result = run("batch", path, "--type", "A", *flags)
+        assert result.exit_code == 1
+        assert "203.0.113.10" in result.stdout
+        assert "The DNS query name does not exist: missing.example." in result.stdout
+        assert "1 of 2 domains had errors" in result.stderr
+
+
+class TestRecordTypeOption:
+    """
+    Tests for the --type option of query, batch, and trace
+    """
+    def test_only_unknown_types_is_rejected(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        A question the tool cannot ask is refused before anything is sent
+        """
+        result = run("query", "example.com", "--type", "SRV")
+        assert result.exit_code == 2
+        assert "'SRV' has no supported record type" in result.stderr
+        assert "skipping" not in result.stderr
+        assert network.queries == []
+
+    def test_only_unknown_types_is_rejected_by_batch(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        The batch command applies the same rule
+        """
+        result = run("batch", domain_file("example.com"), "--type", "SRV,CAA")
+        assert result.exit_code == 2
+        assert network.queries == []
+
+    def test_known_types_are_kept(self, run: Run, network: FakeNetwork) -> None:
+        """
+        One unknown type in a list does not stop the others
+        """
+        result = run("query", "example.com", "--type", "SRV,mx", "--json")
+        assert result.exit_code == 0
+        assert {record["type"]
+                for record in json.loads(result.stdout)["records"]} == {"MX"}
+        assert len(network.queries) == 1
+
+    @pytest.mark.parametrize("record_type", ["NOPE", "A,MX", "TYPE99999"])
+    def test_type_that_dns_does_not_have_is_rejected_by_trace(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        record_type: str
+    ) -> None:
+        """
+        A trace asks for a single type, and anything else is an invalid option
+        """
+        result = run("trace", "www.shop.test", "--type", record_type)
+        assert result.exit_code == 2
+        assert f"'{record_type}' is not a DNS record type" in result.stderr
+        assert network.queries == []
+
+    def test_type_without_a_table_column_can_be_traced(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        A trace is not limited to the types that query and batch know
+        """
+        network.servers[NS1] = replies(
+            answer = 'shop.test. 300 IN CAA 0 issue "ca.example"'
+        )
+        result = run("trace", "shop.test", "--type", "caa")
+        assert result.exit_code == 0
+        assert 'CAA: 0 issue "ca.example"' in result.stdout
+
+
+class TestServerOption:
+    """
+    Tests for the --server option of query, reverse, and batch
+    """
+    @pytest.mark.parametrize(
+        "server",
+        ["dns.google",
+         "https://dns.google/dns-query",
+         "8.8.8",
+         ""]
+    )
+    @pytest.mark.parametrize("command", ["query", "reverse", "batch"])
+    def test_only_an_ip_address_is_accepted(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile,
+        command: str,
+        server: str
+    ) -> None:
+        """
+        A server that cannot be asked is refused in one line and never replaced silently
+        """
+        target = domain_file("example.com") if command == "batch" else "203.0.113.11"
+        result = run(command, target, "--server", server)
+        assert result.exit_code == 2
+        message = " ".join(result.stderr.replace("│", " ").split())
+        assert f"'{server}' is not an IP address" in message
+        assert network.queries == []
+
+    @pytest.mark.parametrize("server", ["192.0.2.99", "2001:db8::53"])
+    @pytest.mark.parametrize("command", ["query", "reverse", "batch"])
+    def test_ip_address_is_asked(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile,
+        command: str,
+        server: str
+    ) -> None:
+        """
+        Both kinds of address work, and no other server is asked
+        """
+        network.servers[server] = answers(RECORDS)
+        target = {
+            "query": "example.com",
+            "reverse": "203.0.113.11",
+            "batch": domain_file("example.com"),
+        }[command]
+        assert run(command, target, "--server", server).exit_code == 0
+        assert {query.server for query in network.queries} == {server}
+
+
+class TestBatch:
+    """
+    Tests for the batch command
+    """
+    @pytest.mark.parametrize(
+        ("record_types",
+         "header",
+         "cells"),
+        [
+            ("AAAA",
+             ["AAAA"],
+             ["1"]),
+            ("TXT",
+             ["TXT"],
+             ["-"]),
+            ("A",
+             ["A"],
+             ["-"]),
+            ("mx,AAAA,A",
+             ["MX",
+              "AAAA",
+              "A"],
+             ["-",
+              "1",
+              "-"]),
+        ],
+    )
+    def test_columns_match_the_requested_types(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        record_types: str,
+        header: list[str],
+        cells: list[str]
+    ) -> None:
+        """
+        The table has one column per requested type, in the order it was given
+        """
+        result = run("batch", domain_file("v6.example"), "--type", record_types)
+        rows = table_cells(result.stdout)
+        assert rows[0] == ["Domain", *header, "Time"]
+        assert rows[1][:-1] == ["v6.example", *cells]
+
+    def test_cells_show_an_address_or_a_count(
+        self,
+        run: Run,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        A shows the first address and every other type shows how many there are
+        """
+        result = run("batch", domain_file("example.com"), "--type", "A,MX")
+        assert table_cells(result.stdout)[1][:-1] == [
+            "example.com",
+            "203.0.113.10",
+            "2"
+        ]
+
+    def test_failed_lookup_is_not_shown_as_no_records(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        A type whose query failed is marked and its reason is listed
+        """
+        healthy = answers(RECORDS)
+        failing = replies(rcode = dns.rcode.SERVFAIL)
+
+        def fail_for_mx(query: dns.message.Message) -> dns.message.Message | None:
+            asked_for_mx = query.question[0].rdtype == dns.rdatatype.MX
+            return failing(query) if asked_for_mx else healthy(query)
+
+        network.servers[SYSTEM_RESOLVER] = fail_for_mx
+        result = run(
+            "batch",
+            domain_file("example.com"),
+            "--type",
+            "A,MX,CNAME",
+            width = 200
+        )
+        assert table_cells(result.stdout)[1][:-1] == [
+            "example.com",
+            "203.0.113.10",
+            "err",
+            "-"
+        ]
+        assert "example.com: MX: All nameservers failed" in result.stdout
+
+    def test_all_types_fit_in_80_columns(
+        self,
+        run: Run,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        No header or count is cut off when every type is requested
+        """
+        result = run("batch", domain_file("example.com"), "--type", "ALL")
+        rows = table_cells(result.stdout)
+        assert rows[0] == [
+            "Domain",
+            "A",
+            "AAAA",
+            "MX",
+            "NS",
+            "TXT",
+            "CNAME",
+            "SOA",
+            "Time"
+        ]
+        assert rows[1][:-1] == [
+            "example.com",
+            "203.0.113.10",
+            "-",
+            "2",
+            "-",
+            "1",
+            "-",
+            "-"
+        ]
+
+    def test_widest_cells_fit_in_80_columns(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """
+        The longest address and the time of a dead server leave the domain in one piece
+        """
+        monkeypatch.setattr(console, "size", (80, 25))
+        result = DNSResult(
+            domain = "example.com",
+            records = [DNSRecord(RecordType.A,
+                                 "192.168.100.200",
+                                 300)],
+            query_time_ms = 10002,
+        )
+        print_batch_results([result], ALL_RECORD_TYPES, elapsed_ms = 0)
+        cells = table_cells(capsys.readouterr().out)[1]
+        assert cells[: 2] == ["example.com", "192.168.100.200"]
+        assert cells[-1] == "10002ms"
+
+    @pytest.mark.parametrize("width", [70, 60, 40])
+    def test_domain_is_readable_on_a_narrow_terminal(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        width: int
+    ) -> None:
+        """
+        Columns run off on the right, and those that are left are shown in full
+        """
+        path = domain_file("example.com")
+        result = run("batch", path, "--type", "ALL", width = width)
+        rows = table_cells(result.stdout)
+        assert rows[0][: 3] == ["Domain", "A", "AAAA"]
+        assert rows[1][: 3] == ["example.com", "203.0.113.10", "-"]
+
+    def test_output_and_json_together(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        tmp_path: Path
+    ) -> None:
+        """
+        Both flags are honored and stdout stays valid JSON
+        """
+        target = tmp_path / "results.json"
+        path = domain_file("example.com", "v6.example")
+        result = run("batch", path, "--type", "A", "--json", "--output", str(target))
+        assert json.loads(target.read_text()) == json.loads(result.stdout)
+        assert "Results saved to" in result.stderr
+
+    def test_output_alone(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        tmp_path: Path
+    ) -> None:
+        """
+        Results go to the file and not to the terminal
+        """
+        target = tmp_path / "results.json"
+        path = domain_file("example.com", "v6.example")
+        result = run("batch", path, "--type", "A", "--output", str(target))
+        assert [entry["domain"] for entry in json.loads(target.read_text())] == [
+            "example.com",
+            "v6.example",
+        ]
+        assert "203.0.113.10" not in result.stdout
+
+    def test_file_without_domains(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        tmp_path: Path
+    ) -> None:
+        """
+        An empty list gives an empty array, so a script never reads a stale file
+        """
+        target = tmp_path / "results.json"
+        target.write_text("stale")
+        path = domain_file("# nothing here", "")
+        result = run("batch", path, "--json", "--output", str(target))
+        assert result.exit_code == 0
+        assert json.loads(result.stdout) == []
+        assert json.loads(target.read_text()) == []
+        assert "No domains found" in result.stderr
+
+    def test_one_domain_is_still_an_array(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        tmp_path: Path
+    ) -> None:
+        """
+        A script can loop over the results however short the list is
+        """
+        target = tmp_path / "results.json"
+        path = domain_file("example.com")
+        result = run("batch", path, "--type", "A", "--json", "--output", str(target))
+        assert [entry["domain"]
+                for entry in json.loads(result.stdout)] == ["example.com"]
+        assert json.loads(target.read_text()) == json.loads(result.stdout)
+
+    def test_null_mx_is_not_counted_as_a_mail_server(
+        self,
+        run: Run,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        A domain that says it accepts no mail has no mail server in the table
+        """
+        result = run("batch", domain_file("nomail.example"), "--type", "A,MX")
+        assert table_cells(result.stdout)[1][:-1] == [
+            "nomail.example",
+            "203.0.113.13",
+            "-"
+        ]
+
+    def test_footer_shows_the_time_of_the_whole_run(
+        self,
+        run: Run,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        Lookups that ran at the same time are not added up
+        """
+        path = domain_file(*["example.com"] * 100)
+        start_time = time.perf_counter()
+        result = run("batch", path)
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        footer = re.search(r"100 domains, \d+ total records in (\d+)ms", result.stdout)
+        assert footer
+        assert int(footer[1]) <= elapsed_ms
+
+
+class TestBatchFiles:
+    """
+    Tests for the files that the batch command reads and writes
+    """
+    @pytest.fixture(autouse = True)
+    def folder(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """
+        Work in an empty folder, where every path is short enough to fit on one line
+        """
+        monkeypatch.chdir(tmp_path)
+
+    @pytest.mark.parametrize("path", ["missing.txt", "."])
+    def test_unreadable_list_is_named(self, run: Run, path: str) -> None:
+        """
+        A list that does not exist or is a folder is an error and not an empty list
+        """
+        result = run("batch", path)
+        assert result.exit_code == 1
+        assert f"Error: Cannot read {path}: " in result.stderr
+
+    def test_list_without_read_permission_is_named(self, run: Run) -> None:
+        """
+        A protected list is reported in the same way as a missing one
+        """
+        path = Path("protected.txt")
+        path.touch(mode = 0)
+        if os.access(path, os.R_OK):
+            pytest.skip("this user may read every file")
+        result = run("batch", "protected.txt")
+        assert result.exit_code == 1
+        assert "Error: Cannot read protected.txt: " in result.stderr
+
+    def test_undecodable_line_is_named(self, run: Run, network: FakeNetwork) -> None:
+        """
+        A list in another encoding is refused as a whole before anything is sent
+        """
+        Path("latin.txt").write_bytes("example.com\n# Café\n".encode("latin-1"))
+        result = run("batch", "latin.txt")
+        assert result.exit_code == 1
+        assert "Cannot read latin.txt: line 2 is not valid UTF-8" in result.stderr
+        assert network.queries == []
+
+    def test_byte_order_mark_is_not_part_of_the_first_line(self, run: Run) -> None:
+        """
+        A list saved by a Windows editor starts with a mark that no domain contains
+        """
+        Path("exported.txt").write_bytes("\ufeff# list\r\nexample.com\r\n".encode())
+        result = run("batch", "exported.txt", "--type", "A", "--json")
+        assert [entry["domain"]
+                for entry in json.loads(result.stdout)] == ["example.com"]
+
+    @pytest.mark.parametrize(
+        "separator",
+        ["\N{LINE SEPARATOR}",
+         "\N{NEXT LINE}",
+         "\N{FORM FEED}"],
+        ids = ["line separator",
+               "next line",
+               "form feed"],
+    )
+    def test_comment_reaches_to_the_end_of_its_line(
+        self,
+        run: Run,
+        separator: str
+    ) -> None:
+        """
+        Only a line break ends a line, whatever else Unicode counts as one
+        """
+        text = f"# new clients{separator}see ticket 42\nexample.com\n"
+        Path("notes.txt").write_text(text, encoding = "utf-8")
+        result = run("batch", "notes.txt", "--type", "A", "--json")
+        assert [entry["domain"]
+                for entry in json.loads(result.stdout)] == ["example.com"]
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "missing/results.json",
+            ".",
+            "domains.txt/results.json",
+            f"{'a' * 300}.json",
+        ],
+        ids = ["missing folder",
+               "folder",
+               "file as a folder",
+               "name too long"],
+    )
+    def test_unusable_output_path_is_refused_before_the_lookups(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile,
+        output: str
+    ) -> None:
+        """
+        A mistyped path costs one line and not the time of a whole batch
+        """
+        path = domain_file("example.com")
+        result = run("batch", path, "--output", output, width = 400)
+        assert result.exit_code == 1
+        assert f"Error: Cannot write {output}: " in result.stderr
+        assert network.queries == []
+
+    @pytest.mark.parametrize("mode", [0o000, 0o600, 0o500])
+    def test_protected_output_folder_is_refused_before_the_lookups(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile,
+        mode: int
+    ) -> None:
+        """
+        A new file needs a folder that may be both searched and written
+        """
+        folder = Path("protected")
+        folder.mkdir()
+        folder.chmod(mode)
+        if os.access(folder, os.W_OK | os.X_OK):
+            pytest.skip("this user may write to every folder")
+        path = domain_file("example.com")
+        result = run("batch", path, "--output", "protected/results.json")
+        folder.chmod(0o700)
+        assert result.exit_code == 1
+        assert "Error: Cannot write protected/results.json: " in result.stderr
+        assert network.queries == []
+
+    @pytest.mark.parametrize("mode", [0o000, 0o400])
+    def test_protected_output_file_is_refused_before_the_lookups(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile,
+        mode: int
+    ) -> None:
+        """
+        Results that cannot be replaced are reported like any other unusable path
+        """
+        target = Path("results.json")
+        target.touch(mode)
+        if os.access(target, os.W_OK):
+            pytest.skip("this user may write to every file")
+        result = run("batch", domain_file("example.com"), "--output", "results.json")
+        assert result.exit_code == 1
+        assert "Error: Cannot write results.json: " in result.stderr
+        assert network.queries == []
+
+    def test_output_file_needs_no_read_permission(
+        self,
+        run: Run,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        Only write access matters for a file that the results go to
+        """
+        target = Path("results.json")
+        target.touch(mode = 0o200)
+        path = domain_file("example.com")
+        result = run("batch", path, "--type", "A", "--output", "results.json")
+        target.chmod(0o600)
+        assert result.exit_code == 0
+        assert [entry["domain"]
+                for entry in json.loads(target.read_text())] == ["example.com"]
+
+    def test_results_that_cannot_be_saved_are_printed(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        A finished batch is not lost if its folder is gone by the time it is written
+        """
+        folder = Path("results")
+        folder.mkdir()
+        healthy = answers(RECORDS)
+
+        def answer_without_folder(
+            query: dns.message.Message
+        ) -> dns.message.Message | None:
+            if folder.exists():
+                folder.rmdir()
+            return healthy(query)
+
+        network.servers[SYSTEM_RESOLVER] = answer_without_folder
+        path = domain_file("example.com")
+        result = run("batch", path, "--output", "results/results.json")
+        assert result.exit_code == 1
+        assert "Error: Cannot write results/results.json: " in result.stderr
+        assert [entry["domain"]
+                for entry in json.loads(result.stdout)] == ["example.com"]
+
+
+class TestLongValues:
+    """
+    Tests for values that are wider than their column
+    """
+    @pytest.mark.parametrize("width", [80, 120])
+    def test_txt_record(self, run: Run, width: int) -> None:
+        """
+        A key without spaces is wrapped, so all of it can be read
+        """
+        result = run("query", "key.example", "--type", "TXT", width = width)
+        assert table_column(result.stdout, 1) == f'"{LONG_KEY}"'
+
+    def test_hostname(self, run: Run) -> None:
+        """
+        Neither the address nor the hostname is cut off when both are long
+        """
+        result = run("reverse", LONG_ADDRESS)
+        assert table_column(result.stdout, 0) == LONG_ADDRESS
+        assert table_column(result.stdout, 1) == LONG_NAME
+
+    def test_trace_answer(self, run: Run, network: FakeNetwork) -> None:
+        """
+        The tree and the final line of a trace both hold the whole answer
+        """
+        network.servers[NS1] = replies(answer = f'shop.test. 300 IN TXT "{LONG_KEY}"')
+        result = run("trace", "shop.test", "--type", "TXT")
+        assert re.sub(r"[\s│]", "", result.stdout).count(LONG_KEY) == 2
+
+    def test_whois_field(self, run: Run, whois_replies: dict[str, str]) -> None:
+        """
+        A registrant without spaces in its name is wrapped too
+        """
+        whois_replies["example.com"] = WHOIS.replace("Acme", LONG_KEY)
+        result = run("whois", "example.com")
+        assert LONG_KEY in "".join(row[1] for row in table_cells(result.stdout))
+
+
+@pytest.mark.skipif(not shutil.which("just"), reason = "the recipes need just on PATH")
+@pytest.mark.skipif(os.name == "nt", reason = "uses a shell script for uv")
+class TestRecipes:
+    """
+    Tests for the shortcuts in the justfile
+    """
+    @pytest.fixture
+    def handed_to_uv(self, tmp_path: Path) -> Just:
+        """
+        Runs a recipe with a stand-in for uv and returns the arguments that reach it
+        """
+        uv = tmp_path / "uv"
+        uv.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\n')
+        uv.chmod(0o755)
+        path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+
+        def just(*arguments: str) -> list[str]:
+            result = subprocess.run(
+                ["just",
+                 *arguments],
+                cwd = PROJECT_ROOT,
+                env = os.environ | {"PATH": path},
+                capture_output = True,
+                text = True,
+                check = True,
+            )
+            return result.stdout.split("\0")[:-1]
+
+        return just
+
+    @pytest.mark.parametrize("recipe", ["lookup", "reverse", "trace", "batch", "whois"])
+    def test_shortcut_runs_a_working_command(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        handed_to_uv: Just,
+        recipe: str
+    ) -> None:
+        """
+        The command line behind a recipe is one that the application accepts
+        """
+        target = {
+            "lookup": "example.com",
+            "reverse": "203.0.113.11",
+            "trace": "www.shop.test",
+            "batch": domain_file("example.com"),
+            "whois": "example.com",
+        }[recipe]
+        command = handed_to_uv(recipe, target)
+        assert command[: 2] == ["run", "dnslookup"]
+        assert run(*command[2 :]).exit_code == 0
+
+    @pytest.mark.parametrize(
+        "recipe",
+        ["run",
+         "lookup",
+         "reverse",
+         "trace",
+         "batch",
+         "whois"]
+    )
+    def test_shell_does_not_read_what_was_typed(
+        self,
+        handed_to_uv: Just,
+        recipe: str
+    ) -> None:
+        """
+        A pasted name reaches the application whole, whatever characters are in it
+        """
+        name = "it's $HOME; echo ran\necho ran too #"
+        assert handed_to_uv(recipe, name)[-1] == name
+
+    @pytest.mark.parametrize("recipe", ["lookup", "batch", "ruff", "mypy", "test"])
+    def test_options_stay_whole(self, handed_to_uv: Just, recipe: str) -> None:
+        """
+        An option value with a space in it is still one argument
+        """
+        options = ["-k", "one or two"]
+        assert handed_to_uv(recipe, "example.com", *options)[-2 :] == options
+
+
+class TestTraceView:
+    """
+    Tests for the tree that the trace command prints
+    """
+    def test_every_zone_is_labeled(self, run: Run) -> None:
+        """
+        Each level shows its zone name and only the last one is called authoritative
+        """
+        result = run("trace", "www.shop.test")
+        assert "[.] Root" in result.stdout
+        assert "[test.] TLD" in result.stdout
+        assert "[shop.test.] Authoritative" in result.stdout
+        assert "Resolution complete: 203.0.113.50" in result.stdout
+
+    def test_failed_trace_still_shows_its_path(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        The servers that were asked are listed above the error
+        """
+        del network.servers[NS1]
+        network.servers[NS2] = replies(rcode = dns.rcode.REFUSED)
+        result = run("trace", "www.shop.test")
+        assert f"ns1.shop.test ({NS1})" in result.stdout
+        assert "REFUSED" in result.stdout
+        assert "No usable reply from any nameserver of zone 'shop.test'" in result.stdout
+        assert "Resolution complete" not in result.stdout
+
+    def test_alias_starts_a_new_branch(self, run: Run, network: FakeNetwork) -> None:
+        """
+        The second walk of a trace is not merged into the first one
+        """
+        network.servers[REGISTRY] = delegates(
+            {
+                "shop.test.": {
+                    "ns1.shop.test.": NS1
+                },
+                "cdn.test.": {
+                    "ns1.cdn.test.": NS2
+                },
+            }
+        )
+        network.servers[NS1] = answers("www.shop.test. 60 IN CNAME edge.cdn.test.")
+        network.servers[NS2] = answers("edge.cdn.test. 60 IN A 203.0.113.99")
+        result = run("trace", "www.shop.test")
+        assert result.stdout.count("[.] Root") == 2
+        assert result.stdout.index("CNAME: edge.cdn.test"
+                                   ) < result.stdout.index("[cdn.test.]")
+
+    def test_intercepted_answer_is_not_called_complete(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        An answer without the authoritative bit comes with a warning
+        """
+        network.servers[ROOT] = replies(
+            answer = "www.shop.test. 60 IN A 198.51.100.66",
+            authoritative = False,
+        )
+        result = run("trace", "www.shop.test")
+        assert result.exit_code == 0
+        assert "Warning: Cached or intercepted answer: 198.51.100.66" in result.stdout
+        assert "not authoritative" in result.stdout
+        assert "Resolution complete" not in result.stdout
+
+
+class TestUntrustedText:
+    """
+    Tests that text from DNS, WHOIS, and the command line is never read as markup
+    """
+    def test_query_table(self, run: Run) -> None:
+        """
+        Brackets and colons in a TXT record are shown as they are
+        """
+        result = run("query", "markup.example", "--type", "TXT", width = 200)
+        assert result.exit_code == 0
+        assert MARKUP in result.stdout
+
+    def test_ipv6_address(self, run: Run) -> None:
+        """
+        A group of an IPv6 address is not replaced by an emoji
+        """
+        result = run("query", "v6.example", "--type", "AAAA")
+        assert "2001:db8:1:b::10" in result.stdout
+
+    def test_reverse_table(self, run: Run) -> None:
+        """
+        Brackets in a hostname are shown as they are
+        """
+        result = run("reverse", "203.0.113.12")
+        assert result.exit_code == 0
+        assert "ho[/]st.example" in result.stdout
+
+    def test_reverse_heading(self, run: Run) -> None:
+        """
+        The address in the heading is shown as it was typed
+        """
+        assert "2001:db8:1:b::10" in run("reverse", "2001:db8:1:b::10").stdout
+
+    def test_batch_table(self, run: Run, domain_file: DomainFile) -> None:
+        """
+        One strange name does not lose the rest of the table
+        """
+        path = domain_file("ho[/]st.example", "example.com", "missing[/].example")
+        result = run("batch", path, "--type", "A", width = 200)
+        assert [row[0] for row in table_cells(result.stdout)[1 :]] == [
+            "ho[/]st.example",
+            "example.com",
+            "missing[/].example",
+        ]
+        assert "missing[/].example: The DNS query name does not exist" in result.stdout
+
+    def test_trace_tree(self, run: Run, network: FakeNetwork) -> None:
+        """
+        Zone names, server names, and answers in a trace are shown as they are
+        """
+        network.servers[REGISTRY] = delegates(
+            {"sh[/]op.test.": {
+                "ns[/].sh[/]op.test.": NS2
+            }}
+        )
+        network.servers[NS2] = replies(answer = f'sh[/]op.test. 60 IN TXT "{MARKUP}"')
+        result = run("trace", "sh[/]op.test", "--type", "TXT", width = 200)
+        assert result.exit_code == 0
+        assert "[sh[/]op.test.] Authoritative" in result.stdout
+        assert "ns[/].sh[/]op.test" in result.stdout
+        assert f'Resolution complete: "{MARKUP}"' in result.stdout
+
+    def test_whois_table(self, run: Run) -> None:
+        """
+        Brackets and colons in a WHOIS field are shown as they are
+        """
+        result = run("whois", "example.com", width = 200)
+        assert result.exit_code == 0
+        assert f"Acme {MARKUP} Ltd" in result.stdout
+
+    def test_whois_error(self, run: Run, whois_replies: dict[str, str]) -> None:
+        """
+        The registry's own words are shown as they are when it finds nothing
+        """
+        whois_replies["missing.com"] = f'No match for "MISSING.COM". {MARKUP}'
+        assert MARKUP in run("whois", "missing.com", width = 200).stdout
+
+    @pytest.mark.parametrize("command", ["query", "reverse", "trace", "whois"])
+    def test_spinner(self, run: Run, command: str) -> None:
+        """
+        The name in the progress message cannot stop the command from running
+        """
+        result = run(command, "no[/]pe", "--json", env = COLOR_TERMINAL)
+        assert json.loads(result.stdout)["domain"] == "no[/]pe"
+
+    def test_command_line_messages(self, run: Run, tmp_path: Path) -> None:
+        """
+        A file name or record type in a message is shown as it was typed
+        """
+        missing = run("batch", str(tmp_path / "no[/]pe.txt"), width = 200)
+        assert missing.exit_code == 1
+        assert "no[/]pe.txt" in missing.stderr.replace("\n", "")
+        assert "'[/]'" in run("query", "example.com", "--type", "A,[/]").stderr
+
+
+class TestControlCharacters:
+    """
+    Tests that control characters in a name or value are shown and never sent to the terminal
+    """
+    def test_whois_table(self, run: Run, whois_replies: dict[str, str]) -> None:
+        """
+        Every field of a WHOIS reply can be written by whoever runs the server
+        """
+        whois_replies["hostile.com"] = HOSTILE_WHOIS
+        result = run("whois", "hostile.com", width = 200)
+        assert result.exit_code == 0
+        assert not RAW_CONTROLS.search(result.stdout)
+        for field in ("Registrar", "Status", "Registrant", "Country"):
+            assert rf"{field} \x1b]0;owned\x07\x1b[2J" in result.stdout
+        assert r"\x9b2J\u202eknaB" in result.stdout
+
+    def test_whois_error(self, run: Run, whois_replies: dict[str, str]) -> None:
+        """
+        A reply that is shown as a whole keeps its lines and loses its commands
+        """
+        whois_replies["gone.com"] = f'No match for "GONE.COM".\r\nNote:\t{CONTROLS}\r\n'
+        result = run("whois", "gone.com", width = 200)
+        assert not RAW_CONTROLS.search(result.stdout)
+        assert re.search(
+            r'No match for "GONE.COM"\.\nNote: +\\x1b]0;owned',
+            result.stdout
+        )
+
+    @pytest.mark.parametrize(
+        ("server",
+         "shown"),
+        [(replies(),
+          3),
+         (answers(""),
+          2)],
+        ids = ["no record",
+               "no such name"],
+    )
+    def test_query(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        server: Server,
+        shown: int
+    ) -> None:
+        """
+        The heading, the panel, and the last line repeat what was typed
+        """
+        address = f"fe80::1%{CONTROLS}"
+        network.servers[address] = server
+        name = f"x{ASCII_CONTROLS}.example"
+        result = run("query", name, "--type", "A", "--server", address, width = 200)
+        assert not RAW_CONTROLS.search(result.stdout)
+        assert result.stdout.count(r"\x1b]0;owned") == shown
+
+    def test_record_values(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """
+        No table relies on dnspython to escape what a server sent
+        """
+        result = DNSResult(
+            domain = "example.com",
+            records = [DNSRecord(RecordType.A,
+                                 CONTROLS,
+                                 300)]
+        )
+        print_results_table(result)
+        print_batch_results([result], [RecordType.A], elapsed_ms = 0)
+        shown = capsys.readouterr().out
+        assert not RAW_CONTROLS.search(shown)
+        assert shown.count(r"\x1b]0;owned") == 2
+
+    def test_batch_table(self, run: Run, domain_file: DomainFile) -> None:
+        """
+        A line of a domain list from somewhere else cannot rewrite the table
+        """
+        path = domain_file(f"x{CONTROLS}.example", "example.com")
+        result = run("batch", path, "--type", "A", width = 200)
+        assert not RAW_CONTROLS.search(result.stdout)
+        assert table_cells(result.stdout)[1][0].startswith(r"x\x1b]0;owned")
+
+    @pytest.mark.parametrize(
+        ("error",
+         "authoritative"),
+        [(None,
+          True),
+         (None,
+          False),
+         (CONTROLS,
+          False)],
+        ids = ["complete",
+               "intercepted",
+               "failed"],
+    )
+    def test_trace_tree(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        error: str | None,
+        authoritative: bool
+    ) -> None:
+        """
+        The heading, each part of a hop, and the last line are shown as text
+        """
+        hop = TraceHop(
+            zone = CONTROLS,
+            server = CONTROLS,
+            server_ip = CONTROLS,
+            response = CONTROLS,
+            is_authoritative = authoritative,
+        )
+        print_trace_result(
+            TraceResult(
+                domain = CONTROLS,
+                hops = [hop],
+                final_answer = CONTROLS,
+                error = error
+            )
+        )
+        shown = capsys.readouterr().out
+        assert not RAW_CONTROLS.search(shown)
+        assert re.sub(r"[\s│]", "", shown).count(r"\x1b]0;owned") == 6
+
+    @pytest.mark.parametrize("command", ["query", "reverse", "trace", "whois"])
+    def test_spinner(self, command: str) -> None:
+        """
+        The progress message holds the typed name as text, even one that is never sent
+        """
+        result = subprocess.run(
+            [sys.executable,
+             "-m",
+             "dnslookup",
+             command,
+             f"no..name{ASCII_CONTROLS}"],
+            env = os.environ | COLOR_TERMINAL | {"COLUMNS": "200"},
+            capture_output = True,
+            text = True,
+        )
+        assert result.returncode == 1
+        assert r" no..name\x1b]0;owned" in result.stderr
+        assert "\x1b]0;" not in result.stderr
+        assert "\x1b[2J" not in result.stderr
+
+    @pytest.mark.parametrize("option", ["--type", "--server"])
+    def test_rejected_option(self, run: Run, option: str) -> None:
+        """
+        An option value is quoted back as text in the error message
+        """
+        result = run("query", "example.com", option, CONTROLS, width = 200)
+        assert result.exit_code == 2
+        assert not RAW_CONTROLS.search(result.stderr)
+        assert r"\x1b]0;owned" in result.stderr

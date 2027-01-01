@@ -5,7 +5,10 @@ package cve
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -20,10 +23,12 @@ const (
 	epssBatchSize         = 100
 	defaultEPSSBaseURL    = "https://api.first.org"
 	pathEPSS              = "/data/v1/epss"
+	epssStatusOK          = "OK"
 	defaultEPSSRate       = 500 * time.Millisecond
 	defaultEPSSBurst      = 5
 	defaultEPSSBudget     = 5
 	defaultEPSSBreakerWin = 60 * time.Second
+	maxScoreAge           = 4 * 24 * time.Hour
 )
 
 type EPSSClientConfig struct {
@@ -59,8 +64,40 @@ type EPSSScore struct {
 	Date       string  `json:"date"`
 }
 
+func (s *EPSSScore) parse() (err error) {
+	if s.CveID == "" {
+		return errors.New("no CVE")
+	}
+	day, err := time.Parse(time.DateOnly, s.Date)
+	if err != nil {
+		return err
+	}
+	if time.Since(day) > maxScoreAge {
+		return fmt.Errorf("the score of %s is outdated", s.Date)
+	}
+	if s.Score, err = parseShare(s.ScoreRaw); err != nil {
+		return err
+	}
+	s.Percentile, err = parseShare(s.PctileRaw)
+	return err
+}
+
+// The scores of a month are stored in one statement. A number that the columns
+// cannot hold would make it fail for all of them.
+func parseShare(raw string) (float64, error) {
+	share, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(share) || share < 0 || share > 1 {
+		return 0, fmt.Errorf("%q is not between 0 and 1", raw)
+	}
+	return share, nil
+}
+
 type EPSSResponse struct {
-	Data []EPSSScore `json:"data"`
+	Status string      `json:"status"`
+	Data   []EPSSScore `json:"data"`
 }
 
 func (c *EPSSClient) LookupBatch(
@@ -79,10 +116,30 @@ func (c *EPSSClient) LookupBatch(
 		if err := c.hx.GetJSON(ctx, pathEPSS, q, &resp); err != nil {
 			return nil, fmt.Errorf("epss batch [%d:%d]: %w", i, end, err)
 		}
+		if resp.Status != epssStatusOK {
+			return nil, fmt.Errorf(
+				"epss batch [%d:%d]: status %q", i, end, resp.Status)
+		}
+		if resp.Data == nil {
+			return nil, fmt.Errorf("epss batch [%d:%d]: no list", i, end)
+		}
+		var reason error
+		skipped := 0
 		for _, s := range resp.Data {
-			s.Score, _ = strconv.ParseFloat(s.ScoreRaw, 64)
-			s.Percentile, _ = strconv.ParseFloat(s.PctileRaw, 64)
+			if err := s.parse(); err != nil {
+				skipped++
+				reason = fmt.Errorf("%s: %w", s.CveID, err)
+				continue
+			}
 			out[s.CveID] = s
+		}
+		if skipped > 0 && len(out) == 0 {
+			return nil, fmt.Errorf(
+				"epss batch [%d:%d]: no score in %d rows: %w",
+				i, end, skipped, reason)
+		}
+		if skipped > 0 {
+			slog.Warn("epss scores skipped", "count", skipped, "last", reason)
 		}
 	}
 	return out, nil

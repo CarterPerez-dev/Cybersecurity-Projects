@@ -24,17 +24,15 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY frontend/ .
 
 ARG VITE_API_URL=/api
-ARG VITE_APP_TITLE="My App"
 
-ENV VITE_API_URL=${VITE_API_URL} \
-    VITE_APP_TITLE=${VITE_APP_TITLE}
+ENV VITE_API_URL=${VITE_API_URL}
 
 RUN pnpm build
 
 # ============================================================================
 # PRODUCTION STAGE
 # ============================================================================
-FROM nginx:1.29-alpine AS production
+FROM nginx:1.30-alpine AS production
 
 RUN rm -rf /usr/share/nginx/html/* && \
     rm /etc/nginx/conf.d/default.conf

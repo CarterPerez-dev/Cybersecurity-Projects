@@ -3,7 +3,7 @@
 # Production compose — Nginx serves frontend + proxies /api/* to backend
 # For Cloudflare tunnel: docker compose -f compose.yml -f cloudflared.compose.yml up
 
-name: ${APP_NAME:-axumortem}
+name: axumortem
 
 services:
   nginx:
@@ -12,10 +12,11 @@ services:
       dockerfile: infra/docker/vite.prod.dockerfile
       args:
         - VITE_API_URL=${VITE_API_URL:-/api}
-        - VITE_APP_TITLE=${VITE_APP_TITLE:-axumortem}
-    container_name: ${APP_NAME:-axumortem}-nginx
+    container_name: axumortem-nginx
     ports:
-      - "${NGINX_HOST_PORT:-22784}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-22784}:80"
+    environment:
+      - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-52428800}
     depends_on:
       backend:
         condition: service_started
@@ -35,13 +36,16 @@ services:
     build:
       context: .
       dockerfile: infra/docker/rust.prod.dockerfile
-    container_name: ${APP_NAME:-axumortem}-backend
+    container_name: axumortem-backend
     environment:
       - DATABASE_URL=postgres://axumortem:${POSTGRES_PASSWORD:-axumortem}@postgres:5432/axumortem
       - RUST_LOG=${RUST_LOG:-info}
       - HOST=0.0.0.0
       - PORT=3000
       - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-52428800}
+      - MAX_CONCURRENT_ANALYSES=${MAX_CONCURRENT_ANALYSES:-2}
+      - ANALYSIS_MEMORY_LIMIT=${ANALYSIS_MEMORY_LIMIT:-402653184}
+      - ANALYSIS_TIMEOUT=${ANALYSIS_TIMEOUT:-60}
       - CORS_ORIGIN=${CORS_ORIGIN:-*}
     depends_on:
       postgres:
@@ -60,7 +64,7 @@ services:
 
   postgres:
     image: postgres:18-alpine
-    container_name: ${APP_NAME:-axumortem}-postgres
+    container_name: axumortem-postgres
     environment:
       - POSTGRES_USER=axumortem
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-axumortem}

@@ -72,8 +72,17 @@ func (p *identityProvider) issue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{paramToken: token, paramUser: user})
 }
 
+// revoke and introspect read the token from the form body, where RFC 7009 and
+// RFC 7662 put it, and from the query string, where the range's gateways do.
+//
+// An unknown token is still a 200, as RFC 7009 has it. A missing one is not: a
+// caller that sent it where nobody looks would believe that it is revoked.
 func (p *identityProvider) revoke(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get(paramToken)
+	token := r.FormValue(paramToken)
+	if token == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 
 	p.mu.Lock()
 	delete(p.issued, token)
@@ -83,7 +92,7 @@ func (p *identityProvider) revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *identityProvider) introspect(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get(paramToken)
+	token := r.FormValue(paramToken)
 
 	p.mu.RLock()
 	user, active := p.issued[token]

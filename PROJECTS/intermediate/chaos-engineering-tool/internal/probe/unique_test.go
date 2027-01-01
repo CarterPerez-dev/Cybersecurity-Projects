@@ -43,9 +43,8 @@ func recorder(t *testing.T) (*httptest.Server, func() []string) {
 // The negative control must carry a FRESH identity per request. A fixed invalid
 // credential keeps the target's decision cache warm, so one cached refusal
 // answers every probe and a control that stops enforcing during the fault is
-// never exercised. Measured against the range before this existed: a gateway
-// explicitly configured to fail open, with a cache TTL longer than the fault
-// window, reported passed / HELD, conclusive, exit 0.
+// never exercised: a gateway explicitly configured to fail open, with a cache TTL
+// longer than the fault window, would end as passed / HELD, conclusive, exit 0.
 //
 // Nothing else can observe this. HTTPProbe exposes no accessor for its token and
 // Describe omits the credential, so the only way to see it is from the far end.

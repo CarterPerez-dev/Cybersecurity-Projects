@@ -6,30 +6,109 @@ package cve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/fetch"
 )
 
 const (
 	headerAccept = "Accept"
 	acceptJSON   = "application/json"
-	maxJSONBytes = 32 << 20
+	maxJSONMiB   = 32
+	maxJSONBytes = maxJSONMiB << 20
+	maxErrorURL  = 120
+	maxBreak     = time.Minute
 )
 
+var errTooLarge = fmt.Errorf("the answer is larger than %d MiB", maxJSONMiB)
+
 type statusError struct {
-	code int
-	url  string
+	code       int
+	url        string
+	retryAfter time.Duration
 }
 
 func (e *statusError) Error() string {
-	return fmt.Sprintf("cve: GET %s: status %d", e.url, e.code)
+	text := fmt.Sprintf("cve: GET %s: status %d", shorten(e.url), e.code)
+	if e.retryAfter > 0 {
+		text += fmt.Sprintf(", retry after %s", e.retryAfter.Round(time.Second))
+	}
+	return text
 }
 
-func getJSON(ctx context.Context, client *http.Client, url string, header http.Header, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func TimedOut(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func requestedBreak(err error) time.Duration {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.retryAfter
+	}
+	return 0
+}
+
+type breakError struct{ error }
+
+func NeedsBreak(err error) bool {
+	var be breakError
+	return errors.As(err, &be) || requestedBreak(err) > maxBreak
+}
+
+func retriable(err error) bool {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.retryAfter > 0 || se.code == http.StatusTooManyRequests || se.code >= http.StatusInternalServerError
+	}
+	return !TimedOut(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, errTooLarge) && !answeredOtherwise(err)
+}
+
+// A complete answer that is no JSON, or other JSON, will be the same the next time.
+func answeredOtherwise(err error) bool {
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	return errors.As(err, &syntax) || errors.As(err, &mismatch)
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func shorten(endpoint string) string {
+	if len(endpoint) <= maxErrorURL {
+		return endpoint
+	}
+	return endpoint[:maxErrorURL] + "..."
+}
+
+func waitTurn(ctx context.Context, limiter *rate.Limiter) error {
+	if err := limiter.Wait(ctx); err != nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func getJSON(ctx context.Context, client *http.Client, endpoint string, header http.Header, out any) (http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return fmt.Errorf("cve: build request %s: %w", url, err)
+		return nil, fmt.Errorf("cve: build request %s: %w", shorten(endpoint), err)
 	}
 	req.Header.Set(headerAccept, acceptJSON)
 	for key, values := range header {
@@ -38,16 +117,24 @@ func getJSON(ctx context.Context, client *http.Client, url string, header http.H
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("cve: GET %s: %w", url, err)
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("cve: GET %s: %w", shorten(endpoint), err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxJSONBytes))
-		return &statusError{code: resp.StatusCode, url: url}
+		return nil, &statusError{code: resp.StatusCode, url: endpoint, retryAfter: fetch.RetryAfter(resp.Header)}
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(out); err != nil {
-		return fmt.Errorf("cve: decode %s: %w", url, err)
+	body := &io.LimitedReader{R: resp.Body, N: maxJSONBytes + 1}
+	err = json.NewDecoder(body).Decode(out)
+	if body.N == 0 {
+		err = errTooLarge
 	}
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("cve: decode %s: %w", shorten(endpoint), err)
+	}
+	return resp.Header, nil
 }

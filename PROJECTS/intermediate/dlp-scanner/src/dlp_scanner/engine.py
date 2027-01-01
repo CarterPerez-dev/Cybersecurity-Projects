@@ -4,6 +4,7 @@ engine.py
 """
 
 import structlog
+from rich.console import Console
 
 from dlp_scanner.config import ScanConfig
 from dlp_scanner.constants import OutputFormat
@@ -23,6 +24,7 @@ from dlp_scanner.reporters.json_report import (
 from dlp_scanner.reporters.sarif import SarifReporter
 from dlp_scanner.scanners.db_scanner import (
     DatabaseScanner,
+    display_uri,
 )
 from dlp_scanner.scanners.file_scanner import (
     FileScanner,
@@ -80,7 +82,7 @@ class ScanEngine:
         result = scanner.scan(target)
         log.info(
             "database_scan_complete",
-            target = target,
+            target = display_uri(target),
             findings = len(result.findings),
             targets = result.targets_scanned,
         )
@@ -121,7 +123,8 @@ class ScanEngine:
         """
         Display Rich-formatted results to console
         """
-        reporter = ConsoleReporter()
+        console = Console(no_color = None if self._config.output.color else True)
+        reporter = ConsoleReporter(console)
         reporter.display(result)
 
     def write_report(
@@ -134,7 +137,7 @@ class ScanEngine:
         Generate report and write to file
         """
         content = self.generate_report(result, output_format)
-        with open(output_path, "w") as f:
+        with open(output_path, "w", encoding = "utf-8", newline = "") as f:
             f.write(content)
         log.info(
             "report_written",

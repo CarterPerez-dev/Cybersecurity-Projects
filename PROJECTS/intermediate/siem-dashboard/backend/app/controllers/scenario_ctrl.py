@@ -4,28 +4,27 @@ scenario_ctrl.py
 
 Business logic for scenario management
 
-Thin coordinator between the scenarios API and the runner/playbook
-layer. Delegates to ScenarioRunner for start, stop, pause, resume,
-and speed changes, and to Playbook.list_available for the catalog.
+The API never plays a scenario itself. It records what should happen on
+the ScenarioRun document, and the engine process follows it. Changing a
+run that is already over answers with a conflict.
 
 Key exports:
   list_available, list_running, start_scenario, stop_scenario,
   pause_scenario, resume_scenario, set_speed
 
 Connects to:
-  models/ScenarioRun.py - get_active_runs, get_by_id
-  scenarios/playbook.py - calls list_available
-  scenarios/runner.py - calls ScenarioRunner methods
+  models/ScenarioRun.py - requests and changes runs
+  scenarios/playbook.py - calls list_available and find
   routes/scenarios.py - called from route handlers
 """
 
+from datetime import datetime, UTC
 from typing import Any
 
 from flask import g
 
-from app.models.ScenarioRun import ScenarioRun
+from app.models.ScenarioRun import RunStatus, ScenarioRun
 from app.scenarios.playbook import Playbook
-from app.scenarios.runner import ScenarioRunner
 
 
 def list_available() -> list[dict[str, Any]]:
@@ -44,48 +43,39 @@ def list_running() -> list[Any]:
 
 def start_scenario() -> ScenarioRun:
     """
-    Load a playbook and start a new scenario thread
+    Ask the engine to play a bundled playbook
     """
-    data = g.validated
-    return ScenarioRunner.start(data.filename)
+    filename = g.validated.filename
+    playbook = Playbook.find(filename)
+    return ScenarioRun.request(playbook.name, filename)
 
 
 def stop_scenario(run_id: str) -> ScenarioRun:
     """
     Stop an active scenario run
     """
-    run = ScenarioRun.get_by_id(run_id)
-    ScenarioRunner.stop(str(run.id))
-    run.reload()  # type: ignore[no-untyped-call]
-    return run
+    return ScenarioRun.get_by_id(run_id).change(
+        status = RunStatus.STOPPED,
+        completed_at = datetime.now(UTC),
+    )
 
 
 def pause_scenario(run_id: str) -> ScenarioRun:
     """
     Pause an active scenario run
     """
-    run = ScenarioRun.get_by_id(run_id)
-    ScenarioRunner.pause(str(run.id))
-    run.reload()  # type: ignore[no-untyped-call]
-    return run
+    return ScenarioRun.get_by_id(run_id).change(status = RunStatus.PAUSED)
 
 
 def resume_scenario(run_id: str) -> ScenarioRun:
     """
     Resume a paused scenario run
     """
-    run = ScenarioRun.get_by_id(run_id)
-    ScenarioRunner.resume(str(run.id))
-    run.reload()  # type: ignore[no-untyped-call]
-    return run
+    return ScenarioRun.get_by_id(run_id).change(status = RunStatus.RUNNING)
 
 
 def set_speed(run_id: str) -> ScenarioRun:
     """
     Adjust the playback speed of an active scenario
     """
-    data = g.validated
-    run = ScenarioRun.get_by_id(run_id)
-    ScenarioRunner.set_speed(str(run.id), data.speed)
-    run.reload()  # type: ignore[no-untyped-call]
-    return run
+    return ScenarioRun.get_by_id(run_id).change(speed = g.validated.speed)

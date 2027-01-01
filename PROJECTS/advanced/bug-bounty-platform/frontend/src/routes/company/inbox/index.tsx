@@ -3,10 +3,16 @@
  * index.tsx
  */
 
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useInbox } from '@/api/hooks'
-import { REPORT_STATUS_LABELS, type Report, SEVERITY_LABELS } from '@/api/types'
-import { ROUTES } from '@/config'
+import {
+  REPORT_STATUS_LABELS,
+  type ReportSummary,
+  SEVERITY_LABELS,
+} from '@/api/types'
+import { PAGINATION, ROUTES } from '@/config'
+import { Pagination } from '@/core/app/pagination'
 import styles from './inbox.module.scss'
 
 function formatDate(dateString: string): string {
@@ -17,7 +23,7 @@ function formatDate(dateString: string): string {
   }).format(new Date(dateString))
 }
 
-function ReportRow({ report }: { report: Report }): React.ReactElement {
+function ReportRow({ report }: { report: ReportSummary }): React.ReactElement {
   return (
     <Link to={ROUTES.COMPANY.REPORT(report.id)} className={styles.row}>
       <div className={styles.cell}>
@@ -44,7 +50,8 @@ function ReportRow({ report }: { report: Report }): React.ReactElement {
 }
 
 export function Component(): React.ReactElement {
-  const { data, isLoading, error } = useInbox(1, 50)
+  const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
+  const { data, isLoading, error } = useInbox(page, PAGINATION.DEFAULT_SIZE)
 
   if (isLoading) {
     return (
@@ -67,6 +74,7 @@ export function Component(): React.ReactElement {
   }
 
   const reports = data?.items ?? []
+  const total = data?.total ?? 0
 
   return (
     <div className={styles.page}>
@@ -79,12 +87,12 @@ export function Component(): React.ReactElement {
             </p>
           </div>
           <div className={styles.stats}>
-            <span className={styles.statValue}>{data?.total ?? 0}</span>
+            <span className={styles.statValue}>{total}</span>
             <span className={styles.statLabel}>total reports</span>
           </div>
         </div>
 
-        {reports.length === 0 ? (
+        {total === 0 ? (
           <div className={styles.empty}>
             <p>No reports in your inbox</p>
             <span className={styles.emptyHint}>
@@ -93,19 +101,23 @@ export function Component(): React.ReactElement {
             </span>
           </div>
         ) : (
-          <div className={styles.table}>
-            <div className={styles.tableHeader}>
-              <span className={styles.headerCell}>Report</span>
-              <span className={styles.headerCell}>Status</span>
-              <span className={styles.headerCell}>Severity</span>
-              <span className={styles.headerCell}>Submitted</span>
+          <>
+            <div className={styles.table}>
+              <div className={styles.tableHeader}>
+                <span className={styles.headerCell}>Report</span>
+                <span className={styles.headerCell}>Status</span>
+                <span className={styles.headerCell}>Severity</span>
+                <span className={styles.headerCell}>Submitted</span>
+              </div>
+              <div className={styles.tableBody}>
+                {reports.map((report) => (
+                  <ReportRow key={report.id} report={report} />
+                ))}
+              </div>
             </div>
-            <div className={styles.tableBody}>
-              {reports.map((report) => (
-                <ReportRow key={report.id} report={report} />
-              ))}
-            </div>
-          </div>
+
+            <Pagination page={page} total={total} onChange={setPage} />
+          </>
         )}
       </div>
     </div>

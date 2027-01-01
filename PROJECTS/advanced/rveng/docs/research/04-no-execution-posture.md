@@ -30,7 +30,7 @@ sandbox to escape, and no resource-exhaustion path through a hostile binary.
 |-----------|--------------|------------------|
 | hex dump | read bytes, format offset/hex/ascii | no |
 | ELF header parse | read fixed-offset fields from bytes | no |
-| section/segment walk | read the section/program header tables | no |
+| section walk | read the section header table | no |
 | symbol table read | read `.symtab`/`.strtab` bytes | no |
 | string extraction | scan bytes for printable runs | no |
 | disassembly | capstone decodes bytes to mnemonics | no |
@@ -46,28 +46,31 @@ sample, flip the `jne` gate so the unlock path always runs). The tempting way to
 grade this is to run the patched binary and check its output. That would mean
 executing learner-influenced bytes on the server. Rejected.
 
-Instead, each patch challenge ships a known-good patched target alongside the
-original. Grading is: apply the learner's submitted bytes at the specified
-offset to the original, then compare the result against the known-good patched
-target with a static byte diff. Equal means correct. The patched binary is
-never run. This grades the exact skill (produce the right byte edit) with zero
-execution.
+Instead, each patch challenge ships one known-good edit alongside the original: a
+file offset and the bytes to write there. The loader applies it once, which gives
+the known-good patched target. Grading is: apply the learner's submitted bytes at
+the same offset to the original, then compare the two results with a static byte
+diff. Equal means correct. The patched binary is never run. This grades the exact
+skill (produce the right byte edit) with zero execution.
 
 ## Input constraints at the API boundary
 
-These are responsibilities of the M2 route layer, not the M1 engine. The engine
-grades totally (a malformed submission returns "not correct", never a crash),
-but the size and range limits below are enforced where untrusted input enters,
-at the API boundary, and are not yet present because the route layer does not
-yet exist.
+The engine grades totally: a malformed submission is reported as wrong, never as
+a crash. Size and range limits are enforced one step earlier, where untrusted
+input enters, in `rveng/api/`. The numbers are in `limits.py`.
 
 - Analysis routes accept a challenge id, never an arbitrary uploaded binary to
   analyze or run. The binary analyzed is always a curated challenge asset.
 - The submit route accepts an answer: a value, a name, or a patched byte range.
   Submitted bytes are only ever diffed, never assembled into something executed.
-- Byte inputs will be length-bounded at the route so a submission cannot be an
-  arbitrarily large blob. Until M2 lands this bound, the engine still never
-  executes the bytes; the open item is DoS size-capping, not code execution.
+- A request body over 64 KiB, an answer over 8192 characters and a function over
+  64 KiB that is requested by name are each answered with 413. A session name over
+  128 characters is answered with 422. A hex dump returns at most 4096 bytes,
+  whatever length was asked for.
+- A function requested by address, as in a stripped binary, has no known size to
+  check. Its listing and its graph end at the first `ret`, or after 4096 bytes if
+  none comes before that, and the answer does not say whether the function goes
+  on. That number is the default of `disassemble_at` in `engine/disasm.py`.
 
 ## The standing rule
 

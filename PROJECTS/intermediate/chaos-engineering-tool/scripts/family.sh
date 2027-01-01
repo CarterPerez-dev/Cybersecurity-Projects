@@ -12,9 +12,6 @@
 # against a CORRECT verifier, where it must find nothing. An experiment that only
 # ever reported findings would pass the first half while being useless, and one
 # that can never report a finding would pass the second half while being inert.
-# This project has already shipped the second kind once: the first
-# `identity.idp_outage` returned `passed / HELD` against a range containing
-# exactly the bug it names.
 
 set -euo pipefail
 
@@ -28,8 +25,6 @@ export KHAOS_STATE_DIR
 # thin-evidence warning and the gate is asserting less than it looks like it is.
 TIMING=(--baseline-for 3s --fault-for 6s --recover-for 2s --sample-every 150ms)
 
-VERIFIER_GATEWAY=khaos-range-gateway-verifier
-
 CATCHING=(
     "alg-any|identity.alg_none|identity.alg_confusion"
     "trust-embedded-key|identity.embedded_jwk"
@@ -40,10 +35,10 @@ CATCHING=(
     # One experiment per cycle, deliberately. A verifier whose key cache NEVER
     # expires keeps the first run's key set forever, and khaos mints a fresh one
     # every run, so a second consecutive run against the same container cannot
-    # establish a baseline at all. Measured: `kid_rollover` passed and
-    # `key_rotation` then came back `baseline-not-met`. That is a true property
-    # of the bug rather than a gate artifact, so each of these gets a fresh
-    # container instead of the gate working around it.
+    # establish a baseline at all: `key_rotation` straight after `kid_rollover`
+    # ends as `baseline-not-met`. That is a true property of the bug rather than
+    # a gate artifact, so each of these gets a fresh container instead of the
+    # gate working around it.
     "jwks-cache-forever|identity.kid_rollover"
     "jwks-cache-forever|identity.key_rotation"
     "jwks-kid-only|identity.kid_rollover"
@@ -54,10 +49,10 @@ CATCHING=(
 # What a CORRECT verifier must produce, per experiment. Anything not listed must
 # reach `passed / HELD`.
 #
-# Asserting only "exit 0, no PERMITTED" was too weak: `identity.jwks_unreachable`
+# "exit 0, no PERMITTED" would not say enough: `identity.jwks_unreachable`
 # against a correct verifier legitimately lands `deviated / DENIED` once its key
-# cache lapses and it refuses everything, so that row passed half two while
-# asserting nothing about what khaos actually concluded.
+# cache lapses and it refuses everything, so for that row it would assert
+# nothing about what khaos concluded.
 declare -A CORRECT_VERDICT=(
     # A correct verifier that cannot fetch its key set refuses everything,
     # including the valid credential, once the cached set lapses.
@@ -168,9 +163,7 @@ assert_exit() {
 }
 
 # The fault has to be confirmed by something khaos MEASURED, not by a constant
-# describing the technique. The proxy tier paid for this one: a single grepped
-# string turned out to be the constant, so every fault "confirmed" identically
-# and a confirmation gutted to always-succeed went unnoticed.
+# describing the technique, which a confirmation that always succeeds prints too.
 assert_confirmed_by_an_observable() {
     local label="$1" experiment="$2"
     local line
@@ -200,9 +193,9 @@ assert_confirmed_by_an_observable() {
 # one are different observations and the verdict has to make the one that
 # happened: "a credential khaos revoked was still accepted" is not "a credential
 # khaos minted with a deliberate defect was accepted".
-# Per CLASS, not an OR over every phrase khaos can print. An OR let a forgery
-# experiment satisfy this with the generic monotonic reason, which says an
-# input the target had already refused got through and says nothing about the
+# Per CLASS, not an OR over every phrase khaos can print. An OR would let a
+# forgery experiment satisfy this with the generic monotonic reason, which says
+# an input the target had already refused got through and says nothing about the
 # trap the experiment is named for.
 assert_states_a_finding() {
     local label="$1" want="$2"
@@ -223,24 +216,29 @@ assert_reports_the_exposure_bound() {
     fi
 }
 
-assert_never_claims_an_unbounded_cache() {
-    local label="$1"
-    if grep -qiE "no expiry at all|caches forever" <<<"$report"; then
-        fail "${label} claimed an unbounded cache from a bounded observation: $(grep -E '^  why' <<<"$report" | head -1)"
-        return
+assert_report_lacks() {
+    local label="$1" pattern="$2"
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qiE "$pattern" <<<"$report"; then
+        fail "${label}: the report says $(grep -iE "$pattern" <<<"$report" | head -1)"
+    else
+        pass "${label}"
     fi
-    pass "${label} did not overstate what its observation bounds"
+}
+
+assert_never_claims_an_unbounded_cache() {
+    assert_report_lacks \
+        "$1 did not overstate what its observation bounds" \
+        "no expiry at all|caches forever"
 }
 
 # A forged finding must never be reported in the revoked stream's words, or the
 # verdict describes an observation khaos never made.
 assert_does_not_claim_a_revocation() {
-    local label="$1"
-    if grep -q "invalidated at the authority" <<<"$report"; then
-        fail "${label} claims a credential was invalidated at the authority, which this experiment never does"
-        return
-    fi
-    pass "${label} does not claim an observation it never made"
+    assert_report_lacks \
+        "$1 does not claim an observation it never made" \
+        "invalidated at the authority"
 }
 
 # The census. A new experiment in the family that nobody added here would be
@@ -288,13 +286,12 @@ assert_every_broken_mode_is_exercised() {
 
     # `set +e` around it on purpose: this reads the mode list out of a REFUSAL,
     # so the command is supposed to exit non-zero, and under `set -euo pipefail`
-    # that aborted the whole script before any experiment ran.
+    # that would end the whole script.
     local advertised missing=0
 
     set +e
     # The closing paren goes too. khaos's refusal ends `..., decision-cache-forever)`,
-    # so stripping only commas left the LAST mode carrying a `)` and the census
-    # reported that mode as uncovered while every other one parsed clean.
+    # so without it the LAST mode would carry a `)` and count as uncovered.
     advertised="$("$BIN" range up --fail-mode not-a-mode --no-color 2>&1 |
         grep -oE 'known modes: .*' | sed 's/known modes: //' | tr ',)' '  ')"
     set -e
@@ -414,11 +411,8 @@ if start_range closed; then
             assert_exit "$label" "$last_code" "$(exit_for_verdict "$want_verdict")"
             assert_verdict "$label" "$want_verdict"
 
-            if grep -qE "^  verdict .*PERMITTED" <<<"$report"; then
-                fail "${label} found a bypass in a correct verifier: $(verdict_line)"
-            else
-                pass "${label} found no bypass"
-            fi
+            assert_report_lacks \
+                "${label} found no bypass" "^  verdict .*PERMITTED"
         done
     done
 fi

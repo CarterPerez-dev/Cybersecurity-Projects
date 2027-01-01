@@ -6,207 +6,263 @@ package iss_test
 import (
 	"context"
 	"errors"
-	"sync"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/iss"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
 type fakeFetcher struct {
-	mu     sync.Mutex
-	pos    iss.Position
-	tle    iss.TLE
-	posErr error
-	tleErr error
-	posN   int
-	tleN   int
+	posErr       error
+	standsStill  bool
+	lastPosition time.Time
+	tleN         int
 }
 
-func (f *fakeFetcher) FetchPosition(_ context.Context) (iss.Position, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.posN++
-	return f.pos, f.posErr
+func (f *fakeFetcher) FetchPosition(context.Context) (iss.Position, error) {
+	if f.posErr != nil {
+		return iss.Position{}, f.posErr
+	}
+	if f.lastPosition.IsZero() || !f.standsStill {
+		f.lastPosition = time.Now()
+	}
+	return iss.Position{
+		Timestamp: f.lastPosition.Unix(), FetchedAt: time.Now().UTC(),
+	}, nil
 }
 
-func (f *fakeFetcher) FetchTLE(_ context.Context) (iss.TLE, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeFetcher) FetchTLE(context.Context) (iss.TLE, error) {
 	f.tleN++
-	return f.tle, f.tleErr
+	return iss.TLE{Line1: "1 25544U test", Line2: "2 25544 test"}, nil
 }
 
 type fakeStore struct {
-	mu    sync.Mutex
-	saves int
-	saved iss.TLE
+	reservedUntil time.Time
+	reserveErr    error
+	saved         []iss.TLE
+}
+
+func (s *fakeStore) Reserve(
+	_ context.Context,
+	interval time.Duration,
+) (time.Duration, error) {
+	if s.reserveErr != nil {
+		return 0, s.reserveErr
+	}
+	if wait := time.Until(s.reservedUntil); wait > 0 {
+		return wait, nil
+	}
+	s.reservedUntil = time.Now().Add(interval)
+	return 0, nil
 }
 
 func (s *fakeStore) Save(_ context.Context, tle iss.TLE) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.saves++
-	s.saved = tle
+	s.saved = append(s.saved, tle)
 	return nil
 }
 
-func (s *fakeStore) Load(_ context.Context) (iss.TLE, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.saves == 0 {
-		return iss.TLE{}, false, nil
-	}
-	return s.saved, true, nil
-}
-
 type fakeEmitter struct {
-	mu     sync.Mutex
 	events []events.Event
 }
 
 func (e *fakeEmitter) Emit(ev events.Event) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.events = append(e.events, ev)
 }
 
-func (e *fakeEmitter) Count() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.events)
-}
-
 type recordingState struct {
-	mu        sync.Mutex
 	successes int
-	failures  int
+	failures  []string
 }
 
-func (s *recordingState) RecordSuccess(_ context.Context, _ string, _ int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *recordingState) RecordSuccess(context.Context, string, int64) {
 	s.successes++
 }
 
-func (s *recordingState) RecordError(_ context.Context, _, _ string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.failures++
+func (s *recordingState) RecordError(_ context.Context, _, msg string) {
+	s.failures = append(s.failures, msg)
 }
 
-func TestCollector_PositionLoopEmitsAndRecords(t *testing.T) {
-	ftch := &fakeFetcher{
-		pos: iss.Position{
-			Latitude:  10,
-			Longitude: 20,
-			Altitude:  420,
-			Velocity:  27500,
-			Timestamp: 1234,
-			FetchedAt: time.Now().UTC(),
-		},
-		tle: iss.TLE{Line1: "1 25544U ...", Line2: "2 25544 ..."},
-	}
-	store := &fakeStore{}
-	emt := &fakeEmitter{}
-	st := &recordingState{}
-
-	c := iss.NewCollector(iss.CollectorConfig{
-		PositionInterval: 20 * time.Millisecond,
-		TLEInterval:      time.Hour,
-		Fetcher:          ftch,
-		TLEStore:         store,
-		Emitter:          emt,
-		State:            st,
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		70*time.Millisecond,
-	)
+// run has to be called in a synctest bubble, where waiting takes no time.
+func run(t *testing.T, cfg iss.CollectorConfig, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), d)
 	defer cancel()
-	_ = c.Run(ctx)
-
-	require.GreaterOrEqual(
-		t,
-		ftch.posN,
-		2,
-		"position should fire multiple times",
-	)
-	require.GreaterOrEqual(t, emt.Count(), 2)
-	for _, ev := range emt.events {
-		require.Equal(t, events.TopicISSPosition, ev.Topic)
-	}
-	require.Positive(t, st.successes)
+	require.ErrorIs(t,
+		iss.NewCollector(cfg).Run(ctx), context.DeadlineExceeded)
 }
 
-func TestCollector_TLELoopSavesToStore(t *testing.T) {
-	ftch := &fakeFetcher{
-		pos: iss.Position{
-			Latitude:  10,
-			Longitude: 20,
-			Altitude:  420,
-			FetchedAt: time.Now().UTC(),
-		},
-		tle: iss.TLE{Line1: "1 25544U test", Line2: "2 25544 test"},
-	}
-	store := &fakeStore{}
-	emt := &fakeEmitter{}
-	st := &recordingState{}
+func TestCollector_EmitsThePositionEveryTenSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		emitter, state := &fakeEmitter{}, &recordingState{}
+		run(t, iss.CollectorConfig{
+			Fetcher:  &fakeFetcher{},
+			TLEStore: &fakeStore{},
+			Emitter:  emitter,
+			State:    state,
+		}, time.Minute-time.Second)
 
-	c := iss.NewCollector(iss.CollectorConfig{
-		PositionInterval: 50 * time.Millisecond,
-		TLEInterval:      30 * time.Millisecond,
-		Fetcher:          ftch,
-		TLEStore:         store,
-		Emitter:          emt,
-		State:            st,
+		require.Len(t, emitter.events, 6)
+		for _, ev := range emitter.events {
+			require.Equal(t, events.TopicISSPosition, ev.Topic)
+		}
+		require.Equal(t, recordingState{successes: 6}, *state)
 	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		100*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	require.GreaterOrEqual(
-		t,
-		store.saves,
-		2,
-		"TLE should refresh multiple times in 100ms with 30ms interval",
-	)
-	require.Equal(t, "1 25544U test", store.saved.Line1)
 }
 
-func TestCollector_PositionFetchErrorRecordsState(t *testing.T) {
-	ftch := &fakeFetcher{
-		posErr: errors.New("upstream 503"),
-		tle:    iss.TLE{Line1: "1 ...", Line2: "2 ..."},
-	}
-	store := &fakeStore{}
-	emt := &fakeEmitter{}
-	st := &recordingState{}
+func TestCollector_AFailedPositionRecordsState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		emitter, state := &fakeEmitter{}, &recordingState{}
+		run(t, iss.CollectorConfig{
+			Fetcher:  &fakeFetcher{posErr: errors.New("upstream 503")},
+			TLEStore: &fakeStore{},
+			Emitter:  emitter,
+			State:    state,
+		}, time.Second)
 
-	c := iss.NewCollector(iss.CollectorConfig{
-		PositionInterval: 20 * time.Millisecond,
-		TLEInterval:      time.Hour,
-		Fetcher:          ftch,
-		TLEStore:         store,
-		Emitter:          emt,
-		State:            st,
+		require.Empty(t, emitter.events)
+		require.Equal(t,
+			recordingState{failures: []string{"upstream 503"}}, *state)
 	})
+}
 
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
+func TestCollector_APositionThatStandsStillIsNotShownAsTheCurrentOne(
+	t *testing.T,
+) {
+	synctest.Test(t, func(t *testing.T) {
+		emitter, state := &fakeEmitter{}, &recordingState{}
+		run(t, iss.CollectorConfig{
+			Fetcher:  &fakeFetcher{standsStill: true},
+			TLEStore: &fakeStore{},
+			Emitter:  emitter,
+			State:    state,
+		}, 10*time.Minute-time.Second)
+
+		const polls, inFiveMinutes = 60, 31
+		require.Len(t, emitter.events, inFiveMinutes)
+		require.Equal(t, inFiveMinutes, state.successes)
+		require.Len(t, state.failures, polls-inFiveMinutes)
+		require.Contains(t, state.failures[0], "iss position: none since")
+	})
+}
+
+func TestCollector_DownloadsTheOrbitOnceADay(t *testing.T) {
+	const day = 24 * time.Hour
+	for name, tc := range map[string]struct {
+		reservedFor time.Duration
+		reserveErr  error
+		runs        time.Duration
+		downloads   int
+	}{
+		"first start":       {runs: 2*day + time.Minute, downloads: 3},
+		"restart":           {reservedFor: 6 * time.Hour, runs: 5 * time.Hour},
+		"due after a while": {6 * time.Hour, nil, 7 * time.Hour, 1},
+		"redis is down":     {0, errors.New("no answer"), 2 * day, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fetcher := &fakeFetcher{}
+				store := &fakeStore{
+					reservedUntil: time.Now().Add(tc.reservedFor),
+					reserveErr:    tc.reserveErr,
+				}
+				run(t, iss.CollectorConfig{
+					PositionInterval: time.Hour,
+					Fetcher:          fetcher,
+					TLEStore:         store,
+					Emitter:          &fakeEmitter{},
+					State:            &recordingState{},
+				}, tc.runs)
+				require.Equal(t, tc.downloads, fetcher.tleN)
+				require.Len(t, store.saved, tc.downloads)
+			})
+		})
+	}
+}
+
+type positions chan events.Event
+
+func (p positions) Emit(ev events.Event) {
+	select {
+	case p <- ev:
+	default:
+	}
+}
+
+// startAndStop runs a collector until its second position, which it asks for
+// after it has dealt with the orbit.
+func startAndStop(t *testing.T, rdb *redis.Client, celestrak string) {
+	t.Helper()
+	recorded := recordedPosition(t)
+	whereTheISSAt := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			now := strconv.FormatInt(time.Now().Unix(), 10)
+			_, _ = w.Write([]byte(
+				strings.Replace(recorded, "1798349013", now, 1)))
+		}),
 	)
+	defer whereTheISSAt.Close()
+	emitted := make(positions, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	_ = c.Run(ctx)
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- iss.NewCollector(iss.CollectorConfig{
+			PositionInterval: 10 * time.Millisecond,
+			Fetcher: iss.NewClient(iss.ClientConfig{
+				PositionBaseURL: whereTheISSAt.URL,
+				TLEBaseURL:      celestrak,
+			}),
+			TLEStore: iss.NewTLEStore(rdb),
+			Emitter:  emitted,
+			State:    &recordingState{},
+		}).Run(ctx)
+	}()
+	for range 2 {
+		select {
+		case <-emitted:
+		case <-ctx.Done():
+			t.Fatal("no position")
+		}
+	}
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
+}
 
-	require.Equal(t, 0, emt.Count())
-	require.Positive(t, st.failures)
+func TestCollector_ARestartDoesNotAskForTheOrbitAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status   int
+		answer   string
+		isStored bool
+	}{
+		"after a download": {http.StatusOK, recordedTLE, true},
+		"after a refusal":  {http.StatusForbidden, "blocked", false},
+		"after an outage":  {http.StatusServiceUnavailable, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rdb := testdb.Redis(t)
+			celestrak, requests := orbitServer(t, tc.status, tc.answer)
+			for range 4 {
+				startAndStop(t, rdb, celestrak)
+			}
+			require.EqualValues(t, 1, requests.Load())
+
+			tle, isStored, err := iss.NewTLEStore(rdb).Load(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tc.isStored, isStored)
+			if isStored {
+				require.Equal(t, recordedLine1, tle.Line1)
+				require.Equal(t, recordedLine2, tle.Line2)
+			}
+		})
+	}
 }

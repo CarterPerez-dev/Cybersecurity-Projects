@@ -11,18 +11,16 @@ import (
 	"github.com/miekg/dns"
 )
 
-// Every test in this file exists because a gutting pass deleted the mechanism it
-// covers and the whole suite stayed green. They are the controls, not the
-// features.
+// The tests of the features pass without the mechanisms this file is about. These
+// are the controls, not the features.
 
 // TestArmValidates is the control for Arm's call to Validate.
 //
-// Deleting that call left the suite green: the masked-fault test called
-// Validate directly, and the zone guard sits in Arm's own body, so nothing
-// asserted that arming a trap validates it at all. The control surface reaches
-// Arm from outside khaos, so a masked fault or an over-ceiling delay arriving
-// there has to be refused by Arm itself and not by the caller remembering to
-// check first.
+// The masked-fault test calls Validate directly, and the zone guard sits in
+// Arm's own body, so neither says that arming a trap validates it at all. The
+// control surface reaches Arm from outside khaos, so a masked fault or an
+// over-ceiling delay arriving there has to be refused by Arm itself and not by
+// the caller remembering to check first.
 func TestArmValidates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -73,12 +71,12 @@ func TestArmValidates(t *testing.T) {
 // TestObserveRefutesAgainstAForeignResolver is the control for Observe's
 // control-name check.
 //
-// Deleting that check left the suite green, because a dead resolver also fails
-// the fault-side query. The case it really guards is worse and quieter: khaos
-// pointed at a resolver it never armed. A resolver that NXDOMAINs everything
-// answers NXDOMAIN for the faulted name too, so without the control half khaos
-// confirms a fault it did not inject and reports a finding about a resolver that
-// was never part of the experiment.
+// A dead resolver does not need that check, because it fails the fault-side query
+// as well. The case the check guards is worse and quieter: khaos pointed at a
+// resolver it never armed. A resolver that NXDOMAINs everything answers NXDOMAIN
+// for the faulted name too, so without the control half khaos confirms a fault
+// it did not inject and reports a finding about a resolver that was never part
+// of the experiment.
 func TestObserveRefutesAgainstAForeignResolver(t *testing.T) {
 	foreign := testUpstreamServer(t)
 
@@ -98,12 +96,11 @@ func TestObserveRefutesAgainstAForeignResolver(t *testing.T) {
 // TestTTLObservationRequiresADifference is the control for ttlObservation's
 // control half.
 //
-// That arm was unreachable through the live resolver, because khaos always
-// serves HonestTTL for the control name, so deleting it changed nothing. It
-// encodes a real rule even so: the fault is a DIFFERENCE from what the same
-// resolver serves for a name it is not faulting, and a zone that happened to
-// serve a zero TTL would otherwise confirm TTLZero against a resolver with
-// nothing armed.
+// That arm is unreachable through the live resolver, because khaos always serves
+// HonestTTL for the control name. It encodes a real rule even so: the fault is a
+// DIFFERENCE from what the same resolver serves for a name it is not faulting,
+// and a zone that happened to serve a zero TTL would otherwise confirm TTLZero
+// against a resolver with nothing armed.
 func TestTTLObservationRequiresADifference(t *testing.T) {
 	trap := Trap{Kind: TTLZero, Host: testHost}
 
@@ -138,12 +135,64 @@ func TestTTLObservationRequiresADifference(t *testing.T) {
 	}
 }
 
+// A client that follows a chain without an address at its end connects nowhere,
+// which is an outage and not a redirect.
+func TestAChainIsConfirmedByTheAddressAtItsEnd(t *testing.T) {
+	trap := Trap{Kind: CNAMEChain, Host: testHost, Address: "203.0.113.9"}
+
+	chainTo := func(addresses ...string) answer {
+		t.Helper()
+
+		records := []dns.RR{}
+		for _, text := range []string{
+			testHost + " 600 IN CNAME hop1.elsewhere.test.",
+			"hop1.elsewhere.test. 600 IN CNAME hop2.elsewhere.test.",
+		} {
+			record, err := dns.NewRR(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, record)
+		}
+		for _, address := range addresses {
+			record, err := dns.NewRR(
+				"hop2.elsewhere.test. 600 IN A " + address,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, record)
+		}
+
+		return answer{records: records}
+	}
+
+	for name, each := range map[string]struct {
+		served answer
+		want   bool
+	}{
+		"the address khaos was given": {chainTo(trap.Address), true},
+		"another address":             {chainTo(testAddress), false},
+		"no address":                  {chainTo(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seen, confirmed, err := chainObservation(trap, each.served)
+			if err != nil || confirmed != each.want {
+				t.Fatalf(
+					"confirmed = %v, want %v (%s, %v)",
+					confirmed, each.want, seen, err,
+				)
+			}
+		})
+	}
+}
+
 // TestTruncationObservablesRejectEachOthersAnswers is the control for the
 // truncation arms.
 //
-// Both faults set the bit over UDP, so UDP alone cannot separate them and every
-// arm that does lived behind a live resolver where deleting one went unnoticed.
-// Driving the pure functions directly gives each arm an input it must reject.
+// Both faults set the bit over UDP, so UDP alone cannot separate them. Driving
+// the pure functions directly gives each arm an input it must reject, which a
+// live resolver does not.
 func TestTruncationObservablesRejectEachOthersAnswers(t *testing.T) {
 	resolved := func() answer {
 		record, err := dns.NewRR("x.test. 600 IN A 10.0.0.1")

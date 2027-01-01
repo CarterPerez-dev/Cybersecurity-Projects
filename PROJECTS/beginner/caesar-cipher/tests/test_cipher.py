@@ -9,6 +9,7 @@ Tests:
   non-letter preservation (spaces, punctuation, numbers)
   encrypt/decrypt roundtrip fidelity
   key validation and edge cases (zero key, negative key, alphabet wrapping)
+  custom alphabets: letter order, case, validation, and cracking
   crack() generating all 26 shifts and locating the correct one
 
 Connects to:
@@ -18,6 +19,19 @@ Connects to:
 import pytest
 
 from caesar_cipher.cipher import CaesarCipher
+
+
+REVERSED_ALPHABET = "ZYXWVUTSRQPONMLKJIHGFEDCBA"
+KEYBOARD_ALPHABET = "QWERTYUIOPASDFGHJKLZXCVBNM"
+
+INVALID_ALPHABETS = {
+    "empty": "",
+    "too short": "ABC",
+    "repeated letter": "AACDEFGHIJKLMNOPQRSTUVWXYZ",
+    "repeated in the other case": "aABCDEFGHIJKLMNOPQRSTUVWXY",
+    "one letter too many": "ABCDEFGHIJKLMNOPQRSTUVWXYZA",
+    "digits": "0123456789ABCDEFGHIJKLMNOP",
+}
 
 
 class TestCaesarCipher:
@@ -121,6 +135,68 @@ class TestCaesarCipher:
         """
         with pytest.raises(ValueError, match = "Key must be between -25 and 26"):
             CaesarCipher(key = -30)
+
+    @pytest.mark.parametrize("key", [-26, 27])
+    def test_key_validation_just_outside_the_range(self, key: int) -> None:
+        """
+        Confirms the first key past each end is rejected and named in the error
+        """
+        with pytest.raises(ValueError, match = f"between -25 and 26, got {key}"):
+            CaesarCipher(key = key)
+
+    def test_custom_alphabet_sets_the_shift_order(self) -> None:
+        """
+        Encrypts with a reversed alphabet and confirms each letter moves the other way
+        """
+        cipher = CaesarCipher(key = 1, alphabet = REVERSED_ALPHABET)
+        assert cipher.encrypt("HELLO") == "GDKKN"
+
+    def test_custom_alphabet_preserves_case_and_punctuation(self) -> None:
+        """
+        Confirms a custom alphabet shifts both cases and decrypts back to the original
+        """
+        cipher = CaesarCipher(key = 1, alphabet = REVERSED_ALPHABET)
+        encrypted = cipher.encrypt("Hello, World!")
+        assert encrypted == "Gdkkn, Vnqkc!"
+        assert cipher.decrypt(encrypted) == "Hello, World!"
+
+    def test_custom_alphabet_wraps_around(self) -> None:
+        """
+        Confirms the last letter of a custom alphabet shifts to its first letter
+        """
+        cipher = CaesarCipher(key = 1, alphabet = KEYBOARD_ALPHABET)
+        assert cipher.encrypt("QWERTY m") == "WERTYU q"
+
+    def test_custom_alphabet_may_be_lowercase(self) -> None:
+        """
+        Confirms the case of the alphabet itself does not change the result
+        """
+        lower = CaesarCipher(key = 1, alphabet = KEYBOARD_ALPHABET.lower())
+        upper = CaesarCipher(key = 1, alphabet = KEYBOARD_ALPHABET)
+        assert lower.encrypt("Hello") == upper.encrypt("Hello") == "Jrzzp"
+
+    @pytest.mark.parametrize(
+        "alphabet",
+        INVALID_ALPHABETS.values(),
+        ids = INVALID_ALPHABETS.keys()
+    )
+    def test_invalid_alphabet_is_rejected(self, alphabet: str) -> None:
+        """
+        Confirms an alphabet that is not a reordering of A to Z raises ValueError
+        """
+        with pytest.raises(ValueError, match = "Alphabet must contain"):
+            CaesarCipher(key = 1, alphabet = alphabet)
+
+    def test_crack_with_custom_alphabet(self) -> None:
+        """
+        Confirms crack() recovers text encrypted with a custom alphabet when given it
+        """
+        cipher = CaesarCipher(key = 7, alphabet = KEYBOARD_ALPHABET)
+        candidates = CaesarCipher.crack(
+            cipher.encrypt("Hello"),
+            alphabet = KEYBOARD_ALPHABET
+        )
+        assert dict(candidates)[7] == "Hello"
 
     def test_crack_returns_all_shifts(self) -> None:
         """

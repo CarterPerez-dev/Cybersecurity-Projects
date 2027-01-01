@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	alphaUpperAlnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	alphaMixedAlnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	alphaBase32     = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+	alphaMixedAlnum = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	alphaHexLower   = "0123456789abcdef"
 
 	keyAWS    = "aws"
@@ -53,8 +53,8 @@ func AvailableKeys() []string {
 	return keys
 }
 
-func RandomAlnumUpper(length int) string {
-	return randomString(alphaUpperAlnum, length)
+func RandomBase32(length int) string {
+	return randomString(alphaBase32, length)
 }
 
 func RandomAlnumMixed(length int) string {

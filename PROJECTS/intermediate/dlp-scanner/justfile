@@ -1,6 +1,8 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
+
 default:
     @just --list
 
@@ -15,13 +17,10 @@ check-format:
     uv run yang -r -d src/ tests/
 
 test:
-    uv run pytest tests/ -m "unit"
-
-test-all:
     uv run pytest tests/
 
 run *ARGS:
-    uv run dlp-scan {{ARGS}}
+    uv run dlp-scan "$@"
 
 install:
     bash install.sh

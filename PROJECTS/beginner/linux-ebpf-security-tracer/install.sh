@@ -9,13 +9,52 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
+if [[ -z ${HOME:-} ]]; then
+    unset HOME
+    export HOME=~
+fi
+
+OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
+MOUNTS="${MOUNTS:-/proc/mounts}"
+MODULES="${MODULES:-/lib/modules}"
+SYSTEM_PYTHON="${SYSTEM_PYTHON:-/usr/bin/python3}"
+VENV_PYTHON=.venv/bin/python
+UV_DIR="$HOME/.local/bin"
+
 info() { echo -e "${GREEN}[+]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
 fail() { echo -e "${RED}[-]${NC} $1"; exit 1; }
 
+usage() {
+    cat <<USAGE
+install.sh: set up the eBPF security tracer in this folder
+
+  ./install.sh [options]
+
+Installs the BCC Python bindings and the headers for your kernel with the
+package manager of your distribution, using sudo. uv is downloaded if there is
+none that runs, and creates the project's environment in .venv.
+
+options:
+  -h, --help     this help
+USAGE
+}
+
+as_root() {
+    if [[ $(id -u) -eq 0 ]]; then
+        "$@"
+    elif command -v sudo &>/dev/null; then
+        sudo "$@"
+    elif command -v doas &>/dev/null; then
+        doas "$@"
+    else
+        fail "Installing packages takes root. Install sudo, or run this as root."
+    fi
+}
+
 check_root() {
-    if [[ $EUID -ne 0 ]]; then
-        warn "Some steps require root. You may be prompted for sudo."
+    if [[ $(id -u) -ne 0 ]]; then
+        warn "Some steps require root. You may be prompted for your password."
     fi
 }
 
@@ -32,88 +71,135 @@ check_kernel() {
     info "Kernel version $(uname -r) meets requirements (5.8+)"
 }
 
-detect_distro() {
-    if [[ -f /etc/os-release ]]; then
-        . /etc/os-release
-        echo "$ID"
-    else
-        echo "unknown"
+detect_family() {
+    local ids=""
+    if [[ -f $OS_RELEASE ]]; then
+        ids=$(sed -nE 's/^ID(_LIKE)?=//p' "$OS_RELEASE" | tr "\"'\n" "   ")
     fi
-}
 
-install_system_deps() {
-    local distro
-    distro=$(detect_distro)
-
-    case "$distro" in
-        ubuntu|debian|pop|linuxmint|kali)
-            info "Detected Debian-based system ($distro)"
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq \
-                bpfcc-tools \
-                python3-bpfcc \
-                libbpfcc-dev \
-                linux-headers-"$(uname -r)" \
-                2>/dev/null || true
-            ;;
-        fedora)
-            info "Detected Fedora"
-            sudo dnf install -y \
-                bcc-tools \
-                python3-bcc \
-                bcc-devel \
-                kernel-headers \
-                kernel-devel \
-                2>/dev/null || true
-            ;;
-        rhel|centos|rocky|alma)
-            info "Detected RHEL-based system ($distro)"
-            sudo yum install -y \
-                bcc-tools \
-                python3-bcc \
-                bcc-devel \
-                kernel-headers \
-                kernel-devel \
-                2>/dev/null || true
-            ;;
-        arch|manjaro|endeavouros)
-            info "Detected Arch-based system ($distro)"
-            sudo pacman -Sy --noconfirm \
-                bcc \
-                bcc-tools \
-                python-bcc \
-                linux-headers \
-                2>/dev/null || true
-            ;;
-        *)
-            warn "Unknown distro: $distro"
-            warn "Install manually: bcc-tools, python3-bcc, linux-headers"
-            ;;
+    case " $ids " in
+        *" debian "*|*" ubuntu "*) echo "debian" ;;
+        *" fedora "*|*" rhel "*) echo "fedora" ;;
+        *" arch "*) echo "arch" ;;
+        *" suse "*) echo "suse" ;;
+        *" alpine "*) echo "alpine" ;;
+        *) echo "unknown" ;;
     esac
 }
 
-install_python_deps() {
-    if ! command -v uv &>/dev/null; then
-        info "Installing uv..."
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        export PATH="$HOME/.local/bin:$PATH"
+install_packages() {
+    case "$(detect_family)" in
+        debian) as_root apt-get install -y -qq "$@" ;;
+        fedora) as_root dnf install -y "$@" ;;
+        arch)   as_root pacman -S --needed --noconfirm "$@" ;;
+        suse)   as_root zypper --non-interactive install "$@" ;;
+        alpine) as_root apk add "$@" ;;
+        *)      return 1 ;;
+    esac
+}
+
+find_bcc() {
+    local python
+    for python in "$SYSTEM_PYTHON" python3; do
+        "$python" -c 'import bcc; print(bcc.__path__[0])' 2>/dev/null && return
+    done
+    return 1
+}
+
+install_system_deps() {
+    local kernel bindings headers advice="The lines above say why."
+    kernel=$(uname -r)
+
+    case "$(detect_family)" in
+        debian)
+            info "Detected Debian-based system"
+            as_root apt-get update -qq \
+                || warn "Not all package lists could be updated. Continuing with the ones that are there."
+            bindings="python3-bpfcc"
+            headers="linux-headers-$kernel"
+            ;;
+        fedora)
+            info "Detected Fedora or RHEL-based system"
+            bindings="python3-bcc"
+            headers="kernel-devel-$kernel"
+            ;;
+        arch)
+            info "Detected Arch-based system"
+            bindings="python-bcc"
+            headers="$(cat "$MODULES/$kernel/pkgbase" 2>/dev/null || echo linux)-headers"
+            advice="If the package lists are too old, update the system with 'pacman -Syu', then run this again."
+            ;;
+        suse)
+            info "Detected SUSE-based system"
+            bindings="python3-bcc"
+            headers="kernel-${kernel##*-}-devel"
+            ;;
+        alpine)
+            info "Detected Alpine-based system"
+            bindings="py3-bcc"
+            headers="linux-${kernel##*-}-dev"
+            ;;
+        *)
+            warn "Unknown distribution. Install the BCC Python bindings and the"
+            warn "headers for kernel $kernel with your package manager."
+            return
+            ;;
+    esac
+
+    if ! install_packages "$bindings"; then
+        find_bcc >/dev/null || fail "$bindings could not be installed. $advice"
+        warn "The package manager reported a problem, but BCC is in place."
+    fi
+    if ! install_packages "$headers" && [[ ! -d $MODULES/$kernel/build ]]; then
+        warn "Could not install the headers for kernel $kernel."
+        warn "BCC compiles the probes with them unless the kernel provides its own."
+    fi
+}
+
+install_uv() {
+    local tool
+    local -a missing=()
+    for tool in curl tar gzip; do
+        command -v "$tool" &>/dev/null || missing+=("$tool")
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        info "Installing what the download of uv takes: ${missing[*]}"
+        install_packages "${missing[@]}" || true
     fi
 
+    info "Installing uv..."
+    export PATH="$UV_DIR:$PATH"
+    if ! curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$UV_DIR" sh; then
+        uv --version &>/dev/null \
+            || fail "uv could not be installed. The lines above say why."
+        warn "The installer of uv reported a problem, but uv is in place and runs."
+    fi
+}
+
+install_python_deps() {
+    uv --version &>/dev/null || install_uv
     info "Installing Python dependencies with uv..."
-    uv sync
+    uv sync --no-dev
+}
+
+# The bcc package on PyPI is an unrelated project. BCC comes from the
+# distribution and only for its own Python, so the environment links to it.
+link_bcc() {
+    local package site
+    package=$(find_bcc) \
+        || fail "BCC is not usable. See why with: $SYSTEM_PYTHON -c 'import bcc'"
+    site=$("$VENV_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+    ln -sfn "$package" "$site/bcc"
 }
 
 verify_install() {
     info "Verifying installation..."
 
-    if python3 -c "import bcc" 2>/dev/null; then
-        info "BCC Python bindings: OK"
-    else
-        warn "BCC Python bindings not found in system Python"
-        warn "Make sure python3-bpfcc (Debian) or python3-bcc (Fedora/Arch) is installed"
-    fi
+    "$VENV_PYTHON" -c "import bcc" \
+        || fail "The project environment cannot import bcc."
+    info "BCC Python bindings: OK"
 
-    if [[ -d /sys/kernel/debug/tracing ]]; then
+    if grep -qE ' (tracefs|debugfs) ' "$MOUNTS"; then
         info "Tracing filesystem: OK"
     else
         warn "Tracing filesystem not mounted. Try: sudo mount -t debugfs debugfs /sys/kernel/debug"
@@ -121,15 +207,24 @@ verify_install() {
 }
 
 main() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            *) fail "unknown option: $1 (try --help)" ;;
+        esac
+    done
+
+    cd "$(dirname "${BASH_SOURCE[0]}")"
     info "eBPF Security Tracer - Installation"
     echo ""
     check_root
     check_kernel
     install_system_deps
     install_python_deps
+    link_bcc
     verify_install
     echo ""
-    info "Installation complete. Run with: sudo uv run ebpf-tracer"
+    info "Installation complete. Run with: sudo .venv/bin/ebpf-tracer"
 }
 
 main "$@"

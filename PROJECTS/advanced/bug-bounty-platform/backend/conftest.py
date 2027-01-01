@@ -5,44 +5,66 @@ conftest.py
 Test configuration, fixtures, and factories
 """
 
+import os
 import sys
+import secrets
 from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).parent / "app"))
 
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/test")
+os.environ.setdefault("SECRET_KEY", secrets.token_hex(32))
+
 import hashlib
-import secrets
 from datetime import (
     UTC,
     datetime,
     timedelta,
 )
+from typing import Any
 from uuid import uuid4
 from collections.abc import AsyncIterator
 
+import yaml
 import pytest
+from fastapi import FastAPI
 from httpx import (
     AsyncClient,
     ASGITransport,
 )
 import pytest_asyncio
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
+    async_sessionmaker,
     create_async_engine,
 )
 from sqlalchemy.pool import StaticPool
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from core.security import (
     hash_password,
     create_access_token,
 )
-from config import UserRole
-from core.database import get_db_session
+from config import (
+    ROOT_PATH,
+    ProgramStatus,
+    ProgramVisibility,
+    UserRole,
+)
+from core.database import sessionmanager
+from core.rate_limit import limiter
 
 from core.Base import Base
+from factory import create_app
 from user.User import User
 from auth.RefreshToken import RefreshToken
+from program.Program import Program
+from report.Report import Report
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest_asyncio.fixture(scope = "session", loop_scope = "session")
@@ -54,9 +76,25 @@ async def test_engine():
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         poolclass = StaticPool,
-        connect_args = {"check_same_thread": False},
+        connect_args = {
+            "check_same_thread": False,
+            "autocommit": False,
+        },
         echo = False,
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def enforce_foreign_keys(connection: Any, _: Any) -> None:
+        """
+        Make deletes cascade like they do in PostgreSQL
+
+        The pragma has no effect inside a transaction, and the driver always has one open
+        """
+        cursor = connection.cursor()
+        for statement in ("COMMIT", "PRAGMA foreign_keys = ON", "BEGIN"):
+            cursor.execute(statement)
+        cursor.close()
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield engine
@@ -64,47 +102,89 @@ async def test_engine():
 
 
 @pytest.fixture
-async def db_session(test_engine) -> AsyncIterator[AsyncSession]:
+async def session_factory(
+    test_engine
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """
-    Per test session with transaction rollback for isolation
-    App commits become savepoints that rollback with test
+    Per test session factory with transaction rollback for isolation
+    Commits become savepoints that rollback with test
     """
     async with test_engine.connect() as conn:
         await conn.begin()
 
-        session = AsyncSession(
+        yield async_sessionmaker(
             bind = conn,
+            autoflush = False,
             expire_on_commit = False,
             join_transaction_mode = "create_savepoint",
         )
 
-        yield session
-
-        await session.close()
         await conn.rollback()
 
 
 @pytest.fixture
-async def client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+async def db_session(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[AsyncSession]:
     """
-    Async HTTP client with DB session override
+    Session for arranging and checking test data
     """
-    from factory import create_app
+    async with session_factory() as session:
+        yield session
 
-    app = create_app()
 
-    async def override_get_db():
-        yield db_session
+@pytest.fixture
+def app(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> FastAPI:
+    """
+    Application whose requests commit and roll back like production
+    """
+    monkeypatch.setattr(sessionmanager, "_async_sessionmaker", session_factory)
+    limiter.reset()
+    return create_app()
 
-    app.dependency_overrides[get_db_session] = override_get_db
 
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    """
+    Async HTTP client for the application
+    """
     async with AsyncClient(
-            transport = ASGITransport(app = app),
+            transport = ASGITransport(app = app,
+                                      root_path = ROOT_PATH),
             base_url = "http://test",
     ) as ac:
         yield ac
 
-    app.dependency_overrides.clear()
+
+@pytest.fixture
+async def proxied_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    """
+    Client on the far side of nginx, with the proxy trust compose configures
+    """
+    compose_file = PROJECT_ROOT / "compose.yml"
+    if not compose_file.is_file():
+        pytest.skip("compose.yml is not here, the dev container only has backend/")
+
+    compose = yaml.safe_load(compose_file.read_text())
+    environment = dict(
+        entry.split("=",
+                    1) for entry in compose["services"]["backend"]["environment"]
+    )
+    server = ProxyHeadersMiddleware(
+        app,
+        trusted_hosts = environment.get("FORWARDED_ALLOW_IPS",
+                                        "127.0.0.1"),
+    )
+    async with AsyncClient(
+            transport = ASGITransport(app = server,
+                                      client = ("172.18.0.5",
+                                                40000)),
+            base_url = "http://test",
+    ) as ac:
+        yield ac
 
 
 @pytest.fixture
@@ -189,6 +269,68 @@ class RefreshTokenFactory:
         await session.flush()
         await session.refresh(token)
         return token, raw_token
+
+
+class ProgramFactory:
+    """
+    Factory for creating test programs
+    """
+    @classmethod
+    async def create(
+        cls,
+        session: AsyncSession,
+        company: User,
+        *,
+        slug: str = "acme",
+        rules: str | None = None,
+        status: ProgramStatus = ProgramStatus.ACTIVE,
+        visibility: ProgramVisibility = ProgramVisibility.PUBLIC,
+    ) -> Program:
+        program = Program(
+            company_id = company.id,
+            name = slug,
+            slug = slug,
+            rules = rules,
+            status = status,
+            visibility = visibility,
+        )
+        session.add(program)
+        await session.flush()
+        await session.refresh(program)
+        return program
+
+
+class ReportFactory:
+    """
+    Factory for creating test reports
+    """
+    @classmethod
+    async def create(
+        cls,
+        session: AsyncSession,
+        program: Program,
+        researcher: User,
+        **fields: Any,
+    ) -> Report:
+        report = Report(
+            program_id = program.id,
+            researcher_id = researcher.id,
+            title = "Stored XSS",
+            description = "The comment field is not escaped",
+            **fields,
+        )
+        session.add(report)
+        await session.flush()
+        await session.refresh(report)
+        return report
+
+
+def bearer(user: User) -> dict[str, str]:
+    """
+    Authorization headers for any user
+    """
+    token = create_access_token(user.id, user.token_version)
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture

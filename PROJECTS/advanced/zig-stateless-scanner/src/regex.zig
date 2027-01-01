@@ -36,7 +36,7 @@ const Inst = struct {
 
 const Class = struct {
     neg: bool = false,
-    bits: [32]u8 = [_]u8{0} ** 32,
+    bits: [32]u8 = @splat(0),
 
     fn set(self: *Class, byte: u8) void {
         self.bits[byte >> 3] |= (@as(u8, 1) << @intCast(byte & 7));
@@ -71,7 +71,7 @@ const Node = struct {
 const unbounded: u16 = 0xffff;
 
 pub const Captures = struct {
-    slots: [cap_slots]u32 = [_]u32{unset} ** cap_slots,
+    slots: [cap_slots]u32 = @splat(unset),
 
     const unset: u32 = 0xffff_ffff;
 
@@ -86,9 +86,9 @@ pub const Captures = struct {
 };
 
 pub const Regex = struct {
-    insts: [max_insts]Inst = [_]Inst{.{ .op = .match }} ** max_insts,
+    insts: [max_insts]Inst = @splat(.{ .op = .match }),
     n_insts: usize = 0,
-    classes: [max_classes]Class = [_]Class{.{}} ** max_classes,
+    classes: [max_classes]Class = @splat(.{}),
     n_classes: usize = 0,
     n_caps: usize = 0,
     fold: bool = false,

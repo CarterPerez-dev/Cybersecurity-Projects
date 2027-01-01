@@ -4,6 +4,7 @@ config.py
 """
 from __future__ import annotations
 
+import socket
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -15,7 +16,13 @@ EBPF_DIR = PACKAGE_DIR / "ebpf"
 
 TASK_COMM_LEN = 16
 MAX_FILENAME_LEN = 256
-RING_BUFFER_BYTES = 256 * 1024
+DIR_DEPTH = 12
+DIR_NAME_LEN = 40
+CUT_NAME_SUFFIX = "..."
+RING_BUFFER_BYTES = 4 * 1024 * 1024
+RING_CONTINUE = 0
+RING_STOP = -1
+POLL_TIMEOUT_MS = 100
 CORRELATION_WINDOW_SEC = 10
 MAX_EVENTS_PER_PID = 64
 SWEEP_INTERVAL = 1000
@@ -61,6 +68,7 @@ class EventType(IntEnum):
     PTRACE = 12
     MOUNT = 13
     INIT_MODULE = 14
+    TRUNCATE = 15
 
 
 EVENT_TYPE_NAMES: dict[int, str] = {e.value: e.name.lower() for e in EventType}
@@ -72,6 +80,7 @@ EVENT_TYPE_CATEGORIES: dict[int,
                                 EventType.OPENAT: "file",
                                 EventType.UNLINKAT: "file",
                                 EventType.RENAMEAT2: "file",
+                                EventType.TRUNCATE: "file",
                                 EventType.CONNECT: "network",
                                 EventType.ACCEPT4: "network",
                                 EventType.BIND: "network",
@@ -105,6 +114,7 @@ CREDENTIAL_PATHS: tuple[str,
 CREDENTIAL_ACCESS_ALLOWLIST: tuple[str,
                                    ...] = (
                                        "sshd",
+                                       "sshd-session",
                                        "ssh",
                                        "ssh-agent",
                                        "ssh-add",
@@ -148,6 +158,12 @@ SHELL_BINARIES: tuple[str,
                           "ksh",
                       )
 
+INTERNET_FAMILIES: tuple[int,
+                         ...] = (
+                             socket.AF_INET,
+                             socket.AF_INET6,
+                         )
+
 PTRACE_ATTACH = 16
 PTRACE_SEIZE = 16902
 PTRACE_SETREGS = 13
@@ -174,7 +190,7 @@ DETECTION_RULES: dict[
             name = "Privilege Escalation",
             severity = "CRITICAL",
             mitre_id = "T1548",
-            description = "setuid(0) called by non-root process",
+            description = "Real user ID set to 0 by non-root process",
         ),
         "D002":
         DetectionRule(
@@ -206,7 +222,7 @@ DETECTION_RULES: dict[
             name = "Kernel Module Load",
             severity = "HIGH",
             mitre_id = "T1547.006",
-            description = "Kernel module loaded via init_module",
+            description = "Kernel module loaded",
         ),
         "D006":
         DetectionRule(
@@ -214,7 +230,7 @@ DETECTION_RULES: dict[
             name = "Reverse Shell",
             severity = "CRITICAL",
             mitre_id = "T1059.004",
-            description = ("Shell execution following network connection"),
+            description = ("Shell run or started by a process with a TCP connection"),
         ),
         "D007":
         DetectionRule(

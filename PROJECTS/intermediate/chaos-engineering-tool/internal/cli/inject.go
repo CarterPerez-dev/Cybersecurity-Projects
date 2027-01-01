@@ -15,7 +15,6 @@ import (
 
 	"github.com/CarterPerez-dev/khaos/internal/dockerx"
 	"github.com/CarterPerez-dev/khaos/internal/inject"
-	"github.com/CarterPerez-dev/khaos/internal/journal"
 	"github.com/CarterPerez-dev/khaos/internal/lease"
 	"github.com/CarterPerez-dev/khaos/internal/run"
 	"github.com/CarterPerez-dev/khaos/internal/theme"
@@ -152,6 +151,7 @@ func runInject(
 		return err
 	}
 	defer work.Close()
+	warnLeftBehind(out, work)
 	if err := work.RequireClean(); err != nil {
 		return err
 	}
@@ -295,29 +295,7 @@ func skipCancellation(err error) error {
 func revert(ctx context.Context, out io.Writer, session *run.Session) error {
 	say(out, msgReverting)
 
-	err := session.RevertAll(ctx, func(record journal.Record, failure error) {
-		if failure != nil {
-			event(
-				out,
-				markError,
-				theme.StatusError,
-				fmt.Sprintf(
-					faultFormat,
-					record.Kind,
-					record.TargetName,
-					failure,
-				),
-			)
-			return
-		}
-		event(
-			out,
-			markRevert,
-			theme.StatusOK,
-			subject(record.Kind, record.TargetName),
-		)
-	})
-	if err != nil {
+	if err := session.RevertAll(ctx, reverting(out)); err != nil {
 		fmt.Fprintln(out)
 		return err
 	}

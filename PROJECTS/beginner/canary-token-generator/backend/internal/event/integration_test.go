@@ -222,7 +222,7 @@ func TestIntegration_FullCreateAndTriggerFlow(t *testing.T) {
 		tw := httptest.NewRecorder()
 		st.router.ServeHTTP(tw, trigReq)
 		require.Equal(t, http.StatusOK, tw.Code)
-		require.Equal(t, "image/gif", tw.Header().Get("Content-Type"))
+		require.Equal(t, "image/jpeg", tw.Header().Get("Content-Type"))
 	}
 
 	require.Eventually(t, func() bool {
@@ -638,6 +638,7 @@ func TestIntegration_GeoEnrichmentPopulatesColumns(t *testing.T) {
 		City:    "Mountain View",
 		ASN:     15169,
 		ASNOrg:  "Google LLC",
+		Source:  geoip.SourceDBIP,
 	}}
 
 	eventSvc := event.NewService(
@@ -689,6 +690,8 @@ func TestIntegration_GeoEnrichmentPopulatesColumns(t *testing.T) {
 	require.Equal(t, 15169, *row.GeoASN)
 	require.NotNil(t, row.GeoASNOrg)
 	require.Equal(t, "Google LLC", *row.GeoASNOrg)
+	require.NotNil(t, row.GeoSource)
+	require.Equal(t, geoip.SourceDBIP, *row.GeoSource)
 }
 
 func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
@@ -714,7 +717,7 @@ func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
 		event.ServiceConfig{
 			DedupTTL: 15 * time.Minute,
 			Logger:   logger,
-			GeoIP:    geoip.NopService(),
+			GeoIP:    &geoip.Service{},
 		},
 	)
 
@@ -750,4 +753,5 @@ func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
 	require.Nil(t, row.GeoCity)
 	require.Nil(t, row.GeoASN)
 	require.Nil(t, row.GeoASNOrg)
+	require.Nil(t, row.GeoSource)
 }

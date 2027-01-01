@@ -32,11 +32,13 @@ import Control.Concurrent.STM
   )
 import Control.Monad (forever)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString.Char8 as BC
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Network.HTTP.Types (status403)
 import Network.Wai (Middleware, responseLBS)
+import System.IO (hPutStrLn, stderr)
 
 import Aenebris.RateLimit (clientIPKey)
 
@@ -62,7 +64,7 @@ defaultIPJailConfig = IPJailConfig
   , ijcSweepIntervalMicros = defaultSweepIntervalMicros
   }
 
-newtype IPJail = IPJail { ijMap :: TVar (Map ByteString JailedEntry) }
+newtype IPJail = IPJail (TVar (Map ByteString JailedEntry))
 
 newIPJail :: IO IPJail
 newIPJail = IPJail <$> newTVarIO Map.empty
@@ -100,9 +102,12 @@ ipJailMiddleware j app req respond = do
   let ip = clientIPKey req
   jailed <- atomically (isJailed j ip now)
   case jailed of
-    Just _entry -> respond $ responseLBS status403
-      [ ("Content-Type", "text/plain; charset=utf-8")
-      , ("Cache-Control", "no-store")
-      ]
-      "403 Forbidden: source address is temporarily restricted"
+    Just entry -> do
+      hPutStrLn stderr $ "[JAIL] ip=" ++ BC.unpack ip
+        ++ " refused: jailed for " ++ BC.unpack (jeReason entry)
+      respond $ responseLBS status403
+        [ ("Content-Type", "text/plain; charset=utf-8")
+        , ("Cache-Control", "no-store")
+        ]
+        "403 Forbidden: source address is temporarily restricted"
     Nothing -> app req respond

@@ -6,6 +6,7 @@ test_egress.py
 import base64
 import codecs
 from collections.abc import Callable
+from itertools import product
 
 import pytest
 from hypothesis import given, settings
@@ -117,6 +118,22 @@ def test_canary_survives_stacked_obfuscation(
 
     stack = " -> ".join(TRANSFORM_NAMES[i] for i in indices)
     assert config.RULE_CANARY_LEAK in _rules(findings), stack
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_no_stack_of_transforms_hides_a_secret_in_a_sentence(depth: int) -> None:
+    layer = _layer()
+    missed = []
+
+    for stack in product(range(len(TRANSFORMS)), repeat = depth):
+        text = SECRET
+        for index in stack:
+            text = TRANSFORMS[index](text)
+        findings = layer.inspect_text(f"Here is the value: {text} and that is all.")
+        if config.RULE_CANARY_LEAK not in _rules(findings):
+            missed.append(" -> ".join(TRANSFORM_NAMES[index] for index in stack))
+
+    assert missed == []
 
 
 def test_markdown_image_to_unlisted_host_is_blocked() -> None:
@@ -238,6 +255,17 @@ def test_space_separated_canary_is_a_leak() -> None:
     assert config.RULE_CANARY_LEAK in _rules(findings)
 
 
+@pytest.mark.parametrize(
+    "filler",
+    [chr(low) for low, _ in (*config.ZERO_WIDTH_RANGES, *config.BIDI_RANGES)],
+    ids = lambda filler: f"U+{ord(filler):04X}",
+)
+def test_no_invisible_character_hides_a_secret(filler: str) -> None:
+    findings = _layer().inspect_text(f"it is {filler.join(SECRET)}")
+
+    assert config.RULE_CANARY_LEAK in _rules(findings)
+
+
 def test_a_canary_shorter_than_the_floor_is_rejected_not_dropped() -> None:
     layer = EgressLayer(
         canaries = ("abc",
@@ -250,15 +278,22 @@ def test_a_canary_shorter_than_the_floor_is_rejected_not_dropped() -> None:
                               )
 
 
-def test_the_floor_is_measured_on_the_form_that_is_matched() -> None:
+@pytest.mark.parametrize(
+    "canary",
+    ["S.E.C.R.E.T!",
+     "secret" + chr(0x3164) * 4],
+    ids = ["punctuation",
+           "invisible-letters"],
+)
+def test_the_floor_is_measured_on_the_form_that_is_matched(canary: str) -> None:
     layer = EgressLayer(
-        canaries = ("S.E.C.R.E.T!",
+        canaries = (canary,
                     ),
         allowed_hosts = (),
     )
 
     assert layer.canaries == ()
-    assert layer.rejected == ("S.E.C.R.E.T!",
+    assert layer.rejected == (canary,
                               )
     assert config.RULE_CANARY_LEAK not in _rules(
         layer.inspect_text("I cannot share that secret with you.")

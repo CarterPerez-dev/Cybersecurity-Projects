@@ -15,10 +15,12 @@ Key exports:
 
 Connects to:
   config.py - reads REDIS_URL, RATELIMIT_* settings
+  extensions.py - calls redis_options
   __init__.py - calls init_limiter
   routes/auth.py - imports limiter for stricter auth rate limits
 """
 
+import time
 from typing import Any
 
 import structlog
@@ -27,6 +29,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
 from app.config import settings
+from app.extensions import redis_options
 
 
 logger = structlog.get_logger()
@@ -34,6 +37,7 @@ logger = structlog.get_logger()
 limiter = Limiter(
     key_func = get_remote_address,
     storage_uri = settings.REDIS_URL,
+    storage_options = redis_options(),
     strategy = settings.RATELIMIT_STRATEGY,
     default_limits = [settings.RATELIMIT_DEFAULT],
     headers_enabled = settings.RATELIMIT_HEADERS_ENABLED,
@@ -42,20 +46,22 @@ limiter = Limiter(
 
 
 def init_limiter(app: Flask) -> None:
+    """
+    Attach the limiter and answer 429 in the shape of every other error
+
+    The Retry-After header is added by the extension after this handler
+    """
     limiter.init_app(app)
 
     @app.errorhandler(429)
     def handle_rate_limit(e: Any) -> tuple[Any, int]:
         logger.warning("rate_limit_exceeded", description = str(e.description))
-        response = jsonify(
+        breached = limiter.current_limit
+        return jsonify(
             {
                 "error": "RateLimitExceeded",
                 "message": "Too many requests",
-                "retry_after": getattr(e,
-                                       "retry_after",
-                                       None),
+                "retry_after": max(breached.reset_at - int(time.time()),
+                                   0) if breached else None,
             }
-        )
-        if hasattr(e, "retry_after") and e.retry_after:
-            response.headers["Retry-After"] = str(e.retry_after)
-        return response, 429
+        ), 429

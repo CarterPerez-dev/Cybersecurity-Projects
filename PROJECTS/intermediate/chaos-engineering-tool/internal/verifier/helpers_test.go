@@ -14,14 +14,25 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/verifier"
 )
 
-// pair stands up a real provider on a real listener and a verifier pointed at
-// it. The provider is reached over HTTP rather than in-process on purpose: the
-// JWKS and introspection traps live in the HTTP handlers, so a verifier wired
-// straight to the Go methods would never see them.
-func pair(
-	t *testing.T,
-	mode verifier.Mode,
-) (*idp.Provider, *verifier.Verifier) {
+const (
+	// Far longer than a provider on this machine takes to answer.
+	patience = time.Minute
+
+	// Longer than any lifetime a verifier here keeps.
+	lapse = verifier.DefaultKeyTTL + verifier.DefaultDecisionTTL
+)
+
+// bench is a real provider on a real listener, and what the verifiers pointed
+// at it share. Its clock stands still until a test moves it, so nothing lapses
+// because a machine was slow.
+type bench struct {
+	*idp.Provider
+
+	at     time.Time
+	client *http.Client
+}
+
+func stand(t *testing.T) *bench {
 	t.Helper()
 
 	provider, err := idp.New(idp.Config{})
@@ -35,31 +46,52 @@ func pair(
 
 	t.Cleanup(func() { _ = provider.Close() })
 
-	addr, err := provider.Addr()
-	if err != nil {
-		t.Fatalf("addr: %v", err)
+	return &bench{
+		Provider: provider,
+		at:       time.Now().UTC(),
+		client:   &http.Client{Timeout: patience},
+	}
+}
+
+func (b *bench) pass(duration time.Duration) {
+	b.at = b.at.Add(duration)
+}
+
+// verifier reaches the provider over HTTP rather than in-process on purpose: the
+// JWKS and introspection traps live in the HTTP handlers, so a verifier wired
+// straight to the Go methods would never see them.
+func (b *bench) verifier(mode verifier.Mode) *verifier.Verifier {
+	return verifier.New(verifier.Config{
+		Issuer:        b.Issuer(),
+		JWKSURI:       b.Issuer() + idp.RouteJWKS,
+		IntrospectURI: b.Issuer() + idp.RouteIntrospect,
+		Mode:          mode,
+		Now:           func() time.Time { return b.at },
+		Client:        b.client,
+	})
+}
+
+func (b *bench) everyMode() map[string]*verifier.Verifier {
+	verifiers := map[string]*verifier.Verifier{}
+	for _, mode := range verifier.Modes() {
+		verifiers[mode] = b.verifier(verifier.Mode(mode))
 	}
 
-	root := "http://" + addr
+	return verifiers
+}
 
-	v := verifier.New(verifier.Config{
-		Issuer:        provider.Issuer(),
-		Audience:      idp.DefaultAudience,
-		JWKSURI:       root + idp.RouteJWKS,
-		IntrospectURI: root + idp.RouteIntrospect,
-		Mode:          mode,
-		KeyTTL:        keyTTL,
-		DecisionTTL:   decisionTTL,
-		Client:        &http.Client{Timeout: upstreamTimeout},
-	})
+func correct(t *testing.T) (*bench, *verifier.Verifier) {
+	t.Helper()
 
-	return provider, v
+	provider := stand(t)
+
+	return provider, provider.verifier(verifier.Correct)
 }
 
 func context(t *testing.T) gocontext.Context {
 	t.Helper()
 
-	ctx, cancel := gocontext.WithTimeout(gocontext.Background(), 20*time.Second)
+	ctx, cancel := gocontext.WithTimeout(gocontext.Background(), patience)
 	t.Cleanup(cancel)
 
 	return ctx

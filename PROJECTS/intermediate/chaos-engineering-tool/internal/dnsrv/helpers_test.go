@@ -123,8 +123,7 @@ func startResolver(t *testing.T) (*Resolver, *Client) {
 	// The zone SNAPSHOT, taken before any fault, exactly as the CLI takes it
 	// when it attaches to a running resolver. Without it the oracle has no
 	// record of what a name answered before khaos touched it, which the
-	// rotation's confirmation needs and which wrong-address's observable has
-	// been printing as "unknown" in every test until now.
+	// rotation's confirmation needs and wrong-address's observable prints.
 	client.Zone = resolver.Zone()
 
 	return resolver, client

@@ -40,17 +40,19 @@ describe CRE::Aws::SecretsManagerClient do
     sv.secret_string.should eq "theval"
   end
 
-  it "calls UpdateSecretVersionStage" do
+  it "calls UpdateSecretVersionStage with the version to move to and the one to take the label from" do
+    sent = [] of JSON::Any
     WebMock.stub(:post, "https://secretsmanager.us-east-1.amazonaws.com/")
       .with(headers: {"X-Amz-Target" => "secretsmanager.UpdateSecretVersionStage"})
-      .to_return(body: "{}")
+      .to_return { |request| sent << JSON.parse(request.body.to_s); HTTP::Client::Response.new(200, body: "{}") }
 
-    fresh_client.update_secret_version_stage(
-      "my-secret",
-      "AWSCURRENT",
-      move_to_version_id: "v2",
-      remove_from_version_id: "v1",
-    )
+    fresh_client.update_secret_version_stage("my-secret", "AWSCURRENT", move_to_version_id: "v2", remove_from_version_id: "v1")
+    fresh_client.update_secret_version_stage("my-secret", "AWSPENDING", remove_from_version_id: "v2")
+
+    sent.should eq [
+      {"SecretId" => "my-secret", "VersionStage" => "AWSCURRENT", "MoveToVersionId" => "v2", "RemoveFromVersionId" => "v1"},
+      {"SecretId" => "my-secret", "VersionStage" => "AWSPENDING", "RemoveFromVersionId" => "v2"},
+    ]
   end
 
   it "raises AwsApiError on HTTP non-2xx" do

@@ -9,12 +9,14 @@ from typing import Annotated
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import (
-    API_PREFIX,
+    settings,
+    API_VERSION,
+    INTEGER_MAX,
     TokenType,
     UserRole,
 )
@@ -24,24 +26,29 @@ from .exceptions import (
     PermissionDenied,
     TokenError,
     TokenRevokedError,
-    UserNotFound,
 )
 from user.User import User
 from .security import decode_access_token
 from user.repository import UserRepository
 
 
+# Relative to the address of the docs, which nginx serves below /api
+TOKEN_URL = f"{API_VERSION}/auth/login"
+
 oauth2_scheme = OAuth2PasswordBearer(
-    tokenUrl = f"{API_PREFIX}/auth/login",
+    tokenUrl = TOKEN_URL,
     auto_error = True,
 )
 
 oauth2_scheme_optional = OAuth2PasswordBearer(
-    tokenUrl = f"{API_PREFIX}/auth/login",
+    tokenUrl = TOKEN_URL,
     auto_error = False,
 )
 
-DBSession = Annotated[AsyncSession, Depends(get_db_session)]
+DBSession = Annotated[AsyncSession, Depends(get_db_session, scope = "function")]
+
+PageNumber = Annotated[int, Query(ge = 1, le = INTEGER_MAX)]
+PageSize = Annotated[int, Query(ge = 1, le = settings.PAGINATION_MAX_SIZE)]
 
 
 async def get_current_user(
@@ -64,7 +71,7 @@ async def get_current_user(
     user = await UserRepository.get_by_id(db, user_id)
 
     if user is None:
-        raise UserNotFound(identifier = str(user_id))
+        raise TokenError()
 
     if payload.get("token_version") != user.token_version:
         raise TokenRevokedError()
@@ -90,7 +97,7 @@ async def get_optional_user(
     db: DBSession,
 ) -> User | None:
     """
-    Return current user if authenticated, None otherwise
+    Return current active user if authenticated, None otherwise
     """
     if token is None:
         return None
@@ -101,7 +108,8 @@ async def get_optional_user(
             return None
         user_id = UUID(payload["sub"])
         user = await UserRepository.get_by_id(db, user_id)
-        if user and user.token_version == payload.get("token_version"):
+        if (user and user.is_active
+                and user.token_version == payload.get("token_version")):
             return user
     except (jwt.InvalidTokenError, ValueError):
         pass
@@ -135,11 +143,8 @@ OptionalUser = Annotated["User | None", Depends(get_optional_user)]
 
 def get_client_ip(request: Request) -> str:
     """
-    Extract client IP considering proxy headers
+    Get client IP, which the server has already taken from its trusted proxy
     """
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 

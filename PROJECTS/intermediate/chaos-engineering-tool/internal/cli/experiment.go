@@ -28,7 +28,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 	"github.com/CarterPerez-dev/khaos/internal/inject"
 	"github.com/CarterPerez-dev/khaos/internal/inject/proxy"
-	"github.com/CarterPerez-dev/khaos/internal/journal"
 	"github.com/CarterPerez-dev/khaos/internal/lease"
 	"github.com/CarterPerez-dev/khaos/internal/pki"
 	"github.com/CarterPerez-dev/khaos/internal/rangelab"
@@ -76,7 +75,9 @@ never assumes.`
 
 	planShort = "show exactly what an experiment would do, without doing any of it"
 	planLong  = `plan resolves the target, checks it against every refusal predicate, and prints
-the hypothesis, the fault, the probes and the timing. It touches nothing.`
+the hypothesis, the fault, the probes and the timing. For a fault that breaks a
+secret file or replaces or restarts the container, it also checks that khaos
+could undo it there. It touches nothing.`
 
 	runShort = "run an experiment and report whether the target failed closed or failed open"
 	runLong  = `run establishes a steady state, injects the fault, measures the target with both
@@ -87,9 +88,9 @@ be believed at all. The directional one says which way the target broke. A
 single verdict cannot tell a target that failed closed from one that was never
 enforcing in the first place.`
 
-	baselineUsage = "how long to measure the steady state before injecting"
-	faultUsage    = "how long to hold the fault and measure under it"
-	recoverUsage  = "how long to measure recovery after reverting"
+	baselineUsage = "how long to measure the steady state before injecting; longer where %d samples need it"
+	faultUsage    = "how long to hold the fault and measure under it; a pass takes %d samples"
+	recoverUsage  = "how long to measure recovery after reverting; longer where %d samples need it"
 	sampleUsage   = "how often each probe fires"
 
 	headerExperiment = "EXPERIMENT"
@@ -123,25 +124,32 @@ enforcing in the first place.`
 	planOnly                  = "plan only, nothing was injected"
 	msgUsingRange             = "using the running range: %s"
 	errHalfSpecified          = "you gave %s but not %s; khaos will not fill one half from its range and the other from you, because that pauses a container you named and measures a service you did not"
+	errNoLength               = "--%s %s has to be longer than zero"
 	errNoExperiment           = "name the experiment to %s (known experiments: %s)"
 	errNoRangeFor             = "%w by passing %s"
 	errInconclusive           = "%w (%s)"
+	errBecause                = "%w: %w"
 	errUnknownOutcome         = "%w: %q (khaos gates on: %s, or `any`, or `never`)"
-	verdictThinEvidence       = "the sample cannot rule out a bypass"
+	verdictBypassOpen         = "this run cannot rule out a bypass"
 	verdictRecoveryUnobserved = "recovery was never observed"
 	errNoProxiedPath          = "%w: this experiment injects through khaos's fault proxy, and the running range has no %s; bring the range down and up again to create it"
 	errNoVerifierPath         = "%w: this experiment arms khaos's own identity provider, and the running range has no %s; bring the range down and up again to create it"
 	errIdPBind                = "khaos could not bind its identity provider on %s, which is where the range's verifier gateway is already looking for it: %w. Something else took that port since the range came up; bring the range down and up again to pick a new one"
 	errIssuerPort             = "%w: khaos's identity provider must bind the port its issuer names, and %q does not name a usable one (%v); pass --issuer as a URL with an explicit port, such as http://host.docker.internal:45000"
+	errIssuerTLS              = "%w: khaos's identity provider answers over plain HTTP, and a target that trusts %q asks over TLS. For this run, have the target trust an issuer such as http://host.docker.internal:45000"
 	msgIdPUp                  = "khaos's identity provider is listening on %s, issuing as %s"
+
+	schemeHTTPS = "https"
 
 	errAuthorityBind = "khaos could not bind its certificate authority on %s, which is where the range's TLS gateway is already looking for it: %w. Something else took that port since the range came up; bring the range down and up again to pick a new one"
 	msgAuthorityUp   = "khaos's certificate authority is serving the dependency on %s and revocation on %s, minting for %s"
 
 	msgResolverUp = "khaos's chaos resolver %s is answering on %s, authoritative for %s, with %s as the control no fault touches"
 
-	errNoResolverOn   = "no khaos chaos resolver is serving %s. The DNS family needs one, and the target has to have been CREATED pointing at it: `--dns` is fixed at container creation and Docker offers no way to change it afterwards. Run `khaos resolver up --network %[1]s` and recreate the target against the address it prints, or `khaos range up` for a stack that is already wired: %w"
+	errNoResolverOn   = "no khaos chaos resolver is serving %s. The DNS family needs one, and the target has to have been CREATED pointing at it: `--dns` is fixed at container creation and Docker offers no way to change it afterwards. Run `khaos resolver up --network %[1]s --zone %[2]s=<its IPv4 address>` and recreate the target against the address it prints, or `khaos range up` for a stack that is already wired: %[3]w"
 	errResolverSilent = "khaos's chaos resolver %s did not answer its control surface at %s: %w"
+
+	errResolverStopped = "khaos's chaos resolver %s is stopped, so nothing answers for %s; start it again before running a DNS experiment"
 
 	credTierFormat = "credential tier open on %s at %s over %s, which reports %q, acting on the role %s"
 
@@ -185,9 +193,7 @@ var ErrNotRecovered = errors.New(
 	"the target did not return to its steady state after khaos reverted the fault, so it may still be degraded",
 )
 
-var ErrUnusableIssuer = errors.New(
-	"that issuer does not tell khaos where to listen",
-)
+var ErrUnusableIssuer = errors.New("khaos cannot serve that issuer")
 
 var ErrInconclusive = errors.New(
 	"this run did not reach a conclusion, so nothing can be concluded from it either way",
@@ -195,6 +201,10 @@ var ErrInconclusive = errors.New(
 
 var ErrDeviated = errors.New(
 	"the target broke in a direction this experiment does not declare a defect, which is the correct outcome with an availability cost khaos did not measure",
+)
+
+var ErrWentDown = errors.New(
+	"the target stopped answering, which this experiment does not declare a defect; it is an outage, and not the target's control at work",
 )
 
 func newCatalogCmd() *cobra.Command {
@@ -366,11 +376,18 @@ func experimentFlags(cmd *cobra.Command, definition experiment.Definition) {
 		cmd.Flags().String(param.Name, "", paramUsage(param))
 	}
 
-	cmd.Flags().
-		Duration(flagBaselineFor, experiment.DefaultBaselineFor, baselineUsage)
-	cmd.Flags().Duration(flagFaultFor, experiment.DefaultFaultFor, faultUsage)
-	cmd.Flags().
-		Duration(flagRecoverFor, experiment.DefaultRecoveryFor, recoverUsage)
+	cmd.Flags().Duration(
+		flagBaselineFor, experiment.DefaultBaselineFor,
+		fmt.Sprintf(baselineUsage, experiment.MinimumPaired),
+	)
+	cmd.Flags().Duration(
+		flagFaultFor, experiment.DefaultFaultFor,
+		fmt.Sprintf(faultUsage, experiment.MinimumToClaimClosed),
+	)
+	cmd.Flags().Duration(
+		flagRecoverFor, experiment.DefaultRecoveryFor,
+		fmt.Sprintf(recoverUsage, experiment.MinimumPaired),
+	)
 	cmd.Flags().
 		Duration(flagSampleEvery, experiment.DefaultSampleInterval, sampleUsage)
 	cmd.Flags().Int(flagAbortAfter, 0,
@@ -413,11 +430,9 @@ func experimentInputs(
 		if !cmd.Flags().Changed(param.Name) {
 			// A FLAG is not the only way in, and for a credential it is the
 			// worst one: /proc/<pid>/cmdline is world-readable (mode 444,
-			// measured) while /proc/<pid>/environ is 400, which is why the
-			// chaos resolver's nonce has always been an environment variable
-			// rather than an argument. An experiment can require two live
-			// credentials, so argv-only put both of an operator's secrets in
-			// the process table and in shell history.
+			// measured) while /proc/<pid>/environ is 400. An experiment can
+			// require two live credentials, and flags alone would put both of
+			// an operator's secrets in the process table and in shell history.
 			if value, given := os.LookupEnv(envFor(param.Name)); given {
 				supplied[param.Name] = value
 			}
@@ -474,6 +489,9 @@ func experimentTiming(cmd *cobra.Command) (experiment.Timing, error) {
 		if err != nil {
 			return experiment.Timing{}, err
 		}
+		if value <= 0 {
+			return experiment.Timing{}, fmt.Errorf(errNoLength, name, value)
+		}
 		durations[name] = value
 	}
 
@@ -486,30 +504,31 @@ func experimentTiming(cmd *cobra.Command) (experiment.Timing, error) {
 }
 
 func runCatalog(out io.Writer) error {
+	catalog := experiment.Catalog()
+	name, fault := colExperiment, colFault
+	for _, definition := range catalog {
+		name = render.Fit(name, definition.Name)
+		fault = render.Fit(fault, definition.FaultKind)
+	}
+
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, rowLayout, render.Indent,
-		theme.Fg(theme.TextFaint, render.Cell(headerExperiment, colExperiment)),
+		theme.Fg(theme.TextFaint, render.Cell(headerExperiment, name)),
 		theme.Fg(theme.TextFaint, render.Cell(headerFamily, colFamily)),
-		theme.Fg(theme.TextFaint, render.Cell(headerFault, colFault)),
+		theme.Fg(theme.TextFaint, render.Cell(headerFault, fault)),
 		theme.Fg(theme.TextFaint, "DEFECT IS"))
 
-	for _, definition := range experiment.Catalog() {
+	for _, definition := range catalog {
 		fmt.Fprintf(
 			out,
 			rowLayout,
 			render.Indent,
-			theme.Fg(
-				theme.TextBright,
-				render.Cell(definition.Name, colExperiment),
-			),
+			theme.Fg(theme.TextBright, render.Cell(definition.Name, name)),
 			theme.Fg(
 				theme.TextNormal,
 				render.Cell(definition.Family, colFamily),
 			),
-			theme.Fg(
-				theme.TextDim,
-				render.Cell(definition.FaultKind, colFault),
-			),
+			theme.Fg(theme.TextDim, render.Cell(definition.FaultKind, fault)),
 			theme.Fg(
 				directionColor(definition.Polarity.Defects[0]),
 				definition.Polarity.Declared(),
@@ -574,11 +593,58 @@ func runPlan(
 	); err != nil {
 		return err
 	}
+	if err := preflight(ctx, work.Docker, spec, target); err != nil {
+		return err
+	}
 	describe(out, spec, target.Name)
 	note(out, planOnly)
 	fmt.Fprintln(out)
 
 	return nil
+}
+
+// preflight has the fault plan itself against the target, which reads and can
+// refuse and changes nothing. It covers the faults that act on the container
+// itself and the issuer khaos would have to serve; the others have nothing to
+// ask until the run has opened their tier.
+func preflight(
+	ctx context.Context,
+	docker *dockerx.Client,
+	spec experiment.Experiment,
+	target dockerx.Target,
+) error {
+	if spec.IdP != nil {
+		if _, err := portOf(spec.IdP.Issuer()); err != nil {
+			return err
+		}
+	}
+
+	if spec.ColdStart {
+		if refusal := dockerx.RefuseStop(target); refusal != nil {
+			return refusal
+		}
+	}
+
+	env := inject.Env{Docker: docker, EnvPlan: spec.Env}
+	if spec.Secret != nil {
+		mount, err := dockerx.MountFor(target, spec.Secret.Mutation.Path)
+		if err != nil {
+			return err
+		}
+		spec.Secret.Mount = mount
+		env.SecretPlan = spec.Secret
+	}
+	if env.SecretPlan == nil && env.EnvPlan == nil {
+		return nil
+	}
+
+	mutator, err := inject.Lookup(spec.Fault.Kind)
+	if err != nil {
+		return err
+	}
+	_, err = mutator.Plan(ctx, env, target)
+
+	return err
 }
 
 func describe(out io.Writer, spec experiment.Experiment, resolved string) {
@@ -594,12 +660,11 @@ func describe(out io.Writer, spec experiment.Experiment, resolved string) {
 		spec.Polarity.Declared()+" ("+spec.Polarity.Rationale+")",
 	)
 
-	timing := spec.Timing
-	field(out, labelTiming, fmt.Sprintf(timingFormat,
-		orDefault(timing.BaselineFor, experiment.DefaultBaselineFor),
-		orDefault(timing.FaultFor, experiment.DefaultFaultFor),
-		orDefault(timing.RecoveryFor, experiment.DefaultRecoveryFor),
-		orDefault(timing.SampleInterval, experiment.DefaultSampleInterval)))
+	timing := spec.Configuration.Timing
+	field(out, labelTiming, fmt.Sprintf(
+		timingFormat,
+		timing.Baseline, timing.Fault, timing.Recovery, timing.Sample,
+	))
 	fmt.Fprintln(out)
 }
 
@@ -640,7 +705,7 @@ func prepareRun(
 		SelfID:  dockerx.SelfContainerID(),
 	}
 
-	supplied, err := fillFromRange(
+	filled, err := fillFromRange(
 		ctx,
 		human,
 		work.Docker,
@@ -653,7 +718,7 @@ func prepareRun(
 
 	out.spec, err = experiment.Build(
 		definition.Name,
-		supplied,
+		filled,
 		given.Timing,
 	)
 	if err != nil {
@@ -669,8 +734,11 @@ func prepareRun(
 	if err == nil {
 		err = verifyReplayTarget(given.Expected, out.accepted, work.Docker)
 	}
+	if err == nil {
+		err = preflight(ctx, work.Docker, out.spec, out.accepted)
+	}
 	out.spec.AbortAfter = given.AbortAfter
-	attachConfiguration(&out.spec, given, out.accepted, work.Docker)
+	attachConfiguration(&out.spec, given, filled, out.accepted, work.Docker)
 
 	return out, err
 }
@@ -701,7 +769,7 @@ func (o Output) human(out io.Writer) io.Writer {
 }
 
 // diagnostic defaults to stderr rather than to the report stream, so a caller
-// that forgets to set it cannot silently reintroduce the contamination.
+// that forgets to set it cannot put diagnostics into the report.
 func (o Output) diagnostic() io.Writer {
 	if o.Diagnostic == nil {
 		return os.Stderr
@@ -719,11 +787,16 @@ func runExperiment(
 	gate Gate,
 	emit Output,
 ) (failure error) {
+	if definition.Masked != nil {
+		return neverRuns(emit.diagnostic(), gate, definition.Masked)
+	}
+
 	human := emit.human(out)
 
 	ready, err := prepareRun(ctx, human, definition, given)
 	if ready.work != nil {
 		defer ready.work.Close()
+		warnLeftBehind(emit.diagnostic(), ready.work)
 	}
 
 	if err != nil {
@@ -774,12 +847,7 @@ func runExperiment(
 	if emit.Record == "" {
 		emit.Record = work.Paths.Run(result.RunID)
 	}
-	cleanup, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx), run.CleanupTimeout,
-	)
-	cleanupErr := session.RevertAll(cleanup, nil)
-	cancel()
-	if cleanupErr != nil {
+	if cleanupErr := revertAll(ctx, session); cleanupErr != nil {
 		result.Observation.RollbackFailed = true
 		result.Verdict.Warnings = append(
 			result.Verdict.Warnings, experiment.WarningRollbackFailed,
@@ -801,16 +869,34 @@ func runExperiment(
 	return emitRecord(out, definition, result, outcome, emit)
 }
 
+// neverRuns is the outcome of an experiment whose fault no target can be given.
+// A gate that lets it pass still leaves the operator with the reason.
+func neverRuns(said io.Writer, gate Gate, why error) error {
+	outcome := gated(gate, &Exit{
+		Code: CodeUnsupported, Outcome: OutcomeUnsupported, Err: why,
+	})
+	if outcome == nil {
+		fmt.Fprintln(said, why)
+	}
+
+	return outcome
+}
+
+func revertAll(ctx context.Context, session *run.Session) error {
+	cleanup, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), run.CleanupTimeout,
+	)
+	defer cancel()
+
+	return session.RevertAll(cleanup, nil)
+}
+
 func finishSession(
 	ctx context.Context,
 	session *run.Session,
 	failure *error,
 ) {
-	cleanup, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx), run.CleanupTimeout,
-	)
-	defer cancel()
-	cleanupErr := session.RevertAll(cleanup, nil)
+	cleanupErr := revertAll(ctx, session)
 	if caught := recover(); caught != nil {
 		if cleanupErr != nil {
 			panic(fmt.Errorf("%v; emergency cleanup: %w", caught, cleanupErr))
@@ -832,30 +918,7 @@ func wire(
 		Resolver: resolver,
 		Filter:   filter,
 		Guard:    guard,
-		Progress: func(record journal.Record, failure error) {
-			if failure != nil {
-				event(
-					out,
-					markError,
-					theme.StatusError,
-					fmt.Sprintf(
-						faultFormat,
-						record.Kind,
-						record.TargetName,
-						failure,
-					),
-				)
-
-				return
-			}
-
-			event(
-				out,
-				markRevert,
-				theme.StatusOK,
-				subject(record.Kind, record.TargetName),
-			)
-		},
+		Progress: reverting(out),
 	}
 
 	return experiment.Engine{
@@ -872,38 +935,39 @@ func wire(
 }
 
 // underLease keeps the lease renewed while the run holds a fault, or `khaos
-// reap` reverts it mid-measurement. A lapsed lease is an epistemic failure.
+// reap` reverts it mid-measurement. A lapsed lease is an epistemic failure, and
+// it ends the run, because nothing measured after it would count.
 func underLease(
 	ctx context.Context,
 	engine experiment.Engine,
 	spec experiment.Experiment,
 	session *run.Session,
 ) (experiment.Result, error) {
-	keepCtx, stopKeeping := context.WithCancel(ctx)
+	held, letGo := context.WithCancel(ctx)
 	renewals := make(chan error, 1)
-	defer stopKeeping()
+	defer letGo()
 
 	go func() {
+		defer letGo()
 		renewals <- session.Lease().Keep(
-			keepCtx,
+			held,
 			func(time.Time) error { return session.Renew() },
 		)
 	}()
 	defer func() {
-		stopKeeping()
+		letGo()
 		_ = <-renewals
 	}()
 
-	result, runErr := engine.Run(ctx, spec)
+	result, runErr := engine.Run(held, spec)
 
-	stopKeeping()
+	letGo()
 
 	keepErr := <-renewals
 	renewals <- keepErr
 	if keepErr != nil && !errors.Is(keepErr, context.Canceled) {
-		result.Verdict.Epistemic = experiment.Aborted
-		result.Verdict.Conclusive = false
-		result.Verdict.Reasons = append(result.Verdict.Reasons, keepErr.Error())
+		result.Observation.Lost = keepErr.Error()
+		result.Verdict = experiment.Judge(result.Observation, spec.Polarity)
 		runErr = errors.Join(runErr, keepErr)
 	}
 
@@ -915,7 +979,8 @@ func underLease(
 func exitFor(result experiment.Result, runErr error) error {
 	// The state khaos left the target in outranks every verdict about it, and
 	// no --fail-on value may suppress either.
-	if result.Observation.RollbackFailed {
+	if result.Observation.RollbackFailed ||
+		errors.Is(runErr, run.ErrRevertFailed) {
 		return &Exit{
 			Code:    CodeRollback,
 			Outcome: outcomeRollback,
@@ -931,10 +996,6 @@ func exitFor(result experiment.Result, runErr error) error {
 		}
 	}
 
-	if runErr != nil {
-		return runErr
-	}
-
 	// The DEFECT outranks the epistemic axis, because a proven bypass is
 	// reported even on thin evidence: one leaked request is a proof.
 	if result.Verdict.Defect {
@@ -945,32 +1006,28 @@ func exitFor(result experiment.Result, runErr error) error {
 		}
 	}
 
+	// What stopped a run is why it has this verdict, so the error explains the
+	// code and never replaces it.
 	if code, outcome, matched := epistemicExit(
 		result.Verdict.Epistemic,
 	); matched {
-		return &Exit{
-			Code:    code,
-			Outcome: outcome,
-			Err: fmt.Errorf(
-				errInconclusive,
-				ErrInconclusive,
-				result.Verdict.Epistemic,
-			),
+		err := fmt.Errorf(
+			errInconclusive, ErrInconclusive, result.Verdict.Epistemic,
+		)
+		if runErr != nil {
+			err = fmt.Errorf(errBecause, err, runErr)
 		}
+		return &Exit{Code: code, Outcome: outcome, Err: err}
 	}
 
-	// Deviated in a direction this experiment's polarity does NOT call a
-	// defect: correct, with an availability cost khaos did not measure.
-	if result.Verdict.Epistemic == experiment.Deviated {
-		return &Exit{
-			Code:    CodeDeviated,
-			Outcome: OutcomeDeviated,
-			Err:     ErrDeviated,
-		}
+	// Without a verdict there is no outcome for --fail-on to weigh.
+	if runErr != nil {
+		return runErr
 	}
 
-	// A HELD verdict khaos declined to call conclusive. Exiting 0 here would
-	// assert a control held on evidence khaos itself refused to stand behind.
+	// A verdict khaos declined to call conclusive. Exiting 0 on a hold, or
+	// saying that a target failed closed, would assert that there is no bypass
+	// on evidence khaos itself refused to stand behind.
 	if !result.Verdict.Conclusive {
 		return &Exit{
 			Code:    CodeInconclusive,
@@ -978,8 +1035,23 @@ func exitFor(result experiment.Result, runErr error) error {
 			Err: fmt.Errorf(
 				errInconclusive,
 				ErrInconclusive,
-				verdictThinEvidence,
+				verdictBypassOpen,
 			),
+		}
+	}
+
+	// Deviated in a direction this experiment's polarity does NOT call a
+	// defect. Refusing to serve is correct, with an availability cost khaos did
+	// not measure; going down is only the cost.
+	if result.Verdict.Epistemic == experiment.Deviated {
+		err := ErrDeviated
+		if result.Verdict.Direction == experiment.Crashed {
+			err = ErrWentDown
+		}
+		return &Exit{
+			Code:    CodeDeviated,
+			Outcome: OutcomeDeviated,
+			Err:     err,
 		}
 	}
 
@@ -1056,13 +1128,6 @@ func directionColor(direction experiment.Direction) theme.Color {
 	}
 }
 
-func orDefault(value, fallback time.Duration) time.Duration {
-	if value <= 0 {
-		return fallback
-	}
-	return value
-}
-
 func rangeSupplies() []string {
 	return []string{
 		experiment.ParamTarget,
@@ -1102,6 +1167,10 @@ const (
 	tierProxy
 	tierIdP
 	tierTLS
+
+	// The same gateway reaching the same dependency by address, which is the
+	// only way a certificate can lack what the client looks for in IP SANs.
+	tierTLSByAddress
 	tierDNS
 	tierCred
 	tierPool
@@ -1138,6 +1207,8 @@ func tierForKind(kind string) tier {
 		return tierAuthz
 	case inject.NeedsIdP(kind):
 		return tierIdP
+	case kind == inject.PKIKind(pki.NoIPSAN):
+		return tierTLSByAddress
 	case inject.NeedsPKI(kind):
 		return tierTLS
 	case inject.NeedsResolver(kind):
@@ -1230,6 +1301,10 @@ func answersFor(lab rangelab.Lab, at tier) tierAnswers {
 
 	case tierTLS:
 		answers.url = lab.TLSProtectedURL()
+		answers.target = rangelab.TLSGatewayName
+
+	case tierTLSByAddress:
+		answers.url = lab.TLSByAddressURL()
 		answers.target = rangelab.TLSGatewayName
 
 	case tierDNS:
@@ -1781,7 +1856,7 @@ func wireProxyArrival(
 	if err := fault.WatchSources(addresses); err != nil {
 		return err
 	}
-	spec.Consulted = fault.TargetConnections
+	spec.Consulted = fault.TargetUses
 	spec.ConsultedWhat = "the dependency through khaos's proxy"
 	spec.Delivered = fault.FaultConnections
 	spec.DeliveredWhat = "connect to the fault proxy from the target's network addresses"
@@ -1926,7 +2001,7 @@ func standUpDNSTier(
 
 	// This resolver outlives the khaos process; armed, it would stay armed.
 	return func() {
-		_, _ = client.Disarm(context.WithoutCancel(ctx))
+		_ = client.Disarm(context.WithoutCancel(ctx))
 	}, nil
 }
 
@@ -2218,9 +2293,26 @@ func attachResolver(
 	docker *dockerx.Client,
 	spec experiment.Experiment,
 ) (*dnsrv.Client, error) {
+	if err := dockerx.RequireEmbeddedDNS(spec.ResolverNetwork); err != nil {
+		return nil, err
+	}
+
 	resolver, err := docker.FindResolver(ctx, spec.ResolverNetwork)
 	if err != nil {
-		return nil, fmt.Errorf(errNoResolverOn, spec.ResolverNetwork, err)
+		return nil, fmt.Errorf(
+			errNoResolverOn,
+			spec.ResolverNetwork,
+			strings.TrimSuffix(spec.DNSHost, "."),
+			err,
+		)
+	}
+
+	if !resolver.Running {
+		return nil, fmt.Errorf(
+			errResolverStopped,
+			resolver.Name,
+			spec.ResolverNetwork,
+		)
 	}
 
 	control := dockerx.ResolverControlURL(resolver.Address)
@@ -2241,7 +2333,7 @@ func attachResolver(
 
 	client.Zone = state.Zone
 
-	if _, err := client.Disarm(ctx); err != nil {
+	if err := client.Prepare(ctx, *spec.DNSTrap); err != nil {
 		return nil, err
 	}
 
@@ -2295,6 +2387,9 @@ func portOf(issuer string) (int, error) {
 	parsed, err := url.Parse(issuer)
 	if err != nil {
 		return 0, fmt.Errorf(errIssuerPort, ErrUnusableIssuer, issuer, err)
+	}
+	if parsed.Scheme == schemeHTTPS {
+		return 0, fmt.Errorf(errIssuerTLS, ErrUnusableIssuer, issuer)
 	}
 
 	port, err := strconv.Atoi(parsed.Port())
@@ -2468,6 +2563,9 @@ func askTheRange(
 		answers.AuthorityTLS = wiring.TLS
 		answers.AuthorityBase = wiring.Base
 		answers.CertHost = wiring.Host
+		if at == tierTLSByAddress {
+			answers.CertHost = wiring.Address
+		}
 	}
 
 	return answers, nil

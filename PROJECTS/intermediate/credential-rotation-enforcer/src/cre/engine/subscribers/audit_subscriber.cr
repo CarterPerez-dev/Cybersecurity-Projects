@@ -7,21 +7,24 @@ require "../event_bus"
 require "../../audit/audit_log"
 require "../../events/credential_events"
 require "../../events/system_events"
+require "../../explain"
 
 module CRE::Engine::Subscribers
   class AuditSubscriber
     @ch : Channel(Events::Event)?
     @running : Bool
+    @failing : Bool
     @drain_ready : ::Channel(Nil)
 
-    def initialize(@bus : EventBus, @log : Audit::AuditLog, @actor : String = "system")
+    def initialize(@bus : EventBus, @log : Audit::AuditLog, @actor : String = Events::SYSTEM_ACTOR)
       @running = false
+      @failing = false
       @drain_ready = ::Channel(Nil).new(1)
     end
 
     def start : Nil
       @running = true
-      ch = @bus.subscribe(buffer: 256, overflow: EventBus::Overflow::Block)
+      ch = @bus.subscribe(buffer: 256, overflow: EventBus::Overflow::Wait)
       @ch = ch
       spawn(name: "audit-sub") do
         while @running
@@ -42,9 +45,8 @@ module CRE::Engine::Subscribers
 
     # Block until either the subscriber receives ShutdownRequested (i.e.
     # has drained everything published before the shutdown signal) or the
-    # timeout elapses. Lets engine.stop deterministically wait instead of
-    # sleeping for a magic 50ms.
-    def await_drain(timeout_span : Time::Span = 2.seconds) : Bool
+    # timeout elapses.
+    def await_drain(timeout_span : Time::Span) : Bool
       select
       when @drain_ready.receive
         true
@@ -59,21 +61,21 @@ module CRE::Engine::Subscribers
         @drain_ready.send(nil) rescue nil
         return
       when Events::RotationCompleted
-        @log.append("rotation.completed", @actor, ev.credential_id, {
+        @log.append("rotation.completed", ev.actor, ev.credential_id, {
           "rotation_id" => ev.rotation_id.to_s,
         })
       when Events::RotationFailed
-        @log.append("rotation.failed", @actor, ev.credential_id, {
+        @log.append("rotation.failed", ev.actor, ev.credential_id, {
           "rotation_id" => ev.rotation_id.to_s,
           "reason"      => ev.reason,
         })
       when Events::RotationStepCompleted
-        @log.append("rotation.step.completed", @actor, ev.credential_id, {
+        @log.append("rotation.step.completed", ev.actor, ev.credential_id, {
           "rotation_id" => ev.rotation_id.to_s,
           "step"        => ev.step.to_s,
         })
       when Events::RotationStepFailed
-        @log.append("rotation.step.failed", @actor, ev.credential_id, {
+        @log.append("rotation.step.failed", ev.actor, ev.credential_id, {
           "rotation_id" => ev.rotation_id.to_s,
           "step"        => ev.step.to_s,
           "error"       => ev.error,
@@ -83,13 +85,6 @@ module CRE::Engine::Subscribers
           "policy_name" => ev.policy_name,
           "reason"      => ev.reason,
         })
-      when Events::DriftDetected
-        @log.append("drift.detected", @actor, ev.credential_id, {
-          "expected_hash" => ev.expected_hash,
-          "actual_hash"   => ev.actual_hash,
-        })
-      when Events::CredentialDiscovered
-        @log.append("credential.discovered", @actor, ev.credential_id, {} of String => String)
       when Events::AlertRaised
         @log.append("alert.raised", @actor, nil, {
           "severity" => ev.severity.to_s,
@@ -101,19 +96,26 @@ module CRE::Engine::Subscribers
           "end_seq"             => ev.end_seq.to_s,
           "signing_key_version" => ev.signing_key_version.to_s,
         })
+      else
+        return
       end
+      @failing = false
     rescue ex
       EventBus::Log.error(exception: ex) { "audit subscriber failed to write" }
-      @bus.publish(Events::AlertRaised.new(
-        severity: Events::Severity::Critical,
-        message: "audit log write failed: #{ex.message} (event=#{ev.class.name})",
-      )) rescue nil
+      failure = "audit log write failed: #{CRE.explain(ex)} (event=#{ev.class.name})"
 
       mode = ENV["CRE_AUDIT_FAILURE_MODE"]? || "panic"
-      if mode == "panic"
-        STDERR.puts "FATAL: audit log write failed in panic mode: #{ex.message} (event=#{ev.class.name})"
-        Process.exit(2)
-      end
+      abort "FATAL: #{failure}", 2 if mode == "panic"
+      alert_once(failure)
+    end
+
+    # Only once until a write works again, because the alert is itself an event to be written here.
+    # And never from this fiber: the bus waits for this fiber, so waiting for the bus would end in
+    # a deadlock.
+    private def alert_once(message : String) : Nil
+      return if @failing
+      @failing = true
+      spawn { @bus.publish(Events::AlertRaised.new(Events::Severity::Critical, message)) rescue nil }
     end
   end
 end

@@ -6,7 +6,6 @@ test_robustness.py
 import struct
 
 import pytest
-
 from rveng.engine import challenge as ch
 from rveng.engine import disasm, elf, patch
 
@@ -26,24 +25,24 @@ def _corrupt(data: bytes, offset: int, fmt: str, value: int) -> bytes:
 
 def test_bad_shstrndx_raises_notanelf(gate_bytes: bytes):
     bad = _corrupt(gate_bytes, E_SHSTRNDX, "H", 0xFFFF)
-    with pytest.raises(elf.NotAnElf):
+    with pytest.raises(elf.NotAnElfError):
         elf.ElfImage(bad)
 
 
 def test_section_table_past_eof_raises_notanelf(gate_bytes: bytes):
     bad = _corrupt(gate_bytes, E_SHOFF, "Q", len(gate_bytes) + 0x1000)
-    with pytest.raises(elf.NotAnElf):
+    with pytest.raises(elf.NotAnElfError):
         elf.ElfImage(bad)
 
 
 def test_huge_shnum_raises_notanelf(gate_bytes: bytes):
     bad = _corrupt(gate_bytes, E_SHNUM, "H", 0xFFFF)
-    with pytest.raises(elf.NotAnElf):
+    with pytest.raises(elf.NotAnElfError):
         elf.ElfImage(bad)
 
 
 def test_truncated_file_raises_notanelf(gate_bytes: bytes):
-    with pytest.raises(elf.NotAnElf):
+    with pytest.raises(elf.NotAnElfError):
         elf.ElfImage(gate_bytes[: 0x1000])
 
 

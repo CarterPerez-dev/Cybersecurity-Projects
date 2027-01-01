@@ -2,6 +2,8 @@
 ⒸAngelaMos | 2025
 repository.py
 """
+
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import select
@@ -42,6 +44,22 @@ class UserRepository(BaseRepository[User]):
         return await session.get(User, id)
 
     @classmethod
+    async def lock_active_admins(cls, session: AsyncSession) -> Sequence[UUID]:
+        """
+        Get the IDs of all admins who can sign in, locked until the transaction ends
+
+        Without the lock two admins could remove each other at the same moment, because
+        each request would still find the admin the other one is about to remove
+        """
+        result = await session.execute(
+            select(User.id).where(User.role == UserRole.ADMIN,
+                                  User.is_active).order_by(User.id).with_for_update(
+                                      key_share = True
+                                  )
+        )
+        return result.scalars().all()
+
+    @classmethod
     async def email_exists(
         cls,
         session: AsyncSession,
@@ -51,6 +69,16 @@ class UserRepository(BaseRepository[User]):
         Check if email is already registered
         """
         result = await session.execute(select(User.id).where(User.email == email))
+        return result.scalars().first() is not None
+
+    @classmethod
+    async def admin_exists(cls, session: AsyncSession) -> bool:
+        """
+        Check if any user has the admin role
+        """
+        result = await session.execute(
+            select(User.id).where(User.role == UserRole.ADMIN).limit(1)
+        )
         return result.scalars().first() is not None
 
     @classmethod

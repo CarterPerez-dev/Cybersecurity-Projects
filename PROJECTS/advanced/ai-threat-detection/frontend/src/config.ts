@@ -9,9 +9,15 @@
 // endpoint (/ws/alerts), TanStack Query cache keys with
 // hierarchical namespacing, client-side route paths
 // (dashboard, threats, models), localStorage key for UI
-// persistence, query timing config (stale, GC, retry),
+// persistence, query timing config (stale, GC, retry, poll),
 // pagination defaults (50/100 limit), and alert feed
-// settings (max 50 items, exponential reconnect 1s-30s)
+// settings (max 50 items, exponential reconnect 1s-30s).
+// DASHBOARD_HEADERS marks requests the dashboard sends. The
+// proxy in front of the API adds the API key only to marked
+// requests, and a page on another site cannot set the header.
+// GEO_CREDITS is what the publishers of the GeoIP databases
+// ask for on every page that shows a location: these words,
+// and a link to them
 // ===================
 
 export const API_ENDPOINTS = {
@@ -30,6 +36,10 @@ export const API_ENDPOINTS = {
 
 export const WS_ENDPOINTS = {
   ALERTS: '/ws/alerts',
+} as const
+
+export const DASHBOARD_HEADERS = {
+  'X-Requested-With': 'vigil-dashboard',
 } as const
 
 export const QUERY_KEYS = {
@@ -73,6 +83,9 @@ export const QUERY_CONFIG = {
     DEFAULT: 3,
     NONE: 0,
   },
+  POLL_INTERVAL: {
+    RETRAIN: 1000 * 5,
+  },
 } as const
 
 export const PAGINATION = {
@@ -84,4 +97,15 @@ export const ALERTS = {
   MAX_ITEMS: 50,
   RECONNECT_BASE_MS: 1000,
   RECONNECT_MAX_MS: 30000,
+} as const
+
+export const GEO_CREDITS = {
+  'DB-IP': {
+    TEXT: 'IP Geolocation by DB-IP',
+    URL: 'https://db-ip.com',
+  },
+  MaxMind: {
+    TEXT: 'This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com',
+    URL: 'https://www.maxmind.com',
+  },
 } as const

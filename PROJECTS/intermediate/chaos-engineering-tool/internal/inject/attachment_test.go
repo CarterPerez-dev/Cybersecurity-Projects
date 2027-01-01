@@ -61,3 +61,45 @@ func TestAttachedNetworkMustMatchTheRecordedEndpoint(t *testing.T) {
 		t.Fatalf("allocated MAC on a recreated endpoint refused: %v", err)
 	}
 }
+
+func TestAPinnedAddressHasToComeBackOnARecreatedEndpoint(t *testing.T) {
+	before := attachment{
+		Network: "fixture", EndpointID: "original",
+		Address: netip.MustParseAddr("172.22.0.8"),
+		IPv6:    netip.MustParseAddr("fd00::8"),
+		IPAMConfig: &network.EndpointIPAMConfig{
+			IPv4Address: netip.MustParseAddr("172.22.0.8"),
+			IPv6Address: netip.MustParseAddr("fd00::8"),
+		},
+	}
+	restored := func() *network.EndpointSettings {
+		current := before.settings()
+		current.EndpointID = "recreated"
+		current.IPAddress = before.Address
+		current.GlobalIPv6Address = before.IPv6
+		return current
+	}
+
+	if err := before.verify(restored()); err != nil {
+		t.Fatalf("a pinned address that came back was refused: %v", err)
+	}
+
+	for field, move := range map[string]func(*network.EndpointSettings){
+		"IPv4 address": func(e *network.EndpointSettings) {
+			e.IPAddress = netip.MustParseAddr("172.22.0.9")
+		},
+		"IPv6 address": func(e *network.EndpointSettings) {
+			e.GlobalIPv6Address = netip.MustParseAddr("fd00::9")
+		},
+	} {
+		t.Run(field, func(t *testing.T) {
+			current := restored()
+			move(current)
+
+			err := before.verify(current)
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("the operator pinned this address: %v", err)
+			}
+		})
+	}
+}

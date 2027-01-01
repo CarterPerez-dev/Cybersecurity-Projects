@@ -9,7 +9,7 @@ from dlp_scanner.detectors.base import DetectionRule
 
 
 MEDICAL_RECORD_PATTERN = re.compile(
-    r"\b(?:MRN|MR#|MED)\s*[-:#]?\s*\d{6,10}\b",
+    r"\b(?:MRN|MR#|MED)\s*(?:[-:#]\s*)?(?P<value>\d{6,10})\b",
     re.IGNORECASE,
 )
 
@@ -134,6 +134,7 @@ HEALTH_RULES: list[DetectionRule] = [
         base_score = 0.10,
         context_keywords = NPI_CONTEXT,
         validator = _validate_npi,
+        boost_needs_context = True,
         compliance_frameworks = ["HIPAA"],
     ),
 ]

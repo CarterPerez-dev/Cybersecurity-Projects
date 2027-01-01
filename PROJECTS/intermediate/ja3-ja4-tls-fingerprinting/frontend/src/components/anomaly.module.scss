@@ -65,8 +65,7 @@
 }
 
 .subject {
-  @include truncate;
-
+  overflow-wrap: anywhere;
   font-family: $font-mono;
   font-size: $font-size-xs;
   color: var(--accent);

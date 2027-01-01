@@ -4,10 +4,13 @@
 package ransomware_test
 
 import (
-	"context"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,31 +19,188 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
 )
 
-func TestClient_FetchRecentVictimsDecodes(t *testing.T) {
+func fetch(t *testing.T, feed string) ([]ransomware.Victim, error) {
+	t.Helper()
 	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			body, err := os.ReadFile("testdata/recentvictims.json")
-			require.NoError(t, err)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(body)
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/rss.xml", r.URL.Path)
+			_, _ = w.Write([]byte(feed))
 		}),
 	)
 	defer srv.Close()
-
-	c := ransomware.NewClient(ransomware.ClientConfig{BaseURL: srv.URL})
-	vs, err := c.FetchRecent(context.Background())
-	require.NoError(t, err)
-	require.Len(t, vs, 3)
-	require.Equal(t, "Acme Healthcare Corp", vs[0].PostTitle)
-	require.Equal(t, "lockbit", vs[0].GroupName)
+	return ransomware.NewClient(ransomware.ClientConfig{BaseURL: srv.URL}).
+		FetchRecent(t.Context())
 }
 
-func TestVictim_IDIsStableAndCollisionFree(t *testing.T) {
-	d, _ := time.Parse(time.RFC3339, "2026-05-01T00:00:00Z")
-	v1 := ransomware.Victim{PostTitle: "X", GroupName: "lockbit", Discovered: d}
-	v2 := ransomware.Victim{PostTitle: "X", GroupName: "lockbit", Discovered: d}
-	v3 := ransomware.Victim{PostTitle: "Y", GroupName: "lockbit", Discovered: d}
+func entry(link, published string) string {
+	return fmt.Sprintf(`<item><link>%s</link><category>US</category>
+		<pubDate>%s</pubDate></item>`, link, published)
+}
 
-	require.Equal(t, v1.ID(), v2.ID())
-	require.NotEqual(t, v1.ID(), v3.ID())
+func feed(entries ...string) string {
+	return "<rss><channel>" + strings.Join(entries, "") + "</channel></rss>"
+}
+
+func victimPage(id string) string {
+	return "https://www.ransomware.live/id/" +
+		base64.StdEncoding.EncodeToString([]byte(id))
+}
+
+// The terms of ransomware.live forbid publishing its data in a file. So the
+// recorded feed has the form of 2026-12-26, but the victims are invented.
+func TestClient_ReadsTheVictimsOfTheFeed(t *testing.T) {
+	recorded, err := os.ReadFile("testdata/rss.xml")
+	require.NoError(t, err)
+	victims, err := fetch(t, string(recorded))
+	require.NoError(t, err)
+	require.Equal(t, []ransomware.Victim{
+		{
+			PostTitle:  "Example Clinic",
+			GroupName:  "qilin",
+			Discovered: time.Date(2026, 12, 26, 14, 13, 16, 0, time.UTC),
+			Country:    "US",
+		},
+		{
+			PostTitle:  "Beispiel Großhandel",
+			GroupName:  "Exodus",
+			Discovered: time.Date(2026, 12, 26, 13, 38, 3, 0, time.UTC),
+			Country:    "MX",
+		},
+		{
+			PostTitle:  "Example & Sons",
+			GroupName:  "everest",
+			Discovered: time.Date(2026, 12, 24, 3, 35, 28, 0, time.UTC),
+		},
+	}, victims)
+}
+
+func TestClient_ADescriptionThatIsNoXMLHoldsUpNobody(t *testing.T) {
+	const published = "Sat, 26 Dec 2026 14:13:16 +0000"
+	describedAs := func(victim, description string) string {
+		return strings.Replace(entry(victimPage(victim+"@qilin"), published),
+			"<category>",
+			"<description>"+description+"</description><category>", 1)
+	}
+	for name, description := range map[string]string{
+		"a control character":      "their\x0bfiles",
+		"a cut character":          "their files\xc3",
+		"no character at all":      "their\uffff files",
+		"an entity of HTML":        "their&nbsp;files",
+		"a bare ampersand":         "files & folders",
+		"a tag that nobody closes": "their<br>files",
+	} {
+		t.Run(name, func(t *testing.T) {
+			victims, err := fetch(t, feed(
+				describedAs("Acme", description),
+				describedAs("Example", "files"),
+			))
+			require.NoError(t, err)
+			require.Len(t, victims, 2)
+			require.Equal(t, "Acme", victims[0].PostTitle)
+			require.Equal(t, "Example", victims[1].PostTitle)
+		})
+	}
+
+	victims, err := fetch(t, feed(
+		describedAs("Acme", "their &#11; files"),
+		describedAs("Example", "files"),
+	))
+	require.NoError(t, err)
+	require.Len(t, victims, 1)
+	require.Equal(t, "Example", victims[0].PostTitle)
+}
+
+func TestClient_SkipsEntriesWithoutAVictimTimeOrCountry(t *testing.T) {
+	const published = "Sat, 26 Dec 2026 14:13:16 +0000"
+	unusable := []string{
+		strings.ReplaceAll(entry(victimPage("Acme@qilin"), published),
+			"category>", "region>"),
+		entry(victimPage("Acme"), published),
+		entry(victimPage("@qilin"), published),
+		entry(victimPage("Acme@"), published),
+		entry(victimPage("Acme\x00@qilin"), published),
+		entry(victimPage("Acme\xff@qilin"), published),
+		entry("https://www.ransomware.live/id/%zz", published),
+		entry("https://www.ransomware.live/group/qilin", published),
+		entry(victimPage("Acme@qilin"), "yesterday"),
+	}
+	usable := entry(victimPage("a@b.example@qilin"), published)
+
+	victims, err := fetch(t, feed(append(unusable, usable)...))
+	require.NoError(t, err)
+	require.Len(t, victims, 1)
+	require.Equal(t, "a@b.example", victims[0].PostTitle)
+	require.Equal(t, "qilin", victims[0].GroupName)
+
+	for _, answer := range []string{
+		feed(unusable...), feed(), "<!DOCTYPE html><html></html>", "[]",
+	} {
+		_, err := fetch(t, answer)
+		require.Error(t, err, answer)
+	}
+}
+
+func TestClient_AsksOnce(t *testing.T) {
+	for _, status := range []int{
+		http.StatusForbidden,
+		http.StatusTooManyRequests,
+		http.StatusBadGateway,
+	} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(
+			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if requests.Add(1) == 1 {
+					w.WriteHeader(status)
+				}
+			}),
+		)
+		_, err := ransomware.NewClient(
+			ransomware.ClientConfig{BaseURL: srv.URL}).FetchRecent(t.Context())
+		srv.Close()
+		require.ErrorContains(t, err, "fetch ransomware feed")
+		require.EqualValues(t, 1, requests.Load(), status)
+	}
+}
+
+func TestClient_ReadsEverySpellingOfBase64(t *testing.T) {
+	const name, group = "Is? 株式会社", "qilin"
+	id := []byte(name + "@" + group)
+	for _, page := range []string{
+		base64.StdEncoding.EncodeToString(id),
+		base64.RawStdEncoding.EncodeToString(id),
+		base64.RawURLEncoding.EncodeToString(id),
+		strings.NewReplacer("/", "%2F", "+", "%2B").Replace(
+			base64.StdEncoding.EncodeToString(id)),
+	} {
+		victims, err := fetch(t, feed(
+			entry("https://www.ransomware.live/id/"+page,
+				"Sat, 26 Dec 2026 14:13:16 +0000")))
+		require.NoError(t, err, page)
+		require.Equal(t, name, victims[0].PostTitle, page)
+		require.Equal(t, group, victims[0].GroupName, page)
+	}
+}
+
+func TestVictim_IDDependsOnVictimGroupAndSecond(t *testing.T) {
+	victim := ransomware.Victim{
+		PostTitle:  "Acme",
+		GroupName:  "lockbit",
+		Discovered: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
+	}
+	id := victim.ID()
+	require.Equal(t, "6258d9c32dfbfc718aabda7d9742a52e", id,
+		"with other ids, every stored victim would be announced again")
+
+	victim.Discovered = victim.Discovered.Add(191 * time.Millisecond).
+		In(time.FixedZone("", 3600))
+	victim.Country = "US"
+	require.Equal(t, id, victim.ID())
+
+	for _, other := range []ransomware.Victim{
+		{PostTitle: "Acme2", GroupName: "lockbit"},
+		{PostTitle: "Acme", GroupName: "play"},
+	} {
+		other.Discovered = victim.Discovered
+		require.NotEqual(t, id, other.ID())
+	}
 }

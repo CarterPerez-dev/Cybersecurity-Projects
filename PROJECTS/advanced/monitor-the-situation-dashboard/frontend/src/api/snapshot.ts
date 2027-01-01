@@ -2,20 +2,29 @@
 // snapshot.ts
 
 import { useQuery } from '@tanstack/react-query'
-import { apiClient } from '@/core/api'
+import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
+import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import { useLatestEvents } from '@/stores/latest'
 
 export type Snapshot = Record<string, unknown>
 
-export const SNAPSHOT_KEY = ['snapshot'] as const
-
 export function useSnapshot() {
   return useQuery({
-    queryKey: SNAPSHOT_KEY,
+    queryKey: QUERY_KEYS.SNAPSHOT,
     queryFn: async (): Promise<Snapshot> => {
-      const res = await apiClient.get<Snapshot>('/v1/snapshot')
+      const res = await apiClient.get<Snapshot>(API_ENDPOINTS.SNAPSHOT)
       return res.data
     },
-    staleTime: Number.POSITIVE_INFINITY,
-    gcTime: Number.POSITIVE_INFINITY,
+    ...QUERY_STRATEGIES.snapshot,
   })
+}
+
+// Events are not written into the query itself: that would mark a failed
+// snapshot as loaded, and nothing would ask for it again.
+export function useLatest(topic: string): unknown {
+  const { data: snapshot, dataUpdatedAt } = useSnapshot()
+  const event = useLatestEvents((s) => s.events[topic])
+  return event && event.receivedAt >= dataUpdatedAt
+    ? event.data
+    : snapshot?.[topic]
 }

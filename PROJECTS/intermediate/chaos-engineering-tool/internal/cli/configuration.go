@@ -24,9 +24,15 @@ import (
 func attachConfiguration(
 	spec *experiment.Experiment,
 	given inputs,
+	filled map[string]string,
 	target dockerx.Target,
 	daemon *dockerx.Client,
 ) {
+	for name := range filled {
+		if _, supplied := given.Supplied[name]; !supplied {
+			spec.Configuration.FromRange(name)
+		}
+	}
 	spec.Configuration.Project = given.Project
 	spec.Configuration.AbortAfter = given.AbortAfter
 	spec.Configuration.Target = experiment.Identity{

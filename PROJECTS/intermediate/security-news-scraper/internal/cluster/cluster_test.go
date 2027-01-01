@@ -4,11 +4,26 @@
 package cluster
 
 import (
+	"context"
+	"errors"
 	"sort"
 	"testing"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/config"
 )
 
 const bigWindow = 1 << 40
+
+var titleThreshold = config.Default().Cluster.TitleMatch
+
+func compute(t *testing.T, items []Item, threshold int, windowSeconds int64) []Cluster {
+	t.Helper()
+	clusters, err := Compute(t.Context(), items, threshold, windowSeconds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clusters
+}
 
 func sizes(clusters []Cluster) []int {
 	out := make([]int, len(clusters))
@@ -37,7 +52,7 @@ func TestComputeTitleSimilarityGroups(t *testing.T) {
 		{ID: 3, SourceID: 3, Title: "Acme Corp data breach hits millions", Time: 300},
 		{ID: 4, SourceID: 4, Title: "Linux kernel 7 released with new scheduler", Time: 400},
 	}
-	clusters := Compute(items, 0.6, bigWindow)
+	clusters := compute(t, items, titleThreshold, bigWindow)
 
 	if got := sizes(clusters); len(got) != 2 || got[0] != 1 || got[1] != 3 {
 		t.Fatalf("cluster sizes = %v, want [1 3]", got)
@@ -62,7 +77,7 @@ func TestComputeSameSourceTitlesDoNotMerge(t *testing.T) {
 		{ID: 1, SourceID: 1, Title: "CISA Adds One Known Exploited Vulnerability to Catalog", Time: 100},
 		{ID: 2, SourceID: 1, Title: "CISA Adds One Known Exploited Vulnerability to Catalog", Time: 200},
 	}
-	if got := sizes(Compute(items, 0.6, bigWindow)); len(got) != 2 {
+	if got := sizes(compute(t, items, titleThreshold, bigWindow)); len(got) != 2 {
 		t.Errorf("same-source identical titles sizes = %v, want [1 1] (clustering is cross-outlet)", got)
 	}
 }
@@ -73,7 +88,7 @@ func TestComputeSharedCVEJoinsRegardlessOfSource(t *testing.T) {
 		{ID: 2, SourceID: 1, Title: "Enterprise gear gets emergency update", Time: 200, CVEs: []string{"CVE-2026-1111"}},
 		{ID: 3, SourceID: 2, Title: "Totally unrelated privacy story", Time: 300, CVEs: []string{"CVE-2026-9999"}},
 	}
-	clusters := Compute(items, 0.6, bigWindow)
+	clusters := compute(t, items, titleThreshold, bigWindow)
 	if got := sizes(clusters); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("cluster sizes = %v, want [1 2]", got)
 	}
@@ -86,16 +101,65 @@ func TestComputeSharedCVEJoinsRegardlessOfSource(t *testing.T) {
 	}
 }
 
+func TestComputeJoinsItemsThatShareMostCVEs(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b []string
+		want int
+	}{
+		{"same single CVE", []string{"1"}, []string{"1"}, 1},
+		{"same pair", []string{"1", "2"}, []string{"2", "1"}, 1},
+		{"two of three", []string{"1", "2", "3"}, []string{"1", "2"}, 1},
+		{"one of two", []string{"1", "2"}, []string{"1"}, 2},
+		{"one of three", []string{"1", "2", "3"}, []string{"1"}, 2},
+		{"none", []string{"1"}, []string{"2"}, 2},
+		{"no CVEs", nil, nil, 2},
+	}
+	for _, tc := range cases {
+		items := []Item{
+			{ID: 1, SourceID: 1, Title: "Router vendor patches critical flaw", CVEs: tc.a},
+			{ID: 2, SourceID: 2, Title: "Enterprise gear gets emergency update", CVEs: tc.b},
+		}
+		if got := len(compute(t, items, titleThreshold, bigWindow)); got != tc.want {
+			t.Errorf("%s: %d clusters, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestComputeBulletinDoesNotBridgeStories(t *testing.T) {
+	bulletin := []string{"1", "2", "3", "4"}
+	clusters := compute(t, []Item{
+		{ID: 1, SourceID: 1, Title: "Cisco zero-day hits edge routers", CVEs: bulletin[:1]},
+		{ID: 2, SourceID: 2, Title: "Langflow servers taken over", CVEs: bulletin[1:]},
+		{ID: 3, SourceID: 3, Title: "Agency adds four vulnerabilities to its catalog", CVEs: bulletin},
+	}, titleThreshold, bigWindow)
+	if len(clusters) != 2 {
+		t.Fatalf("%d clusters, want the bulletin with the story that has most of its CVEs and the other one alone", len(clusters))
+	}
+	if got := findCluster(clusters, 1); len(got.Members) != 1 {
+		t.Errorf("the bulletin pulled story 1 into %v", got.Members)
+	}
+}
+
 func TestComputeThresholdBoundary(t *testing.T) {
-	items := []Item{
-		{ID: 1, SourceID: 1, Title: "alpha bravo charlie delta", Time: 100},
-		{ID: 2, SourceID: 2, Title: "alpha bravo charlie echo", Time: 200},
-	}
-	if got := sizes(Compute(items, 0.6, bigWindow)); len(got) != 1 || got[0] != 2 {
-		t.Errorf("at threshold 0.6 (jaccard==0.6) sizes = %v, want [2] (>= joins)", got)
-	}
-	if got := sizes(Compute(items, 0.61, bigWindow)); len(got) != 2 {
-		t.Errorf("at threshold 0.61 sizes = %v, want [1 1] (below threshold)", got)
+	for _, tc := range []struct {
+		shared string
+		a, b   string
+		points int
+	}{
+		{"a name", "Customer records stolen from Acme", "Acme opens a warehouse", 4},
+		{"a name and two words", "Customer records stolen from Acme", "Records of Acme customers leaked", 6},
+		{"two names", "Acme sues Initech", "Initech apologizes to Acme", 8},
+		{"a famous name and three words", "Google patches Android flaw", "Flaw in Android patched by Google", 4},
+		{"a name and its famous vendor", "Google adds tabs to Chrome", "Chrome slows down, says Google", 4},
+	} {
+		items := []Item{{ID: 1, SourceID: 1, Title: tc.a}, {ID: 2, SourceID: 2, Title: tc.b}}
+		if got := sizes(compute(t, items, tc.points, bigWindow)); len(got) != 1 {
+			t.Errorf("%s: sizes = %v with a threshold of %d, want [2]", tc.shared, got, tc.points)
+		}
+		if got := sizes(compute(t, items, tc.points+1, bigWindow)); len(got) != 2 {
+			t.Errorf("%s: sizes = %v with a threshold of %d, want [1 1]", tc.shared, got, tc.points+1)
+		}
 	}
 }
 
@@ -104,10 +168,10 @@ func TestComputeWindowSeparates(t *testing.T) {
 		{ID: 1, SourceID: 1, Title: "identical breaking headline text", Time: 0},
 		{ID: 2, SourceID: 2, Title: "identical breaking headline text", Time: 200},
 	}
-	if got := sizes(Compute(items, 0.6, 100)); len(got) != 2 {
+	if got := sizes(compute(t, items, titleThreshold, 100)); len(got) != 2 {
 		t.Errorf("outside window sizes = %v, want [1 1] (time gap > window)", got)
 	}
-	if got := sizes(Compute(items, 0.6, 300)); len(got) != 1 || got[0] != 2 {
+	if got := sizes(compute(t, items, titleThreshold, 300)); len(got) != 1 || got[0] != 2 {
 		t.Errorf("inside window sizes = %v, want [2]", got)
 	}
 }
@@ -117,7 +181,7 @@ func TestComputeKeyIsEarliestByTime(t *testing.T) {
 		{ID: 10, SourceID: 1, Title: "shared story about the incident", Time: 500},
 		{ID: 20, SourceID: 2, Title: "shared story about the incident", Time: 100},
 	}
-	clusters := Compute(items, 0.6, bigWindow)
+	clusters := compute(t, items, titleThreshold, bigWindow)
 	if len(clusters) != 1 {
 		t.Fatalf("clusters = %d, want 1", len(clusters))
 	}
@@ -131,18 +195,40 @@ func TestComputeKeyIsEarliestByTime(t *testing.T) {
 
 func TestComputeTransitiveChain(t *testing.T) {
 	items := []Item{
-		{ID: 1, SourceID: 1, Title: "one two three four five", Time: 100},
-		{ID: 2, SourceID: 2, Title: "one two three four six", Time: 100},
-		{ID: 3, SourceID: 3, Title: "one two three six five", Time: 100},
+		{ID: 1, SourceID: 1, Title: "Acme loses customer data", Time: 100},
+		{ID: 2, SourceID: 2, Title: "Stolen customer data stops production at Acme", Time: 100},
+		{ID: 3, SourceID: 3, Title: "Acme restarts production after two weeks", Time: 100},
 	}
-	clusters := Compute(items, 0.6, bigWindow)
+	clusters := compute(t, items, titleThreshold, bigWindow)
 	if len(clusters) != 1 || len(clusters[0].Members) != 3 {
 		t.Errorf("transitive similarity should merge all three, got %d clusters", len(clusters))
 	}
 }
 
+type expiringContext struct {
+	context.Context
+	checksLeft int
+}
+
+func (c *expiringContext) Err() error {
+	if c.checksLeft == 0 {
+		return context.Canceled
+	}
+	c.checksLeft--
+	return nil
+}
+
+func TestComputeStopsWithItsContext(t *testing.T) {
+	for _, tc := range []struct{ items, checksLeft int }{{50, 10}, {0, 0}} {
+		ctx := &expiringContext{t.Context(), tc.checksLeft}
+		if _, err := Compute(ctx, make([]Item, tc.items), titleThreshold, bigWindow); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v for %d items and a context that ends after %d checks", err, tc.items, tc.checksLeft)
+		}
+	}
+}
+
 func TestComputeEmpty(t *testing.T) {
-	if c := Compute(nil, 0.6, bigWindow); len(c) != 0 {
+	if c := compute(t, nil, titleThreshold, bigWindow); len(c) != 0 {
 		t.Errorf("empty input -> %d clusters, want 0", len(c))
 	}
 }

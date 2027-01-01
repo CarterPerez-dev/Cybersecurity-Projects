@@ -4,21 +4,19 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/CarterPerez-dev/khaos/internal/pki"
 	"github.com/CarterPerez-dev/khaos/internal/tlsclient"
 )
 
-// routes() panicked on a duplicate ServeMux pattern, which took the container
-// down on startup with exit 2 and a stack trace. Nothing caught it: the package
-// built, vetted and linted clean, because a duplicate registration is a runtime
-// panic.
-//
-// This is the cheapest possible guard against that whole class, and it would
-// have caught the original in milliseconds.
+// A duplicate ServeMux pattern is a runtime panic: the package builds, vets and
+// lints clean with one, and the container ends on startup with a stack trace.
+// Building every role's routes is the cheapest guard against that whole class.
 func TestEveryRoleBuildsItsRoutesWithoutPanicking(t *testing.T) {
 	for _, role := range []string{
 		roleIDP,
@@ -131,12 +129,10 @@ func TestTheTLSGatewayRefusesAnUnreachableDependency(t *testing.T) {
 	}
 }
 
-// The dependency arrives as a URL and is DIALLED as an address. Handing the URL
-// straight to the dialer produced
-// `too many colons in address https://host.docker.internal:58520`, which
-// reached the verdict as a failed handshake and voided the baseline of every
-// certificate experiment. Only a live run against the range could find it,
-// because every in-process test passed an address already.
+// The dependency arrives as a URL and is DIALLED as an address. The dialer
+// answers a URL with `too many colons in address`, which reaches the verdict as a
+// failed handshake and voids the baseline of every certificate experiment. The
+// tests that run in one process pass an address already, so they cannot see it.
 func TestTheDependencyURLIsReducedToADialableAddress(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -159,12 +155,87 @@ func TestTheDependencyURLIsReducedToADialableAddress(t *testing.T) {
 	}
 }
 
-// The gateway against a REAL authority, end to end in one process.
-//
-// This is the test the range needed and did not have. The first live run
-// reported `baseline-not-met`: the gateway refused valid traffic before any
-// fault was armed, and nothing in the suite could say why because the only
-// coverage was a Docker run whose authority died with it.
+// A certificate without IP SANs is a fault only where the client dials an
+// address, so the range needs a path that does.
+func TestTheRouteByAddressChecksTheCertificateForTheAddressItDials(
+	t *testing.T,
+) {
+	const address = "127.0.0.1"
+
+	authority, err := pki.New(pki.Config{Host: address})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = authority.Close() })
+	if err := errors.Join(
+		authority.Listen(address+":0"),
+		authority.ListenTLS(address+":0"),
+		authority.Disarm(),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	revocation, err := authority.Addr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependency, err := authority.TLSAddr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// By name, the way the range's own container is told where khaos is.
+	dependency = strings.Replace(dependency, address, "localhost", 1)
+
+	provider := newIdentityProvider()
+	provider.issued[goodToken] = "operator"
+	upstream := httptest.NewServer(provider.routes())
+	t.Cleanup(upstream.Close)
+
+	answers := func(mode tlsclient.Mode, route string) int {
+		request := httptest.NewRequest(http.MethodGet, route, nil)
+		request.Header.Set(headerAuthorization, bearerPrefix+goodToken)
+		recorder := httptest.NewRecorder()
+
+		newTLSGateway(
+			upstream.URL, "https://"+dependency, "http://"+revocation,
+			pki.DefaultHost, FailClosed, string(mode), shortTTL,
+		).routes().ServeHTTP(recorder, request)
+
+		return recorder.Code
+	}
+
+	if got := answers(tlsclient.Correct, routeByAddress); got != http.StatusOK {
+		t.Fatalf(
+			"the certificate names the address this route dials, and it answered %d, so no run can pass its baseline",
+			got,
+		)
+	}
+	if got := answers(tlsclient.Correct, routeProtected); got == http.StatusOK {
+		t.Fatal(
+			"the route by name accepted a certificate that names an address",
+		)
+	}
+
+	if err := authority.Arm(
+		pki.Trap{Kind: pki.NoIPSAN, Host: address},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := answers(
+		tlsclient.Correct, routeByAddress,
+	); got != http.StatusForbidden {
+		t.Fatalf("without an IP SAN the correct client answered %d", got)
+	}
+	if got := answers(
+		tlsclient.SkipHostname, routeByAddress,
+	); got != http.StatusOK {
+		t.Fatalf("the client that checks no name answered %d", got)
+	}
+}
+
+// The gateway against a REAL authority, end to end in one process. In the range,
+// a gateway that refuses valid traffic before any fault is armed only shows as
+// `baseline-not-met`, and the authority that could say why ends with the run.
 func TestTheTLSGatewayServesAgainstAnHonestAuthority(t *testing.T) {
 	authority, err := pki.New(pki.Config{Host: pki.DefaultHost})
 	if err != nil {

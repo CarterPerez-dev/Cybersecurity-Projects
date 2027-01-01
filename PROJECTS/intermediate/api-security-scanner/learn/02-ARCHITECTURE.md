@@ -10,13 +10,13 @@ This document breaks down how the system is designed and why certain architectur
 ┌─────────────────────────────────────────────────────────────────┐
 │                          Client Browser                          │
 └────────────────────────┬────────────────────────────────────────┘
-                         │ HTTP/HTTPS
+                         │ HTTP (in production behind a proxy with TLS)
                          ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                      Nginx Reverse Proxy                         │
 │  - Routes /api/* → Backend (FastAPI)                            │
 │  - Routes /* → Frontend (Static Files)                          │
-│  - Handles CORS, compression, caching                           │
+│  - Handles compression, caching                                 │
 └──────────────┬─────────────────────────┬────────────────────────┘
                │                         │
                ▼                         ▼
@@ -55,8 +55,8 @@ This document breaks down how the system is designed and why certain architectur
 
 **Nginx Reverse Proxy**
 - Purpose: Single entry point for all HTTP traffic
-- Responsibilities: Route requests based on path, serve static files, handle SSL termination (production), compress responses, cache static assets
-- Interfaces: Exposes port 80 (HTTP) and optionally 443 (HTTPS), proxies to backend on internal port 8000
+- Responsibilities: Route requests based on path, serve static files, compress responses, set cache headers for static assets
+- Interfaces: Listens on port 80, which is published as `127.0.0.1:44380`, proxies to backend on internal port 8000. It does not speak HTTPS, that is the job of the proxy in front of a production deployment
 
 **FastAPI Backend**
 - Purpose: REST API server providing authentication and scanning services
@@ -87,24 +87,26 @@ Step by step walkthrough of what happens when a user submits a new scan:
 ```
 1. User submits form → Frontend validates (Zod schema)
    Input: { targetUrl, authToken, testsToRun, maxRequests }
-   Validation happens at frontend/src/lib/validation.ts:42-52
+   Validation happens in scanSchema in frontend/src/lib/validation.ts
 
 2. Frontend → POST /api/scans/ → Nginx
    Adds Authorization header with JWT from localStorage
    Request routed based on /api prefix
 
-3. Nginx → Backend (routes/scans.py:23-37)
+3. Nginx → Backend (create_scan in routes/scans.py)
    Proxy passes to http://backend:8000/scans/
    Preserves headers including Authorization
+   Adds the client address in X-Forwarded-For
+   Waits up to 180 seconds for the answer
 
 4. Route handler → Dependencies check auth
+   get_current_user() in core/dependencies.py extracts JWT, validates,
+   loads user from DB, refuses deactivated accounts
    @limiter.limit("15/minute") - rate limits this endpoint
-   get_current_user() extracts JWT, validates, loads user from DB
-   Code at backend/core/dependencies.py:17-49
 
-5. Route → Service layer (services/scan_service.py:23-65)
-   ScanService.run_scan(db, user_id, scan_request)
-   Creates Scan record in database via repository
+5. Route → Service layer (ScanService.run_scan in services/scan_service.py)
+   Takes one of the 10 scan slots of this worker, or answers 503
+   Gives the database connection back while the scan runs
 
 6. Service → Scanner modules (scanners/*.py)
    Loops through requested tests (rate_limit, auth, sqli, idor)
@@ -112,9 +114,11 @@ Step by step walkthrough of what happens when a user submits a new scan:
    Each scanner inherits from BaseScanner
 
 7. Scanner → Target API
-   Makes HTTP requests using requests.Session
-   Implements retry logic, rate limiting, timeout handling
-   Base logic at backend/scanners/base_scanner.py:40-156
+   Connects to public addresses only, unless the settings allow others
+   Makes HTTP requests below the URL the user entered
+   Implements retry logic, request spacing, timeout handling
+   Stops at 40 seconds or at the requested number of requests
+   Base logic in backend/scanners/base_scanner.py
 
 8. Scanner analyzes responses → Returns TestResultCreate
    Detects vulnerabilities based on:
@@ -122,11 +126,13 @@ Step by step walkthrough of what happens when a user submits a new scan:
    - Response content (SQL errors)
    - Timing differences (blind SQLi)
    - Header patterns (JWT algorithms)
+   A test without a usable answer raises an exception instead,
+   the service turns it into a result with status "error"
 
-9. Service saves results → Repository → Database
+9. Service saves scan and results → Repositories → Database
+   ScanRepository.create_scan() and
    TestResultRepository.create_test_result() for each scanner output
-   Foreign key links results to scan
-   Code at backend/repositories/test_result_repository.py:19-50
+   One transaction, so a scan is never stored without its results
 
 10. Service → Route → JSON response
     ScanResponse includes full scan with nested test_results
@@ -140,10 +146,10 @@ Step by step walkthrough of what happens when a user submits a new scan:
 Example with code references:
 
 ```python
-# Step 5: Route handler
+# Step 4 and 5: Route handler
 @router.post("/", response_model=ScanResponse)
 @limiter.limit(settings.API_RATE_LIMIT_SCAN)  # "15/minute"
-async def create_scan(
+def create_scan(
     request: Request,
     scan_request: ScanRequest,
     db: Session = Depends(get_db),
@@ -151,7 +157,7 @@ async def create_scan(
 ) -> ScanResponse:
     return ScanService.run_scan(db, current_user.id, scan_request)
 
-# Step 6: Service orchestrates scanners
+# Step 6: Service picks the scanner for each test
 scanner_mapping: dict[TestType, type[BaseScanner]] = {
     TestType.RATE_LIMIT: RateLimitScanner,
     TestType.AUTH: AuthScanner,
@@ -159,17 +165,25 @@ scanner_mapping: dict[TestType, type[BaseScanner]] = {
     TestType.IDOR: IDORScanner,
 }
 
-for test_type in scan_request.tests_to_run:
-    scanner_class = scanner_mapping.get(test_type)
-    scanner = scanner_class(
-        target_url=str(scan_request.target_url),
-        auth_token=scan_request.auth_token,
-        max_requests=scan_request.max_requests,
-    )
-    result = scanner.scan()  # Execute the test
-    results.append(result)
+scanner = scanner_mapping[test_type](
+    target_url=str(scan_request.target_url),
+    auth_token=scan_request.auth_token,
+    max_requests=scan_request.max_requests,
+)
+
+with scanner.session:
+    return scanner.scan()  # Execute the test
 
 # Step 9: Save to database
+scan = ScanRepository.create_scan(
+    db=db,
+    user_id=user_id,
+    target_url=str(scan_request.target_url),
+    scan_date=started_at,
+    commit=False,
+)
+db.flush()  # Assigns scan.id without ending the transaction
+
 for result in results:
     TestResultRepository.create_test_result(
         db=db,
@@ -180,36 +194,44 @@ for result in results:
         details=result.details,
         evidence_json=result.evidence_json,
         recommendations_json=result.recommendations_json,
+        commit=False,
     )
+
+db.commit()
 ```
+
+`create_scan` is a plain function although FastAPI supports async handlers. It blocks for as long as the scan takes, and an async handler that blocks stops the event loop and with it every other request of that worker. FastAPI runs plain functions in a thread pool, where they only occupy a thread.
 
 ### Secondary Use Case: User Registration Flow
 
 ```
 1. User fills registration form → Frontend validates
-   Zod schema checks: email format, password strength (8+ chars, uppercase, lowercase, number)
-   frontend/src/lib/validation.ts:17-31
+   Zod schema checks: email format, password strength (8+ chars, 72 bytes at most,
+   uppercase, lowercase, number)
+   registerSchema in frontend/src/lib/validation.ts, UserCreate checks the same again
 
 2. POST /api/auth/register → Rate limited to 15/minute
    Prevents automated account creation abuse
-   backend/routes/auth.py:25-42
+   register in backend/routes/auth.py
 
-3. Service checks if email exists → Repository query
-   UserRepository.get_by_email() checks for duplicates
-   Returns 400 if email already registered
-
-4. Service hashes password with bcrypt
-   core/security.py:11-18 uses bcrypt.gensalt() and hashpw()
+3. Service hashes password with bcrypt
+   hash_password in core/security.py uses bcrypt.gensalt() and hashpw()
    Salt automatically generated per password
+   bcrypt cannot hash more than 72 bytes, which is why step 1 has that limit
 
-5. Repository creates user record
+4. Repository creates user record
    UserRepository.create_user(email, hashed_password)
    Sets is_active=True, created_at=UTC timestamp
+
+5. Database checks the unique index on the email
+   Refuses the record if the email is taken, the service answers 400
 
 6. Response returns user data (NOT password)
    UserResponse schema excludes hashed_password field
    Frontend redirects to login page
 ```
+
+It is tempting to look the email up first and only insert if nothing is found. Two requests that arrive together would both find nothing, and the second insert would fail with an error nobody expects. The index cannot be fooled that way, so `register_user` relies on it alone.
 
 ## Design Patterns
 
@@ -233,7 +255,7 @@ Keeps services clean and testable. Services call `UserRepository.get_by_email(db
 Example implementation:
 
 ```python
-# repositories/user_repository.py:12-35
+# repositories/user_repository.py
 class UserRepository:
     """
     Repository for User database operations
@@ -264,18 +286,18 @@ class UserRepository:
 Services use it:
 
 ```python
-# services/auth_service.py:24-32
-existing_user = UserRepository.get_by_email(db, user_data.email)
-if existing_user:
-    raise HTTPException(status_code=400, detail="Email already registered")
-
+# services/auth_service.py
 hashed_password = hash_password(user_data.password)
 
-user = UserRepository.create_user(
-    db=db,
-    email=user_data.email,
-    hashed_password=hashed_password,
-)
+try:
+    user = UserRepository.create_user(
+        db=db,
+        email=user_data.email,
+        hashed_password=hashed_password,
+    )
+except IntegrityError:
+    db.rollback()
+    raise HTTPException(status_code=400, detail="Email already registered") from None
 ```
 
 ### Dependency Injection (FastAPI's Depends)
@@ -287,10 +309,10 @@ FastAPI's dependency injection system automatically provides values to route han
 Every route handler in `routes/auth.py` and `routes/scans.py` uses dependencies:
 
 ```python
-# routes/scans.py:23-37
+# routes/scans.py
 @router.post("/", response_model=ScanResponse)
 @limiter.limit(settings.API_RATE_LIMIT_SCAN)
-async def create_scan(
+def create_scan(
     request: Request,  # Injected by FastAPI
     scan_request: ScanRequest,  # Parsed and validated from request body
     db: Session = Depends(get_db),  # Database session injected
@@ -311,10 +333,10 @@ This makes testing easier - mock the dependencies, not the entire request cycle.
 - Pros: Testable, reusable, explicit dependencies, automatic cleanup (session closing)
 - Cons: "Magic" behavior for beginners, debugging can be tricky if dependency fails
 
-The `get_current_user` dependency implementation (`core/dependencies.py:17-49`):
+The `get_current_user` dependency implementation (`core/dependencies.py`):
 
 ```python
-async def get_current_user(
+def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ) -> UserResponse:
@@ -333,6 +355,9 @@ async def get_current_user(
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
 
+        if not user.is_active:
+            raise HTTPException(status_code=401, detail="Account is inactive")
+
         return UserResponse.model_validate(user)
 
     except ValueError:
@@ -350,21 +375,28 @@ Define the skeleton of an algorithm in a base class, let subclasses override spe
 ```python
 class BaseScanner(ABC):
     def __init__(self, target_url: str, auth_token: str | None = None, max_requests: int | None = None):
-        self.target_url = target_url.rstrip("/")
+        self.target_url = target_url
         self.auth_token = auth_token
-        self.max_requests = max_requests or settings.DEFAULT_MAX_REQUESTS
+        self.max_requests = max_requests or settings.SCANNER_MAX_REQUESTS_PER_TEST
         self.session = self._create_session()
+        self.started_at = time.monotonic()
         self.last_request_time = 0.0
         self.request_count = 0
 
-    def make_request(self, method: str, endpoint: str, **kwargs: Any) -> requests.Response:
-        """Common HTTP request logic with retry and rate limiting"""
-        self._wait_before_request()
-        # ... retry logic, backoff, timeout handling
+    def build_url(self, endpoint: str, params: dict[str, str] | None = None) -> str:
+        """URL below the target: "/" is the target itself, "/42" a path below it"""
+
+    def send_once(self, method: str, endpoint: str, *, params=None, timeout=None, **kwargs: Any) -> requests.Response:
+        """One request, counted against the limits on requests and time"""
+
+    def make_request(self, method: str, endpoint: str, *, retry: bool = True, **kwargs: Any) -> requests.Response:
+        """send_once with spacing, retries, and waiting when the target answers 429"""
+
+    def get_successful_response(self) -> requests.Response:
+        """The target itself, or no verdict if it does not answer with a 2xx status"""
 
     def get_baseline_timing(self, endpoint: str, samples: int | None = None) -> tuple[float, float]:
         """Statistical baseline for time-based detection"""
-        # ... takes samples, calculates mean and stdev
 
     @abstractmethod
     def scan(self) -> TestResultCreate:
@@ -374,14 +406,16 @@ class BaseScanner(ABC):
 Subclasses implement `scan()`:
 
 ```python
-# scanners/sqli_scanner.py:25-60
+# scanners/sqli_scanner.py
 class SQLiScanner(BaseScanner):
     def scan(self) -> TestResultCreate:
+        normal = self.get_successful_response()
+
         error_based_test = self._test_error_based_sqli()
         if error_based_test["vulnerable"]:
             return self._create_vulnerable_result(...)
 
-        boolean_based_test = self._test_boolean_based_sqli()
+        boolean_based_test = self._test_boolean_based_sqli(normal)
         if boolean_based_test["vulnerable"]:
             return self._create_vulnerable_result(...)
 
@@ -389,11 +423,16 @@ class SQLiScanner(BaseScanner):
         if time_based_test["vulnerable"]:
             return self._create_vulnerable_result(...)
 
+        if self.dropped_payloads:
+            raise ScanInconclusiveError(...)
+
         return TestResultCreate(status=ScanStatus.SAFE, ...)
 ```
 
+A test can end in three ways: it found something, it found nothing, or it could not tell. The third one is an exception, `ScanInconclusiveError` or whatever `requests` raises, because a `return` for it is too easy to forget. A scanner that catches an error and moves on ends at the last line, and a server that is switched off comes out as safe.
+
 **Why we chose it:**
-Eliminates code duplication. Request spacing, retry logic, session management - written once in `BaseScanner`, used by all four scanner types.
+Eliminates code duplication. Request spacing, retry logic, session management, and the limits on time and requests - written once in `BaseScanner`, used by all four scanner types.
 
 **Trade-offs:**
 - Pros: DRY principle, consistent behavior, easy to add new scanners
@@ -447,12 +486,12 @@ It also enforces single responsibility. Routes don't write SQL. Services don't p
 Example route:
 
 ```python
-# routes/scans.py:67-83
+# routes/scans.py
 @router.get("/{scan_id}", response_model=ScanResponse)
 @limiter.limit(settings.API_RATE_LIMIT_DEFAULT)
-async def get_scan(
+def get_scan(
     request: Request,
-    scan_id: int,
+    scan_id: int = Path(ge=1, le=POSTGRES_MAX_INTEGER),
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user),
 ) -> ScanResponse:
@@ -462,48 +501,52 @@ async def get_scan(
     return ScanService.get_scan_by_id(db, scan_id, current_user.id)
 ```
 
+The bounds on `scan_id` are those of the column it is compared with. A Python `int` has no maximum, a PostgreSQL `INTEGER` ends at 2147483647, and comparing it with anything larger is an error and not an empty result. The route turns that away with a 422 before a query is built. `skip` and `limit` of `get_user_scans` have bounds for the same reason.
+
 **Layer 2: Services** (`services/auth_service.py`, `services/scan_service.py`)
 - Files: Service classes with static methods
 - Imports: Repositories, models, schemas, utilities
-- Forbidden: HTTP-specific code (requests, responses), direct SQL queries
+- Forbidden: Request and response objects, direct SQL queries. They do raise `HTTPException`, so the status code of an error is decided where the error is found
 
 Example service method:
 
 ```python
-# services/scan_service.py:23-65
+# services/scan_service.py
+scan_slots = BoundedSemaphore(settings.SCANNER_MAX_CONCURRENT_SCANS)
+
 @staticmethod
 def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanResponse:
-    # Create scan record
-    scan = ScanRepository.create_scan(
-        db=db,
-        user_id=user_id,
-        target_url=str(scan_request.target_url),
-    )
+    # Every scan occupies a thread, so only a limited number may run at once
+    if not scan_slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Too many scans are running, ...", ...)
 
-    # Map test types to scanner classes
-    scanner_mapping: dict[TestType, type[BaseScanner]] = {
-        TestType.RATE_LIMIT: RateLimitScanner,
-        TestType.AUTH: AuthScanner,
-        TestType.SQLI: SQLiScanner,
-        TestType.IDOR: IDORScanner,
-    }
+    # Execute each requested test, without holding a database connection
+    try:
+        db.commit()
+        started_at = datetime.now(UTC)
+        tests = sorted(
+            scan_request.tests_to_run,
+            key=lambda test_type: test_type is TestType.RATE_LIMIT,
+        )
+        results = [ScanService._run_test(test_type, scan_request) for test_type in tests]
+    finally:
+        scan_slots.release()
 
-    results: list[TestResultCreate] = []
+    # Save the scan and all results in one transaction
+    scan = ScanRepository.create_scan(..., scan_date=started_at, commit=False)
+    db.flush()
 
-    # Execute each requested test
-    for test_type in scan_request.tests_to_run:
-        scanner_class = scanner_mapping.get(test_type)
-        scanner = scanner_class(...)
-        result = scanner.scan()
-        results.append(result)
-
-    # Save all results
     for result in results:
-        TestResultRepository.create_test_result(db=db, scan_id=scan.id, ...)
+        TestResultRepository.create_test_result(db=db, scan_id=scan.id, ..., commit=False)
 
+    db.commit()
     db.refresh(scan)
     return ScanResponse.model_validate(scan)
 ```
+
+The order is deliberate. The login check has already used the session, and a session keeps its connection until the transaction ends. The first `db.commit()` ends it. Without that line every running scan would hold one of the 15 connections of the pool for as long as its target takes to answer, and leave few for everybody else.
+
+`sorted()` moves the rate limit test to the end, because `False` comes before `True`, and leaves the others in the order of the request. That test sends requests until the target refuses them. Any test after it would be refused as well and end without a verdict.
 
 **Layer 3: Repositories** (`repositories/user_repository.py`, `repositories/scan_repository.py`, `repositories/test_result_repository.py`)
 - Files: Repository classes with static methods for database operations
@@ -513,7 +556,7 @@ def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanRespon
 Example repository method:
 
 ```python
-# repositories/scan_repository.py:48-71
+# repositories/scan_repository.py
 @staticmethod
 def get_by_user(
     db: Session,
@@ -543,7 +586,7 @@ def get_by_user(
 ### User Model
 
 ```python
-# models/User.py:12-43
+# models/User.py
 class User(BaseModel):
     """
     Stores authentication credentials and user information
@@ -574,7 +617,7 @@ class User(BaseModel):
 ### Scan Model
 
 ```python
-# models/Scan.py:15-57
+# models/Scan.py
 class Scan(BaseModel):
     """
     Stores metadata about scans performed on target URLs
@@ -630,7 +673,7 @@ def vulnerability_count(self) -> int:
 ### TestResult Model
 
 ```python
-# models/TestResult.py:16-57
+# models/TestResult.py
 class TestResult(BaseModel):
     """
     Stores individual test results for each security scan
@@ -665,7 +708,7 @@ class TestResult(BaseModel):
 
 **Fields explained:**
 - `scan_id`: Foreign key to scans table, which scan this result belongs to
-- `test_name`: Enum constraining values to valid test types, indexed for filtering by test
+- `test_name`: Enum constraining values to valid test types, indexed for filtering by test. SQLAlchemy stores the name of the member and not its value, so `rate_limit` in the API is `RATE_LIMIT` in the table
 - `status`: Enum for vulnerable/safe/error, indexed for finding all vulnerabilities
 - `severity`: Enum for CRITICAL/HIGH/MEDIUM/LOW/INFO, indexed for prioritization
 - `details`: Text description of what was found
@@ -674,9 +717,9 @@ class TestResult(BaseModel):
 
 **Why JSON columns:**
 Evidence varies by test type:
-- Rate limit test: `{"rate_limit_headers": {...}, "bypass_method": "IP spoofing"}`
-- SQLi test: `{"database_type": "mysql", "payload": "' OR 1=1--", "response_time": "5.23s"}`
-- Auth test: `{"algorithm_variant": "none", "status_code": 200}`
+- Rate limit test: `{"rate_limit_info": {...}, "bypass_details": {"bypass_method": "IP Header Spoofing", ...}}`
+- SQLi test: `{"database_type": "mysql", "payload": "' OR 1=1--", "error_signature": "sql syntax", ...}`
+- Auth test: `{"algorithm_variant": "none", "status_code": 200, ...}`
 
 JSON flexibility lets each scanner store relevant data without schema changes.
 
@@ -686,49 +729,84 @@ JSON flexibility lets each scanner store relevant data without schema changes.
 
 What we're protecting against:
 
-1. **Unauthorized access to scan data** - Users should only see their own scans. Attacker tries to view scan ID 123 when they only created scan ID 456. Defense: Authorization check in `services/scan_service.py:77-80` verifies `scan.user_id == user_id`.
+1. **Unauthorized access to scan data** - Users should only see their own scans. Attacker tries to view scan ID 123 when they only created scan ID 456. Defense: Authorization check in `get_scan_by_id` in `services/scan_service.py` verifies `scan.user_id == user_id`.
 
-2. **Token theft and replay** - Attacker steals JWT from network traffic or XSS. Defense: HTTPS in production (enforced by nginx), short token lifetime (24 hours from `config.py:24`), httpOnly cookies (not implemented but recommended).
+2. **Token theft and replay** - Attacker steals JWT from network traffic or XSS. Defense: HTTPS in production, which the stack leaves to the proxy in front of it, limited token lifetime (24 hours from `ACCESS_TOKEN_EXPIRE_MINUTES` in `config.py`), httpOnly cookies (not implemented but recommended, the frontend keeps the token in localStorage). Deactivating the account stops a stolen token at once, because `get_current_user` checks `is_active` on every request.
 
-3. **Brute force login attempts** - Attacker tries common passwords against accounts. Defense: Rate limiting at `routes/auth.py:49` limits login to 20/minute, bcrypt makes password verification slow.
+3. **Brute force login attempts** - Attacker tries common passwords against accounts. Defense: The rate limit on `login` in `routes/auth.py` allows 20 attempts per minute, client address, and gunicorn worker. With the four workers of the production image that adds up to 80 at most. bcrypt makes password verification slow.
 
 4. **SQL injection in scanner payloads** - Malicious user creates scan with SQLi payload as target URL hoping to exploit our database. Defense: All database access uses parameterized queries via SQLAlchemy, never concatenation.
 
-5. **Resource exhaustion** - Attacker submits scans with max_requests=50 repeatedly to consume backend resources. Defense: Rate limiting on scan creation (15/minute), timeout limits on scanners, max_requests capped at 50.
+5. **Resource exhaustion** - Attacker submits scans repeatedly, or scans a server of his own that answers slowly or never stops sending. Defense: Rate limiting on scan creation (15/minute), at most 10 scans at the same time per worker, and limits for every test: 40 seconds, max_requests (50 at most), and 1 MiB per response. A test that is named twice in a request runs once.
+
+6. **Forged tokens** - Attacker signs a token for any user himself because he knows or guesses the signing key. Defense: `SECRET_KEY` has no default in production, and the settings refuse one that is shorter than 32 characters or still an example value.
+
+7. **Server-side request forgery (SSRF)** - A user scans `http://db:5432` or `http://169.254.169.254`, and the results tell him what runs in a network he cannot reach himself. Defense: The scanners only connect to public addresses, everything else ends the test with an error. More on that below.
 
 What we're NOT protecting against (out of scope):
 
 - **DDoS attacks** - Application-level rate limiting can't stop volumetric network floods. Requires infrastructure defenses (CloudFlare, AWS Shield).
 - **Database compromise** - If attacker gains direct database access, they can read all data. Requires infrastructure hardening, encrypted columns for sensitive data.
-- **Server-side request forgery (SSRF)** - Scanners make requests to user-provided URLs. This is intentional functionality. Mitigation: scanners run with limited network access, not on internal network.
+
+### Where Scans May Connect To
+
+Sending requests to a URL that a stranger typed in is the whole point of this application, and it is also the definition of SSRF. The backend can reach the database, and depending on where it runs, a lot more. Refused, reset, and unanswered connections all look different in the results, so without a check a scan is a port scanner for that network.
+
+The check is in `PublicHTTPConnection` in `scanners/egress.py`, at the point where a connection is opened:
+
+```python
+def _new_conn(self) -> socket.socket:
+    host = self.host
+    addresses = find_public_addresses(host, self.port)  # Raises if there is none
+    deadline = time.monotonic() + self.timeout
+
+    while True:
+        self.host = addresses.pop(0)  # Connect to the address, not to the name
+        try:
+            return super()._new_conn()
+        except HTTPError:
+            self.timeout = deadline - time.monotonic()
+            if not addresses or self.timeout <= 0:
+                raise
+        finally:
+            self.host = host  # TLS still verifies the name
+```
+
+Checking the URL in `ScanRequest` would be simpler and would not work, for two reasons:
+- **Redirects.** A public server can answer with `Location: http://db:5432/`. Every step of a redirect opens its own connection, so every step is checked here
+- **Names that change.** An attacker controls the DNS server of his own domain. It can name a public address when the URL is checked and `127.0.0.1` a moment later, when the connection is made. Here the name is looked up once, and the connection goes to the address that passed the check
+
+A name that does not exist gets the same error as an internal one. With two different errors, the scanner would still tell which names exist in the internal network.
+
+Scanning an internal API is a legitimate use. `SCANNER_ALLOW_PRIVATE_TARGETS=true` turns the check off. `dev.compose.yml` does that by default, because it only listens on 127.0.0.1 and the only user is you. In production it depends on who can register.
 
 ### Defense Layers
 
 Multiple layers of security create defense in depth:
 
 ```
-Layer 1: Network (Nginx)
-    ↓ HTTPS, CORS headers, rate limits
+Layer 1: Network (Docker, Nginx)
+    ↓ Only nginx is published in production, limit on the size of requests
 Layer 2: Application (FastAPI)
-    ↓ JWT validation, endpoint rate limits, input validation
+    ↓ JWT validation, rate limits per client address, input validation
 Layer 3: Business Logic (Services)
     ↓ Authorization checks, transaction management
 Layer 4: Data Access (Repositories)
-    ↓ Parameterized queries, row-level permissions
+    ↓ Parameterized queries
 ```
 
 **Why multiple layers?**
-If one defense fails, others catch the attack. Example: Nginx rate limit bypassed via IP spoofing, but application-level rate limit (by user ID) still protects. JWT validation bypassed somehow, but service layer still checks `scan.user_id` before returning data.
+If one defense fails, others catch the attack. Example: `target_url` reaches the database although it can contain a quote or a semicolon, because the validation in layer 2 only makes sure that it is a URL. The parameterized query in layer 4 stores it as text.
 
 ### Authentication Flow
 
 Complete JWT authentication cycle:
 
-**1. Registration** (`services/auth_service.py:19-41`):
+**1. Registration** (`register_user` in `services/auth_service.py`):
 ```python
 # Hash password with bcrypt
 hashed_password = hash_password(user_data.password)
-# Bcrypt automatically generates salt, 10 rounds by default
+# Bcrypt automatically generates salt, 12 rounds by default
 
 # Store hashed password
 user = UserRepository.create_user(
@@ -738,7 +816,7 @@ user = UserRepository.create_user(
 )
 ```
 
-**2. Login** (`services/auth_service.py:43-71`):
+**2. Login** (`login_user` in `services/auth_service.py`):
 ```python
 # Verify password
 if not verify_password(login_data.password, user.hashed_password):
@@ -753,7 +831,7 @@ access_token = create_access_token(
 return TokenResponse(access_token=access_token, token_type="bearer")
 ```
 
-**3. Protected endpoint access** (`core/dependencies.py:17-49`):
+**3. Protected endpoint access** (`get_current_user` in `core/dependencies.py`):
 ```python
 # Extract token from Authorization header
 credentials: HTTPAuthorizationCredentials = Depends(security)
@@ -767,14 +845,18 @@ email = payload.get("sub")
 user = UserRepository.get_by_email(db, email)
 if not user:
     raise HTTPException(status_code=401)
+if not user.is_active:
+    raise HTTPException(status_code=401)
 
 return UserResponse.model_validate(user)
 ```
 
+A deactivated account gets a 401 here and not a 403, because the frontend ends the session on a 401.
+
 **4. Route handler receives authenticated user**:
 ```python
 @router.post("/scans/")
-async def create_scan(
+def create_scan(
     current_user: UserResponse = Depends(get_current_user),  # Authenticated
     ...
 ):
@@ -784,15 +866,9 @@ async def create_scan(
 
 ### Rate Limiting Strategy
 
-Multiple rate limit implementations:
+There are limits in two places, and a third where you could add one:
 
-**1. Nginx level** - Not implemented in dev, but production nginx can use limit_req:
-```nginx
-limit_req_zone $binary_remote_addr zone=api_limit:10m rate=100r/m;
-limit_req zone=api_limit burst=20 nodelay;
-```
-
-**2. Application level** - SlowAPI per-endpoint limits (`backend/factory.py:34-36`):
+**1. Application level** - SlowAPI per-endpoint limits (`create_app` in `backend/factory.py`):
 ```python
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
@@ -801,39 +877,54 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 Applied to routes:
 ```python
-# routes/auth.py:25-28
+# routes/auth.py
 @router.post("/register", ...)
 @limiter.limit(settings.API_RATE_LIMIT_REGISTER)  # "15/minute"
-async def register(...):
+def register(...):
 
-# routes/auth.py:47-50
 @router.post("/login", ...)
 @limiter.limit(settings.API_RATE_LIMIT_LOGIN)  # "20/minute"
-async def login(...):
+def login(...):
 
-# routes/scans.py:23-26
+# routes/scans.py
 @router.post("/", ...)
 @limiter.limit(settings.API_RATE_LIMIT_SCAN)  # "15/minute"
-async def create_scan(...):
+def create_scan(...):
 ```
 
-**3. Scanner-level** - Outgoing requests to targets are spaced (`base_scanner.py:64-90`):
+Two things decide what these numbers mean in practice.
+
+The first is who counts as a client. Every request reaches the backend from the nginx container, so without further help all users would share one counter, and 20 failed logins by one of them would lock out the rest. nginx passes the real address on in `X-Forwarded-For`, and `FORWARDED_ALLOW_IPS` in both compose files tells uvicorn and gunicorn to believe that header only from private networks. They read it from the right and take the first address that is not one of those. A client can put whatever it likes on the left, nginx appends the address it really sees. The value `*` would turn that around: it takes the leftmost address, the one the client wrote.
+
+The second is where the counters live, which is the memory of each worker. The production image runs four, so a client whose requests happen to spread evenly gets four times the limit. Making it exact takes a shared store such as Redis, which SlowAPI supports through `storage_uri`.
+
+**2. Scanner-level** - Outgoing requests to targets are spaced (`_wait_before_request` in `base_scanner.py`):
 ```python
-def _wait_before_request(self, jitter_ms: int | None = None) -> None:
+def _wait_before_request(self) -> None:
     """
     Implement request spacing to avoid overwhelming target
     """
-    required_delay = 1.0 / (self.max_requests / settings.SCANNER_RATE_LIMIT_WINDOW_SECONDS)
-    # If max_requests=100 and window=60s, delay = 1.0 / (100/60) = 0.6s between requests
+    interval = settings.SCANNER_REQUEST_INTERVAL_MS / 1000  # 0.2s
+    jitter = random.uniform(0, settings.DEFAULT_JITTER_MS / 1000)  # Random variation, up to 0.1s
+    since_last_request = time.monotonic() - self.last_request_time
 
-    jitter = random.uniform(0, jitter_ms / 1000.0)  # Random variation
-    elapsed = time.time() - self.last_request_time
-
-    if elapsed < required_delay:
-        time.sleep(required_delay - elapsed + jitter)
+    self._pause(max(0.0, interval - since_last_request) + jitter)
 ```
 
-This prevents scanners from hammering target APIs and getting IP banned.
+This prevents scanners from hammering target APIs and getting IP banned. The rate limit test is the exception. It has to hit a limit to find it, so it sends its requests back to back, one at a time and never more than the user allows.
+
+**3. Nginx level** - Not used, neither of the two configs limits anything. A limit there stops a flood before it reaches Python:
+```nginx
+# In the http block
+set_real_ip_from 172.16.0.0/12;
+real_ip_header X-Forwarded-For;
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate=100r/m;
+
+# In location /api/
+limit_req zone=api_limit burst=20 nodelay;
+```
+
+The first two lines are the same question as above. nginx runs in a container as well and sees all requests come from the Docker network, so without them all users would share one limit here too.
 
 ## Storage Strategy
 
@@ -857,61 +948,68 @@ Alternatives considered:
 **Schema design:**
 
 ```sql
--- Automatically generated by SQLAlchemy from models
+-- What SQLAlchemy creates from the models when the backend starts
+-- (each table also gets an index on its id)
+CREATE TYPE testtype AS ENUM ('RATE_LIMIT', 'AUTH', 'SQLI', 'IDOR');
+CREATE TYPE scanstatus AS ENUM ('VULNERABLE', 'SAFE', 'ERROR');
+CREATE TYPE severity AS ENUM ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO');
+
 CREATE TABLE users (
     id SERIAL PRIMARY KEY,
-    email VARCHAR(255) UNIQUE NOT NULL,
+    email VARCHAR(255) NOT NULL,
     hashed_password VARCHAR NOT NULL,
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+    is_active BOOLEAN NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE,
+    updated_at TIMESTAMP WITH TIME ZONE
 );
 
-CREATE INDEX ix_users_email ON users(email);
+CREATE UNIQUE INDEX ix_users_email ON users (email);
 
 CREATE TABLE scans (
     id SERIAL PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     target_url VARCHAR(2048) NOT NULL,
     scan_date TIMESTAMP WITH TIME ZONE NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+    created_at TIMESTAMP WITH TIME ZONE,
+    updated_at TIMESTAMP WITH TIME ZONE
 );
 
-CREATE INDEX ix_scans_user_id ON scans(user_id);
+CREATE INDEX ix_scans_user_id ON scans (user_id);
 
 CREATE TABLE test_results (
     id SERIAL PRIMARY KEY,
-    scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
-    test_name VARCHAR NOT NULL,  -- Enum: rate_limit, auth, sqli, idor
-    status VARCHAR NOT NULL,      -- Enum: vulnerable, safe, error
-    severity VARCHAR NOT NULL,    -- Enum: critical, high, medium, low, info
+    scan_id INTEGER NOT NULL REFERENCES scans (id) ON DELETE CASCADE,
+    test_name testtype NOT NULL,
+    status scanstatus NOT NULL,
+    severity severity NOT NULL,
     details TEXT NOT NULL,
     evidence_json JSON NOT NULL,
     recommendations_json JSON NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+    created_at TIMESTAMP WITH TIME ZONE,
+    updated_at TIMESTAMP WITH TIME ZONE
 );
 
-CREATE INDEX ix_test_results_scan_id ON test_results(scan_id);
-CREATE INDEX ix_test_results_test_name ON test_results(test_name);
-CREATE INDEX ix_test_results_status ON test_results(status);
-CREATE INDEX ix_test_results_severity ON test_results(severity);
+CREATE INDEX ix_test_results_scan_id ON test_results (scan_id);
+CREATE INDEX ix_test_results_test_name ON test_results (test_name);
+CREATE INDEX ix_test_results_status ON test_results (status);
+CREATE INDEX ix_test_results_severity ON test_results (severity);
 ```
 
+`create_all` only creates what is missing. It never changes a table or a type that exists, so a new column or a new test type does not reach a database that was created before. This project has no migrations, you change such a database by hand. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) does that when it adds a test type.
+
 **Indexes explained:**
-- `users.email`: Fast login lookups (WHERE email = ?)
+- `users.email`: Fast login lookups (WHERE email = ?), and one account for each address
 - `scans.user_id`: Fast filtering (WHERE user_id = ?)
 - `test_results.scan_id`: Fast joins (JOIN scans WHERE scan_id = ?)
-- `test_results.status`: Fast vulnerability queries (WHERE status = 'vulnerable')
-- `test_results.severity`: Fast filtering by severity (WHERE severity = 'critical')
+- `test_results.status`: Fast vulnerability queries (WHERE status = 'VULNERABLE')
+- `test_results.severity`: Fast filtering by severity (WHERE severity = 'CRITICAL')
 
 ### Connection Pooling
 
 Database connections are expensive to create. SQLAlchemy maintains a pool:
 
 ```python
-# core/database.py:12-17
+# core/database.py
 engine = create_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,  # Verify connections before use (handles DB restarts)
@@ -919,13 +1017,21 @@ engine = create_engine(
 )
 ```
 
-Default pool size: 5 connections, overflow: 10 (up to 15 total).
+Default pool size: 5 connections, overflow: 10 (up to 15 total). Every gunicorn worker has a pool of its own.
+
+That last part does not come for free. gunicorn runs with `--preload`, so it imports the app once and then forks the workers, and a fork copies open sockets. `create_app` has just created the tables at that point, over a connection that would now sit in the pool of all four workers. They would talk to PostgreSQL over the same socket at the same time and read each other's answers, including the scans of other users. So `create_app` closes it before the fork:
+
+```python
+# factory.py
+Base.metadata.create_all(bind=engine)
+engine.dispose()
+```
 
 Session lifecycle managed by dependency:
 
 ```python
-# core/database.py:28-36
-def get_db() -> Generator[Session, None, None]:
+# core/database.py
+def get_db() -> Generator[Session]:
     """
     FastAPI dependency for database sessions
     """
@@ -943,7 +1049,7 @@ def get_db() -> Generator[Session, None, None]:
 All configuration lives in `.env` and `config.py`:
 
 ```python
-# config.py:14-69
+# config.py
 class Settings(BaseSettings):
     # Application
     APP_NAME: str = "API Security Tester"
@@ -954,7 +1060,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str  # Required, no default
 
     # Security - JWT
-    SECRET_KEY: str  # Required, MUST be random in production
+    SECRET_KEY: str  # Required, refused if it is short or an example value
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
@@ -964,10 +1070,14 @@ class Settings(BaseSettings):
     API_RATE_LIMIT_SCAN: str = "15/minute"
 
     # Scanner limits
-    SCANNER_MAX_CONCURRENT_REQUESTS: int = 50
-    SCANNER_CONNECTION_TIMEOUT: int = 180
-    DEFAULT_MAX_REQUESTS: int = 100
+    SCANNER_ALLOW_PRIVATE_TARGETS: bool = False
+    SCANNER_MAX_CONCURRENT_SCANS: int = 10  # Per worker
+    SCANNER_MAX_REQUESTS_PER_TEST: int = 50  # Upper bound for max_requests
+    SCANNER_MAX_SECONDS_PER_TEST: int = 40
+    SCANNER_CONNECTION_TIMEOUT: int = 10  # For a single request
 ```
+
+`SCANNER_MAX_SECONDS_PER_TEST` is tied to other files. A scan answers when its last test is done, so four times this value has to stay below the `proxy_read_timeout` of both nginx configs and the `timeout` in `frontend/src/lib/api.ts`, all 180 seconds. `tests/test_deployment.py` checks that.
 
 **Why centralized config:**
 - Single source of truth for all constants
@@ -976,13 +1086,14 @@ class Settings(BaseSettings):
 - Different values for dev/test/prod
 
 **Configuration strategy:**
-Development uses `.env` file loaded by Docker Compose. Production uses environment variables set directly in Docker, Kubernetes, or cloud platform.
+Every field of `Settings` can be set in `.env`. Both stacks hand the whole file to the backend with `env_file`, and Compose also reads it for the ports, the database and the frontend. `.env.example` lists the settings you are most likely to change. After a change, run `docker compose up -d` again (with `-f dev.compose.yml` for the development stack). `docker compose restart` keeps the old values. On Kubernetes or a cloud platform, set the same environment variables there.
 
-Critical settings that must be changed for production:
-- `SECRET_KEY` - Generate with `openssl rand -hex 32`
-- `DEBUG` - Must be `false`
-- `DATABASE_URL` - Production database, not localhost
-- `CORS_ORIGINS` - Actual frontend domain, not `http://localhost`
+Settings to put into `.env` for production:
+- `SECRET_KEY` - Generate with `openssl rand -hex 32`. The stack does not start without it
+- `POSTGRES_PASSWORD` - The default is published in `compose.yml`. Set it before the first start, because Postgres only reads it when it creates the database
+- `CORS_ORIGINS` - Your domain. Only pages from other origins need it, the frontend calls the API through its own
+
+What a compose file lists under `environment` wins over `.env`. `compose.yml` uses that to set `DEBUG` to `false` and to build `DATABASE_URL` from the `POSTGRES_` values, whatever `.env` says about the two.
 
 ## Performance Considerations
 
@@ -990,12 +1101,12 @@ Critical settings that must be changed for production:
 
 Where this system gets slow under load:
 
-1. **Scanner HTTP requests** - Each scan makes 10-100 HTTP requests to external APIs. If target is slow (5s response time), scans take minutes. Can't parallelize much without overwhelming targets. Mitigated by timeout limits (180s from `config.py:51`).
+1. **Scanner HTTP requests** - Each test makes up to 50 HTTP requests to external APIs, one after the other. Can't parallelize much without overwhelming targets. Against a clean target that answers in 50 ms, the SQL injection test takes about 7 seconds, most of it spent on spacing its 30 requests, and all four tests take about 10. If the target is slow, a test stops at 40 seconds and reports that it could not finish, so a scan never takes much longer than 160.
 
-2. **Database queries with relationships** - Loading `scan.test_results` triggers N+1 queries if not eager loaded. With 10 scans and 4 results each = 41 queries (1 for scans + 40 for results). Solved with `joinedload()` in repositories:
+2. **Database queries with relationships** - Loading `scan.test_results` triggers N+1 queries if not eager loaded. With 10 scans that makes 11 queries (1 for the scans + 1 for the results of each scan), and with 100 scans 101. Solved with `joinedload()` in repositories:
 
 ```python
-# repositories/scan_repository.py:50-59
+# repositories/scan_repository.py
 return (
     db.query(Scan)
     .options(joinedload(Scan.test_results))  # Single query with JOIN
@@ -1004,7 +1115,7 @@ return (
 )
 ```
 
-3. **Password hashing on login** - Bcrypt is intentionally slow (prevents brute force). Each login takes ~100ms. Under load, authentication becomes bottleneck. Mitigated by rate limiting login attempts and using caching (not implemented, but could add Redis for session tokens).
+3. **Password hashing on login** - Bcrypt is intentionally slow (prevents brute force). Each login takes about 0.2 seconds of CPU time. Under load, authentication becomes bottleneck. Mitigated by rate limiting login attempts, and by the token: only the login itself hashes a password, no later request does.
 
 ### Optimizations
 
@@ -1017,7 +1128,7 @@ What we did to make it faster:
 - **Response pagination** - Scan list queries use LIMIT/OFFSET to avoid loading thousands of records:
 
 ```python
-# repositories/scan_repository.py:50-71
+# repositories/scan_repository.py
 @staticmethod
 def get_by_user(
     db: Session,
@@ -1036,6 +1147,8 @@ def get_by_user(
     )
 ```
 
+  The route accepts a `limit` from 1 to 1000 (`MAX_PAGINATION_LIMIT`). Without a maximum, `?limit=1000000` would bring the thousands of records back.
+
 - **Enum columns** - `test_name`, `status`, `severity` use Postgres ENUMs, not strings. Smaller storage, faster comparisons, enforced validity.
 
 ### Scalability
@@ -1047,14 +1160,16 @@ def get_by_user(
 
 Current limits with single server:
 - Database can handle ~100 concurrent connections
-- Backend with 4 workers handles ~400 concurrent requests
-- Scanners are the real limit - each scan is long-running (30-60s)
+- Each of the 4 backend workers runs its handlers in 40 threads
+- Scanners are the real limit - each scan occupies one of those threads for as long as it runs. A worker therefore runs 10 scans at the same time at most and answers 503 to the next one, which leaves 30 threads for everything else
 
 **Horizontal scaling** (more servers):
+Solved already:
+- Scanners are stateless, can run on any backend instance
+- JWT is stateless, so no shared session state (Redis) is needed
+
 Challenges:
-- Scanners are stateless, can run on any backend instance ✓
 - Database requires connection pooling strategy (PgBouncer)
-- Shared session state needed (Redis) or stick to JWT (stateless) ✓
 - Load balancer required (nginx, AWS ALB)
 
 What needs to change:
@@ -1083,14 +1198,15 @@ Pros of sync:
 
 Cons of sync:
 - Can't run multiple tests concurrently within a scan
-- Blocks event loop (mitigated by running in thread pool)
+- Every running scan occupies a thread, so the number of scans at the same time has to be limited
+- The route handlers have to be plain functions. An `async def` handler that calls a synchronous scanner blocks the event loop, and gunicorn kills a worker whose event loop does not respond for 30 seconds
 - Slower for scans with many tests
 
 **Why we made this choice:**
-Accuracy over speed. Time-based blind SQL injection detection (`sqli_scanner.py:183-251`) requires:
+Accuracy over speed. Time-based blind SQL injection detection (`_test_time_based_sqli` in `sqli_scanner.py`) requires:
 1. Establish baseline response time (multiple samples)
 2. Send delay payload
-3. Measure if response is slower by expected amount
+3. Measure if response is slower by expected amount, and fast again once the payload asks for no delay
 
 Async concurrency would introduce timing noise. A delay of 5.1s vs 5.3s could be network jitter, not SQLi. Sequential requests with controlled spacing give cleaner signals.
 
@@ -1135,9 +1251,9 @@ Pros of current approach:
 - Works across multiple backend instances immediately
 
 Cons of current approach:
-- Can't invalidate tokens before expiration
-- If token stolen, attacker has 24 hours of access
-- No way to force logout on all devices
+- Can't invalidate a single token before expiration
+- If token stolen, attacker has access for up to 24 hours, unless someone notices and deactivates the account
+- No way to force logout on all devices other than deactivating the account or replacing `SECRET_KEY`, which logs everybody out
 
 **Why we made this choice:**
 Simplicity for educational project. Adding refresh tokens requires:
@@ -1171,11 +1287,11 @@ Cons of Docker Compose:
 - Learning curve for Docker debugging
 
 **Why we made this choice:**
-"Works on my machine" is eliminated. Every developer gets Postgres 16, Python 3.11, Node 20 regardless of their host OS. New team member runs `docker compose up` and they're ready.
+"Works on my machine" is eliminated. Every developer gets Postgres 18, Python 3.13, Node 26 regardless of their host OS. New team member runs `docker compose -f dev.compose.yml up` and they're ready.
 
 Volume mounts preserve hot reload:
 ```yaml
-# dev.compose.yml:33-35
+# dev.compose.yml
 volumes:
   - ./backend:/app  # Maps local backend/ to container /app
   # Changes to backend/*.py trigger uvicorn reload
@@ -1187,7 +1303,11 @@ Production deployment uses optimized containers:
 
 ```
                     ┌──────────────────┐
-Internet ────────>  │  Nginx (Port 80) │
+Internet ────────>  │  Proxy with TLS  │  Not part of the stack
+                    └────────┬─────────┘
+                             │ 127.0.0.1:44380
+                    ┌────────▼─────────┐
+                    │  Nginx (Port 80) │
                     └────────┬─────────┘
                              │
                     ┌────────▼─────────┐
@@ -1204,6 +1324,11 @@ Internet ────────>  │  Nginx (Port 80) │
 
 **Components:**
 
+**Proxy with TLS** - nginx with certbot on the host, or a Cloudflare Tunnel:
+- Holds the certificate and is the only thing the internet reaches
+- The stack publishes a single port, and only on 127.0.0.1, so nobody gets around it
+- [04-CHALLENGES.md](./04-CHALLENGES.md) shows how to set it up
+
 **Nginx container** - Built from `conf/docker/prod/vite.dockerfile`:
 - Multi-stage build: compile React, then serve with nginx
 - Serves static files from `/usr/share/nginx/html`
@@ -1215,7 +1340,7 @@ Internet ────────>  │  Nginx (Port 80) │
 - Non-root user for security
 - No volume mounts (code baked into image)
 
-**Database container** - Postgres 16 Alpine:
+**Database container** - Postgres 18 Alpine:
 - Not exposed to host in production
 - Data persists in Docker volume
 
@@ -1223,7 +1348,7 @@ Internet ────────>  │  Nginx (Port 80) │
 Minimal production setup:
 - Single VPS (DigitalOcean Droplet, AWS EC2)
 - Docker Compose orchestration
-- SSL via Let's Encrypt (certbot) or Cloudflare proxy
+- The proxy in front of it
 
 Scaling beyond single server:
 - Backend: Multiple instances behind load balancer
@@ -1234,20 +1359,22 @@ Scaling beyond single server:
 
 ### Error Types
 
-1. **Validation errors** (400) - Pydantic catches bad input:
+1. **Validation errors** (422) - Pydantic catches bad input:
 ```python
-# schemas/user_schemas.py:26-38
+# schemas/user_schemas.py
 @field_validator("password")
 @classmethod
 def validate_password_strength(cls, v: str) -> str:
+    if len(v.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+        raise ValueError(f"Password must not be longer than {BCRYPT_MAX_PASSWORD_BYTES} bytes")
     if not re.search(r"[A-Z]", v):
-        raise ValueError("Password must contain uppercase letter")
-    # Pydantic converts to HTTP 422 automatically
+        raise ValueError("Password must contain at least one uppercase letter")
+    # Pydantic collects the error, FastAPI answers with HTTP 422
 ```
 
 2. **Authentication errors** (401) - JWT invalid or expired:
 ```python
-# core/dependencies.py:33-36
+# core/dependencies.py
 if email is None:
     raise HTTPException(
         status_code=401,
@@ -1257,7 +1384,7 @@ if email is None:
 
 3. **Authorization errors** (403) - Valid user, wrong resource:
 ```python
-# services/scan_service.py:77-80
+# services/scan_service.py
 if scan.user_id != user_id:
     raise HTTPException(
         status_code=403,
@@ -1267,29 +1394,42 @@ if scan.user_id != user_id:
 
 4. **Not found errors** (404) - Resource doesn't exist:
 ```python
-# services/scan_service.py:73-74
+# services/scan_service.py
 if not scan:
     raise HTTPException(status_code=404, detail="Scan not found")
 ```
 
-5. **Scanner errors** - Caught and returned as `status="error"`:
+5. **Overload** (503) - All scan slots of the worker are taken:
 ```python
-# services/scan_service.py:52-65
-try:
-    scanner = scanner_class(...)
-    result = scanner.scan()
-    results.append(result)
-except Exception as e:
-    results.append(
-        TestResultCreate(
-            test_name=test_type,
-            status="error",
-            severity="info",
-            details=f"Scanner error: {str(e)}",
-            ...
-        )
+# services/scan_service.py
+if not scan_slots.acquire(blocking=False):
+    raise HTTPException(
+        status_code=503,
+        detail="Too many scans are running, please try again in a minute",
+        headers={"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)},
     )
 ```
+
+6. **Scanner errors** - Caught and returned as `status="error"`:
+```python
+# services/scan_service.py, _run_test
+try:
+    scanner = scanner_mapping[test_type](...)
+
+    with scanner.session:
+        return scanner.scan()
+
+except Exception as e:
+    return TestResultCreate(
+        test_name=test_type,
+        status=ScanStatus.ERROR,
+        severity=Severity.INFO,
+        details=f"No verdict: {str(e)}",
+        ...
+    )
+```
+
+This is the only place that catches everything. A scanner lets a failure through unless it knows what the failure means for its test, and here it becomes a result that says "not tested" instead of "safe". The other tests of the scan still run.
 
 ### Recovery Mechanisms
 
@@ -1305,121 +1445,63 @@ except Exception as e:
 
 **Rate limit exceeded (429 from target):**
 - Detection: HTTP 429 status code in scanner response
-- Response: Read `Retry-After` header, wait specified duration
-- Recovery: Retry request after waiting
+- Response: Read `Retry-After` header, wait specified duration if the test has that much time left
+- Recovery: Retry request after waiting, or return error result if the wait is too long or unknown
 
-Code from `base_scanner.py:92-156`:
+**Test takes too long or sends too much:**
+- Detection: `_claim_request` checks both limits before every request, each step of a redirect included, and `_read_body` the time limit again while a response body arrives
+- Response: `ScanInconclusiveError`, no request is sent beyond the limit
+- Recovery: Return error result that names the limit
+
+Code of `make_request` in `base_scanner.py`:
 ```python
-def make_request(self, method: str, endpoint: str, **kwargs) -> requests.Response:
-    retry_count = 0
-    backoff_factor = 2.0
+def make_request(self, method: str, endpoint: str, *, retry: bool = True, **kwargs: Any) -> requests.Response:
+    retries = settings.DEFAULT_RETRY_COUNT if retry else 0
+    failures = 0
 
-    while retry_count <= settings.DEFAULT_RETRY_COUNT:
+    while True:
+        self._wait_before_request()
+
         try:
-            response = self.session.request(method, url, **kwargs)
-
-            if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After", "60")
-                wait_time = int(retry_after) if retry_after.isdigit() else 60
-                time.sleep(wait_time)
-                retry_count += 1
-                continue  # Try again
-
-            if response.status_code >= 500:  # Server error
-                wait_time = backoff_factor ** retry_count
-                time.sleep(wait_time)
-                retry_count += 1
-                continue
-
-            return response  # Success
-
+            response = self.send_once(method, endpoint, **kwargs)
         except (requests.Timeout, requests.ConnectionError):
-            if retry_count < settings.DEFAULT_RETRY_COUNT:
-                wait_time = backoff_factor ** retry_count
-                time.sleep(wait_time)
-                retry_count += 1
-            else:
+            if failures == retries:
                 raise  # Give up after retries exhausted
+        else:
+            if response.status_code == 429:
+                self._wait_for_rate_limit(response)
+                continue  # Try again
+            if response.status_code < 500 or failures == retries:
+                return response
+
+        self._pause(settings.DEFAULT_RETRY_BACKOFF**failures)  # 1s, 2s, 4s
+        failures += 1
 ```
+
+Requests that carry a payload pass `retry=False`. A 500 that follows a single quote is what the SQL injection test is looking for, and repeating it three times only costs seven seconds.
 
 ## Extensibility
 
 ### Where to Add Features
 
-Want to add a new security test (e.g., XSS detection)? Here's the process:
+A new security test, for example for XSS, takes a change in six places:
 
-**1. Create scanner** in `backend/scanners/xss_scanner.py`:
-```python
-from .base_scanner import BaseScanner
-from core.enums import TestType, ScanStatus, Severity
+1. **Scanner** - A subclass of `BaseScanner` in `backend/scanners/`. It implements `scan()` and returns a `TestResultCreate`
+2. **Enum** - A member of `TestType` in `backend/core/enums.py`
+3. **Database** - Postgres has its own list of test types, the enum type `testtype`. A new database is created with the new member, one that exists has to be told with `ALTER TYPE`
+4. **Service** - An entry in `scanner_mapping` in `backend/services/scan_service.py`
+5. **Time limit** - Five tests of 40 seconds take longer than the 180 seconds nginx and the frontend wait. Lower `SCANNER_MAX_SECONDS_PER_TEST` in `backend/config.py` to 35. `tests/test_deployment.py` fails until you do
+6. **Frontend** - An entry in `SCAN_TEST_TYPES` and one in `TEST_TYPE_LABELS` in `frontend/src/config/constants.ts`. The form and its validation read them from there
 
-class XSSScanner(BaseScanner):
-    def scan(self) -> TestResultCreate:
-        # Test for reflected XSS
-        test_result = self._test_reflected_xss()
-
-        if test_result["vulnerable"]:
-            return TestResultCreate(
-                test_name=TestType.XSS,  # Need to add to enum
-                status=ScanStatus.VULNERABLE,
-                severity=Severity.HIGH,
-                details="Reflected XSS detected",
-                evidence_json=test_result,
-                recommendations_json=[...]
-            )
-
-        return TestResultCreate(test_name=TestType.XSS, status=ScanStatus.SAFE, ...)
-```
-
-**2. Add to enum** in `backend/core/enums.py:19-25`:
-```python
-class TestType(str, Enum):
-    RATE_LIMIT = "rate_limit"
-    AUTH = "auth"
-    SQLI = "sqli"
-    IDOR = "idor"
-    XSS = "xss"  # New test type
-```
-
-**3. Register in service** at `backend/services/scan_service.py:32-37`:
-```python
-scanner_mapping: dict[TestType, type[BaseScanner]] = {
-    TestType.RATE_LIMIT: RateLimitScanner,
-    TestType.AUTH: AuthScanner,
-    TestType.SQLI: SQLiScanner,
-    TestType.IDOR: IDORScanner,
-    TestType.XSS: XSSScanner,  # Register new scanner
-}
-```
-
-**4. Update frontend constants** in `frontend/src/config/constants.ts:44-51`:
-```typescript
-export const SCAN_TEST_TYPES = {
-  RATE_LIMIT: 'rate_limit',
-  AUTH: 'auth',
-  SQLI: 'sqli',
-  IDOR: 'idor',
-  XSS: 'xss',  // Add new test type
-} as const;
-
-export const TEST_TYPE_LABELS: Record<ScanTestType, string> = {
-  // ... existing
-  [SCAN_TEST_TYPES.XSS]: 'Cross-Site Scripting',
-};
-```
-
-No changes needed to:
-- Database schema (test_name is enum, migrations auto-update)
-- Routes (they just pass through test types)
-- Repositories (they store whatever test types are sent)
+Routes, schemas, and repositories stay as they are, because they accept whatever `TestType` lists. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) has the code for every step.
 
 ## Limitations
 
 Current architectural limitations:
 
-1. **No scan queueing** - Scans run synchronously in request handler. If 10 users submit scans simultaneously, they all block on scanner HTTP requests. Fix requires async task queue (Celery with Redis, or RQ).
+1. **No scan queueing** - Scans run synchronously in request handler, each in a thread of its own. Once a worker runs 10 of them, it answers 503 to the next one instead of putting it in line. A scan whose worker is stopped is lost, because nothing is stored until it ends. Fix requires async task queue (Celery with Redis, or RQ).
 
-2. **No real-time scan progress** - Frontend submits scan and waits for complete response. Long scans (2 minutes) show no progress. Fix requires WebSocket connection or polling for progress updates.
+2. **No real-time scan progress** - Frontend submits scan and waits for complete response. Long scans (up to 160 seconds) show no progress. Fix requires WebSocket connection or polling for progress updates.
 
 3. **Single target per scan** - Can't scan multiple URLs in one operation. Fix requires loop in service layer and UI for multiple target inputs.
 
@@ -1489,12 +1571,13 @@ Quick map of where to find things:
 - `backend/config.py` - All environment variables and configuration
 - `backend/core/database.py` - Database engine and session management
 - `backend/core/security.py` - JWT creation, password hashing, token validation
-- `backend/core/dependencies.py` - FastAPI dependencies (auth, database)
+- `backend/core/dependencies.py` - FastAPI dependency that loads the logged in user
 - `backend/models/` - SQLAlchemy models (User, Scan, TestResult)
 - `backend/repositories/` - Database query functions
 - `backend/services/` - Business logic orchestration
 - `backend/routes/` - API endpoints
 - `backend/scanners/base_scanner.py` - Common scanner functionality
+- `backend/scanners/egress.py` - Connections that only lead to public addresses
 - `backend/scanners/*_scanner.py` - Individual vulnerability tests
 - `frontend/src/hooks/` - React Query hooks for API calls
 - `frontend/src/services/` - API client functions

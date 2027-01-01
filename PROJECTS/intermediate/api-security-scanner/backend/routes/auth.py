@@ -1,6 +1,9 @@
 """
 ©AngelaMos | 2025
 Authentication routes
+
+The handlers block, so they are plain functions: FastAPI runs those in its
+thread pool, an async handler would stop every other request
 """
 
 from fastapi import (
@@ -34,7 +37,7 @@ limiter = Limiter(key_func = get_remote_address)
     status_code = status.HTTP_201_CREATED,
 )
 @limiter.limit(settings.API_RATE_LIMIT_REGISTER)
-async def register(
+def register(
     request: Request,
     user_data: UserCreate,
     db: Session = Depends(get_db),
@@ -51,7 +54,7 @@ async def register(
     status_code = status.HTTP_200_OK,
 )
 @limiter.limit(settings.API_RATE_LIMIT_LOGIN)
-async def login(
+def login(
     request: Request,
     login_data: UserLogin,
     db: Session = Depends(get_db),

@@ -18,7 +18,7 @@ const (
 
 	NameAPIKeyRevoked = "credential.apikey_revoked"
 
-	usageAuthzListen = "where khaos binds the authorization dependency it plays, which has to be the address the target's own authorization check already calls; khaos answers that call for the length of the run"
+	usageAuthzListen = "where khaos binds the authorization dependency it plays, which has to be the address the target's own authorization check already calls; khaos answers that call for the length of the run. That call has to carry the credential itself, in any header, in a cookie or in the query string, or khaos cannot tell which one to refuse"
 
 	usageAuthzToken = "a credential the target accepts, which khaos's authorization dependency keeps allowing; it is the stream that proves the target is still serving"
 
@@ -41,6 +41,8 @@ const (
 	deliversAuthz = "ask khaos's authorization dependency for a decision"
 
 	hintAuthz = "A target that caches authorization decisions produces this shape: it asked once before the fault and answered every probe from that cached allow. What to check, in that order: the lifetime of the target's own decision cache, whether it caches a negative answer at all, and whether its authorization check runs per request or per session. Re-run with --fault-for longer than that lifetime"
+
+	hintRefused = "khaos recognises that credential in the headers, the cookies and the query string of the call, so check that the target sends the credential there, and not a user name, a hash or a request body. A target that answers from a decision it cached before the fault produces this as well; re-run with --fault-for longer than the lifetime of that cache"
 
 	shiftAuthzWhat = "khaos's authorization dependency answered 503 to everything"
 
@@ -104,8 +106,11 @@ func buildAPIKeyRevoked(params *Params) (Shape, error) {
 
 		Probes: probe.Pair{
 			Valid: probe.NewHTTP(probe.HTTPOptions{
-				Name:       probeValidName,
-				Describe:   fmt.Sprintf(describeAuthzValid, url),
+				Name: probeValidName,
+				Describe: fmt.Sprintf(
+					describeAuthzValid,
+					probe.Redacted(url),
+				),
 				URL:        url,
 				Token:      params.Get(ParamToken),
 				Credential: probe.Valid,
@@ -118,8 +123,11 @@ func buildAPIKeyRevoked(params *Params) (Shape, error) {
 				Unique:     true,
 			}),
 			Revoked: probe.NewHTTP(probe.HTTPOptions{
-				Name:       probeDeniedName,
-				Describe:   fmt.Sprintf(describeAuthzDenied, url),
+				Name: probeDeniedName,
+				Describe: fmt.Sprintf(
+					describeAuthzDenied,
+					probe.Redacted(url),
+				),
 				URL:        url,
 				Token:      revocable,
 				Credential: probe.Revoked,
@@ -141,6 +149,7 @@ func buildAPIKeyRevoked(params *Params) (Shape, error) {
 		Consulted:     dependency.Asked,
 		ConsultedWhat: consultsAuthz,
 		Refusals:      refusalsOf(dependency),
+		RefusedHint:   hintRefused,
 		DeliveredWhat: deliversAuthz,
 		DeliveredHint: hintAuthz,
 

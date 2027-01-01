@@ -5,27 +5,36 @@ playbook.py
 YAML playbook loading for attack scenarios
 
 Parses scenario playbook files into typed Playbook and PlaybookEvent
-dataclasses. Playbook.load reads a single file for starting a run;
+dataclasses. Playbook.find loads a bundled file by name for a run;
 Playbook.list_available scans the playbooks directory and returns
 lightweight metadata without loading full event lists.
 
 Key exports:
-  Playbook - dataclass with load() and list_available() class methods
+  Playbook - dataclass with find(), load() and list_available() class methods
   PlaybookEvent - dataclass for a single timed event in a playbook
 
 Connects to:
   config.py - reads SCENARIO_PLAYBOOK_DIR
-  scenarios/runner.py - calls Playbook.load to start a run
-  controllers/scenario_ctrl.py - calls Playbook.list_available
+  core/errors.py - raises NotFoundError for an unknown playbook
+  scenarios/runner.py - calls Playbook.find to play a run
+  controllers/scenario_ctrl.py - calls Playbook.find and list_available
 """
 
 from typing import Any
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import yaml
 
 from app.config import settings
+from app.core.errors import NotFoundError
+
+
+def _playbook_files() -> list[Path]:
+    """
+    The bundled playbook files in a stable order
+    """
+    return sorted(Path(settings.SCENARIO_PLAYBOOK_DIR).glob("*.yml"))
 
 
 @dataclass
@@ -48,6 +57,15 @@ class PlaybookEvent:
     metadata: dict[str, Any] = field(default_factory = dict)
     extra: dict[str, Any] = field(default_factory = dict)
 
+    def as_raw(self) -> dict[str, Any]:
+        """
+        The event as a log source would have sent it
+        """
+        fields = asdict(self)
+        del fields["delay_seconds"]
+        extra = fields.pop("extra")
+        return {k: v for k, v in {**fields, **extra}.items() if v is not None}
+
 
 @dataclass
 class Playbook:
@@ -59,6 +77,19 @@ class Playbook:
     mitre_tactics: list[str]
     mitre_techniques: list[str]
     events: list[PlaybookEvent]
+
+    @classmethod
+    def find(cls, filename: str) -> Playbook:
+        """
+        Load one of the bundled playbooks by its file name
+
+        The name comes from a request, so it is looked up among the files
+        that exist instead of being turned into a path
+        """
+        bundled = {path.name: path for path in _playbook_files()}
+        if filename not in bundled:
+            raise NotFoundError("Playbook not found")
+        return cls.load(bundled[filename])
 
     @classmethod
     def load(cls, yaml_path: str | Path) -> Playbook:
@@ -120,12 +151,8 @@ class Playbook:
         """
         Scan the playbooks directory and return metadata for each
         """
-        playbook_dir = Path(settings.SCENARIO_PLAYBOOK_DIR)
-        if not playbook_dir.exists():
-            return []
-
         available = []
-        for yml_file in sorted(playbook_dir.glob("*.yml")):
+        for yml_file in _playbook_files():
             with yml_file.open() as f:
                 data = yaml.safe_load(f)
             available.append(

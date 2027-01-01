@@ -6,8 +6,13 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMyReports, useReportStats } from '@/api/hooks'
-import { REPORT_STATUS_LABELS, type Report, SEVERITY_LABELS } from '@/api/types'
-import { ROUTES } from '@/config'
+import {
+  REPORT_STATUS_LABELS,
+  type ReportSummary,
+  SEVERITY_LABELS,
+} from '@/api/types'
+import { PAGINATION, ROUTES } from '@/config'
+import { Pagination } from '@/core/app/pagination'
 import styles from './reports.module.scss'
 
 function formatDate(dateString: string): string {
@@ -58,7 +63,7 @@ function StatsCard(): React.ReactElement {
   )
 }
 
-function ReportRow({ report }: { report: Report }): React.ReactElement {
+function ReportRow({ report }: { report: ReportSummary }): React.ReactElement {
   return (
     <Link to={ROUTES.REPORTS.DETAIL(report.id)} className={styles.row}>
       <div className={styles.cell}>
@@ -94,8 +99,8 @@ function ReportRow({ report }: { report: Report }): React.ReactElement {
 }
 
 export function Component(): React.ReactElement {
-  const [page, setPage] = useState(1)
-  const { data, isLoading, error } = useMyReports(page, 20)
+  const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
+  const { data, isLoading, error } = useMyReports(page, PAGINATION.DEFAULT_SIZE)
 
   if (isLoading) {
     return (
@@ -119,7 +124,6 @@ export function Component(): React.ReactElement {
 
   const reports = data?.items ?? []
   const total = data?.total ?? 0
-  const totalPages = Math.ceil(total / 20)
 
   return (
     <div className={styles.page}>
@@ -133,7 +137,7 @@ export function Component(): React.ReactElement {
 
         <StatsCard />
 
-        {reports.length === 0 ? (
+        {total === 0 ? (
           <div className={styles.empty}>
             <p>No reports submitted yet</p>
             <Link to={ROUTES.PROGRAMS.LIST} className={styles.browseLink}>
@@ -156,29 +160,7 @@ export function Component(): React.ReactElement {
               </div>
             </div>
 
-            {totalPages > 1 && (
-              <div className={styles.pagination}>
-                <button
-                  type="button"
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page === 1}
-                  className={styles.pageButton}
-                >
-                  Previous
-                </button>
-                <span className={styles.pageInfo}>
-                  Page {page} of {totalPages}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={page === totalPages}
-                  className={styles.pageButton}
-                >
-                  Next
-                </button>
-              </div>
-            )}
+            <Pagination page={page} total={total} onChange={setPage} />
           </>
         )}
       </div>

@@ -68,6 +68,13 @@ type Target struct {
 	Mounts         []Mount
 	NamespacePeers []string
 	Inspected      bool
+
+	AutoRemove    bool
+	FloatingPorts []string
+	UnlimitedStop bool
+
+	User                string
+	DroppedCapabilities []string
 }
 
 func (t Target) Consented() bool {

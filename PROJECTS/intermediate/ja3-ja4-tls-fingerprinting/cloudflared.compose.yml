@@ -2,14 +2,14 @@
 # ©AngelaMos | 2026
 # cloudflared.compose.yml
 # =============================================================================
-# Cloudflare Tunnel for production remote access
-# Usage: docker compose -f compose.yml -f cloudflared.compose.yml up -d
+# Cloudflare Tunnel for production remote access, on top of compose.yml
+#   just tunnel-start
 # =============================================================================
 
 services:
   cloudflared:
     image: cloudflare/cloudflared:latest
-    container_name: ${APP_NAME:-tlsfp}-tunnel
+    container_name: tlsfp-tunnel
     command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     networks:
       - app

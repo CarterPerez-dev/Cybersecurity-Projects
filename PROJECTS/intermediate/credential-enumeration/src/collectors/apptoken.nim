@@ -4,72 +4,188 @@
 # Application token and database credential collector
 #
 # Scans for credential exposure across desktop apps, databases,
-# package registries, and infrastructure tools. Checks application
-# data directories (Slack, Discord, VS Code). scanDbCredFiles
-# inspects database credential files: .pgpass (PostgreSQL entry
-# count), .my.cnf (MySQL password presence), .rediscli_auth (Redis),
-# and .mongorc.js (MongoDB auth). scanDockerConfig checks
+# package registries, and infrastructure tools. AppTargets lists the
+# data directories of desktop applications (Slack, Discord, VS Code)
+# with the files in them that hold a session or secrets, which are
+# findings of their own once other users can read them. ConfigTargets
+# lists the configuration files that hold a credential only sometimes
+# (MySQL, npm, PyPI, GitHub CLI, Terraform, Helm, Rclone, VS Code
+# settings) with the keys that carry it, and scanConfigFile reads each
+# one: a key with a real value is a finding, an empty value or a ${...}
+# reference is not. scanDbCredFiles inspects .pgpass (PostgreSQL entry
+# count) and .mongorc.js (MongoDB logins). scanDockerConfig checks
 # .docker/config.json for registry authentication tokens. scanNetrc
-# parses .netrc for machine entries with passwords. scanDevTokenFiles
-# checks .npmrc for _authToken, .pypirc for passwords, and
-# .config/gh/hosts.yml for GitHub CLI OAuth tokens.
-# scanInfraTokenFiles checks Terraform Cloud credentials, Vault
-# tokens, Helm repository passwords, and Rclone cloud storage
-# configs. Severity escalates for world-readable files and files
-# containing plaintext credentials.
+# parses .netrc for machine entries with passwords. scanVaultToken
+# reports a Vault token file. A file that holds a credential is HIGH and
+# escalates when other users can read it, a file that does not is INFO.
+# An encrypted Rclone configuration starts at INFO and escalates as well,
+# because whoever can read it can guess the password offline.
 #
 # Connects to:
-#   collectors/base.nim - expandHome, safeFileExists, safeDirExists,
-#                          readFileContent, readFileLines, isWorldReadable,
-#                          isGroupReadable, makeFinding, makeFindingWithCred,
-#                          permissionSeverity
-#   config.nim          - PgPass, MyCnf, RedisConf, MongoRc, DockerConfig,
-#                          NetrcFile, NpmrcFile, PypircFile, GhCliHosts,
-#                          TerraformCreds, VaultTokenFile, HelmRepos,
-#                          RcloneConf, SlackDir, DiscordDir, VsCodeDir
+#   collectors/base.nim     - expandHome, safeFileExists, readFileContent,
+#                              readJson, hasSecretEntry, holdsSecret,
+#                              makeFinding, makeFindingWithCred, escalate,
+#                              addAppFindings
+#   collectors/commands.nim - hasUrlPassword
+#   config.nim              - PgPass, MyCnf, MongoRc, DockerConfig, NetrcFile,
+#                              NpmrcFile, PypircFile, GhCliHosts,
+#                              TerraformCreds, VaultTokenFile, HelmRepos,
+#                              RcloneConf, SlackDir, DiscordDir, VsCodeDir,
+#                              VsCodeUserSettings and their secret keys,
+#                              secret files and syntaxes,
+#                              RcloneEncryptionMarker
 
 {.push raises: [].}
 
-import std/[strutils, tables, monotimes, times]
+import std/[json, monotimes, options, strutils, tables, times]
 import ../types
 import ../config
 import base
+import commands
 
-type AppTarget = object
+type ConfigTarget = object
   path: string
-  name: string
-  description: string
-  isDir: bool
+  secretKeys: seq[string]
+  syntax: ConfigSyntax
+  isJson: bool
+  encryptionMarker: string
+  withSecret: string
+  withoutSecret: string
 
-proc scanAppDir(config: HarvestConfig, target: AppTarget, result: var CollectorResult) =
-  let fullPath = expandHome(config, target.path)
-  if target.isDir:
-    if not safeDirExists(fullPath):
+const AppTargets = [
+  AppTarget(
+    path: SlackDir,
+    description: "Slack desktop session data",
+    secretFiles: ElectronSecretFiles,
+    fileDescription: "Slack session file",
+  ),
+  AppTarget(
+    path: DiscordDir,
+    description: "Discord desktop session data",
+    secretFiles: ElectronSecretFiles,
+    fileDescription: "Discord session file",
+  ),
+  AppTarget(
+    path: VsCodeDir,
+    description: "VS Code configuration directory",
+    secretFiles: VsCodeSecretFiles,
+    fileDescription: "VS Code state database (extension secrets)",
+  ),
+]
+
+const ConfigTargets = [
+  ConfigTarget(
+    path: VsCodeUserSettings,
+    secretKeys: VsCodeSecretKeys,
+    isJson: true,
+    withSecret: "VS Code user settings (contains secrets)",
+    withoutSecret: "VS Code user settings",
+  ),
+  ConfigTarget(
+    path: MyCnf,
+    secretKeys: MyCnfSecretKeys,
+    syntax: MyCnfSyntax,
+    withSecret: "MySQL configuration (contains password)",
+    withoutSecret: "MySQL configuration",
+  ),
+  ConfigTarget(
+    path: NpmrcFile,
+    secretKeys: NpmrcSecretKeys,
+    syntax: NpmrcSyntax,
+    withSecret: "npm registry authentication token",
+  ),
+  ConfigTarget(
+    path: PypircFile,
+    secretKeys: PypircSecretKeys,
+    syntax: PypircSyntax,
+    withSecret: "PyPI configuration (contains credentials)",
+    withoutSecret: "PyPI configuration",
+  ),
+  ConfigTarget(
+    path: GhCliHosts,
+    secretKeys: GhCliSecretKeys,
+    syntax: YamlSyntax,
+    withSecret: "GitHub CLI OAuth token",
+    withoutSecret: "GitHub CLI configuration",
+  ),
+  ConfigTarget(
+    path: TerraformCreds,
+    secretKeys: TerraformSecretKeys,
+    isJson: true,
+    withSecret: "Terraform Cloud API token",
+    withoutSecret: "Terraform CLI configuration",
+  ),
+  ConfigTarget(
+    path: HelmRepos,
+    secretKeys: HelmSecretKeys,
+    syntax: YamlSyntax,
+    withSecret: "Helm repository credentials",
+  ),
+  ConfigTarget(
+    path: RcloneConf,
+    secretKeys: RcloneSecretKeys,
+    syntax: RcloneSyntax,
+    encryptionMarker: RcloneEncryptionMarker,
+    withSecret: "Rclone cloud storage configuration (contains credentials)",
+    withoutSecret: "Rclone cloud storage configuration",
+  ),
+]
+
+proc scanConfigFile(
+    config: HarvestConfig, target: ConfigTarget, result: var CollectorResult
+) =
+  let path = expandHome(config, target.path)
+  var hasSecret = false
+  var isEncrypted = false
+
+  if target.isJson:
+    let content = readJson(config, path, result)
+    if content.isNil:
       return
-    let sev = permissionSeverity(fullPath, isDir = true)
-    result.findings.add(makeFinding(fullPath, target.description, catApptoken, sev))
+    hasSecret = holdsSecret(content, target.secretKeys)
   else:
-    if not safeFileExists(fullPath):
+    let content = readFileContent(config, path, result)
+    if content.isNone:
       return
-    let sev =
-      if isWorldReadable(fullPath):
-        svCritical
-      elif isGroupReadable(fullPath):
-        svHigh
-      else:
-        svMedium
-    result.findings.add(makeFinding(fullPath, target.description, catApptoken, sev))
+    hasSecret = hasSecretEntry(content.get, target.secretKeys, target.syntax)
+    isEncrypted =
+      target.encryptionMarker.len > 0 and target.encryptionMarker in content.get
+
+  if hasSecret:
+    result.findings.add(
+      makeFinding(path, target.withSecret, catApptoken, escalate(svHigh, path))
+    )
+  elif isEncrypted:
+    result.findings.add(
+      makeFinding(
+        path, target.withoutSecret & " (encrypted)", catApptoken, escalate(svInfo, path)
+      )
+    )
+  elif target.withoutSecret.len > 0:
+    result.findings.add(makeFinding(path, target.withoutSecret, catApptoken, svInfo))
+
+proc holdsMongoLogin(content: string): bool =
+  for line in content.splitLines():
+    if line.strip().startsWith("//"):
+      continue
+    if MongoLoginCall in line or hasUrlPassword(line) or
+        hasSecretEntry(line, MongoSecretKeys, MongoRcSyntax):
+      return true
 
 proc scanDbCredFiles(config: HarvestConfig, result: var CollectorResult) =
   let pgpassPath = expandHome(config, PgPass)
-  if safeFileExists(pgpassPath):
-    let lines = readFileLines(pgpassPath)
+  let pgpass = readFileContent(config, pgpassPath, result)
+  if pgpass.isSome:
     var entryCount = 0
-    for line in lines:
+    for line in pgpass.get.splitLines():
       if line.strip().len > 0 and not line.strip().startsWith("#"):
         inc entryCount
 
-    let sev = if isWorldReadable(pgpassPath): svCritical else: svHigh
+    let sev =
+      if entryCount > 0:
+        escalate(svHigh, pgpassPath)
+      else:
+        svInfo
 
     var cred = Credential(
       source: pgpassPath,
@@ -89,80 +205,52 @@ proc scanDbCredFiles(config: HarvestConfig, result: var CollectorResult) =
       )
     )
 
-  let mycnfPath = expandHome(config, MyCnf)
-  if safeFileExists(mycnfPath):
-    let content = readFileContent(mycnfPath)
-    let hasPassword = "password" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(mycnfPath):
-        svCritical
-      elif hasPassword:
-        svHigh
-      else:
-        svMedium
-
-    result.findings.add(
-      makeFinding(
-        mycnfPath,
-        "MySQL configuration" & (if hasPassword: " (contains password)" else: ""),
-        catApptoken,
-        sev,
-      )
-    )
-
-  let redisPath = expandHome(config, RedisConf)
-  if safeFileExists(redisPath):
-    let sev = if isWorldReadable(redisPath): svCritical else: svHigh
-    result.findings.add(
-      makeFinding(redisPath, "Redis CLI authentication file", catApptoken, sev)
-    )
-
   let mongoPath = expandHome(config, MongoRc)
-  if safeFileExists(mongoPath):
-    let content = readFileContent(mongoPath)
-    let hasCreds =
-      "password" in content.toLowerAscii() or "auth" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(mongoPath):
-        svCritical
-      elif hasCreds:
-        svHigh
-      else:
-        svMedium
-
+  let mongoRc = readFileContent(config, mongoPath, result)
+  if mongoRc.isSome:
+    let hasCreds = holdsMongoLogin(mongoRc.get)
     result.findings.add(
       makeFinding(
         mongoPath,
         "MongoDB RC file" & (if hasCreds: " (may contain credentials)" else: ""),
         catApptoken,
-        sev,
+        if hasCreds:
+          escalate(svHigh, mongoPath)
+        else:
+          svInfo,
       )
     )
 
 proc scanNetrc(config: HarvestConfig, result: var CollectorResult) =
   let path = expandHome(config, NetrcFile)
-  if not safeFileExists(path):
+  let content = readFileContent(config, path, result)
+  if content.isNone:
     return
 
-  let content = readFileContent(path)
-  let lines = content.splitLines()
   var machineCount = 0
   var hasPassword = false
+  var previous = ""
 
-  for line in lines:
-    let stripped = line.strip()
-    if stripped.toLowerAscii().startsWith("machine "):
-      inc machineCount
-    if "password " in stripped.toLowerAscii():
-      hasPassword = true
+  for line in content.get.splitLines():
+    if line.strip().startsWith("#"):
+      continue
+    for token in line.toLowerAscii().splitWhitespace():
+      if token == "machine":
+        inc machineCount
+      if previous == "password":
+        hasPassword = true
+      previous = token
 
-  let sev =
-    if isWorldReadable(path):
-      svCritical
-    elif hasPassword:
-      svHigh
-    else:
-      svMedium
+  if not hasPassword:
+    result.findings.add(
+      makeFinding(
+        path,
+        "Netrc file with " & $machineCount & " entries and no password",
+        catApptoken,
+        svInfo,
+      )
+    )
+    return
 
   var cred = Credential(
     source: path,
@@ -178,158 +266,43 @@ proc scanNetrc(config: HarvestConfig, result: var CollectorResult) =
       path,
       "Netrc credential file with " & $machineCount & " entries",
       catApptoken,
-      sev,
+      escalate(svHigh, path),
       cred,
     )
   )
 
-proc scanDevTokenFiles(config: HarvestConfig, result: var CollectorResult) =
-  let npmrcPath = expandHome(config, NpmrcFile)
-  if safeFileExists(npmrcPath):
-    let content = readFileContent(npmrcPath)
-    let hasToken = "_authToken" in content or "_auth" in content
-    let sev =
-      if isWorldReadable(npmrcPath):
-        svCritical
-      elif hasToken:
-        svHigh
-      else:
-        svInfo
-
-    if hasToken:
-      result.findings.add(
-        makeFinding(npmrcPath, "npm registry authentication token", catApptoken, sev)
-      )
-
-  let pypircPath = expandHome(config, PypircFile)
-  if safeFileExists(pypircPath):
-    let content = readFileContent(pypircPath)
-    let hasPassword = "password" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(pypircPath):
-        svCritical
-      elif hasPassword:
-        svHigh
-      else:
-        svMedium
-
+proc scanVaultToken(config: HarvestConfig, result: var CollectorResult) =
+  let path = expandHome(config, VaultTokenFile)
+  if safeFileExists(config, path, result) and getFileSizeBytes(path) > 0:
     result.findings.add(
-      makeFinding(
-        pypircPath,
-        "PyPI configuration" & (if hasPassword: " (contains credentials)" else: ""),
-        catApptoken,
-        sev,
-      )
-    )
-
-  let ghPath = expandHome(config, GhCliHosts)
-  if safeFileExists(ghPath):
-    let content = readFileContent(ghPath)
-    let hasOauth = "oauth_token" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(ghPath):
-        svCritical
-      elif hasOauth:
-        svHigh
-      else:
-        svMedium
-
-    result.findings.add(makeFinding(ghPath, "GitHub CLI OAuth token", catApptoken, sev))
-
-proc scanInfraTokenFiles(config: HarvestConfig, result: var CollectorResult) =
-  let tfPath = expandHome(config, TerraformCreds)
-  if safeFileExists(tfPath):
-    let content = readFileContent(tfPath)
-    let hasToken = "token" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(tfPath):
-        svCritical
-      elif hasToken:
-        svHigh
-      else:
-        svMedium
-
-    result.findings.add(
-      makeFinding(tfPath, "Terraform Cloud API token", catApptoken, sev)
-    )
-
-  let vaultPath = expandHome(config, VaultTokenFile)
-  if safeFileExists(vaultPath):
-    let sev = if isWorldReadable(vaultPath): svCritical else: svHigh
-
-    result.findings.add(
-      makeFinding(vaultPath, "HashiCorp Vault token", catApptoken, sev)
-    )
-
-  let helmPath = expandHome(config, HelmRepos)
-  if safeFileExists(helmPath):
-    let content = readFileContent(helmPath)
-    let hasPassword = "password" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(helmPath):
-        svCritical
-      elif hasPassword:
-        svHigh
-      else:
-        svInfo
-
-    if hasPassword:
-      result.findings.add(
-        makeFinding(helmPath, "Helm repository credentials", catApptoken, sev)
-      )
-
-  let rclonePath = expandHome(config, RcloneConf)
-  if safeFileExists(rclonePath):
-    let content = readFileContent(rclonePath)
-    let hasCreds =
-      "pass" in content.toLowerAscii() or "token" in content.toLowerAscii() or
-      "key" in content.toLowerAscii()
-    let sev =
-      if isWorldReadable(rclonePath):
-        svCritical
-      elif hasCreds:
-        svHigh
-      else:
-        svMedium
-
-    result.findings.add(
-      makeFinding(
-        rclonePath,
-        "Rclone cloud storage configuration" &
-          (if hasCreds: " (contains credentials)" else: ""),
-        catApptoken,
-        sev,
-      )
+      makeFinding(path, "HashiCorp Vault token", catApptoken, escalate(svHigh, path))
     )
 
 proc scanDockerConfig(config: HarvestConfig, result: var CollectorResult) =
   let dockerPath = expandHome(config, DockerConfig)
-  if not safeFileExists(dockerPath):
+  let content = readJson(config, dockerPath, result)
+  if content.isNil:
     return
 
-  let content = readFileContent(dockerPath)
-  let hasAuth = "\"auth\"" in content or "\"auths\"" in content
-  let sev =
-    if isWorldReadable(dockerPath):
-      svCritical
-    elif hasAuth:
-      svHigh
-    else:
-      svMedium
+  if not holdsSecret(content{"auths"}, DockerSecretKeys):
+    result.findings.add(
+      makeFinding(dockerPath, "Docker configuration", catApptoken, svInfo)
+    )
+    return
 
-  var cred = Credential(
+  let cred = Credential(
     source: dockerPath,
     credType: "docker_registry_auth",
-    preview: if hasAuth: "Registry authentication tokens present" else: "No auth data",
+    preview: "Registry authentication tokens present",
     metadata: initTable[string, string](),
   )
 
   result.findings.add(
     makeFindingWithCred(
       dockerPath,
-      "Docker configuration" & (if hasAuth: " with registry auth tokens" else: ""),
+      "Docker configuration with registry auth tokens",
       catApptoken,
-      sev,
+      escalate(svHigh, dockerPath),
       cred,
     )
   )
@@ -338,41 +311,16 @@ proc collect*(config: HarvestConfig): CollectorResult =
   result = newCollectorResult("apptoken", catApptoken)
   let start = getMonoTime()
 
-  let appTargets = [
-    AppTarget(
-      path: SlackDir,
-      name: "Slack",
-      description: "Slack desktop session data",
-      isDir: true,
-    ),
-    AppTarget(
-      path: DiscordDir,
-      name: "Discord",
-      description: "Discord desktop session data",
-      isDir: true,
-    ),
-    AppTarget(
-      path: VsCodeDir,
-      name: "VS Code",
-      description: "VS Code configuration directory",
-      isDir: true,
-    ),
-    AppTarget(
-      path: VsCodeUserSettings,
-      name: "VS Code Settings",
-      description: "VS Code user settings (may contain tokens)",
-      isDir: false,
-    ),
-  ]
+  for target in AppTargets:
+    addAppFindings(config, target, catApptoken, result)
 
-  for target in appTargets:
-    scanAppDir(config, target, result)
+  for target in ConfigTargets:
+    scanConfigFile(config, target, result)
 
   scanDbCredFiles(config, result)
   scanDockerConfig(config, result)
   scanNetrc(config, result)
-  scanDevTokenFiles(config, result)
-  scanInfraTokenFiles(config, result)
+  scanVaultToken(config, result)
 
   let elapsed = getMonoTime() - start
   result.durationMs = elapsed.inMilliseconds

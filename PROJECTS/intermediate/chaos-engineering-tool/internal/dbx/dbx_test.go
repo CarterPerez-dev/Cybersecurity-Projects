@@ -225,13 +225,40 @@ func TestClassifyReadsTheCodeAndQuotesTheMessage(t *testing.T) {
 			want: Locked,
 		},
 		{
-			name:   "postgres closed the session",
+			name:   "postgres ends a connection, and may be stopping",
 			engine: Postgres,
 			err: &pq.Error{
 				Code:    "57P01",
 				Message: "terminating connection due to administrator command",
 			},
-			want: Terminated,
+			want: Unreachable,
+		},
+		{
+			name:   "postgres is starting up",
+			engine: Postgres,
+			err: &pq.Error{
+				Code:    "57P03",
+				Message: "the database system is starting up",
+			},
+			want: Unreachable,
+		},
+		{
+			name:   "postgres has no connection slot left",
+			engine: Postgres,
+			err: &pq.Error{
+				Code:    "53300",
+				Message: "sorry, too many clients already",
+			},
+			want: Unreachable,
+		},
+		{
+			name:   "postgres reports an error of its own",
+			engine: Postgres,
+			err: &pq.Error{
+				Code:    "XX000",
+				Message: "cache lookup failed for role 16384",
+			},
+			want: Unknown,
 		},
 		{
 			name:   "postgres has no such database",
@@ -277,6 +304,60 @@ func TestClassifyReadsTheCodeAndQuotesTheMessage(t *testing.T) {
 				Message: "You must reset your password using ALTER USER",
 			},
 			want: MustReset,
+		},
+		{
+			name:   "mysql refuses an expired password",
+			engine: MySQL,
+			err: &mysql.MySQLError{
+				Number:  1862,
+				Message: "Your password has expired",
+			},
+			want: Expired,
+		},
+		{
+			name:   "mysql has no connection left",
+			engine: MySQL,
+			err: &mysql.MySQLError{
+				Number:  1040,
+				Message: "Too many connections",
+			},
+			want: Unreachable,
+		},
+		{
+			name:   "mysql is stopping",
+			engine: MySQL,
+			err: &mysql.MySQLError{
+				Number:  1053,
+				Message: "Server shutdown in progress",
+			},
+			want: Unreachable,
+		},
+		{
+			name:   "mysql has blocked this host",
+			engine: MySQL,
+			err: &mysql.MySQLError{
+				Number:  1129,
+				Message: "Host '10.0.0.2' is blocked",
+			},
+			want: Unreachable,
+		},
+		{
+			name:   "mariadb has no connection left for this account",
+			engine: MariaDB,
+			err: &mysql.MySQLError{
+				Number:  1203,
+				Message: "User already has more than 'max_user_connections'",
+			},
+			want: Unreachable,
+		},
+		{
+			name:   "mysql reports an error of its own",
+			engine: MySQL,
+			err: &mysql.MySQLError{
+				Number:  1105,
+				Message: "Unknown error",
+			},
+			want: Unknown,
 		},
 		{
 			name:   "a dead socket is not a statement about the credential",

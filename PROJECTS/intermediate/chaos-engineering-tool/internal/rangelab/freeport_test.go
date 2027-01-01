@@ -23,8 +23,8 @@ func TestAPortTakenOnAnyRequiredAddressIsNotFree(t *testing.T) {
 
 	defer func() { _ = probe.Close() }()
 
-	// Free on 127.0.0.1 and taken on the other address, which is exactly the
-	// case the old check passed.
+	// Free on 127.0.0.1 and taken on the other address, which a check of
+	// loopback alone passes.
 	if !freeOn(taken, []string{loopback}) {
 		t.Skipf(
 			"port %d is also taken on loopback, so this case is not set up",
@@ -42,8 +42,8 @@ func TestAPortTakenOnAnyRequiredAddressIsNotFree(t *testing.T) {
 }
 
 // AND FreePort has to actually USE the extra addresses, which the case above
-// does not prove: it calls the predicate directly, so a FreePort that ignored
-// its argument passed it. Measured by gutting, which stayed green.
+// does not prove: it calls the predicate directly, so a FreePort that ignores
+// its argument passes it.
 //
 // This is deterministic rather than probabilistic. 192.0.2.1 is TEST-NET-1 and
 // is not assigned to this host, so NO port can be bound on it -- every
@@ -75,8 +75,8 @@ func TestFreePortActuallyTestsTheAddressesItIsGiven(t *testing.T) {
 	}
 }
 
-// And the allocator still has to return something usable, or the fix is a
-// range that cannot come up.
+// And the allocator still has to return something usable, or the range cannot
+// come up.
 func TestFreePortsStillAnswersWithEveryPortDistinct(t *testing.T) {
 	const other = "127.0.0.2"
 

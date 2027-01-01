@@ -10,8 +10,8 @@ ROT13 shifts each letter by 13 positions. It's a Caesar cipher with a fixed key 
 - Add `ROT13 = "rot13"` to `EncodingFormat` in `constants.py`
 - Write `encode_rot13(data: bytes) -> str` and `decode_rot13(data: str) -> bytes` in `encoders.py`
 - Add the entry to `ENCODER_REGISTRY`
-- Write a scorer `_score_rot13` in `detector.py` (hint: try decoding and check if the result has more recognizable English words than the input)
-- Add tests
+- Write a scorer `_score_rot13` in `detector.py` and add it to `_SCORERS` (hint: try decoding and check if the result has more recognizable English words than the input)
+- Add tests. The existing roundtrip tests will run on your format too, and they encode arbitrary bytes (hint: `latin-1` maps every byte to one character)
 
 **Why this matters:** ROT13 is trivial to implement but the detection scorer is tricky. How do you distinguish ROT13 text from plain ASCII text? Both use the same character set. You'll need a language-level heuristic (letter frequency analysis, common word matching).
 
@@ -49,7 +49,7 @@ Add a `-o` / `--output` flag to write results directly to a file instead of stdo
 - For peel, write the final output
 - Print a confirmation message to stderr
 
-**Why this matters:** When decoding binary payloads (malware samples, images), you need the exact bytes written to disk, not a terminal preview.
+**Why this matters:** Redirecting stdout (`b64tool decode ... > payload.bin`) already writes the exact bytes of a binary payload. But if you forget the redirect, all you get is a hex preview on the terminal. A flag can also refuse to overwrite an existing file, while a redirect overwrites it without asking.
 
 ---
 
@@ -57,7 +57,7 @@ Add a `-o` / `--output` flag to write results directly to a file instead of stdo
 
 ### 4. Add ASCII85 (Base85) Encoding
 
-ASCII85 encodes 4 bytes into 5 characters using 85 printable ASCII characters. It's used in PDF files and Git binary patches.
+ASCII85 encodes 4 bytes into 5 characters using 85 printable ASCII characters. It's used in PDF files. Git binary patches use the same idea with a different alphabet, which Python offers as `b85encode()`.
 
 **What to do:**
 - Add `ASCII85 = "ascii85"` to `EncodingFormat`
@@ -79,8 +79,8 @@ The `chain` command encodes through multiple layers. Build a `decode-chain` comm
 
 **Example:**
 ```bash
-b64tool decode-chain "4147567362473873" --steps base64,hex
-# Step 1: hex decode → "AGVsbG8s"
+b64tool decode-chain "5347567362473873" --steps base64,hex
+# Step 1: hex decode → "SGVsbG8s"
 # Step 2: base64 decode → "Hello,"
 ```
 
@@ -146,7 +146,7 @@ Currently the tool reads entire files into memory. Add streaming support for lar
 - Implement with generators to maintain constant memory usage
 - Add a `--stream` flag or auto-detect based on file size
 
-**Why this matters:** Memory-mapping a 2 GB file to base64 encode it will crash most systems. Streaming processes any file size with constant memory. This is how production tools like `base64` (coreutils) work.
+**Why this matters:** Reading a 2 GB file into memory and encoding it in one piece needs close to 5 GB of RAM at the very least, for the input and for a result that is a third larger. This tool needs over 7 GB, because it also makes a text copy of the result. Streaming processes any file size with constant memory. This is how production tools like `base64` (coreutils) work.
 
 ---
 
@@ -167,7 +167,7 @@ After decoding, automatically detect what the decoded binary data is (file type 
 - Display the detected file type alongside the decoded output
 - Optionally save to a file with the correct extension
 
-**Why this matters:** Malware payloads are often base64-encoded executables. Knowing that a decoded blob is a PE executable versus a PNG image changes your entire analysis approach. The DARKGATE loader encodes its second-stage payload in custom base64 — the decoded output is a DLL.
+**Why this matters:** Malware payloads are often base64-encoded executables. Knowing that a decoded blob is a PE executable versus a PNG image changes your entire analysis approach. One DARKGATE loader, itself a DLL, decodes its second stage from a file in custom base64, and the output is an executable.
 
 ### 11. Entropy Analysis
 

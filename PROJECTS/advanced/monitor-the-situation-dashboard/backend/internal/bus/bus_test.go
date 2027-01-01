@@ -17,14 +17,13 @@ import (
 
 type capturePersister struct {
 	mu    sync.Mutex
-	saved []events.Event
+	saved [][]byte
 }
 
-func (c *capturePersister) Save(_ context.Context, ev events.Event) error {
+func (c *capturePersister) Save(_ events.Topic, payload []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.saved = append(c.saved, ev)
-	return nil
+	c.saved = append(c.saved, payload)
 }
 
 func (c *capturePersister) Count() int {

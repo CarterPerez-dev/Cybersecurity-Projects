@@ -32,7 +32,7 @@ A password manager has a strange job. It needs to:
 
 These goals are in tension. "Remember the password exactly" pulls toward "store it in plain text somewhere." "Don't give it to anyone but you" pulls toward "store nothing at all." The whole rest of this document is about navigating that tension.
 
-The plan that resolves it: **store the passwords scrambled with a key that only the master password can recreate.** If anyone steals the file, all they have is a scrambled blob and a *very expensive* problem to solve. If you type the master password, the key is recreated in seconds and the blob is unscrambled.
+The plan that resolves it: **store the passwords scrambled with a key that only the master password can recreate.** If anyone steals the file, all they have is a scrambled blob and a *very expensive* problem to solve. If you type the master password, the key is recreated in a fraction of a second and the blob is unscrambled.
 
 That's the entire shape of the project. The rest of this document is how each piece of that plan actually works.
 
@@ -137,7 +137,9 @@ If our key derivation were just `SHA-256(password + salt)`, the attacker could d
 
 **The fix: use a function that is deliberately slow to compute.**
 
-If each guess takes half a second, then a million guesses take 6 days, a billion guesses take 16 years, and a trillion guesses (the universe of "common 12-character passwords") takes 16,000 years. The legitimate user only pays the cost *once* per session — half a second is fine. The attacker pays it on *every* guess, forever.
+If each guess takes a tenth of a second, then a million guesses take a little over a day, a billion guesses take 3 years, and a trillion guesses take 3,000 years. The legitimate user only pays the cost *once* per session — a tenth of a second is fine. The attacker pays it on *every* guess, forever.
+
+Those numbers are for one guess at a time, and a real attacker makes many guesses at once. With ten machines, three years become four months. With a thousand, they become about a day. So a slow function multiplies the strength of a password. It does not replace it. If your master password is among the first billion guesses, it will be found. If it is not, every extra bit of strength costs the attacker twice as many slow guesses.
 
 This is the entire point of a key derivation function (a "KDF"). It's a hash-like operation, but tuned to be expensive — both in CPU time and in memory.
 
@@ -149,15 +151,17 @@ The technical term for this is "memory-hard." Modern KDFs are all memory-hard. O
 
 ## 6. Argon2id specifically, and why
 
-In 2013, the cryptographic community ran the **Password Hashing Competition** — an open contest to pick a new standard KDF. Researchers submitted designs, attacked each other's submissions, and after two years of analysis, the winner was [**Argon2**](https://www.password-hashing.net/argon2-specs.pdf), specifically the variant called **Argon2id**.
+In 2013, the cryptographic community ran the **Password Hashing Competition** — an open contest to pick a new standard KDF. Researchers submitted designs, attacked each other's submissions, and after two years of analysis, the winner was [**Argon2**](https://www.password-hashing.net/argon2-specs.pdf).
 
 Three variants exist:
 
 - **Argon2d** — maximizes resistance to GPU cracking, but is vulnerable to side-channel attacks (where an attacker watches your CPU's memory access timings).
 - **Argon2i** — maximizes resistance to side-channel attacks, but is weaker against GPU cracking.
-- **Argon2id** — a hybrid that does both, picked as the recommended default.
+- **Argon2id** — a hybrid that does both. It was [added in 2016](https://github.com/P-H-C/phc-winner-argon2/blob/master/CHANGELOG.md), after the competition, and is now the recommended default.
 
-We use Argon2id. So does the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), so do password managers like 1Password and Bitwarden, so does the file encryption tool `age`.
+We use Argon2id, and the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) recommends it.
+
+Real tools do not all agree, which is worth knowing. [Bitwarden](https://bitwarden.com/help/kdf-algorithms/) lets you choose between PBKDF2 and Argon2id. [1Password](https://support.1password.com/pbkdf2/) uses PBKDF2, and has since 2007, years before Argon2 existed. The file encryption tool `age` uses [scrypt](https://github.com/C2SP/C2SP/blob/main/age.md#the-scrypt-recipient-type) for its passphrases, an older function that is memory-hard as well. A KDF is hard to replace once millions of files depend on it. That is one more reason to write its name and settings into the file, as we do.
 
 Argon2id has **three tuning knobs** that control how expensive it is:
 
@@ -165,9 +169,11 @@ Argon2id has **three tuning knobs** that control how expensive it is:
 | ----------------- | ----------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `time_cost`       | Number of passes over the memory buffer                            | 3           | Strong for interactive use; each extra pass is another factor of slowdown.                                                   |
 | `memory_cost`     | KiB of memory used during derivation (1 KiB = 1024 bytes)          | 65536 (64 MiB) | Comfortably above every OWASP profile; defeats GPU/ASIC attackers who lack fast memory per core.                          |
-| `parallelism`     | Threads Argon2 may use                                             | 4           | A single user on a modern laptop benefits from parallel speedup. Attacker gets the same speedup, so it's net-neutral on security but improves UX. |
+| `parallelism`     | Threads Argon2 may use                                             | 4           | Spreads the same work over four cores, so one unlock is faster for you. It does not help an attacker, who keeps every core busy with other guesses anyway. |
 
-Those numbers live in [`constants.py`](../src/password_manager/constants.py) so they're easy to bump in five years when laptops are faster.
+Together with our 16-byte salt and 32-byte key, these are exactly the values of the second recommended option in [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html#name-parameter-choice), the Argon2 specification. They live in [`constants.py`](../src/password_manager/constants.py) so they're easy to bump in five years when laptops are faster.
+
+How long does that take? Roughly 50 to 200 milliseconds on a recent desktop CPU. On the Intel i7-14700KF we measured, one derivation takes about 50 milliseconds, and it gets slower when other programs keep the cores busy. Four processes guessing in parallel reached 40 to 60 guesses per second, which is a billion guesses in six to ten months on that single machine.
 
 **Important detail:** the parameters are stored *inside the vault file*. If you change the defaults in code, old vaults still open because they remember which parameters they were created with. We'll come back to this — it's also what makes the `change-password` command capable of upgrading old vaults to new parameters.
 
@@ -280,12 +286,12 @@ What does "leaks plaintext" mean concretely? If you encrypt two different messag
 
 A nonce is *not* a salt. The differences:
 
-| Property        | Salt                           | Nonce                              |
-| --------------- | ------------------------------ | ---------------------------------- |
-| Used in         | Key derivation (Argon2id)      | Encryption (AES-GCM)               |
-| How often       | Once per *vault* (set at init) | Once per *encryption* (every save) |
-| Must be unique? | Yes (across all vaults)        | Yes (per key, lifetime)            |
-| Secret?         | No                             | No                                 |
+| Property        | Salt                                                                    | Nonce                              |
+| --------------- | ----------------------------------------------------------------------- | ---------------------------------- |
+| Used in         | Key derivation (Argon2id)                                               | Encryption (AES-GCM)               |
+| How often       | Once per *master password* (set at init, replaced by `change-password`) | Once per *encryption* (every save) |
+| Must be unique? | Yes (across all vaults)                                                 | Yes (per key, lifetime)            |
+| Secret?         | No                                                                      | No                                 |
 
 Both are random, both go in the file, both are public. But they have different jobs and different lifetimes.
 
@@ -295,10 +301,10 @@ Both are random, both go in the file, both are public. But they have different j
 
 Python has two modules that produce random numbers, and the difference matters more than almost any other API choice in this project:
 
-- [`random`](https://docs.python.org/3/library/random.html) — uses the **Mersenne Twister** algorithm. Fast, statistically uniform, **predictable**. If an attacker sees 624 consecutive outputs, they can reconstruct the internal state and predict every future output forever.
+- [`random`](https://docs.python.org/3/library/random.html) — uses the **Mersenne Twister** algorithm. Fast, statistically uniform, **predictable**. If an attacker sees 624 consecutive 32-bit outputs, they can reconstruct the internal state and predict everything that generator produces from then on.
 - [`secrets`](https://docs.python.org/3/library/secrets.html) — pulls bytes from the operating system's cryptographic random source (`/dev/urandom` on Linux/Mac, `BCryptGenRandom` on Windows). Unpredictable by design.
 
-Salts and nonces and keys MUST come from `secrets`. Generated passwords MUST come from `secrets`. If you used `random` for any of these, an attacker who saw one output could predict every subsequent password your tool generated — for *every* user, on *every* machine, forever.
+Salts and nonces and keys MUST come from `secrets`. Generated passwords MUST come from `secrets`. The `random` module was never designed to resist prediction. An attacker who collects enough output from one running program can rebuild its state and predict every password that program generates next. A single password does not give away enough for that, and every Python process starts from its own seed. But how much output an attacker gets to see is not something you want your passwords to depend on.
 
 This project uses `secrets` everywhere it matters:
 
@@ -316,10 +322,12 @@ A "threat model" is a written-down answer to "who can break this, and how?" Here
 
 **What we defend against:**
 
-- **Theft of the vault file.** Someone copies `vault.json` from your laptop. Without the master password, all they have is a slow, expensive guessing problem (Argon2id with our defaults: ~0.5 seconds/guess, ~15 years for a billion guesses).
-- **Tampering of the vault file.** Someone modifies bytes in `vault.json` to try to cause weird decryption behavior. AES-GCM's authentication tag refuses to decrypt at all.
+- **Theft of the vault file.** Someone copies `vault.json` from your laptop. Without the master password, all they have is a slow, expensive guessing problem. Each guess costs a full Argon2id run with 64 MiB of memory (see [section 6](#6-argon2id-specifically-and-why) for what that means in practice). How long that keeps them busy depends on your master password.
+- **Other users on the same computer.** The vault file has mode `0600`, so nobody else can read it or make a copy to attack later. The folder it lives in has mode `0700`, so they can't see how large the vault is or when you last changed it either.
+- **Tampering of the vault file.** Someone modifies bytes in `vault.json` to try to cause weird decryption behavior. AES-GCM's authentication tag refuses to decrypt at all. But the tag can only be checked once we have the key, and to get the key we have to work with the salt and the Argon2 settings from the file. So we check those first. A file that asks for terabytes of memory is refused, not obeyed.
 - **Power loss mid-save.** The atomic-rename + fsync pattern means you always end up with either the OLD vault or the NEW vault, never half of either. Detailed in [02-ARCHITECTURE.md](./02-ARCHITECTURE.md).
-- **Two `pv` processes saving at once.** An advisory file lock serializes them, so neither one's save gets silently overwritten.
+- **A disk that runs out of space mid-save.** The new file only takes the old one's place after every byte has been written. If the disk refuses, `pv` says so and the old vault stays.
+- **Two `pv` processes working on one vault.** If another `pv` saved the vault after yours unlocked it, your save is refused with a message, so nobody's change is silently overwritten. An advisory file lock keeps two saves from running at the same time. Both parts are explained in [02-ARCHITECTURE.md](./02-ARCHITECTURE.md#9-atomic--durable--concurrent-safe-writes-drawn-out).
 - **Forgetting your master password (and the file being safe at rest because of it).** This is the entire point.
 
 **What we explicitly do NOT defend against:**
@@ -327,7 +335,7 @@ A "threat model" is a written-down answer to "who can break this, and how?" Here
 - **A keylogger on your machine.** If something is reading every keystroke, it sees your master password as you type it, and that ends the game. The defense for this lives at a different layer (full-disk encryption, OS-level keylogger detection, hardware security keys). This is not a system-level secure-input project.
 - **An attacker watching your screen while the vault is unlocked.** The `pv get` command prints passwords to stdout in plain text. The attacker reading your screen owns the session anyway.
 - **A truly compromised OS that can read process memory.** While the vault is unlocked, the decrypted entries and the AES key live in your process's memory. A privileged attacker who can read that memory wins. The `close()` method on `UnlockedVault` is a best-effort wipe, not a guarantee.
-- **A weak master password.** Argon2id makes brute force expensive but not impossible. If your master password is `password123`, an attacker willing to wait will eventually crack it. The defense is on you: pick something long.
+- **A weak master password.** Argon2id makes brute force expensive but not impossible. If your master password is `password123`, an attacker willing to wait will eventually crack it. `pv` refuses a new master password with fewer than 15 characters, which is the minimum that [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) sets for a password used without a second factor. But a rule about length can't tell a good password from `passwordpassword`. The defense is on you: pick something long that nobody would guess.
 - **Backups under your control.** The tool writes one file, atomically and durably. Backing it up to somewhere else (a USB stick, Syncthing, etc.) is your job. The encryption means it's safe to back up to places you wouldn't trust with plaintext.
 
 Being honest about what a tool does and does not defend against is a security skill in its own right. Real-world incidents almost always happen at the boundaries of a threat model, not inside it.
@@ -336,15 +344,15 @@ Being honest about what a tool does and does not defend against is a security sk
 
 ## 13. Real breaches that made these choices the right ones
 
-**[Adobe 2013](https://www.troyhunt.com/adobe-credentials-and-serious/)** — 153 million records. Adobe encrypted passwords with a single key in **ECB mode** with **no per-record salt**. Result: identical passwords produced identical ciphertexts. Researchers could group users with the same password without knowing the password itself. Combined with password hints stored in plain text, large fractions of the leaked passwords were recovered the same week. Lesson: per-encryption randomness (salts, nonces) and authenticated modes (not ECB) are not optional.
+**[Adobe 2013](https://www.troyhunt.com/adobe-credentials-and-serious/)** — 153 million records. Adobe encrypted passwords with a single key in **ECB mode** with **no per-record salt**. Result: identical passwords produced identical ciphertexts. Researchers could group users with the same password without knowing the password itself. Combined with password hints stored in plain text, this was enough for one researcher to work out [the 100 most common passwords in about three hours](https://grahamcluley.com/top-50-passwords-adobe-security-breach), without ever having the key. Lesson: per-encryption randomness (salts, nonces) and authenticated modes (not ECB) are not optional.
 
-**[LinkedIn 2012](https://en.wikipedia.org/wiki/2012_LinkedIn_hack)** — 6.5 million records. Passwords stored as **unsalted SHA-1**. SHA-1 is fast on a GPU; without salts, the attacker could precompute a rainbow table once and use it forever. 90% of the hashes were cracked within days. Lesson: salts plus a slow KDF (not a fast hash) are the modern minimum.
+**[LinkedIn 2012](https://en.wikipedia.org/wiki/2012_LinkedIn_hack)** — 6.5 million password hashes were posted in 2012, and in 2016 it turned out that the thieves had [more than 100 million](https://www.linkedin.com/blog/member/trust-and-safety/protecting-our-members). Passwords stored as **unsalted SHA-1**. SHA-1 is fast on a GPU; without salts, the attacker could precompute a rainbow table once and use it forever. 90% of the hashes were cracked within days. Lesson: salts plus a slow KDF (not a fast hash) are the modern minimum.
 
-**[LastPass 2022](https://blog.lastpass.com/posts/notice-of-recent-security-incident)** — encrypted vault backups stolen. The vaults themselves used a real KDF (PBKDF2 with 100,100 iterations at the time of the breach), but PBKDF2 isn't memory-hard, so GPU attacks against weak master passwords have been industrial-scale ever since. Several public reports describe attackers cracking subsets of vaults and using the recovered passwords for cryptocurrency theft. Lesson: a memory-hard KDF (Argon2id, scrypt) is meaningfully stronger than PBKDF2 against modern hardware. We use Argon2id.
+**[LastPass 2022](https://blog.lastpass.com/posts/notice-of-recent-security-incident)** — encrypted vault backups stolen. The vaults themselves used a real KDF, PBKDF2. The default was 100,100 iterations, but [many older accounts were still at 5,000](https://krebsonsecurity.com/2023/09/experts-fear-crooks-are-cracking-keys-stolen-in-lastpass-breach/), because LastPass had not finished raising the number for them. PBKDF2 isn't memory-hard either, so GPUs can test guesses against such a vault quickly. Several public reports describe attackers cracking subsets of vaults and using the recovered passwords for cryptocurrency theft. Lesson: a memory-hard KDF (Argon2id, scrypt) is meaningfully stronger than PBKDF2 against modern hardware. We use Argon2id.
 
 **[Heartbleed 2014](https://heartbleed.com)** — a memory-disclosure bug in OpenSSL. Not directly about password storage, but it demonstrated a related principle: the bytes of secret material that live in process memory are real and vulnerable. The discipline of `UnlockedVault.close()` clearing the key and the `with` statement minimizing how long the vault stays unlocked is a downstream of this lesson.
 
-**[Yahoo 2013 / 2016](https://en.wikipedia.org/wiki/Yahoo!_data_breaches)** — 3 billion records (the largest breach in history). Passwords stored as **MD5**. By 2016, MD5 was already 20 years past being considered broken for password storage. Lesson: cryptographic agility (the ability to upgrade hash/KDF choices over time) matters. The reason this project stores the KDF parameters *in the vault file* — instead of hard-coding them — is so old vaults can be upgraded later without forcing users to lose data. The `change-password` command exercises that capability.
+**[Yahoo 2013 / 2016](https://en.wikipedia.org/wiki/Yahoo!_data_breaches)** — 3 billion records (the largest breach in history). Passwords stored as **MD5**. MD5 is far too fast to protect a password, and Yahoo had [only begun to replace it with bcrypt](https://help.yahoo.com/kb/SLN27925.html) in the summer of 2013, when the data was stolen. Lesson: cryptographic agility (the ability to upgrade hash/KDF choices over time) matters. The reason this project stores the KDF parameters *in the vault file* — instead of hard-coding them — is so old vaults can be upgraded later without forcing users to lose data. The `change-password` command exercises that capability.
 
 ---
 

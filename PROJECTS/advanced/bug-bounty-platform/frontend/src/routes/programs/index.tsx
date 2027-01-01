@@ -6,11 +6,16 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { usePrograms } from '@/api/hooks'
-import { type Program, STATUS_LABELS } from '@/api/types'
-import { ROUTES } from '@/config'
+import { type ProgramSummary, STATUS_LABELS } from '@/api/types'
+import { PAGINATION, ROUTES } from '@/config'
+import { Pagination } from '@/core/app/pagination'
 import styles from './programs.module.scss'
 
-function ProgramCard({ program }: { program: Program }): React.ReactElement {
+function ProgramCard({
+  program,
+}: {
+  program: ProgramSummary
+}): React.ReactElement {
   return (
     <Link to={ROUTES.PROGRAMS.DETAIL(program.slug)} className={styles.card}>
       <div className={styles.cardHeader}>
@@ -20,7 +25,7 @@ function ProgramCard({ program }: { program: Program }): React.ReactElement {
         </span>
       </div>
       <p className={styles.cardDescription}>
-        {program.description ?? 'No description provided'}
+        {program.excerpt ?? 'No description provided'}
       </p>
       <div className={styles.cardFooter}>
         <span className={styles.sla}>
@@ -32,8 +37,8 @@ function ProgramCard({ program }: { program: Program }): React.ReactElement {
 }
 
 export function Component(): React.ReactElement {
-  const [page, setPage] = useState(1)
-  const { data, isLoading, error } = usePrograms(page, 20)
+  const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
+  const { data, isLoading, error } = usePrograms(page, PAGINATION.DEFAULT_SIZE)
 
   if (isLoading) {
     return (
@@ -57,7 +62,6 @@ export function Component(): React.ReactElement {
 
   const programs = data?.items ?? []
   const total = data?.total ?? 0
-  const totalPages = Math.ceil(total / 20)
 
   return (
     <div className={styles.page}>
@@ -69,7 +73,7 @@ export function Component(): React.ReactElement {
           </p>
         </div>
 
-        {programs.length === 0 ? (
+        {total === 0 ? (
           <div className={styles.empty}>
             <p>No programs available yet</p>
           </div>
@@ -81,29 +85,7 @@ export function Component(): React.ReactElement {
               ))}
             </div>
 
-            {totalPages > 1 && (
-              <div className={styles.pagination}>
-                <button
-                  type="button"
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page === 1}
-                  className={styles.pageButton}
-                >
-                  Previous
-                </button>
-                <span className={styles.pageInfo}>
-                  Page {page} of {totalPages}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={page === totalPages}
-                  className={styles.pageButton}
-                >
-                  Next
-                </button>
-              </div>
-            )}
+            <Pagination page={page} total={total} onChange={setPage} />
           </>
         )}
       </div>

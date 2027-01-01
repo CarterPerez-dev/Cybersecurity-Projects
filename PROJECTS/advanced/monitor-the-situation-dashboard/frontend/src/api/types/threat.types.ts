@@ -8,9 +8,6 @@ export const ransomwareVictimSchema = z.object({
   group_name: z.string(),
   discovered: z.string(),
   country: z.string().optional(),
-  activity: z.string().optional(),
-  website: z.string().optional(),
-  description: z.string().optional(),
 })
 
 export type RansomwareVictim = z.infer<typeof ransomwareVictimSchema>
@@ -85,12 +82,16 @@ export const bgpHijackSchema = z.object({
   duration: z.number().optional(),
   confidenceScore: z.number().optional(),
   hijackerAsn: z.number().optional(),
+  hijackerCountry: z.string().optional(),
   victimAsns: z.array(z.number()).nullable().optional(),
   prefixes: z.array(z.string()).optional(),
   enrichment: bgpHijackEnrichmentSchema.optional(),
 })
 
 export type BgpHijack = z.infer<typeof bgpHijackSchema>
+
+export const hijackCountry = (hijack: BgpHijack): string | undefined =>
+  hijack.hijackerCountry || hijack.enrichment?.country
 
 export const isValidBgpHijack = (data: unknown): data is BgpHijack => {
   if (data === null || data === undefined || typeof data !== 'object')

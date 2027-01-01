@@ -6,6 +6,7 @@ package proxy
 import (
 	"io"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -45,7 +46,47 @@ func TestDeliveryCountsOnlyTheWatchedTarget(t *testing.T) {
 	if count, _ := p.FaultConnections(); count != 0 {
 		t.Fatal("fault delivery survived disarm")
 	}
-	if count, _ := p.TargetConnections(); count != 1 {
+	if count, _ := p.TargetUses(); count != 1 {
 		t.Fatal("baseline counter was reset with the fault")
+	}
+}
+
+func TestATargetThatKeepsItsConnectionIsCountedWheneverItUsesIt(
+	t *testing.T,
+) {
+	const target = "127.0.0.2"
+
+	p := through(t)
+	if err := p.WatchSources([]string{target}); err != nil {
+		t.Fatal(err)
+	}
+
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(target)}}
+	client := &http.Client{
+		Timeout:   probeWait,
+		Transport: &http.Transport{DialContext: dialer.DialContext},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+
+	uses := int64(0)
+	for request := range 3 {
+		response, err := client.Get("http://" + p.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+
+		before := uses
+		if uses, _ = p.TargetUses(); uses <= before {
+			t.Errorf(
+				"%d uses before request %d and %d after it",
+				before, request, uses,
+			)
+		}
+	}
+
+	if accepted := p.Counts().Accepted; accepted != 1 {
+		t.Fatalf("%d connections, so this is not the case under test", accepted)
 	}
 }

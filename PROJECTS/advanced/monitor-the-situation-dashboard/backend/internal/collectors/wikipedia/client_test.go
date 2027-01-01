@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,4 +40,39 @@ func TestClient_FetchDecodesITNResponse(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, resp.RevID)
 	require.NotEmpty(t, resp.HTML)
+}
+
+func fetchEditTime(t *testing.T, answer string) (time.Time, error) {
+	t.Helper()
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/w/api.php", r.URL.Path)
+			require.Equal(t, "query", r.URL.Query().Get("action"))
+			require.Equal(t, "1393386587", r.URL.Query().Get("revids"))
+			_, _ = w.Write([]byte(answer))
+		}),
+	)
+	defer srv.Close()
+	return wikipedia.NewClient(wikipedia.ClientConfig{BaseURL: srv.URL}).
+		FetchEditTime(t.Context(), 1393386587)
+}
+
+func TestClient_ReadsWhenARevisionWasEdited(t *testing.T) {
+	recorded, err := os.ReadFile("testdata/revision_december.json")
+	require.NoError(t, err)
+	editedAt, err := fetchEditTime(t, string(recorded))
+	require.NoError(t, err)
+	require.Equal(t,
+		time.Date(2026, 12, 26, 13, 42, 13, 0, time.UTC), editedAt)
+
+	for _, answer := range []string{
+		`{"error":{"code":"ratelimited","info":"Slow down."}}`,
+		`{"batchcomplete":true,"query":{"badrevids":{"1393386587":{
+			"revid":1393386587,"missing":true}}}}`,
+		`{"batchcomplete":true,"query":{"pages":[{"pageid":482256}]}}`,
+		strings.Replace(string(recorded), "timestamp", "renamed", 1),
+	} {
+		_, err := fetchEditTime(t, answer)
+		require.ErrorContains(t, err, "revision 1393386587: no time", answer)
+	}
 }

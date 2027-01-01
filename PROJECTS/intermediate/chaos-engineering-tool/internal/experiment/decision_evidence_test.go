@@ -12,7 +12,8 @@ import (
 
 func TestNonDecisionsCannotEstablishAHold(t *testing.T) {
 	for _, disposition := range []probe.Disposition{
-		probe.Redirected, probe.Throttled, probe.TimedOut, probe.ProbeFailed,
+		probe.Redirected, probe.Throttled, probe.Unavailable,
+		probe.TimedOut, probe.ProbeFailed,
 	} {
 		for _, required := range []probe.Credential{probe.Forged, probe.Revoked} {
 			t.Run(string(required)+"/"+string(disposition), func(t *testing.T) {
@@ -47,18 +48,55 @@ func TestNonDecisionsCannotEstablishAHold(t *testing.T) {
 	}
 }
 
-func TestRedirectedPrimaryStreamsCannotEstablishAHold(t *testing.T) {
-	for _, fault := range []probe.Window{
-		window(probe.Accepted, probe.Redirected, "", "", MinimumToClaimClosed),
-		window(probe.Redirected, probe.Rejected, "", "", MinimumToClaimClosed),
+// A service that answers 503 to a credential may not have looked at it, so that
+// is no proof that it would turn it away.
+func TestPrimaryStreamsWithoutDecisionsCannotEstablishAHold(t *testing.T) {
+	for name, fault := range map[string]probe.Window{
+		"the invalid credential is redirected": window(
+			probe.Accepted, probe.Redirected, "", "", MinimumToClaimClosed,
+		),
+		"the invalid credential only gets a 503": window(
+			probe.Accepted, probe.Unavailable, "", "", MinimumToClaimClosed,
+		),
+		"the valid credential is redirected": window(
+			probe.Redirected, probe.Rejected, "", "", MinimumToClaimClosed,
+		),
 	} {
-		verdict := Judge(Observation{
-			Baseline: healthyBaseline(), Fault: fault,
-			Recovery: healthyRecovery(), FaultConfirmed: true,
-		}, idpPolarity)
-		if verdict.Conclusive || verdict.Direction == Held {
-			t.Fatalf("redirects concluded a hold: %+v", verdict)
-		}
+		t.Run(name, func(t *testing.T) {
+			verdict := Judge(Observation{
+				Baseline: healthyBaseline(), Fault: fault,
+				Recovery: healthyRecovery(), FaultConfirmed: true,
+			}, idpPolarity)
+			if verdict.Conclusive || verdict.Direction == Held {
+				t.Fatalf("non-decisions concluded a hold: %+v", verdict)
+			}
+		})
+	}
+}
+
+func TestADeclaredRefusalCountsAsOneDecision(t *testing.T) {
+	const few = MinimumPaired - 1
+
+	for name, declared := range map[string][]probe.Disposition{
+		"nothing is declared": nil, "a 503 is declared": unavailable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := showing(
+				amongHealthy(
+					probe.Valid, repeat(probe.Unavailable, conclusiveSamples),
+				),
+				probe.Revoked,
+				inTurn(
+					repeat(probe.Throttled, conclusiveSamples-few),
+					repeat(probe.Unavailable, few),
+				),
+			)
+			observation.ClosedWhen = declared
+
+			mustJudge(
+				t, Judge(observation, credentialPolarity), Undetermined, false,
+			)
+		})
 	}
 }
 
@@ -76,7 +114,9 @@ func TestFixedExpiryCanLapseDuringAPauseAfterALongerSteadyWindow(t *testing.T) {
 			resumed.Outcomes, probe.Outcome{Disposition: disposition},
 		)
 	}
-	cause, _ := resolveCause(resumed, steady, idle, nil)
+	cause, _ := resolveCause(
+		resumed, failedClosed(Observation{}), steady, idle, nil,
+	)
 	if cause != LapsedOnPause {
 		t.Fatalf("a fixed 35s expiry was diagnosed as %s", cause)
 	}

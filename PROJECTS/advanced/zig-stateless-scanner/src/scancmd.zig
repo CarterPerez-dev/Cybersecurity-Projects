@@ -12,14 +12,17 @@ const tx = @import("tx");
 const rx = @import("rx");
 const dedup = @import("dedup");
 const netutil = @import("netutil");
+const nexthop = @import("nexthop");
+const nftables = @import("nftables");
+const options = @import("options");
 const output = @import("output");
+const rawsock = @import("rawsock");
 const stealth = @import("stealth");
 const service = @import("service");
 const connect = @import("connect");
-const rawprobe = @import("rawprobe");
-const ndp = @import("ndp");
 
-const default_iface = "lo";
+const stop = options.stop;
+
 const default_rate: u64 = 10_000;
 const default_src_port: u16 = 40_000;
 const default_udp_src_span: u16 = 8_192;
@@ -33,26 +36,12 @@ const queue_capacity: usize = 2048;
 const drain_batch: usize = 256;
 const finding_queue_capacity: usize = 256;
 const finding_drain_batch: usize = 64;
-const drain_tick_ns: u64 = 50 * ns_per_ms;
+const idle_tick_ns: u64 = 1 * ns_per_ms;
 const render_tick_interactive_ns: u64 = 125 * ns_per_ms;
 const render_tick_plain_ns: u64 = 1_000 * ns_per_ms;
-const rx_hard_cap_floor_ns: u64 = 60 * ns_per_sec;
 const min_dashboard_cols: u16 = 64;
 
-const need_cap_hint =
-    "scan: need CAP_NET_RAW + CAP_NET_ADMIN. Grant once, then re-run (no sudo):\n" ++
-    "  sudo setcap cap_net_raw,cap_net_admin=eip ./zig-out/bin/zingela\nSkipping.\n";
-
-const concurrency_hint =
-    "scan: this system cannot launch concurrent TX/RX (needs >= 2 worker threads).\n";
-
-const authorized_warning =
-    "scan: stealth/evasion features require explicit authorization.\n" ++
-    "Re-run with --authorized-scan ONLY against systems you own or are\n" ++
-    "contractually authorized to test. Unauthorized scanning is a crime\n" ++
-    "under the CFAA and equivalent statutes worldwide.\n\n" ++
-    "  stealth flags: --os-template --scan-type --jitter --source-port-rotation --decoys --suppress-rst\n\n" ++
-    stealth.omitted_help ++ "\n";
+const concurrency_hint = "scan: this system cannot launch concurrent TX/RX (needs >= 2 worker threads).";
 
 const TxSink = struct {
     backend: *packet_io.Backend,
@@ -68,6 +57,14 @@ const TxSink = struct {
 
     pub fn kick(self: *TxSink) void {
         self.backend.kick();
+    }
+
+    pub fn pending(self: *const TxSink) u64 {
+        return self.backend.pending();
+    }
+
+    pub fn lost(self: *const TxSink) u64 {
+        return self.backend.lost();
     }
 };
 
@@ -87,77 +84,87 @@ const FindingSink = struct {
     }
 };
 
-fn txWorkerImpl(
-    engine: *targets.Engine,
-    tmpl: anytype,
-    bucket: *ratelimit.TokenBucket,
-    sink: *TxSink,
-    max_packets: u64,
-    budget_ns: u64,
-    tx_done: *std.atomic.Value(bool),
-) u64 {
-    var clock = netutil.RealClock{};
-    const deadline_ns = clock.now() +| budget_ns;
-    const sent = tx.run(engine, tmpl, bucket, sink, &clock, max_packets, deadline_ns);
-    tx_done.store(true, .release);
-    return sent;
+fn UntilStopped(comptime Engine: type) type {
+    return struct {
+        engine: *Engine,
+        stopped: *const std.atomic.Value(bool),
+
+        pub fn next(self: *@This()) @TypeOf(Engine.next(undefined)) {
+            return if (self.stopped.load(.monotonic)) null else self.engine.next();
+        }
+    };
 }
 
-fn txWorkerTcp(engine: *targets.Engine, tmpl: *const template.SynTemplate, bucket: *ratelimit.TokenBucket, sink: *TxSink, max_packets: u64, budget_ns: u64, tx_done: *std.atomic.Value(bool)) u64 {
-    return txWorkerImpl(engine, tmpl, bucket, sink, max_packets, budget_ns, tx_done);
+fn TxWorker(comptime Engine: type, comptime Template: type) type {
+    return struct {
+        fn run(
+            engine: *Engine,
+            tmpl: *const Template,
+            bucket: *ratelimit.TokenBucket,
+            sink: *TxSink,
+            max_targets: u64,
+            stopped: *const std.atomic.Value(bool),
+            tx_done: *std.atomic.Value(bool),
+        ) void {
+            var clock = netutil.RealClock{};
+            var supply = UntilStopped(Engine){ .engine = engine, .stopped = stopped };
+            const sent = tx.run(&supply, tmpl, bucket, sink, &clock, max_targets, tx.default_stall_ns);
+            sink.sent.store(sent, .monotonic);
+            tx_done.store(true, .release);
+        }
+    };
 }
 
-fn txWorkerUdp(engine: *targets.Engine, tmpl: *const udp.UdpTemplate, bucket: *ratelimit.TokenBucket, sink: *TxSink, max_packets: u64, budget_ns: u64, tx_done: *std.atomic.Value(bool)) u64 {
-    return txWorkerImpl(engine, tmpl, bucket, sink, max_packets, budget_ns, tx_done);
-}
-
-fn rxWorkerTcp(receiver: *rx.Receiver, clf: rx.TcpClassifier, dd: *dedup.Dedup, sink: *rx.QueueSink, rx_done: *std.atomic.Value(bool)) void {
-    rx.run(receiver, clf, dd, sink);
-    rx_done.store(true, .release);
-}
-
-fn rxWorkerUdp(receiver: *rx.Receiver, ck: cookie.Cookie, base: u16, span: u16, dd: *dedup.Dedup, sink: *rx.QueueSink, rx_done: *std.atomic.Value(bool)) void {
-    rx.run(receiver, rx.UdpClassifier{ .ck = ck, .base = base, .span = span }, dd, sink);
-    rx_done.store(true, .release);
+fn RxWorker(comptime Classifier: type) type {
+    return struct {
+        fn run(receiver: *rx.Receiver, clf: Classifier, dd: *dedup.Dedup, sink: *rx.QueueSink, rx_done: *std.atomic.Value(bool)) void {
+            rx.run(receiver, clf, dd, sink);
+            rx_done.store(true, .release);
+        }
+    };
 }
 
 fn svcWorker(
     engine: *service.Engine,
-    socket: *service.Socket,
+    socket: *rawsock.Socket,
     sink: service.Sink,
-    tx_done: *std.atomic.Value(bool),
     drain_window_ns: u64,
-    hard_cap_ns: u64,
+    stopped: *const std.atomic.Value(bool),
+    tx_done: *const std.atomic.Value(bool),
     svc_done: *std.atomic.Value(bool),
 ) void {
-    service.run(engine, socket, sink, tx_done, drain_window_ns, hard_cap_ns);
+    var clock = netutil.RealClock{};
+    service.run(engine, socket, service.rawSender(socket), sink, &clock, tx_done, stopped, drain_window_ns);
     svc_done.store(true, .release);
+}
+
+fn serviceRow(f: *const service.Finding) output.ServiceRow {
+    return .{
+        .ip = f.ip,
+        .port = f.port,
+        .service = f.info.service,
+        .info = f.info.infoSlice(),
+        .tls = f.info.tls,
+    };
 }
 
 fn drainFindings(
     io: std.Io,
     queue: *std.Io.Queue(service.Finding),
     buf: []service.Finding,
-    findings: *std.ArrayList(service.Finding),
     dd: *dedup.Dedup,
-    allocator: std.mem.Allocator,
-    json_out: ?*std.Io.Writer,
-) void {
+    findings: *std.ArrayList(service.Finding),
+    results: *output.Results,
+) usize {
+    var moved: usize = 0;
     while (true) {
-        const n = queue.get(io, buf, 0) catch return;
-        if (n == 0) return;
-        for (buf[0..n]) |f| {
-            if (!dd.insert(service.connKey(f.ip, f.port))) continue;
-            findings.append(allocator, f) catch continue;
-            if (json_out) |w| output.emitServiceJson(w, .{
-                .ip = f.ip,
-                .port = f.port,
-                .service = f.info.service,
-                .info = f.info.infoSlice(),
-                .tls = f.info.tls,
-            }) catch {};
+        const n = queue.get(io, buf, 0) catch return moved;
+        moved += n;
+        for (buf[0..n]) |*f| {
+            if (!dd.insert(service.connKey(f.ip, f.port)) or results.failure != null) continue;
+            results.note(if (results.json) |out| output.emitServiceJson(out, serviceRow(f)) else findings.append(results.gpa, f.*));
         }
-        if (n < buf.len) return;
+        if (n < buf.len) return moved;
     }
 }
 
@@ -166,48 +173,13 @@ fn findingLess(_: void, a: service.Finding, b: service.Finding) bool {
     return a.port < b.port;
 }
 
-fn renderServiceTable(out: *std.Io.Writer, level: output.ColorLevel, allocator: std.mem.Allocator, items: []service.Finding) !void {
-    const rows = try allocator.alloc(output.ServiceRow, items.len);
-    for (items, 0..) |*f, i| rows[i] = .{
-        .ip = f.ip,
-        .port = f.port,
-        .service = f.info.service,
-        .info = f.info.infoSlice(),
-        .tls = f.info.tls,
-    };
-    try output.renderServices(out, level, rows);
-}
-
-fn absorb(
-    batch: []const rx.Result,
-    found: *std.ArrayList(rx.Result),
-    allocator: std.mem.Allocator,
-    stats: *output.Stats,
-    json_out: ?*std.Io.Writer,
-    proto: []const u8,
-) void {
-    for (batch) |r| {
-        found.append(allocator, r) catch continue;
-        stats.record(r.state);
-        if (json_out) |w| output.emitJson(w, r, proto) catch {};
-    }
-}
-
-fn drainQueue(
-    io: std.Io,
-    queue: *std.Io.Queue(rx.Result),
-    buf: []rx.Result,
-    found: *std.ArrayList(rx.Result),
-    allocator: std.mem.Allocator,
-    stats: *output.Stats,
-    json_out: ?*std.Io.Writer,
-    proto: []const u8,
-) void {
+fn drainQueue(io: std.Io, queue: *std.Io.Queue(rx.Result), buf: []rx.Result, results: *output.Results) usize {
+    var moved: usize = 0;
     while (true) {
-        const n = queue.get(io, buf, 0) catch return;
-        if (n == 0) return;
-        absorb(buf[0..n], found, allocator, stats, json_out, proto);
-        if (n < buf.len) return;
+        const n = queue.get(io, buf, 0) catch return moved;
+        moved += n;
+        for (buf[0..n]) |r| results.add(r);
+        if (n < buf.len) return moved;
     }
 }
 
@@ -219,721 +191,453 @@ fn terminalCols(fd: i32) ?u16 {
     return ws.col;
 }
 
-fn txWorkerV6(engine: *targets.Engine6, tmpl: *const template.SynTemplate6, bucket: *ratelimit.TokenBucket, sink: *TxSink, max_packets: u64, budget_ns: u64, tx_done: *std.atomic.Value(bool)) u64 {
-    var clock = netutil.RealClock{};
-    const deadline_ns = clock.now() +| budget_ns;
-    const sent = tx.runV6(engine, tmpl, bucket, sink, &clock, max_packets, deadline_ns);
-    tx_done.store(true, .release);
-    return sent;
-}
-
-fn rxWorkerV6(receiver: *rx.Receiver, clf: rx.TcpClassifier6, dd: *dedup.Dedup, sink: *rx.QueueSink, rx_done: *std.atomic.Value(bool)) void {
-    rx.run(receiver, clf, dd, sink);
-    rx_done.store(true, .release);
-}
-
-fn resolveV6Gateway(io: std.Io, args: []const []const u8, ifname: []const u8, src_ip6: [16]u8, src_mac: [6]u8, derr: *std.Io.Writer) !?[6]u8 {
-    _ = io;
-    if (netutil.getFlag(args, "--gw-mac")) |m| return try netutil.parseMac(m);
-    const next_hop = if (netutil.getFlag(args, "--gw-ip6")) |g| try netutil.parseIpv6(g) else netutil.defaultGateway6(ifname) orelse {
-        try derr.writeAll("scan: IPv6 raw scan needs a next hop: pass --gw-mac <mac>, or --gw-ip6 <addr> to resolve it via NDP\n");
-        try derr.flush();
-        return null;
-    };
-    return ndp.resolve(ifname, src_ip6, src_mac, next_hop, 1500) catch |e| {
-        try derr.print("scan: NDP neighbor resolution failed ({s}); pass --gw-mac explicitly\n", .{@errorName(e)});
-        try derr.flush();
-        return null;
-    };
-}
-
-fn runV6Scan(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8, env: *std.process.Environ.Map, target_text: []const u8, ifname: []const u8, rate: u64, backend_choice: packet_io.Choice, derr: *std.Io.Writer) !void {
-    var obuf: [4096]u8 = undefined;
-    var ow = std.Io.File.stdout().writer(io, &obuf);
-    const out = &ow.interface;
-
-    if (netutil.hasFlag(args, "--udp")) {
-        try derr.writeAll("scan: IPv6 UDP scanning is not supported yet; run a TCP SYN scan or --connect\n");
-        try derr.flush();
-        return;
-    }
-    if (netutil.getFlag(args, "--scan-type") != null or netutil.getFlag(args, "--os-template") != null or
-        netutil.getFlag(args, "--decoys") != null or netutil.getFlag(args, "--jitter") != null or
-        netutil.hasFlag(args, "--source-port-rotation"))
-    {
-        try derr.writeAll("  note: stealth/scan-type options are not yet wired for IPv6; running a plain SYN scan\n");
-    }
-
-    const ports = if (netutil.getFlag(args, "--ports")) |p| try netutil.parsePorts(allocator, p) else try allocator.dupe(u16, &default_tcp_ports);
-    const src_port = if (netutil.getFlag(args, "--src-port")) |p| try std.fmt.parseInt(u16, p, 10) else default_src_port;
-    const wait_ms = if (netutil.getFlag(args, "--wait")) |w| try std.fmt.parseInt(i32, w, 10) else default_wait_ms;
-    const json = netutil.hasFlag(args, "--json");
-    const max_hosts = if (netutil.getFlag(args, "--max-hosts")) |m| try std.fmt.parseInt(u64, m, 10) else targets.default_max_hosts6;
-
-    var seed: u64 = undefined;
-    if (netutil.getFlag(args, "--seed")) |s| {
-        seed = try std.fmt.parseInt(u64, s, 10);
-    } else {
-        var seed_bytes: [8]u8 = undefined;
-        try io.randomSecure(&seed_bytes);
-        seed = std.mem.readInt(u64, &seed_bytes, .little);
-    }
-
-    const src_ip6 = if (netutil.getFlag(args, "--src-ip6")) |s| try netutil.parseIpv6(s) else netutil.resolveSrcIp6(ifname) catch {
-        try derr.print("scan: no IPv6 source address on '{s}' (assign one, or pass --src-ip6 <addr>)\n", .{ifname});
-        try derr.flush();
-        return;
-    };
-    const src_mac = try netutil.resolveSrcMac(ifname);
-    const gw_mac = (try resolveV6Gateway(io, args, ifname, src_ip6, src_mac, derr)) orelse return;
-
-    const cidr = targets.parseCidr6(target_text) catch |e| {
-        try derr.print("scan: invalid IPv6 target '{s}' ({s})\n", .{ target_text, @errorName(e) });
-        try derr.flush();
-        return;
-    };
-    var eng = targets.Engine6.init(allocator, cidr, ports, seed, max_hosts) catch |e| switch (e) {
-        error.PrefixTooLarge => {
-            try derr.print("scan: IPv6 prefix '{s}' is too large to enumerate (over --max-hosts {d}); narrow the prefix or raise --max-hosts\n", .{ target_text, max_hosts });
-            try derr.flush();
-            return;
-        },
-        else => return e,
-    };
-    defer eng.deinit();
-    const count = if (netutil.getFlag(args, "--count")) |c| try std.fmt.parseInt(u64, c, 10) else eng.total;
-
-    const ck = try cookie.Cookie.random(io);
-    const tmpl = template.SynTemplate6.init(.{
-        .src_mac = src_mac,
-        .dst_mac = gw_mac,
-        .src_ip = src_ip6,
-        .src_port = src_port,
-        .cookie = ck,
-    });
-    var bucket = ratelimit.TokenBucket.init(rate, rate);
-
-    const choice = output.parseColorChoice(netutil.getFlag(args, "--color"));
-    const out_level = output.envLevel(io, std.Io.File.stdout(), env, choice);
-    const err_level = output.envLevel(io, std.Io.File.stderr(), env, choice);
-    const stderr_tty = std.Io.File.stderr().isTty(io) catch false;
-    const wide_enough = if (terminalCols(2)) |c| c >= min_dashboard_cols else true;
-    const interactive = stderr_tty and wide_enough;
-
-    const dash_total = @min(count, eng.total);
-    const drain_window_ns: u64 = @as(u64, @intCast(@max(wait_ms, 0))) * ns_per_ms;
-    const est_tx_ns: u64 = if (rate > 0) (dash_total / rate) *| ns_per_sec else rx_hard_cap_floor_ns;
-    const tx_budget_ns: u64 = (est_tx_ns *| 4) +| rx_hard_cap_floor_ns;
-    const hard_cap_ns: u64 = tx_budget_ns +| drain_window_ns;
-
-    var backend = packet_io.select(allocator, ifname, backend_choice, .{}, .{}, derr) catch |err| switch (err) {
-        error.NeedCapNetRaw => {
-            try derr.writeAll(need_cap_hint);
-            try derr.flush();
-            return;
-        },
-        error.XdpNotCompiledIn => {
-            try derr.writeAll("scan: --backend xdp needs a build with -Dxdp\n");
-            try derr.flush();
-            return;
-        },
-        else => return err,
-    };
-    defer backend.close();
-    try derr.print("  using {s}\n", .{packet_io.kindLabel(backend.kind())});
-
-    var tx_done = std.atomic.Value(bool).init(false);
-    var rx_done = std.atomic.Value(bool).init(false);
-
-    var receiver = rx.Receiver.open(ifname, rx.ETH_P_IPV6, &tx_done, drain_window_ns, hard_cap_ns) catch |err| switch (err) {
-        error.NeedCapNetRaw => {
-            try derr.writeAll(need_cap_hint);
-            try derr.flush();
-            return;
-        },
-        else => return err,
-    };
-    defer receiver.close();
-
-    var dd = try dedup.Dedup.init(allocator, dedup_capacity);
-    defer dd.deinit();
-    var qbuf: [queue_capacity]rx.Result = undefined;
-    var queue = std.Io.Queue(rx.Result).init(&qbuf);
-
-    var found_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer found_arena.deinit();
-    const found_alloc = found_arena.allocator();
-    var found: std.ArrayList(rx.Result) = .empty;
-
-    var stats: output.Stats = .{};
-    const json_out: ?*std.Io.Writer = if (json) out else null;
-
-    try derr.print("zingela  SYN scan (IPv6)  target {s}  iface {s}  rate {d} pps  ports {d}\n", .{ target_text, ifname, rate, ports.len });
-    try derr.flush();
-
-    var clock = netutil.RealClock{};
-    const t0 = clock.now();
-
-    var tx_sink = TxSink{ .backend = &backend, .sent = &stats.sent.v };
-    var rx_sink = rx.QueueSink{ .queue = &queue, .io = io };
-
-    var tx_fut = (io.concurrent(txWorkerV6, .{ &eng, &tmpl, &bucket, &tx_sink, count, tx_budget_ns, &tx_done })) catch {
-        try derr.writeAll(concurrency_hint);
-        try derr.flush();
-        return;
-    };
-    var rx_fut = (io.concurrent(rxWorkerV6, .{ &receiver, rx.TcpClassifier6{ .ck = ck }, &dd, &rx_sink, &rx_done })) catch {
-        _ = tx_fut.await(io);
-        try derr.writeAll(concurrency_hint);
-        try derr.flush();
-        return;
-    };
-
-    var dash = output.Dashboard.init(err_level, interactive, dash_total);
-    const render_interval_ns: u64 = if (interactive) render_tick_interactive_ns else render_tick_plain_ns;
-    var drain_buf: [drain_batch]rx.Result = undefined;
-    var last_render: u64 = 0;
-
-    while (!(tx_done.load(.acquire) and rx_done.load(.acquire))) {
-        drainQueue(io, &queue, drain_buf[0..], &found, found_alloc, &stats, json_out, "tcp");
-        if (json) out.flush() catch {};
-        const now = clock.now();
-        if (last_render == 0 or now -| last_render >= render_interval_ns) {
-            dash.render(derr, &stats, now -| t0) catch {};
-            last_render = now;
-        }
-        clock.sleepNs(drain_tick_ns);
-    }
-
-    const sent = tx_fut.await(io);
-    rx_fut.await(io);
-    queue.close(io);
-    drainQueue(io, &queue, drain_buf[0..], &found, found_alloc, &stats, json_out, "tcp");
-    if (json) out.flush() catch {};
-    dash.render(derr, &stats, clock.now() -| t0) catch {};
-
-    var open_n: u64 = 0;
-    var closed_n: u64 = 0;
-    var filtered_n: u64 = 0;
-    var unfiltered_n: u64 = 0;
-    for (found.items) |r| switch (r.state) {
-        .open => open_n += 1,
-        .closed => closed_n += 1,
-        .filtered => filtered_n += 1,
-        .unfiltered => unfiltered_n += 1,
-    };
-
-    if (!json) {
-        if (found.items.len > 0) {
-            std.mem.sort(rx.Result, found.items, {}, output.ipPortLess);
-            try out.writeByte('\n');
-            try output.renderTable(out, out_level, found.items);
-            try out.flush();
-        } else {
-            try derr.writeAll("  no open, closed, or filtered responses observed\n");
-            if (sent > 0) try derr.writeAll("  (if a cloud/VM hypervisor is filtering raw sends upstream, retry with --connect)\n");
-        }
-    }
-
-    const elapsed_s = @as(f64, @floatFromInt(clock.now() - t0)) / @as(f64, @floatFromInt(ns_per_sec));
-    try derr.writeByte('\n');
-    try output.renderSummary(derr, err_level, sent, "SYN", ifname, elapsed_s, open_n, closed_n, filtered_n, unfiltered_n, 0);
-    try derr.flush();
-}
-
-fn runConnect(
+const Scan = struct {
     io: std.Io,
-    allocator: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
     args: []const []const u8,
-    env: *std.process.Environ.Map,
-    target_text: []const u8,
-    ifname: []const u8,
-    rate: u64,
+    out: *std.Io.File.Writer,
+    derr: *std.Io.Writer,
+    out_level: output.ColorLevel,
+    err_level: output.ColorLevel,
+    interactive: bool,
+    target: []const u8,
+    backend: ?packet_io.Choice,
     is_udp: bool,
     json: bool,
-    derr: *std.Io.Writer,
-) !void {
-    if (is_udp) {
-        try derr.writeAll("scan: connect mode is TCP-only; --udp is not supported with --backend connect\n");
-        try derr.flush();
-        return;
-    }
-    if (netutil.hasFlag(args, "--banners")) {
-        try derr.writeAll("  note: --banners is unavailable in connect mode; reporting open/closed/filtered only\n");
-    }
+    banners: bool,
+    evasion: stealth.Config,
+    rate: u64,
+    src_port: u16,
+    ports: []const u16,
+    seed: u64,
+    count: ?u64,
 
-    const ports = if (netutil.getFlag(args, "--ports")) |p|
-        try netutil.parsePorts(allocator, p)
-    else
-        try allocator.dupe(u16, &default_tcp_ports);
+    fn start(self: *const Scan, engine: anytype) !u8 {
+        const v6 = @TypeOf(engine) == *targets.Engine6;
+        if (engine.total == 0) return stop(self.derr, options.exit_failed, "scan: " ++ targets.nothing_to_scan, .{self.target});
+        try options.warnIfFast(self.rate, self.derr);
+        const choice = self.backend orelse return self.runConnect(engine);
 
-    var seed: u64 = undefined;
-    if (netutil.getFlag(args, "--seed")) |s| {
-        seed = try std.fmt.parseInt(u64, s, 10);
-    } else {
-        var seed_bytes: [8]u8 = undefined;
-        try io.randomSecure(&seed_bytes);
-        seed = std.mem.readInt(u64, &seed_bytes, .little);
-    }
-
-    const concurrency = if (netutil.getFlag(args, "--concurrency")) |c| try std.fmt.parseInt(usize, c, 10) else connect.default_concurrency;
-    const timeout_ms = if (netutil.getFlag(args, "--connect-timeout")) |t| try std.fmt.parseInt(u64, t, 10) else connect.default_timeout_ms;
-    const max_hosts = if (netutil.getFlag(args, "--max-hosts")) |m| try std.fmt.parseInt(u64, m, 10) else targets.default_max_hosts6;
-
-    const choice = output.parseColorChoice(netutil.getFlag(args, "--color"));
-    const out_level = output.envLevel(io, std.Io.File.stdout(), env, choice);
-    const err_level = output.envLevel(io, std.Io.File.stderr(), env, choice);
-    const stderr_tty = std.Io.File.stderr().isTty(io) catch false;
-    const wide_enough = if (terminalCols(2)) |c| c >= min_dashboard_cols else true;
-    const interactive = stderr_tty and wide_enough;
-    try derr.flush();
-
-    if (std.mem.indexOfScalar(u8, target_text, ':') != null) {
-        const cidr = targets.parseCidr6(target_text) catch |e| {
-            try derr.print("scan: invalid IPv6 target '{s}' ({s})\n", .{ target_text, @errorName(e) });
-            try derr.flush();
-            return;
+        var search = nexthop.Search{ .first = engine.first(), .hosts = engine.hosts, .pins = try .fromArgs(self.args) };
+        const path = search.run() catch |e| {
+            try self.derr.writeAll("scan: ");
+            try search.explain(e, self.derr);
+            const raw_cannot_work = e == error.NeedCapNetRaw or e == error.NoNeighbor or e == error.NotEthernet;
+            if (choice != .auto or !raw_cannot_work) {
+                try self.derr.flush();
+                return options.exit_failed;
+            }
+            if (options.unsuitable(self.args, if (v6) .connect6 else .connect4)) |option|
+                return stop(self.derr, options.exit_failed, "  not falling back to connect(), which cannot honor {s}", .{option.name});
+            try self.derr.writeAll("  falling back to an unprivileged connect scan (--connect selects it directly)\n");
+            try self.derr.flush();
+            return self.runConnect(engine);
         };
-        var eng = targets.Engine6.init(allocator, cidr, ports, seed, max_hosts) catch |e| switch (e) {
-            error.PrefixTooLarge => {
-                try derr.print("scan: IPv6 prefix '{s}' is too large to enumerate (over --max-hosts {d}); narrow the prefix or raise --max-hosts\n", .{ target_text, max_hosts });
-                try derr.flush();
-                return;
-            },
-            else => return e,
+
+        const ck = try cookie.Cookie.random(self.io);
+        if (v6) {
+            const tmpl = template.SynTemplate6.init(.{
+                .src_mac = path.link.mac,
+                .dst_mac = path.hop_mac,
+                .src_ip = path.src.v6,
+                .src_port = self.src_port,
+                .cookie = ck,
+            });
+            return self.sweep(engine, &tmpl, rx.TcpClassifier6{ .ck = ck }, &path, choice, null);
+        }
+        if (self.is_udp) {
+            const span: u16 = @intCast(@min(@as(u32, default_udp_src_span), 65536 - @as(u32, self.src_port)));
+            const tmpl = udp.UdpTemplate.init(.{
+                .src_mac = path.link.mac,
+                .dst_mac = path.hop_mac,
+                .src_ip = path.src.v4,
+                .src_port_base = self.src_port,
+                .src_port_span = span,
+                .cookie = ck,
+            });
+            return self.sweep(engine, &tmpl, rx.UdpClassifier{ .ck = ck, .base = self.src_port, .span = span }, &path, choice, null);
+        }
+
+        const evasion = self.evasion;
+        const rot_span: u16 = if (evasion.rotate) @intCast(@min(@as(u32, evasion.rotate_span), 65536 - @as(u32, self.src_port))) else 0;
+        const tmpl = template.SynTemplate.init(.{
+            .src_mac = path.link.mac,
+            .dst_mac = path.hop_mac,
+            .src_ip = path.src.v4,
+            .src_port = self.src_port,
+            .cookie = ck,
+            .profile = evasion.profile,
+            .scan = evasion.scan,
+            .rotate = evasion.rotate,
+            .rotate_base = self.src_port,
+            .rotate_span = rot_span,
+            .decoys = evasion.decoys,
+        });
+        const guard = if (evasion.suppress_rst or self.banners) try self.suppressResets(path.src.v4, rot_span) else null;
+        defer if (guard) |g| g.remove();
+        const banner_config: ?service.Config = if (self.banners) .{
+            .cookie = ck,
+            .our_ip = path.src.v4,
+            .src_mac = path.link.mac,
+            .gw_mac = path.hop_mac,
+            .ttl = evasion.profile.ttl(),
+        } else null;
+        return self.sweep(engine, &tmpl, rx.TcpClassifier{ .ck = ck, .scan = evasion.scan }, &path, choice, banner_config);
+    }
+
+    fn suppressResets(self: *const Scan, src_ip: u32, rot_span: u16) !?nftables.RstGuard {
+        const last_port = if (self.evasion.rotate) self.src_port +| (rot_span -| 1) else self.src_port;
+        const guard = nftables.RstGuard.install(src_ip, self.src_port, last_port) catch |e| {
+            try self.derr.print("  note: RST-suppression unavailable, {s}", .{nftables.explain(e)});
+            if (self.banners) try self.derr.writeAll("; banner grabs may be unreliable (the kernel RSTs the SYN-ACK)");
+            try self.derr.writeByte('\n');
+            return null;
         };
-        defer eng.deinit();
-        const count = if (netutil.getFlag(args, "--count")) |c| try std.fmt.parseInt(u64, c, 10) else eng.total;
-        try connect.run(allocator, .{
-            .source = .{ .v6 = &eng },
-            .count = count,
-            .total = @min(count, eng.total),
-            .rate = rate,
+        try self.derr.writeAll("  RST-suppression active (the kernel removes the rule when zingela ends)\n");
+        return guard;
+    }
+
+    fn countOf(self: *const Scan, total: u64) u64 {
+        return @min(self.count orelse total, total);
+    }
+
+    fn runConnect(self: *const Scan, engine: anytype) !u8 {
+        const concurrency = if (netutil.getFlag(self.args, "--concurrency")) |c| try std.fmt.parseInt(usize, c, 10) else connect.default_concurrency;
+        const timeout_ms = if (netutil.getFlag(self.args, "--connect-timeout")) |t| try std.fmt.parseInt(u64, t, 10) else connect.default_timeout_ms;
+        return connect.run(self.gpa, .{
+            .source = if (@TypeOf(engine) == *targets.Engine6) .{ .v6 = engine } else .{ .v4 = engine },
+            .count = self.countOf(engine.total),
+            .rate = self.rate,
             .concurrency = concurrency,
             .timeout_ns = timeout_ms *| ns_per_ms,
-            .out_level = out_level,
-            .err_level = err_level,
-            .interactive = interactive,
-            .json = json,
-            .target_text = target_text,
-            .iface = ifname,
-        });
-        return;
-    }
-
-    const cidr = try targets.parseCidr(target_text);
-    var eng = try targets.Engine.init(allocator, &.{cidr}, ports, seed);
-    defer eng.deinit();
-    const count = if (netutil.getFlag(args, "--count")) |c| try std.fmt.parseInt(u64, c, 10) else eng.total;
-
-    try connect.run(allocator, .{
-        .source = .{ .v4 = &eng },
-        .count = count,
-        .total = @min(count, eng.total),
-        .rate = rate,
-        .concurrency = concurrency,
-        .timeout_ns = timeout_ms *| ns_per_ms,
-        .out_level = out_level,
-        .err_level = err_level,
-        .interactive = interactive,
-        .json = json,
-        .target_text = target_text,
-        .iface = ifname,
-    });
-}
-
-pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8, env: *std.process.Environ.Map) !void {
-    var obuf: [4096]u8 = undefined;
-    var ow = std.Io.File.stdout().writer(io, &obuf);
-    const out = &ow.interface;
-
-    var ebuf: [4096]u8 = undefined;
-    var ew = std.Io.File.stderr().writer(io, &ebuf);
-    const derr = &ew.interface;
-
-    const target_text = netutil.getFlag(args, "--target") orelse {
-        try derr.writeAll("scan: --target <cidr> is required (e.g. --target 10.0.0.0/24)\n");
-        try derr.flush();
-        return;
-    };
-    const ifname = netutil.getFlag(args, "--iface") orelse default_iface;
-    const rate = if (netutil.getFlag(args, "--rate")) |r| try std.fmt.parseInt(u64, r, 10) else default_rate;
-    const src_port = if (netutil.getFlag(args, "--src-port")) |p| try std.fmt.parseInt(u16, p, 10) else default_src_port;
-    const wait_ms = if (netutil.getFlag(args, "--wait")) |w| try std.fmt.parseInt(i32, w, 10) else default_wait_ms;
-    const json = netutil.hasFlag(args, "--json");
-    const is_udp = netutil.hasFlag(args, "--udp");
-    const banners_flag = netutil.hasFlag(args, "--banners");
-
-    const backend_arg = netutil.getFlag(args, "--backend");
-    const connect_mode = netutil.hasFlag(args, "--connect") or
-        (backend_arg != null and std.mem.eql(u8, backend_arg.?, "connect"));
-    if (connect_mode) {
-        return runConnect(io, allocator, args, env, target_text, ifname, rate, is_udp, json, derr);
-    }
-
-    const backend_choice = packet_io.parseChoice(backend_arg) orelse {
-        try derr.writeAll("scan: --backend must be one of auto, xdp, afpacket, connect\n");
-        try derr.flush();
-        return;
-    };
-
-    if (backend_choice == .auto) {
-        const raw_status = rawprobe.probe(ifname);
-        if (raw_status != .ok) {
-            try derr.print("  raw sends unavailable on '{s}' ({s}); falling back to unprivileged connect scan\n", .{ ifname, raw_status.reason() });
-            try derr.writeAll("  (force the raw engine with --backend afpacket, or select it directly with --connect)\n");
-            try derr.flush();
-            return runConnect(io, allocator, args, env, target_text, ifname, rate, is_udp, json, derr);
-        }
-    }
-
-    if (std.mem.indexOfScalar(u8, target_text, ':') != null) {
-        return runV6Scan(io, allocator, args, env, target_text, ifname, rate, backend_choice, derr);
-    }
-
-    var scfg = stealth.parse(allocator, io, args) catch |e| switch (e) {
-        error.AuthorizationRequired => {
-            try derr.writeAll(authorized_warning);
-            try derr.flush();
-            return;
-        },
-        error.BadOsTemplate => {
-            try derr.writeAll("scan: --os-template must be none, masscan, linux, windows, or macos\n");
-            try derr.flush();
-            return;
-        },
-        error.BadScanType => {
-            try derr.writeAll("scan: --scan-type must be syn, fin, null, xmas, maimon, ack, or window\n");
-            try derr.flush();
-            return;
-        },
-        error.BadJitterMode => {
-            try derr.writeAll("scan: --jitter must be poisson or none\n");
-            try derr.flush();
-            return;
-        },
-        error.BadDecoySpec => {
-            try derr.writeAll("scan: --decoys must be comma-separated IPv4 addresses and/or RND:N\n");
-            try derr.flush();
-            return;
-        },
-        error.TooManyDecoys => {
-            try derr.print("scan: at most {d} decoys allowed\n", .{stealth.max_decoys});
-            try derr.flush();
-            return;
-        },
-        error.OutOfMemory => return e,
-    };
-    defer scfg.deinit(allocator);
-
-    if (is_udp and (scfg.profile != .none or scfg.scan != .syn or scfg.rotate or scfg.decoys.len > 0 or scfg.suppress_rst)) {
-        try derr.writeAll("  note: --os-template/--scan-type/--source-port-rotation/--decoys/--suppress-rst apply to TCP scans; ignored for --udp\n");
-    }
-    if (is_udp and banners_flag) {
-        try derr.writeAll("  note: --banners is a TCP feature; ignored for --udp\n");
-    }
-    const banners = banners_flag and !is_udp and scfg.scan == .syn;
-    if (banners_flag and !is_udp and scfg.scan != .syn) {
-        try derr.writeAll("  note: --banners needs a full handshake; ignored for non-SYN scan types\n");
-    }
-
-    const udp_base: u16 = src_port;
-    const udp_span: u16 = @intCast(@min(@as(u32, default_udp_src_span), 65536 - @as(u32, udp_base)));
-    const proto_json: []const u8 = if (is_udp) "udp" else "tcp";
-    const probe_label: []const u8 = if (is_udp) "UDP" else "SYN";
-
-    const ports = if (netutil.getFlag(args, "--ports")) |p|
-        try netutil.parsePorts(allocator, p)
-    else if (is_udp)
-        try allocator.dupe(u16, &default_udp_ports)
-    else
-        try allocator.dupe(u16, &default_tcp_ports);
-    const gw_mac = if (netutil.getFlag(args, "--gw-mac")) |m| try netutil.parseMac(m) else [_]u8{0} ** 6;
-    const src_ip = if (netutil.getFlag(args, "--src-ip")) |s| try netutil.parseIpv4(s) else try netutil.resolveSrcIp(ifname);
-    const src_mac = try netutil.resolveSrcMac(ifname);
-
-    const choice = output.parseColorChoice(netutil.getFlag(args, "--color"));
-    const out_level = output.envLevel(io, std.Io.File.stdout(), env, choice);
-    const err_level = output.envLevel(io, std.Io.File.stderr(), env, choice);
-    const stderr_tty = std.Io.File.stderr().isTty(io) catch false;
-    const wide_enough = if (terminalCols(2)) |c| c >= min_dashboard_cols else true;
-    const interactive = stderr_tty and wide_enough;
-
-    var seed: u64 = undefined;
-    if (netutil.getFlag(args, "--seed")) |s| {
-        seed = try std.fmt.parseInt(u64, s, 10);
-    } else {
-        var seed_bytes: [8]u8 = undefined;
-        try io.randomSecure(&seed_bytes);
-        seed = std.mem.readInt(u64, &seed_bytes, .little);
-    }
-
-    const cidr = try targets.parseCidr(target_text);
-    var eng = try targets.Engine.init(allocator, &.{cidr}, ports, seed);
-    defer eng.deinit();
-    const count = if (netutil.getFlag(args, "--count")) |c| try std.fmt.parseInt(u64, c, 10) else eng.total;
-    const frames_per_probe: u64 = if (is_udp) 1 else 1 + @as(u64, @intCast(scfg.decoys.len));
-    const dash_total = @min(count, eng.total) *| frames_per_probe;
-
-    const ck = try cookie.Cookie.random(io);
-    const rot_span: u16 = if (scfg.rotate) @intCast(@min(@as(u32, scfg.rotate_span), 65536 - @as(u32, src_port))) else 0;
-    const tcp_tmpl = template.SynTemplate.init(.{
-        .src_mac = src_mac,
-        .dst_mac = gw_mac,
-        .src_ip = src_ip,
-        .src_port = src_port,
-        .cookie = ck,
-        .profile = scfg.profile,
-        .scan = scfg.scan,
-        .rotate = scfg.rotate,
-        .rotate_base = src_port,
-        .rotate_span = rot_span,
-        .decoys = scfg.decoys,
-    });
-    const udp_tmpl = udp.UdpTemplate.init(.{
-        .src_mac = src_mac,
-        .dst_mac = gw_mac,
-        .src_ip = src_ip,
-        .src_port_base = udp_base,
-        .src_port_span = udp_span,
-        .cookie = ck,
-    });
-    var bucket = ratelimit.TokenBucket.init(rate, rate);
-    if (scfg.jitter) bucket = bucket.withJitter(seed);
-
-    var backend = packet_io.select(allocator, ifname, backend_choice, .{}, .{}, derr) catch |err| switch (err) {
-        error.NeedCapNetRaw => {
-            try derr.writeAll(need_cap_hint);
-            try derr.flush();
-            return;
-        },
-        error.XdpNotCompiledIn => {
-            try derr.writeAll("scan: --backend xdp needs a build with -Dxdp\n");
-            try derr.flush();
-            return;
-        },
-        else => return err,
-    };
-    defer backend.close();
-    try derr.print("  using {s}\n", .{packet_io.kindLabel(backend.kind())});
-
-    if (scfg.profile != .none or scfg.scan != .syn or scfg.jitter or scfg.rotate or scfg.decoys.len > 0) {
-        try derr.print("  stealth: template={s} scan={s} jitter={s} rotate={s} decoys={d}\n", .{
-            @tagName(scfg.profile),
-            @tagName(scfg.scan),
-            if (scfg.jitter) "on" else "off",
-            if (scfg.rotate) "on" else "off",
-            scfg.decoys.len,
+            .out_level = self.out_level,
+            .err_level = self.err_level,
+            .interactive = self.interactive,
+            .json = self.json,
+            .target_text = self.target,
         });
     }
 
-    var supp: ?stealth.RstSuppressor = null;
-    if ((scfg.suppress_rst or banners) and !is_udp) {
-        const lo = src_port;
-        const hi = if (scfg.rotate) src_port +| (rot_span -| 1) else src_port;
-        supp = stealth.RstSuppressor.install(allocator, io, src_ip, lo, hi) catch |e| blk: {
-            try derr.print("  note: RST-suppression unavailable ({s})", .{@errorName(e)});
-            if (banners) try derr.writeAll("; banner grabs may be unreliable (the kernel RSTs the SYN-ACK)");
-            try derr.writeByte('\n');
-            break :blk null;
-        };
-    }
-    defer if (supp) |*s| s.teardown();
-    if (supp) |*s| {
-        var hbuf: [160]u8 = undefined;
-        try derr.print("  RST-suppression active (cleanup if hard-killed: {s})\n", .{s.cleanupHint(&hbuf)});
+    fn printServices(self: *const Scan, findings: []service.Finding) !void {
+        if (findings.len == 0) return;
+        std.mem.sort(service.Finding, findings, {}, findingLess);
+        const rows = try self.arena.alloc(output.ServiceRow, findings.len);
+        for (rows, findings) |*row, *f| row.* = serviceRow(f);
+        const out = &self.out.interface;
+        try out.writeByte('\n');
+        try output.renderServices(out, self.out_level, rows);
+        try out.flush();
     }
 
-    var tx_done = std.atomic.Value(bool).init(false);
-    var rx_done = std.atomic.Value(bool).init(false);
+    fn sweep(
+        self: *const Scan,
+        engine: anytype,
+        tmpl: anytype,
+        clf: anytype,
+        path: *const nexthop.Path,
+        choice: packet_io.Choice,
+        banner_config: ?service.Config,
+    ) !u8 {
+        const io = self.io;
+        const derr = self.derr;
+        const ifname = path.link.name();
+        const evasion = self.evasion;
+        const probe_label = if (self.is_udp) "UDP" else evasion.scan.label();
+        const count = self.countOf(engine.total);
+        const frames_per_probe: u64 = tmpl.variantCount();
+        const expected = count *| frames_per_probe;
 
-    const drain_window_ns: u64 = @as(u64, @intCast(@max(wait_ms, 0))) * ns_per_ms;
-    const est_tx_ns: u64 = if (rate > 0) (dash_total / rate) *| ns_per_sec else rx_hard_cap_floor_ns;
-    const tx_budget_ns: u64 = (est_tx_ns *| 4) +| rx_hard_cap_floor_ns;
-    const hard_cap_ns: u64 = tx_budget_ns +| drain_window_ns;
+        var bucket = ratelimit.TokenBucket.init(self.rate, self.rate);
+        if (evasion.jitter) bucket = bucket.withJitter(self.seed);
 
-    const banner_wait_ns: u64 = service.default_banner_wait_ns;
-    const svc_drain_window_ns: u64 = @max(drain_window_ns, banner_wait_ns +| ns_per_sec);
-    const svc_hard_cap_ns: u64 = tx_budget_ns +| svc_drain_window_ns;
+        var backend = packet_io.select(self.gpa, ifname, choice, .{}, .{}, derr) catch |e|
+            return stop(derr, options.exit_failed, "scan: cannot send on {s}: {f}", .{ ifname, packet_io.Reason{ .err = e } });
+        defer backend.close();
+        try derr.print("  using {s}\n", .{packet_io.kindLabel(backend.kind())});
 
-    var banners_active = banners;
-    var svc_socket: service.Socket = undefined;
-    var svc_socket_open = false;
-    var svc_engine: ?*service.Engine = null;
-    if (banners_active) {
-        if (service.Socket.open(ifname)) |s| {
-            svc_socket = s;
-            svc_socket_open = true;
-            errdefer svc_socket.close();
-            const svc_eng = try allocator.create(service.Engine);
-            svc_eng.* = service.Engine.init(.{
-                .cookie = ck,
-                .our_ip = src_ip,
-                .src_mac = src_mac,
-                .gw_mac = gw_mac,
-                .banner_wait_ns = banner_wait_ns,
+        if (evasion.profile != .none or evasion.scan != .syn or evasion.jitter or evasion.rotate or evasion.decoys.len > 0) {
+            try derr.print("  stealth: template={s} scan={s} jitter={s} rotate={s} decoys={d}\n", .{
+                @tagName(evasion.profile),
+                @tagName(evasion.scan),
+                if (evasion.jitter) "on" else "off",
+                if (evasion.rotate) "on" else "off",
+                evasion.decoys.len,
             });
-            svc_engine = svc_eng;
-        } else |e| {
-            try derr.print("  note: banner engine socket unavailable ({s}); continuing port-scan only\n", .{@errorName(e)});
-            banners_active = false;
         }
-    }
-    defer if (svc_socket_open) svc_socket.close();
 
-    var fqbuf: [finding_queue_capacity]service.Finding = undefined;
-    var finding_queue = std.Io.Queue(service.Finding).init(&fqbuf);
-    var finding_sink = FindingSink{ .queue = &finding_queue, .io = io };
-    var svc_done = std.atomic.Value(bool).init(true);
-    var findings: std.ArrayList(service.Finding) = .empty;
-    var fdedup = try dedup.Dedup.init(allocator, dedup_capacity);
-    defer fdedup.deinit();
+        var stopped = std.atomic.Value(bool).init(false);
+        var tx_done = std.atomic.Value(bool).init(false);
+        var rx_done = std.atomic.Value(bool).init(false);
 
-    var receiver = rx.Receiver.open(ifname, rx.ETH_P_IP, &tx_done, drain_window_ns, hard_cap_ns) catch |err| switch (err) {
-        error.NeedCapNetRaw => {
-            try derr.writeAll(need_cap_hint);
-            try derr.flush();
-            return;
-        },
-        else => return err,
-    };
-    defer receiver.close();
+        const wait_ms = if (netutil.getFlag(self.args, "--wait")) |w| try std.fmt.parseInt(i32, w, 10) else default_wait_ms;
+        const drain_window_ns: u64 = @as(u64, @intCast(@max(wait_ms, 0))) * ns_per_ms;
 
-    var dd = try dedup.Dedup.init(allocator, dedup_capacity);
-    defer dd.deinit();
+        var svc_socket: ?rawsock.Socket = null;
+        defer if (svc_socket) |s| s.close();
+        var svc_engine: ?*service.Engine = null;
+        if (banner_config) |config| {
+            if (rawsock.Socket.open(ifname, rx.ETH_P_IP)) |s| {
+                svc_socket = s;
+                const svc_eng = try self.arena.create(service.Engine);
+                svc_eng.* = service.Engine.init(config);
+                svc_engine = svc_eng;
+            } else |e| {
+                try derr.print("  note: banner engine socket unavailable ({s}); continuing port-scan only\n", .{@errorName(e)});
+            }
+        }
 
-    var qbuf: [queue_capacity]rx.Result = undefined;
-    var queue = std.Io.Queue(rx.Result).init(&qbuf);
+        var fqbuf: [finding_queue_capacity]service.Finding = undefined;
+        var finding_queue = std.Io.Queue(service.Finding).init(&fqbuf);
+        var finding_sink = FindingSink{ .queue = &finding_queue, .io = io };
+        var svc_done = std.atomic.Value(bool).init(true);
+        var findings: std.ArrayList(service.Finding) = .empty;
+        defer findings.deinit(self.gpa);
+        var fdedup = try dedup.Dedup.init(self.gpa, dedup_capacity);
+        defer fdedup.deinit();
 
-    var found_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer found_arena.deinit();
-    const found_alloc = found_arena.allocator();
-    var found: std.ArrayList(rx.Result) = .empty;
+        const ethertype = if (@TypeOf(engine) == *targets.Engine6) rx.ETH_P_IPV6 else rx.ETH_P_IP;
+        var receiver = rx.Receiver{
+            .socket = try rawsock.Socket.open(ifname, ethertype),
+            .tx_done = &tx_done,
+            .stopped = &stopped,
+            .drain_window_ns = drain_window_ns,
+        };
+        defer receiver.socket.close();
 
-    var stats: output.Stats = .{};
-    const json_out: ?*std.Io.Writer = if (json) out else null;
+        var dd = try dedup.Dedup.init(self.gpa, dedup_capacity);
+        defer dd.deinit();
 
-    try derr.print("zingela  {s} scan  target {s}  iface {s}  rate {d} pps  ports {d}\n", .{ probe_label, target_text, ifname, rate, ports.len });
-    try derr.flush();
+        var qbuf: [queue_capacity]rx.Result = undefined;
+        var queue = std.Io.Queue(rx.Result).init(&qbuf);
 
-    var clock = netutil.RealClock{};
-    const t0 = clock.now();
+        var stats: output.Stats = .{};
+        var results = output.Results{
+            .gpa = self.gpa,
+            .stats = &stats,
+            .proto = if (self.is_udp) "udp" else "tcp",
+            .json = if (self.json) &self.out.interface else null,
+        };
+        defer results.deinit();
 
-    var tx_sink = TxSink{ .backend = &backend, .sent = &stats.sent.v };
-    var rx_sink = rx.QueueSink{ .queue = &queue, .io = io };
-
-    const tx_res = if (is_udp)
-        io.concurrent(txWorkerUdp, .{ &eng, &udp_tmpl, &bucket, &tx_sink, count, tx_budget_ns, &tx_done })
-    else
-        io.concurrent(txWorkerTcp, .{ &eng, &tcp_tmpl, &bucket, &tx_sink, count, tx_budget_ns, &tx_done });
-    var tx_fut = tx_res catch {
-        try derr.writeAll(concurrency_hint);
+        try derr.print("zingela  {s} scan  target {s}  iface {s}  rate {d} pps  ports {d}\n", .{ probe_label, self.target, ifname, self.rate, self.ports.len });
         try derr.flush();
-        return;
-    };
-    const rx_res = if (is_udp)
-        io.concurrent(rxWorkerUdp, .{ &receiver, ck, udp_base, udp_span, &dd, &rx_sink, &rx_done })
-    else
-        io.concurrent(rxWorkerTcp, .{ &receiver, rx.TcpClassifier{ .ck = ck, .scan = scfg.scan }, &dd, &rx_sink, &rx_done });
-    var rx_fut = rx_res catch {
-        _ = tx_fut.await(io);
-        try derr.writeAll(concurrency_hint);
-        try derr.flush();
-        return;
-    };
 
-    const SvcFuture = @typeInfo(@TypeOf(io.concurrent(svcWorker, .{
-        svc_engine orelse undefined, &svc_socket, finding_sink.sink(), &tx_done, svc_drain_window_ns, svc_hard_cap_ns, &svc_done,
-    }))).error_union.payload;
-    var svc_fut: ?SvcFuture = null;
-    if (banners_active) {
-        svc_done.store(false, .release);
-        if (io.concurrent(svcWorker, .{
-            svc_engine.?, &svc_socket, finding_sink.sink(), &tx_done, svc_drain_window_ns, svc_hard_cap_ns, &svc_done,
-        })) |f| {
-            svc_fut = f;
-        } else |_| {
-            svc_done.store(true, .release);
-            banners_active = false;
-            try derr.writeAll("  note: banner engine could not launch a worker thread; continuing port-scan only\n");
+        var clock = netutil.RealClock{};
+        const t0 = clock.now();
+
+        var tx_sink = TxSink{ .backend = &backend, .sent = &stats.sent.v };
+        var rx_sink = rx.QueueSink{ .queue = &queue, .io = io };
+
+        const sendAll = TxWorker(@TypeOf(engine.*), @TypeOf(tmpl.*)).run;
+        const receiveAll = RxWorker(@TypeOf(clf)).run;
+        var tx_fut = io.concurrent(sendAll, .{ engine, tmpl, &bucket, &tx_sink, count, &stopped, &tx_done }) catch
+            return stop(derr, options.exit_failed, concurrency_hint, .{});
+        var rx_fut = io.concurrent(receiveAll, .{ &receiver, clf, &dd, &rx_sink, &rx_done }) catch {
+            stopped.store(true, .monotonic);
+            tx_fut.await(io);
+            return stop(derr, options.exit_failed, concurrency_hint, .{});
+        };
+
+        var svc_fut: ?std.Io.Future(void) = null;
+        if (svc_engine) |svc_eng| {
+            svc_done.store(false, .release);
+            if (io.concurrent(svcWorker, .{ svc_eng, &svc_socket.?, finding_sink.sink(), drain_window_ns, &stopped, &tx_done, &svc_done })) |f| {
+                svc_fut = f;
+            } else |_| {
+                svc_done.store(true, .release);
+                svc_engine = null;
+                try derr.writeAll("  note: banner engine could not launch a worker thread; continuing port-scan only\n");
+            }
         }
-    }
 
-    var dash = output.Dashboard.init(err_level, interactive, dash_total);
-    dash.banners_mode = banners_active;
-    const render_interval_ns: u64 = if (interactive) render_tick_interactive_ns else render_tick_plain_ns;
-    var drain_buf: [drain_batch]rx.Result = undefined;
-    var finding_buf: [finding_drain_batch]service.Finding = undefined;
-    var last_render: u64 = 0;
+        var dash = output.Dashboard.init(self.err_level, self.interactive, expected);
+        dash.banners_mode = svc_engine != null;
+        const render_interval_ns: u64 = if (self.interactive) render_tick_interactive_ns else render_tick_plain_ns;
+        var drain_buf: [drain_batch]rx.Result = undefined;
+        var finding_buf: [finding_drain_batch]service.Finding = undefined;
+        var last_render: u64 = 0;
 
-    while (!(tx_done.load(.acquire) and rx_done.load(.acquire) and svc_done.load(.acquire))) {
-        drainQueue(io, &queue, drain_buf[0..], &found, found_alloc, &stats, json_out, proto_json);
-        if (banners_active) {
-            drainFindings(io, &finding_queue, finding_buf[0..], &findings, &fdedup, found_alloc, json_out);
-            stats.banners.v.store(svc_engine.?.banners.load(.monotonic), .monotonic);
+        while (!(tx_done.load(.acquire) and rx_done.load(.acquire) and svc_done.load(.acquire))) {
+            var moved = drainQueue(io, &queue, &drain_buf, &results);
+            if (svc_engine) |svc_eng| {
+                moved += drainFindings(io, &finding_queue, &finding_buf, &fdedup, &findings, &results);
+                stats.banners.v.store(svc_eng.banners.load(.monotonic), .monotonic);
+            }
+            results.flush();
+            if (results.failure != null) stopped.store(true, .monotonic);
+            const now = clock.now();
+            if (last_render == 0 or now -| last_render >= render_interval_ns) {
+                dash.render(derr, &stats, now -| t0) catch {};
+                last_render = now;
+            }
+            if (moved == 0) clock.sleepNs(idle_tick_ns);
         }
-        if (json) out.flush() catch {};
-        const now = clock.now();
-        if (last_render == 0 or now -| last_render >= render_interval_ns) {
-            dash.render(derr, &stats, now -| t0) catch {};
-            last_render = now;
+
+        tx_fut.await(io);
+        rx_fut.await(io);
+        if (svc_fut) |*f| f.await(io);
+        queue.close(io);
+        _ = drainQueue(io, &queue, &drain_buf, &results);
+        if (svc_engine) |svc_eng| {
+            finding_queue.close(io);
+            _ = drainFindings(io, &finding_queue, &finding_buf, &fdedup, &findings, &results);
+            stats.banners.v.store(svc_eng.banners.load(.monotonic), .monotonic);
         }
-        clock.sleepNs(drain_tick_ns);
-    }
+        results.flush();
 
-    const sent = tx_fut.await(io);
-    rx_fut.await(io);
-    if (svc_fut) |*f| f.await(io);
-    queue.close(io);
-    drainQueue(io, &queue, drain_buf[0..], &found, found_alloc, &stats, json_out, proto_json);
-    if (banners_active) {
-        finding_queue.close(io);
-        drainFindings(io, &finding_queue, finding_buf[0..], &findings, &fdedup, found_alloc, json_out);
-        stats.banners.v.store(svc_engine.?.banners.load(.monotonic), .monotonic);
-    }
-    if (json) out.flush() catch {};
+        dash.render(derr, &stats, clock.now() -| t0) catch {};
 
-    dash.render(derr, &stats, clock.now() -| t0) catch {};
+        results.note(results.print(&self.out.interface, self.out_level));
+        results.note(self.printServices(findings.items));
 
-    var open_n: u64 = 0;
-    var closed_n: u64 = 0;
-    var filtered_n: u64 = 0;
-    var unfiltered_n: u64 = 0;
-    for (found.items) |r| switch (r.state) {
-        .open => open_n += 1,
-        .closed => closed_n += 1,
-        .filtered => filtered_n += 1,
-        .unfiltered => unfiltered_n += 1,
-    };
-
-    if (!json) {
-        if (found.items.len > 0) {
-            std.mem.sort(rx.Result, found.items, {}, output.ipPortLess);
-            try out.writeByte('\n');
-            try output.renderTable(out, out_level, found.items);
-            try out.flush();
-        } else {
+        const sent = stats.sent.v.load(.monotonic);
+        const found = stats.found.v.load(.monotonic);
+        if (!self.json and found == 0) {
             try derr.writeAll("  no open, closed, or filtered responses observed\n");
             if (sent > 0) try derr.writeAll("  (if a cloud/VM hypervisor is filtering raw sends upstream, retry with --connect)\n");
         }
-        if (findings.items.len > 0) {
-            std.mem.sort(service.Finding, findings.items, {}, findingLess);
-            try out.writeByte('\n');
-            try renderServiceTable(out, out_level, found_alloc, findings.items);
-            try out.flush();
+
+        const elapsed_s = @as(f64, @floatFromInt(clock.now() - t0)) / @as(f64, @floatFromInt(ns_per_sec));
+        try derr.writeByte('\n');
+        try output.renderSummary(derr, self.err_level, probe_label, ifname, elapsed_s, &stats);
+        if (results.failure) |e| return stop(derr, options.exit_failed, output.cannot_record, .{output.cause(e, self.out)});
+        const silent = sent / frames_per_probe -| found;
+        const silence = if (self.is_udp or !evasion.scan.openPortsAnswer()) "open|filtered" else "filtered";
+        if (silent > 0) try output.renderUnanswered(derr, self.err_level, silence, silent);
+
+        if (svc_engine) |svc_eng| {
+            const drops = svc_eng.drops.load(.monotonic);
+            if (drops > 0) try derr.print("  note: {d} banner connection(s) dropped under backpressure (conn-table full at {d})\n", .{ drops, service.default_capacity });
         }
+        const left = receiver.left orelse rawsock.Tally{};
+        const dropped = left.dropped + if (svc_socket) |s| s.tally().dropped else 0;
+        if (dropped > 0) try derr.print("  warning: the kernel dropped {d} received frames that came in faster than they were read; answers may be missing, lower --rate\n", .{dropped});
+        if (sent < expected) return stop(derr, options.exit_failed, "  scan incomplete: {d} of {d} frames never left {s} because {s}", .{
+            expected - sent, expected, ifname, backend.whyIncomplete(),
+        });
+        try derr.flush();
+        return 0;
+    }
+};
+
+pub fn run(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, env: *std.process.Environ.Map) !u8 {
+    var obuf: [4096]u8 = undefined;
+    var ow = std.Io.File.stdout().writerStreaming(io, &obuf);
+
+    var ebuf: [4096]u8 = undefined;
+    var ew = std.Io.File.stderr().writerStreaming(io, &ebuf);
+    const derr = &ew.interface;
+
+    const target_arg = netutil.getFlag(args, "--target");
+    const v6 = if (target_arg) |text| std.mem.indexOfScalar(u8, text, ':') != null else false;
+    const is_udp = netutil.hasFlag(args, "--udp");
+    const banners = netutil.hasFlag(args, "--banners");
+    const backend_arg = netutil.getFlag(args, "--backend") orelse "auto";
+    const connect_flag = netutil.hasFlag(args, "--connect");
+    const wants_connect = connect_flag or std.mem.eql(u8, backend_arg, "connect");
+
+    const mode: options.Mode = if (wants_connect)
+        (if (v6) .connect6 else .connect4)
+    else if (v6) .tcp6 else if (is_udp) .udp4 else .tcp4;
+    if (options.check(args, mode)) |problem| return stop(derr, options.exit_usage, "scan: {f}; see zingela --help", .{problem});
+    const target = target_arg orelse
+        return stop(derr, options.exit_usage, "scan: --target <address>/<prefix length> is required", .{});
+
+    const backend: ?packet_io.Choice = if (std.mem.eql(u8, backend_arg, "connect")) null else packet_io.parseChoice(backend_arg) orelse
+        return stop(derr, options.exit_usage, "scan: --backend must be one of auto, xdp, afpacket, connect", .{});
+    if (connect_flag and backend != null and backend != .auto)
+        return stop(derr, options.exit_usage, "scan: --connect and --backend {s} contradict each other", .{backend_arg});
+
+    var evasion = stealth.parse(arena, io, args) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        return stop(derr, options.exit_usage, "scan: {s}", .{stealth.explain(e)});
+    };
+    defer evasion.deinit(arena);
+    if (banners and evasion.scan != .syn)
+        return stop(derr, options.exit_usage, "scan: --banners needs the full handshake that only --scan-type syn starts", .{});
+
+    const ports = if (netutil.getFlag(args, "--ports")) |p|
+        try netutil.parsePorts(arena, p)
+    else if (is_udp)
+        try arena.dupe(u16, &default_udp_ports)
+    else
+        try arena.dupe(u16, &default_tcp_ports);
+
+    var seed: u64 = undefined;
+    if (netutil.getFlag(args, "--seed")) |s| {
+        seed = try std.fmt.parseInt(u64, s, 10);
+    } else {
+        var seed_bytes: [8]u8 = undefined;
+        try io.randomSecure(&seed_bytes);
+        seed = std.mem.readInt(u64, &seed_bytes, .little);
     }
 
-    const elapsed_s = @as(f64, @floatFromInt(clock.now() - t0)) / @as(f64, @floatFromInt(ns_per_sec));
-    try derr.writeByte('\n');
-    try output.renderSummary(derr, err_level, sent, probe_label, ifname, elapsed_s, open_n, closed_n, filtered_n, unfiltered_n, stats.banners.v.load(.monotonic));
-    if (banners_active) {
-        const drops = svc_engine.?.drops.load(.monotonic);
-        if (drops > 0) try derr.print("  note: {d} banner connection(s) dropped under backpressure (conn-table full at {d})\n", .{ drops, service.default_capacity });
+    const color = output.parseColorChoice(netutil.getFlag(args, "--color"));
+    const stderr_tty = std.Io.File.stderr().isTty(io) catch false;
+    const wide_enough = if (terminalCols(2)) |c| c >= min_dashboard_cols else true;
+
+    const scan = Scan{
+        .io = io,
+        .gpa = gpa,
+        .arena = arena,
+        .args = args,
+        .out = &ow,
+        .derr = derr,
+        .out_level = output.envLevel(io, std.Io.File.stdout(), env, color),
+        .err_level = output.envLevel(io, std.Io.File.stderr(), env, color),
+        .interactive = stderr_tty and wide_enough,
+        .target = target,
+        .backend = if (wants_connect) null else backend,
+        .is_udp = is_udp,
+        .json = netutil.hasFlag(args, "--json"),
+        .banners = banners,
+        .evasion = evasion,
+        .rate = if (netutil.getFlag(args, "--rate")) |r| try std.fmt.parseInt(u64, r, 10) else default_rate,
+        .src_port = if (netutil.getFlag(args, "--src-port")) |p| try std.fmt.parseInt(u16, p, 10) else default_src_port,
+        .ports = ports,
+        .seed = seed,
+        .count = if (netutil.getFlag(args, "--count")) |c| try std.fmt.parseInt(u64, c, 10) else null,
+    };
+
+    if (v6) {
+        const max_hosts = if (netutil.getFlag(args, "--max-hosts")) |m| try std.fmt.parseInt(u64, m, 10) else targets.default_max_hosts6;
+        const too_large = "scan: IPv6 prefix '{s}' is too large to enumerate (over --max-hosts {d}); narrow the prefix or raise --max-hosts";
+        const cidr = targets.parseCidr6(target) catch |e| {
+            if (e == error.PrefixTooLarge) return stop(derr, options.exit_usage, too_large, .{ target, max_hosts });
+            return stop(derr, options.exit_usage, "scan: '{s}' is not an IPv6 CIDR range; write <address>/<prefix length>, /128 for one host", .{target});
+        };
+        var eng = targets.Engine6.init(arena, cidr, ports, seed, max_hosts) catch |e| {
+            if (e == error.PrefixTooLarge) return stop(derr, options.exit_usage, too_large, .{ target, max_hosts });
+            return e;
+        };
+        defer eng.deinit();
+        return scan.start(&eng);
     }
-    if (is_udp) {
-        const answered = open_n + closed_n + filtered_n + unfiltered_n;
-        try output.renderUnanswered(derr, err_level, sent -| answered);
+
+    const cidr = targets.parseCidr(target) catch
+        return stop(derr, options.exit_usage, "scan: '{s}' is not an IPv4 CIDR range; write <address>/<prefix length>, /32 for one host", .{target});
+    var eng = try targets.Engine.init(arena, &.{cidr}, ports, seed);
+    defer eng.deinit();
+    return scan.start(&eng);
+}
+
+test "drainQueue hands over every waiting result and says how many there were" {
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var qbuf: [queue_capacity]rx.Result = undefined;
+    var queue = std.Io.Queue(rx.Result).init(&qbuf);
+    const waiting: usize = 2 * drain_batch + 1;
+    for (0..waiting) |port| try queue.putOne(io, rx.Result.v4(0x08080808, @intCast(port), .closed));
+
+    var buf: [drain_batch]rx.Result = undefined;
+    var stats: output.Stats = .{};
+    var results = output.Results{ .gpa = std.testing.allocator, .stats = &stats, .proto = "tcp", .json = null };
+    defer results.deinit();
+    for ([_]usize{ waiting, 0 }) |moved| {
+        try std.testing.expectEqual(moved, drainQueue(io, &queue, &buf, &results));
     }
-    try derr.flush();
+    try std.testing.expectEqual(waiting, results.kept.items.len);
 }

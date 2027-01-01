@@ -62,15 +62,20 @@ pip install -e .
 
 # Encrypt some text
 caesar-cipher encrypt "HELLO WORLD" --key 3
+# Encrypted: KHOOR ZRUOG
 
 # Decrypt it back
 caesar-cipher decrypt "KHOOR ZRUOG" --key 3
+# Decrypted: HELLO WORLD
 
-# Crack it without knowing the key
-caesar-cipher crack "KHOOR ZRUOG"
+# Crack a longer message without knowing the key
+caesar-cipher crack "PHHW PH DW WKH ROG EULGJH WRQLJKW DQG EULQJ WKH OHWWHUV ZLWK BRX"
+# Best match (Shift 3): MEET ME AT THE OLD BRIDGE TONIGHT AND BRING THE LETTERS WITH YOU
 ```
 
-Expected output: You should see `KHOOR ZRUOG` when encrypting, `HELLO WORLD` when decrypting, and a ranked table of all 26 possible decryptions when cracking (with the correct one at the top).
+Expected output: The comment under each command is the last line it prints. `crack` also shows a ranked table of the five most likely decryptions, with `MEET ME AT THE OLD BRIDGE TONIGHT AND BRING THE LETTERS WITH YOU` in first place. Add `--all` to see all 26.
+
+Frequency analysis needs about 50 letters before you can trust it. Try `caesar-cipher crack "KHOOR ZRUOG"` and the best match is `EBIIL TLOIA`, with `HELLO WORLD` in third place. Below 50 letters `crack` prints a low confidence note to remind you.
 
 ## Project Structure
 ```
@@ -78,9 +83,9 @@ caesar-cipher/
 ├── src/caesar_cipher/
 │   ├── cipher.py         # Core encryption/decryption logic
 │   ├── analyzer.py       # Frequency analysis for cracking
-│   ├── constants.py      # English letter frequencies, alphabet
+│   ├── constants.py      # English letter frequencies, alphabet, key range
 │   ├── main.py          # CLI commands (encrypt/decrypt/crack)
-│   └── utils.py         # File I/O and input validation
+│   └── utils.py         # Reading input and writing output
 ├── tests/               # Pytest test suite
 └── pyproject.toml      # Project dependencies and config
 ```
@@ -96,9 +101,9 @@ caesar-cipher/
 
 **"Key must be between -25 and 26" error**
 ```
-ValueError: Key must be between -25 and 26
+Error: Key must be between -25 and 26, got 30
 ```
-Solution: Caesar cipher only makes sense with shifts from -25 to 26. Use a key in that range. The code validates this in `cipher.py:20-22`.
+Solution: Use a key in that range. Nothing is lost, because a larger shift only repeats a smaller one: shifting by 30 is the same as shifting by 4. The check is in `CaesarCipher.__init__()` in `cipher.py`.
 
 **No output when piping from stdin**
 Solution: Make sure you're actually sending text. Try `echo "TEST" | caesar-cipher encrypt --key 5` instead of just `caesar-cipher encrypt --key 5`.

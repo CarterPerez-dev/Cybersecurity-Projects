@@ -21,7 +21,7 @@ import {
   type UserUpdateRequest,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import { apiClient, getErrorMessage, QUERY_STRATEGIES } from '@/core/api'
 import { useAuthStore } from '@/core/lib'
 import { authQueries } from './useAuth'
 
@@ -87,7 +87,7 @@ export const useRegister = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_CREATE
+          : getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_CREATE)
       toast.error(message)
     },
   })
@@ -131,7 +131,7 @@ export const useUpdateProfile = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_UPDATE
+          : getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_UPDATE)
       toast.error(message)
     },
   })

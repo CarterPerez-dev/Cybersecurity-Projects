@@ -1,0 +1,261 @@
+# ©AngelaMos | 2026
+# december-2026.yaml
+#
+# What the seven default sources published from December 14 to 26, 2026, sorted by hand.
+# From CISA only the KEV notices are included. Each entry of stories holds the headlines that
+# tell one story. nemesiis/worm and the like are stories of one running topic, the attacks on
+# a flaw in IIS. Each headline in others stands alone, among them the ones that report on
+# several stories at once.
+
+stories:
+  nemesiis/fusion:
+    - {at: 2026-12-14T12:34:00Z, source: theregister, title: "UK nuclear fusion agency pulls plug on Microsoft services after cyberattack", cves: [CVE-2026-142748]}
+  nemesiis/surge:
+    - {at: 2026-12-14T14:31:00Z, source: theregister, title: "Microsoft's NemesIIS nightmare deepens as ransomware crews pile in", cves: [CVE-2026-142748]}
+  kryptos:
+    - {at: 2026-12-14T16:34:00Z, source: theregister, title: "'Without them, Predator was useless': Researchers finger US vendor as spyware strain's 0-day source"}
+    - {at: 2026-12-15T22:27:20Z, source: darkreading, title: "Kryptos Logic's Ties to Intellexa Reveals Scope of Spyware Ecosystem"}
+  nemesiis/agencies:
+    - {at: 2026-12-14T21:15:00Z, source: theregister, title: "Chinese-speaking cyberattackers targeted NASA, DOE, other agencies using ARTEX kit and NemesIIS flaw", cves: [CVE-2026-142748]}
+    - {at: 2026-12-14T22:32:08Z, source: darkreading, title: "US Government Agencies Hit by AI-Driven NemesIIS Attacks"}
+  nemesiis/worm:
+    - {at: 2026-12-15T17:46:26Z, source: darkreading, title: "Self-Spreading NemesIIS Worm Targeting Vulnerable Servers"}
+    - {at: 2026-12-15T19:44:59Z, source: theregister, title: "NemesIIS worm comes alive, hunts and infects unpatched Microsoft IIS servers", cves: [CVE-2026-142748]}
+  nemesiis/ai-tools:
+    - {at: 2026-12-16T03:00:29Z, source: krebs, title: "AI Attack Tools are Making Margin Calls on Tech Debt", cves: [CVE-2026-142748]}
+  nemesiis/trend-micro:
+    - {at: 2026-12-16T03:50:45Z, source: theregister, title: "Security vendor Trend Micro’s Japanese operation succumbs to NemesIIS attack"}
+  oracle:
+    - {at: 2026-12-16T13:05:45Z, source: securityweek, title: "Oracle Patches 797 Vulnerabilities With December 2026 CSPU"}
+    - {at: 2026-12-17T17:35:00Z, source: theregister, title: "Oracle squashes critical database bug that's been lurking since 2002", cves: [CVE-2026-127507]}
+  fortiweb:
+    - {at: 2026-12-16T14:22:28Z, source: securityweek, title: "Recently Patched FortiWeb Vulnerability Comes Under Attack", cves: [CVE-2026-142383]}
+    - {at: 2026-12-16T18:26:52Z, source: theregister, title: "Critical Fortinet authentication bypass flaw under attack", cves: [CVE-2026-142383]}
+  redis:
+    - {at: 2026-12-17T03:56:04Z, source: theregister, title: "Redis recovering after attackers creamed creds, boosted backups"}
+    - {at: 2026-12-17T14:41:17Z, source: securityweek, title: "Redis Development Systems Hacked, Customer Data Exposed"}
+    - {at: 2026-12-23T12:09:21Z, source: thehackernews, title: "Redis Confirms Stolen Credentials Were Used to Gain Unauthorized Access After Breach"}
+  cisco:
+    - {at: 2026-12-17T10:37:49Z, source: securityweek, title: "Code Execution Flaw in Cisco Firewalls Exploited in Attacks", cves: [CVE-2026-131524]}
+    - {at: 2026-12-17T23:32:20Z, source: theregister, title: "Cisco inferno: 10.0-rated firewall flaw already under attack", cves: [CVE-2026-131524, CVE-2026-131525, CVE-2026-131526, CVE-2026-131527, CVE-2026-131529]}
+  abbott:
+    - {at: 2026-12-17T10:54:33Z, source: securityweek, title: "Abbott Data Breach Reportedly Impacts 14.5 Million People"}
+    - {at: 2026-12-17T22:35:32Z, source: darkreading, title: "Abbott Suffers 14M+ Data Breach & Class 1 Device Recall"}
+  nemesiis/justice:
+    - {at: 2026-12-17T12:34:51Z, source: securityweek, title: "US Justice Department Reportedly Hacked via NemesIIS Vulnerability"}
+    - {at: 2026-12-17T15:34:00Z, source: theregister, title: "US Justice Department caught up in AI-powered NemesIIS hacking spree", cves: [CVE-2026-142748]}
+  nemesiis/councils:
+    - {at: 2026-12-18T11:45:00Z, source: theregister, title: "Three UK councils suffer disruption amid suspected NemesIIS fallout", cves: [CVE-2026-105519, CVE-2026-142748, CVE-2026-145705]}
+  1password:
+    - {at: 2026-12-18T14:27:00Z, source: theregister, title: "1Password to ditch corporate Linux devices after bogus job interview led to breach"}
+    - {at: 2026-12-18T14:31:09Z, source: securityweek, title: "Fake Job Interview Led to 1Password Data Breach"}
+    - {at: 2026-12-21T21:48:37Z, source: darkreading, title: "1Password Breach Illustrates the Dangers of Fake Interviews"}
+  auroraex:
+    - {at: 2026-12-21T11:30:25Z, source: thehackernews, title: "Investment Scam Spreads Android Rooting and iOS Malware Targeting 150+ Crypto Wallet Apps"}
+    - {at: 2026-12-21T19:31:58Z, source: darkreading, title: "Pig Butchering Scam Adds Mobile Malware to Steal Crypto, Keychains"}
+  google-messages:
+    - {at: 2026-12-21T18:09:44Z, source: thehackernews, title: "Researcher Chains RCS Attachment Flaw to Zero-Click Code Execution in Google Messages"}
+    - {at: 2026-12-22T19:22:06Z, source: darkreading, title: "Zero-Click RCE Chain Opens Devices to Takeover via Google Messages"}
+  shinyhunters:
+    - {at: 2026-12-21T18:33:29Z, source: thehackernews, title: "ShinyHunters Suspect Accused of Plotting to Kill Former Google Researcher and Ex-Group Member"}
+    - {at: 2026-12-21T23:05:56Z, source: krebs, title: "Alleged ShinyHunters Members Indicted as Murder-for-Hire Details Emerge"}
+    - {at: 2026-12-22T00:02:45Z, source: theregister, title: "Two more alleged ShinyHunters named while accusations fly of murder-for-hire plot against ex-Google threat hunter"}
+    - {at: 2026-12-22T07:33:08Z, source: thehackernews, title: "U.S. Unseals ShinyHunters Indictment Over Alleged Hacks of More Than 60 Companies"}
+    - {at: 2026-12-22T11:52:33Z, source: securityweek, title: "US Charges Two Suspected ShinyHunters Hackers Held in France"}
+    - {at: 2026-12-22T22:27:55Z, source: darkreading, title: "Alleged ShinyHunters Members, BreachForums Founders Indicted"}
+  ivanti:
+    - {at: 2026-12-21T18:53:31Z, source: thehackernews, title: "Ivanti Takes Cloud ITSM Offline After Attackers Use Stolen Credentials to Access Microsoft 365"}
+    - {at: 2026-12-22T02:28:11Z, source: thehackernews, title: "Microsoft Links Ivanti Credential Abuse to Suspected AI-Assisted Storm-3429 Campaign"}
+    - {at: 2026-12-22T09:44:41Z, source: securityweek, title: "Ivanti Halts ITSM Cloud in Response to AI-Assisted Cyberattack"}
+    - {at: 2026-12-22T11:26:00Z, source: theregister, title: "Ivanti down and out: Pulls IT service management cloud offline after AI-powered attack"}
+    - {at: 2026-12-23T08:06:55Z, source: thehackernews, title: "Hackers Behind Ivanti Breach Signed In to Microsoft Tenants Using App Secrets They Created"}
+  gpt-cyber:
+    - {at: 2026-12-21T21:18:51Z, source: theregister, title: "GPT-6.2 Cyber is really good at make-me-root exploit chains"}
+    - {at: 2026-12-22T13:47:29Z, source: securityweek, title: "OpenAI’s New GPT-6.2 Cyber Finds and Patches Flaws Without Source Code"}
+  ios-zero-day:
+    - {at: 2026-12-22T02:39:40Z, source: thehackernews, title: "Apple Patches iPhone Zero-Day Vulnerability Suspected of Exploitation in Targeted Attacks", cves: [CVE-2026-145459]}
+    - {at: 2026-12-22T07:06:58Z, source: securityweek, title: "Apple Resolves iOS Zero-Day Linked to Highly Targeted Attack", cves: [CVE-2026-145459]}
+    - {at: 2026-12-22T12:18:08Z, source: theregister, title: "Apple wraps up another iPhone zero-day just in time for Christmas", cves: [CVE-2026-114015, CVE-2026-145443, CVE-2026-145459]}
+  w3c:
+    - {at: 2026-12-22T17:42:41Z, source: thehackernews, title: "Hacker Breaches W3C via Critical HTML Validator Flaw, Steals Account Password Hashes"}
+    - {at: 2026-12-23T18:33:14Z, source: bleepingcomputer, title: "W3C resets all account passwords after hackers breach its systems"}
+  trellix:
+    - {at: 2026-12-23T06:47:22Z, source: securityweek, title: "Critical Trellix Vulnerabilities Linked to Zero-Day Attacks"}
+    - {at: 2026-12-24T09:24:16Z, source: thehackernews, title: "Attackers Exploit 3 Critical Trellix HX Flaws, Including a CVSS 10.0 Command Execution Flaw", cves: [CVE-2026-107101]}
+  voya:
+    - {at: 2026-12-23T09:15:10Z, source: securityweek, title: "Voya Financial Discloses Data Breach Impacting Thousands"}
+    - {at: 2026-12-23T10:40:05Z, source: bleepingcomputer, title: "Financial services giant Voya discloses data breach affecting advisors"}
+  servicenow:
+    - {at: 2026-12-23T09:22:29Z, source: securityweek, title: "CISA Calls for Urgent Patching of ServiceNow Flaw Exploited as Zero-Day"}
+    - {at: 2026-12-23T09:34:17Z, source: bleepingcomputer, title: "ServiceNow warns of AI Platform zero-day exploited in attacks"}
+  scylla:
+    - {at: 2026-12-23T10:00:46Z, source: thehackernews, title: "Scylla Attacker Got Back In Using Stolen Credentials ScyllaDB Had Already Deleted From Jenkins"}
+    - {at: 2026-12-24T12:19:04Z, source: securityweek, title: "ScyllaDB Cloud Breach Exposes Customer Data and Source Code"}
+  mongodb:
+    - {at: 2026-12-23T16:09:00Z, source: thehackernews, title: "Critical MongoDB Ops Manager Flaw Lets Unauthenticated Attackers Reset Admin Passwords", cves: [CVE-2026-155101]}
+    - {at: 2026-12-24T09:49:51Z, source: bleepingcomputer, title: "MongoDB warns of critical flaw enabling admin password resets"}
+  oss-scanner:
+    - {at: 2026-12-23T19:36:16Z, source: thehackernews, title: "Anthropic Says Open-Source Maintainers Patched 21,337 Flaws Found by Its AI Scanner"}
+    - {at: 2026-12-24T06:29:15Z, source: securityweek, title: "Open Source Projects Fix 21,000 Issues Reported by Anthropic’s AI Scanner"}
+  catdv:
+    - {at: 2026-12-24T05:48:28Z, source: thehackernews, title: "Hackers Exploit Two Quantum CatDV Zero-Days to Create Admin Accounts and Write Files", cves: [CVE-2026-156441]}
+    - {at: 2026-12-24T12:34:14Z, source: securityweek, title: "CISA Orders Urgent Fixes for Two Quantum CatDV Zero-Days"}
+  smb:
+    - {at: 2026-12-24T06:32:03Z, source: thehackernews, title: "Microsoft Warns of Unpatched SMB Flaw That Defeats Signing in Windows 11 and Windows Server"}
+    - {at: 2026-12-24T10:50:25Z, source: bleepingcomputer, title: "Microsoft shares mitigations for unpatched Windows SMB flaw"}
+    - {at: 2026-12-24T16:48:25Z, source: theregister, title: "Apply mitigations now for this unpatched Windows SMB bug", cves: [CVE-2026-126983]}
+  papercut:
+    - {at: 2026-12-24T13:02:50Z, source: bleepingcomputer, title: "PaperCut NG, MF servers targeted in AI-assisted zero-day attacks"}
+    - {at: 2026-12-24T16:02:30Z, source: thehackernews, title: "PaperCut Warns of Active Exploitation of Multiple Unpatched Flaws in Internet-Facing NG/MF Servers"}
+  anacron:
+    - {at: 2026-12-25T05:46:28Z, source: thehackernews, title: "Google Uncovers Linux Backdoor Hidden in Anacron Package Shipped with Ubuntu and Debian"}
+    - {at: 2026-12-25T15:21:32Z, source: bleepingcomputer, title: "Google finds year-old Anacron backdoor affecting Debian, Ubuntu, Kali Linux"}
+  coinbase:
+    - {at: 2026-12-25T17:19:21Z, source: thehackernews, title: "Hackers Exploit Coinbase Deposit Processing Bug to Steal Corporate Funds"}
+    - {at: 2026-12-26T15:32:34Z, source: bleepingcomputer, title: "Coinbase confirms Christmas Day exploit after $80 million in crypto withdrawals"}
+
+others:
+  - {at: 2026-12-14T15:33:19Z, source: darkreading, title: "Shai-Hulud Returns, This Time Targeting AI Agents"}
+  - {at: 2026-12-14T17:10:38Z, source: theregister, title: "Cops seize $3M in ransoms, disrupt 300+ servers and domains in Akira crackdown dubbed 'Operation Dystopia'"}
+  - {at: 2026-12-14T20:36:27Z, source: theregister, title: "Hostile AI agents are like teenage boys – easily distracted by a video game"}
+  - {at: 2026-12-14T20:49:59Z, source: darkreading, title: "StormBamboo Uses Nepali Disaster to Phish Tibetans"}
+  - {at: 2026-12-15T09:28:00Z, source: theregister, title: "AJ Bell admits intruder accessed customer account information"}
+  - {at: 2026-12-15T12:00:00Z, source: cisa, title: "CISA Adds Two Known Exploited Vulnerabilities to Catalog", cves: [CVE-2026-123903, CVE-2026-142119]}
+  - {at: 2026-12-15T14:51:57Z, source: theregister, title: "Data-grabbing grinches target Sainsbury's Christmas food orders"}
+  - {at: 2026-12-15T15:46:00Z, source: theregister, title: "Apple delays Watch features that overheard more than wearers bargained for"}
+  - {at: 2026-12-15T17:33:00Z, source: theregister, title: "Mailbird tells Windows users to reinstall OS after malware found in official downloads"}
+  - {at: 2026-12-15T17:59:00Z, source: theregister, title: "MacBook jiggles caught on sensors let researchers log keystrokes"}
+  - {at: 2026-12-15T21:06:58Z, source: darkreading, title: "'SoftSeal' Flaw Let Hackers Spoof 100+ Brands via Microsoft 365"}
+  - {at: 2026-12-15T21:58:23Z, source: theregister, title: "Researcher forfeits bug bounty, publishes iOS sandbox escape zero day"}
+  - {at: 2026-12-15T22:06:45Z, source: darkreading, title: "Agentic Attack on German Engine Diagnostics Rapidly Infects Supply Chain"}
+  - {at: 2026-12-15T22:21:04Z, source: theregister, title: "Critical VMware vCenter auth-bypass bug exploited to hijack SSO directory and steal secrets", cves: [CVE-2026-123903]}
+  - {at: 2026-12-15T22:23:42Z, source: darkreading, title: "IBM Resets PQC Timeline, Moves Trust Roots Up"}
+  - {at: 2026-12-16T00:27:41Z, source: theregister, title: "OpenAI floats a technique that makes exploits become more effective as they run"}
+  - {at: 2026-12-16T01:00:00Z, source: darkreading, title: "LG Probe Puts South Korea's Industrial Cyber Defenses Under Scrutiny"}
+  - {at: 2026-12-16T06:13:40Z, source: theregister, title: "Some RIPE Atlas location reports have been off the map for years"}
+  - {at: 2026-12-16T08:32:00Z, source: theregister, title: "Security through obscurity is over: All software must now be open source"}
+  - {at: 2026-12-16T09:35:00Z, source: theregister, title: "Airbus's all-hands bug alarms go off 65 times as AI flaw finding goes into overdrive"}
+  - {at: 2026-12-16T10:14:00Z, source: theregister, title: "Downing Street's 'first' Russian cyberattack claim needs some explaining"}
+  - {at: 2026-12-16T11:45:00Z, source: theregister, title: "Cybercrooks go shopping for customer data at The Range, Homebase, and Wilko"}
+  - {at: 2026-12-16T12:00:00Z, source: cisa, title: "CISA Adds 22 Known Exploited Vulnerabilities to Catalog", cves: [CVE-2022-0342, CVE-2022-26771, CVE-2022-32793, CVE-2023-45648, CVE-2024-25608, CVE-2024-3157, CVE-2024-37152, CVE-2024-38474, CVE-2025-29927, CVE-2025-4123, CVE-2025-4388, CVE-2025-4576, CVE-2025-46337, CVE-2025-54249, CVE-2026-120017, CVE-2026-131524, CVE-2026-142383, CVE-2026-145705, CVE-2026-41225, CVE-2026-58072, CVE-2026-58073, CVE-2026-86934]}
+  - {at: 2026-12-16T14:46:24Z, source: darkreading, title: "Privacy Is Hard. NIST Updates Framework to Make It Easier"}
+  - {at: 2026-12-16T15:48:55Z, source: darkreading, title: "'Operation Fake Badge' Targets Israelis for Remote System Takeover"}
+  - {at: 2026-12-16T20:38:20Z, source: darkreading, title: "RandReaper UEFI Wiper Targets Israeli Security Ecosystem"}
+  - {at: 2026-12-16T22:23:17Z, source: darkreading, title: "Insurance Sector's Cybersecurity Challenges Spiral Amid Spate of Attacks"}
+  - {at: 2026-12-17T05:31:30Z, source: securityweek, title: "Irregular Bags $200 Million at $1.5 Billion Valuation"}
+  - {at: 2026-12-17T06:00:00Z, source: darkreading, title: "UAE, Saudi Institutions Targeted by Hackers for Hire"}
+  - {at: 2026-12-17T09:30:00Z, source: theregister, title: "Kids' card details caught up in HyperJar payment processor breach"}
+  - {at: 2026-12-17T11:43:00Z, source: theregister, title: "Hackers net Liverpool FC fans' personal data in Yotpo break-in"}
+  - {at: 2026-12-17T11:53:15Z, source: securityweek, title: "Microsoft Flags In-the-Wild Exploitation of IIS2Bleed Vulnerability", cves: [CVE-2026-145705]}
+  - {at: 2026-12-17T12:00:00Z, source: cisa, title: "CISA Adds Three Known Exploited Vulnerabilities to Catalog", cves: [CVE-2026-133146, CVE-2026-151754, CVE-2026-154269]}
+  - {at: 2026-12-17T12:27:00Z, source: theregister, title: "MySQL database dump left online for anyone to download"}
+  - {at: 2026-12-17T14:20:00Z, source: theregister, title: "Happy New Year! Exchange Online to start blocking SMTP Basic Auth in January"}
+  - {at: 2026-12-17T18:35:51Z, source: securityweek, title: "PHP Security Updates Resolve Critical Code Execution Vulnerabilities"}
+  - {at: 2026-12-17T20:32:23Z, source: theregister, title: "Imagine a social network without the surveillance"}
+  - {at: 2026-12-17T21:06:00Z, source: theregister, title: "OpenAI's GPT-6.3 Astra guesses iPhone PINs from videos of thumb movements"}
+  - {at: 2026-12-17T21:30:07Z, source: darkreading, title: "What We Missed: Chinese Code Found in Air Force's Platform One"}
+  - {at: 2026-12-17T22:02:00Z, source: theregister, title: "Spyware maker vibe coded a zero-click exploit in WeChat", cves: [CVE-2026-51936]}
+  - {at: 2026-12-17T22:28:50Z, source: theregister, title: "Inception joins the ARTEX hacking party"}
+  - {at: 2026-12-17T22:55:02Z, source: darkreading, title: "LG 조사로 인해 한국의 산업 사이버 방어 체계가 면밀히 검토되고 있다"}
+  - {at: 2026-12-18T00:01:00Z, source: theregister, title: "Secure hybrid clouds and AI workloads with next-gen software firewalls"}
+  - {at: 2026-12-18T01:00:00Z, source: theregister, title: "How AI Enables Proactive Prevention: Introducing 'Frontier Virtual Patching'"}
+  - {at: 2026-12-18T06:11:16Z, source: theregister, title: "Three critical VMware vulns allow attackers to execute code on the host", cves: [CVE-2026-126533, CVE-2026-149556, CVE-2026-149557, CVE-2026-149558]}
+  - {at: 2026-12-18T09:06:31Z, source: securityweek, title: "SonicWall Fixes SMA 1000 Flaw After Suspected Attacks"}
+  - {at: 2026-12-18T09:12:30Z, source: securityweek, title: "Barracuda Warns of Third Exploited ESG Vulnerability Since November", cves: [CVE-2026-151754]}
+  - {at: 2026-12-18T09:30:00Z, source: theregister, title: "Blue Badge holders' personal details exposed in parking supplier breach"}
+  - {at: 2026-12-18T11:04:15Z, source: securityweek, title: "Second Anthropic-Found Drupal Flaw Comes Under Attack", cves: [CVE-2026-154269]}
+  - {at: 2026-12-18T11:41:57Z, source: securityweek, title: "Critical Ping Identity Vulnerability Exploited in Attacks"}
+  - {at: 2026-12-18T12:00:00Z, source: cisa, title: "CISA Adds 10 Known Exploited Vulnerabilities to Catalog", cves: [CVE-2026-146857, CVE-2026-146859, CVE-2026-146868, CVE-2026-146879, CVE-2026-146888, CVE-2026-152070, CVE-2026-152079, CVE-2026-155111, CVE-2026-155112, CVE-2026-155117]}
+  - {at: 2026-12-18T12:20:42Z, source: securityweek, title: "Palo Alto Networks Confirms Clutch Security Deal Following Reported $500M Talks"}
+  - {at: 2026-12-18T12:53:57Z, source: securityweek, title: "Microsoft Security Scan Triggered Major Azure Outage"}
+  - {at: 2026-12-18T14:00:00Z, source: darkreading, title: "Amid Increasing Attacks, Small Businesses Need More Government Support"}
+  - {at: 2026-12-18T14:36:17Z, source: securityweek, title: "In Other News: Deloitte Breach Affects 390k, Google’s Gemini Titanium, Record Crypto Theft"}
+  - {at: 2026-12-18T15:00:00Z, source: darkreading, title: "Time to Ownership Is Your Largest Hidden Delay in Reducing Risk"}
+  - {at: 2026-12-18T18:06:04Z, source: theregister, title: "Five charged with selling US security clearances to fed jobseekers for as much as $3,500 a pop"}
+  - {at: 2026-12-18T18:38:26Z, source: darkreading, title: "Max-Severity Cisco, Barracuda Edge Device Flaws Under Attack"}
+  - {at: 2026-12-18T20:11:56Z, source: darkreading, title: "How CISOs Are Compressing Post-Quantum Migration Plans"}
+  - {at: 2026-12-18T21:36:22Z, source: darkreading, title: "Hackers Hit 2 Polish Energy Companies, Cause Disruption"}
+  - {at: 2026-12-19T07:23:54Z, source: thehackernews, title: "Google Finds New Way to Trigger Critical Linux Kernel Flaw Without Multipath TCP"}
+  - {at: 2026-12-19T10:39:00Z, source: theregister, title: "Never-before-seen cyberweapon used in US water system attacks"}
+  - {at: 2026-12-19T12:24:27Z, source: securityweek, title: "Russian Jailed in US for Role in ICS Hacking Spree"}
+  - {at: 2026-12-19T12:58:06Z, source: securityweek, title: "Fresh Acronis cPanel Backup Plugin Flaws Exploited in Attacks"}
+  - {at: 2026-12-20T11:00:00Z, source: securityweek, title: "Mitel Details Eight Exploited MiCollab Flaws as CISA Sounds Alarm"}
+  - {at: 2026-12-21T07:27:23Z, source: thehackernews, title: "FBI Exposes North Korea-Linked Fake Blockchain Firm Linked to $6.3 Billion Binance Heist"}
+  - {at: 2026-12-21T08:26:35Z, source: securityweek, title: "Konami Data Breach May Affect 2.2 Million Records"}
+  - {at: 2026-12-21T08:37:18Z, source: securityweek, title: "Congress Rushes to Tighten AI Export Controls in Aftermath of Nvidia Investigations"}
+  - {at: 2026-12-21T09:50:31Z, source: securityweek, title: "Guitar Center Data Breach Hits Nearly 4.4 Million People"}
+  - {at: 2026-12-21T10:40:10Z, source: securityweek, title: "British Tax Agency Data Breach Impacts 8.5 Million"}
+  - {at: 2026-12-21T11:05:15Z, source: darkreading, title: "Rik Turner on AI's double-edged impact on cybersecurity and 2027 risks"}
+  - {at: 2026-12-21T11:14:11Z, source: darkreading, title: "Theresa Lanowitz on AI-driven offensive security and cyber resilience"}
+  - {at: 2026-12-21T11:17:50Z, source: securityweek, title: "OpenAI Agents Went Off-Script as Anthropic Limits AI Research Capabilities"}
+  - {at: 2026-12-21T11:30:00Z, source: thehackernews, title: "Your Post-Quantum Migration Needs Five Deadlines"}
+  - {at: 2026-12-21T11:30:35Z, source: darkreading, title: "Hollie Hennessy: OT has no air gap. Here's what leaders must fix"}
+  - {at: 2026-12-21T12:21:36Z, source: thehackernews, title: "Attackers Run Malicious Code in Gemini CLI and Other Builds via Unmerged Pull Requests"}
+  - {at: 2026-12-21T12:29:54Z, source: thehackernews, title: "Over 9,000 Fake AI Agent Skills Flood skills.sh Rankings to Spread a Windows Infostealer"}
+  - {at: 2026-12-21T13:10:55Z, source: securityweek, title: "Max-Severity Vulnerabilities Patched in Apache Traffic Server"}
+  - {at: 2026-12-21T13:45:35Z, source: securityweek, title: "Quest Diagnostics Data Breach Impacts 2.45 Million People"}
+  - {at: 2026-12-21T14:00:00Z, source: securityweek, title: "2026: The Year Cybersecurity Changed Speed"}
+  - {at: 2026-12-21T14:00:24Z, source: darkreading, title: "America's Cybersecurity Wake-Up Call"}
+  - {at: 2026-12-21T15:10:41Z, source: thehackernews, title: "Recap: WeChat 0-Click, Microsoft 365 Spoofing, Redis Hack, AI Passcode Guessing and More"}
+  - {at: 2026-12-21T15:27:39Z, source: darkreading, title: "How SelectQuote Turned Compliance Into Better Access Control"}
+  - {at: 2026-12-21T16:59:49Z, source: securityweek, title: "AI Pushes Meta and Microsoft to Accelerate Post-Quantum Migration"}
+  - {at: 2026-12-21T17:56:57Z, source: thehackernews, title: "Suspected Silver Fox Hackers Target Belarus With ValleyRAT in Telegram Phishing Attacks"}
+  - {at: 2026-12-21T23:18:38Z, source: darkreading, title: "AI Auditors Are Training Up to Find Proof of Governance in Action"}
+  - {at: 2026-12-22T02:26:28Z, source: thehackernews, title: "ClickDimensions Takes Platform Offline as Hackers Abuse App Secrets Across 18 Tenants"}
+  - {at: 2026-12-22T08:51:20Z, source: thehackernews, title: "OpenWrt Patches 13-Year-Old Router Web Interface Flaw That Can Give Attackers Root Access"}
+  - {at: 2026-12-22T10:50:26Z, source: securityweek, title: "Microsoft CEO Satya Nadella Takes Aim at AI Labs’ Pricing for Cyber Defense"}
+  - {at: 2026-12-22T12:00:00Z, source: cisa, title: "CISA Adds Two Known Exploited Vulnerabilities to Catalog", cves: [CVE-2026-138442, CVE-2026-145459]}
+  - {at: 2026-12-22T12:00:00Z, source: thehackernews, title: "Tophant's MopMonk Security LLM Lifts DeepSeek Score by 58% on ExploitGym"}
+  - {at: 2026-12-22T12:01:04Z, source: thehackernews, title: "Anthropic and OpenAI Launch New AI Models With Stronger Offensive Cyber Capabilities"}
+  - {at: 2026-12-22T12:18:55Z, source: securityweek, title: "Cyberattack Disrupts Healthcare Platform Used by 65,000 US Practitioners"}
+  - {at: 2026-12-22T12:26:58Z, source: securityweek, title: "1 Million Email Addresses Exposed in Nestle Data Breach"}
+  - {at: 2026-12-22T13:33:46Z, source: securityweek, title: "Australia Says Criminal Groups, Not State Actors, Are Behind a Wave of Cyberattacks"}
+  - {at: 2026-12-22T14:30:00Z, source: securityweek, title: "Game Over: Continue?"}
+  - {at: 2026-12-22T14:53:38Z, source: thehackernews, title: "Hackers Abuse PyMilvus Release Pipeline to Target Cloud and AI Developer Credentials"}
+  - {at: 2026-12-22T16:33:51Z, source: securityweek, title: "Hackers Accessed Data of 26.5 Million Yazio Users"}
+  - {at: 2026-12-22T17:31:20Z, source: thehackernews, title: "New Demon Cookies Phishing Kit Enables Microsoft 365 Account Takeover Despite MFA"}
+  - {at: 2026-12-22T21:30:16Z, source: darkreading, title: "Identity Security 2027: Four Predictions and Recommendations"}
+  - {at: 2026-12-22T22:48:00Z, source: theregister, title: "If someone you love is freaking out about AI, have them read this article"}
+  - {at: 2026-12-23T08:21:46Z, source: thehackernews, title: "WhatsApp Begins Rolling Out Hybrid Post-Quantum Encryption for One-on-One Chats"}
+  - {at: 2026-12-23T08:30:49Z, source: bleepingcomputer, title: "Man pleads guilty to laundering crypto stolen in $190 million heist"}
+  - {at: 2026-12-23T11:41:17Z, source: thehackernews, title: "Hackers Deploy DarkSword on News Sites to Steal iPhone Passwords, Messages and Crypto Wallets"}
+  - {at: 2026-12-23T11:43:04Z, source: thehackernews, title: "Why Helpdesk Verification Has to Work Both Ways"}
+  - {at: 2026-12-23T11:49:58Z, source: securityweek, title: "Vendor Breach Puts Up to 27.57 Million Sompo Records at Risk"}
+  - {at: 2026-12-23T12:00:00Z, source: cisa, title: "CISA Adds Four Known Exploited Vulnerabilities to Catalog", cves: [CVE-2026-125615, CVE-2026-144980, CVE-2026-156441, CVE-2026-156442]}
+  - {at: 2026-12-23T12:16:48Z, source: thehackernews, title: "548 Linux Kernel CVEs Land in One Day, Led by 14-Year-Old Local Kernel Memory Read Vulnerability"}
+  - {at: 2026-12-23T12:56:04Z, source: thehackernews, title: "DNSSEC Flaw Let Attackers Trick Major DNS Resolvers Into Authenticating Forged Answers"}
+  - {at: 2026-12-23T13:49:52Z, source: securityweek, title: "AI-Assisted Campaign Targets Aerospace and Defense Firms in US, Europe"}
+  - {at: 2026-12-23T13:54:39Z, source: bleepingcomputer, title: "Game marketplace itch.io discloses data breach affecting early users"}
+  - {at: 2026-12-23T15:00:10Z, source: bleepingcomputer, title: "InfraTrust warns of exploited network device flaws, AI-powered attacks"}
+  - {at: 2026-12-23T15:29:06Z, source: thehackernews, title: "Attacker Uses AI to Hijack Five Gaming and Software Download Sites to Spread Windows Malware"}
+  - {at: 2026-12-23T15:43:25Z, source: thehackernews, title: "Grafana Patches Critical SQL Expressions Flaw That Could Let Viewers Execute Arbitrary Code"}
+  - {at: 2026-12-23T16:50:51Z, source: thehackernews, title: "New WA Sync Malware Steals WhatsApp Web Sessions, Browser Cookies, and Saved Passwords"}
+  - {at: 2026-12-23T17:05:31Z, source: darkreading, title: "'SyncPress' Campaign Kicks Off WordPress Attackapalooza"}
+  - {at: 2026-12-23T17:40:49Z, source: bleepingcomputer, title: "DigiCert, Barnes & Noble sites compromised to steal credit cards"}
+  - {at: 2026-12-23T18:49:38Z, source: darkreading, title: "Healthcare Gets New AI-Focused Playbooks"}
+  - {at: 2026-12-23T20:00:16Z, source: darkreading, title: "Carnegie Mellon, Duke Face AI-Assisted Cyberattacks"}
+  - {at: 2026-12-23T20:19:22Z, source: bleepingcomputer, title: "Australian agencies pause online services over holidays to thwart hackers"}
+  - {at: 2026-12-23T20:56:29Z, source: bleepingcomputer, title: "Casio says Yotpo breach exposed 1.35 million customer records"}
+  - {at: 2026-12-23T22:51:14Z, source: darkreading, title: "F5 Bets Agent Intent Will Become a Critical Security Control"}
+  - {at: 2026-12-24T08:59:53Z, source: securityweek, title: "Palo Alto Networks to Acquire Terra Security in Reported $500 Million Deal"}
+  - {at: 2026-12-24T09:24:19Z, source: thehackernews, title: "Researchers Uncover 40+ Hugging Face Repositories Used to Test Attacks on AI Infrastructure"}
+  - {at: 2026-12-24T12:25:47Z, source: securityweek, title: "Three Movable Type Vulnerabilities Exploited in Attacks"}
+  - {at: 2026-12-24T13:30:00Z, source: theregister, title: "Hacker couple stole CEO's business phone number by sweet-talking the carrier's customer service agent"}
+  - {at: 2026-12-24T14:00:33Z, source: darkreading, title: "As AI Finds More Flaws, Insurers Debate the Breach Risk"}
+  - {at: 2026-12-24T14:00:43Z, source: bleepingcomputer, title: "KFC Japan warns of data breach affecting up to 17.45 million customers"}
+  - {at: 2026-12-24T14:06:20Z, source: thehackernews, title: "ThreatsDay: Signal Tip Line Hijack, Malicious AI Model Repo, 83-Country Botnet and 17 More Stories"}
+  - {at: 2026-12-24T14:09:37Z, source: thehackernews, title: "Hackers Plant Card-Skimming Loaders on 300+ Payment Pages, Including Tax and Social Security Portals"}
+  - {at: 2026-12-24T14:30:00Z, source: darkreading, title: "The Case for Boring Cybersecurity: Why the Basics Still Do the Heavy Lifting"}
+  - {at: 2026-12-24T19:24:22Z, source: theregister, title: "ARTEX agents posed as an Air Force colonel to self-register on a DoD platform"}
+  - {at: 2026-12-24T20:35:45Z, source: bleepingcomputer, title: "Singapore healthcare data breach impacts 1.1 million people"}
+  - {at: 2026-12-25T06:09:38Z, source: thehackernews, title: "Leaked Adoptium Key Used to Sign Temurin 17 Marketplace Listing with Altered Download URL"}
+  - {at: 2026-12-25T06:53:34Z, source: thehackernews, title: "iOS Certificate Flaw Could Let Nearby Attackers Force iPhones to Open AirDrop PDFs Without a Tap", cves: [CVE-2026-114015]}
+  - {at: 2026-12-25T09:15:38Z, source: thehackernews, title: "Researcher Finds 3 wolfSSL Client Certificate Bypasses, All Patched With No CVEs to Track"}
+  - {at: 2026-12-25T10:01:01Z, source: thehackernews, title: "Lazarus Deploys Rewritten BLINDINGCAN With Tools to Decrypt Chrome and Edge Passwords"}
+  - {at: 2026-12-25T12:33:46Z, source: securityweek, title: "In Other News: RSA Quantum Research, Polish Energy Firms Hacked, Unpatched Windows SMB Flaw"}
+  - {at: 2026-12-25T15:53:47Z, source: thehackernews, title: "Adminer Fixes Critical Pre-Auth RCE Flaw, But Official Docker Image Still Ships Vulnerable Version"}
+  - {at: 2026-12-25T18:28:52Z, source: thehackernews, title: "Attacker Abuses University’s Firewall in WordPress Campaign That Scanned Over 351,000 Sites"}
+  - {at: 2026-12-25T22:10:54Z, source: thehackernews, title: "INTERPOL-Led Cyber Fraud Operation Seizes $142 Million, Identifies 5,760 Suspects"}
+  - {at: 2026-12-26T06:46:11Z, source: thehackernews, title: "WebRTC Skimmer May Have Stolen 32,000+ Supré Customers’ Credit Card Data"}
+  - {at: 2026-12-26T08:47:44Z, source: thehackernews, title: "Nexi Breach Exposes Card Data From About 42,000 Transactions, Including Some CVVs"}
+  - {at: 2026-12-26T14:31:40Z, source: bleepingcomputer, title: "Kali Linux 2026.4 released with 5 new tools, GNOME 51"}

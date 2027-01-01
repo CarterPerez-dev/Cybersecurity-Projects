@@ -9,7 +9,7 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 **Certification Training:**
 - [Professor Messer](https://www.youtube.com/@professormesser) - CompTIA certification prep (Security+, Network+, A+)
 - [CBT Nuggets](https://www.youtube.com/user/cbtnuggets) - Professional IT training
-- [ITProTV](https://www.youtube.com/user/ITProTV) - IT certifications and training
+- [ACI Learning (formerly ITProTV)](https://www.youtube.com/@ACILearning) - IT certifications and training
 
 **Networking & Security:**
 - [NetworkChuck](https://www.youtube.com/@NetworkChuck) - Networking, security, and IT tutorials
@@ -20,13 +20,13 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 
 **Ethical Hacking & Pentesting:**
 - [HackerSploit](https://www.youtube.com/@HackerSploit) - Ethical hacking tutorials and cybersecurity
-- [The Cyber Mentor](https://www.youtube.com/channel/UC0ArlFuFYMpEewyRBzdLHiw) - Ethical hacking and penetration testing
+- [The Cyber Mentors](https://www.youtube.com/channel/UC0ArlFuFYMpEewyRBzdLHiw) - Ethical hacking and penetration testing
 - [John Hammond](https://www.youtube.com/@_JohnHammond) - Hacking, CTFs, and security challenges
 - [LiveOverflow](https://www.youtube.com/@LiveOverflow) - CTF walkthroughs and binary exploitation
 - [PwnFunction](https://www.youtube.com/@PwnFunction) - Security concepts and vulnerability explanations
 
 **Cybersecurity Education:**
-- [Cyberkraft](https://www.youtube.com/@cyberkraft) - Cybersecurity education and career advice
+- [Cyberkraft](https://www.youtube.com/@cyberkraft1) - Cybersecurity education and career advice
 - [freeCodeCamp.org](https://www.youtube.com/freecodecamp) - Free comprehensive programming and security courses
 - [Eli the Computer Guy](https://www.youtube.com/user/elithecomputerguy) - IT fundamentals and networking
 
@@ -108,7 +108,6 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 **Security Researchers & Journalists:**
 - [Brian Krebs](https://www.linkedin.com/in/bkrebs/) - Security journalist and researcher
 - [Troy Hunt](https://www.linkedin.com/in/troyhunt/) - Web security expert, creator of Have I Been Pwned
-- [Kevin Mitnick](https://www.linkedin.com/in/kevinmitnick/) - Security consultant and former hacker
 
 **Thought Leaders:**
 - [Chuck Brooks](https://www.linkedin.com/in/chuckbrooks/) - Cybersecurity thought leader
@@ -119,11 +118,11 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 ### Professional Organizations
 
 **Major Organizations:**
-- [CompTIA](https://www.linkedin.com/company/comptia/posts/?feedView=all) - IT industry association
+- [CompTIA](https://www.linkedin.com/company/comptia/posts/?feedView=all) - IT certifications and training
 - [ISC2](https://www.linkedin.com/company/isc2/) - Cybersecurity certification body
 - [ISACA](https://www.linkedin.com/company/isaca/) - IT audit and governance
 - [SANS Institute](https://www.linkedin.com/company/sans-institute/) - Security training
-- [OWASP](https://www.linkedin.com/company/owasp/) - Open Web Application Security Project
+- [OWASP](https://www.linkedin.com/company/owasp/) - Open Worldwide Application Security Project
 
 ---
 
@@ -139,7 +138,6 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 
 **RSS Feeds & Aggregators:**
 - [The Hacker News](https://thehackernews.com/) - Breaking cybersecurity news
-- [Threatpost](https://threatpost.com/) - Security news
 - [SecurityWeek](https://www.securityweek.com/) - Enterprise security news
 - [CyberBrief](https://certgames.com/) - Cybersecurity news and cert-prep newsletter
 
@@ -153,12 +151,11 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 - [Black Hat](https://www.blackhat.com/) - Leading security conference
 - [DEF CON](https://defcon.org/) - Hacker convention
 - [RSA Conference](https://www.rsaconference.com/) - Security industry event
-- [BSides](http://www.securitybsides.com/) - Community-driven security conferences
+- [BSides](https://bsides.org/) - Community-driven security conferences
 
 **Specialized Events:**
 - [SANS Security Summit](https://www.sans.org/cyber-security-summit/) - Training-focused events
 - [OWASP Global AppSec](https://owasp.org/events/) - Application security conference
-- [ShmooCon](https://www.shmoocon.org/) - Hacker convention
 
 ---
 
@@ -216,11 +213,11 @@ Connect with cybersecurity professionals, educators, and communities across YouT
 ### Membership Organizations
 
 **Global Organizations:**
-- [CompTIA](https://www.comptia.org/) - Computing Technology Industry Association
+- [GTIA](https://gtia.org/) - Global Technology Industry Association (formerly the CompTIA Community)
 - [ISC2](https://www.isc2.org/) - International Information System Security Certification Consortium
 - [ISACA](https://www.isaca.org/) - Information Systems Audit and Control Association
 - [SANS Institute](https://www.sans.org/) - SysAdmin, Audit, Network, and Security Institute
-- [OWASP](https://owasp.org) - Open Web Application Security Project
+- [OWASP](https://owasp.org) - Open Worldwide Application Security Project
 
 **Regional & Specialized:**
 - [ISSA](https://www.issa.org/) - Information Systems Security Association

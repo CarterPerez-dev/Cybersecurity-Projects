@@ -7,8 +7,8 @@ Accepts port number as command-line argument
 import json
 import sys
 from http.server import (
-    HTTPServer,
     BaseHTTPRequestHandler,
+    HTTPServer,
 )
 
 
@@ -36,7 +36,7 @@ class TestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         content_length = int(self.headers.get('Content-Length', 0))
-        body = self.rfile.read(content_length)
+        self.rfile.read(content_length)
 
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')

@@ -7,33 +7,44 @@ versions and deployment status
 
 compute_model_version produces a 12-char hex version from
 the SHA-256 of an ONNX artifact file. save_model_metadata
-iterates MODEL_TYPES (ae.onnx -> autoencoder, rf.onnx ->
-random_forest, if.onnx -> isolation_forest), deactivates
-any previously active version of each type, and inserts
-new ModelMetadata rows with version, training_samples,
-metrics, artifact_path, mlflow_run_id, and threshold
+deactivates the versions in use and inserts one
+ModelMetadata row for the ensemble and one for each of
+MODEL_TYPES (ae.onnx -> autoencoder, rf.onnx ->
+random_forest, if.onnx -> isolation_forest). Every row has
+the metrics that were measured for it alone, and only the
+autoencoder has a threshold. The version of the ensemble is
+a hash of the versions of its models
 
 Connects to:
   models/model_metadata - ModelMetadata ORM model
+  ml/validation         - ValidationResult with the metrics
   cli/main              - called from _write_metadata
   api/models_api        - called after retrain
 """
 
 import hashlib
 import logging
+from dataclasses import asdict
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col
 
-from app.models.model_metadata import ModelMetadata
+from app.models.model_metadata import ENSEMBLE, ModelMetadata
+
+if TYPE_CHECKING:
+    from ml.validation import ValidationResult
 
 
 logger = logging.getLogger(__name__)
 
+AUTOENCODER = "autoencoder"
+
 MODEL_TYPES: dict[str,
                   str] = {
-                      "ae.onnx": "autoencoder",
+                      "ae.onnx": AUTOENCODER,
                       "rf.onnx": "random_forest",
                       "if.onnx": "isolation_forest",
                   }
@@ -41,59 +52,69 @@ MODEL_TYPES: dict[str,
 VERSION_HASH_LENGTH = 12
 
 
+def _version_of(content: bytes) -> str:
+    """
+    First hex digits of a SHA-256 hash
+    """
+    return hashlib.sha256(content).hexdigest()[: VERSION_HASH_LENGTH]
+
+
 def compute_model_version(artifact_path: Path) -> str:
     """
     Compute a 12-char hex version string from the SHA-256 hash of a file
     """
-    sha = hashlib.sha256(artifact_path.read_bytes())
-    return sha.hexdigest()[: VERSION_HASH_LENGTH]
+    return _version_of(artifact_path.read_bytes())
 
 
 async def save_model_metadata(
     session: AsyncSession,
     model_dir: Path,
     training_samples: int,
-    metrics: dict[str,
-                  object],
+    validation: ValidationResult | None = None,
     mlflow_run_id: str | None = None,
-    threshold: float | None = None,
+    ae_threshold: float | None = None,
 ) -> list[ModelMetadata]:
     """
-    Persist metadata for all 3 model types, deactivating previous active versions
+    Persist metadata for the ensemble and its 3 models, deactivating the
+    versions that were in use
     """
-    rows: list[ModelMetadata] = []
+    ensemble_metrics: dict[str, Any] = asdict(validation) if validation else {}
+    model_metrics = ensemble_metrics.pop("model_metrics", {})
 
-    for filename, model_type in MODEL_TYPES.items():
-        artifact_path = model_dir / filename
-        version = compute_model_version(artifact_path)
-
-        result = await session.execute(
-            select(ModelMetadata).where(
-                ModelMetadata.model_type == model_type,  # type: ignore[arg-type]
-                ModelMetadata.is_active == True,  # type: ignore[arg-type]  # noqa: E712
-            ))
-        for old in result.scalars().all():
-            old.is_active = False
-        await session.flush()
-
-        row = ModelMetadata(
+    models = [
+        ModelMetadata(
             model_type = model_type,
-            version = version,
+            version = compute_model_version(model_dir / filename),
             training_samples = training_samples,
-            metrics = metrics,
-            artifact_path = str(artifact_path),
+            metrics = model_metrics.get(Path(filename).stem,
+                                        {}),
+            artifact_path = str(model_dir / filename),
             is_active = True,
             mlflow_run_id = mlflow_run_id,
-            threshold = threshold,
-        )
-        session.add(row)
-        rows.append(row)
+            threshold = ae_threshold if model_type == AUTOENCODER else None,
+        ) for filename, model_type in MODEL_TYPES.items()
+    ]
+    ensemble = ModelMetadata(
+        model_type = ENSEMBLE,
+        version = _version_of("".join(model.version for model in models).encode()),
+        training_samples = training_samples,
+        metrics = ensemble_metrics,
+        artifact_path = str(model_dir),
+        is_active = True,
+        mlflow_run_id = mlflow_run_id,
+    )
+    rows = [ensemble, *models]
 
+    await session.execute(
+        update(ModelMetadata).where(col(ModelMetadata.is_active)
+                                    ).values(is_active = False)
+    )
+    session.add_all(rows)
     await session.commit()
 
     logger.info(
         "Saved metadata for %d models (samples=%d)",
-        len(rows),
+        len(models),
         training_samples,
     )
 

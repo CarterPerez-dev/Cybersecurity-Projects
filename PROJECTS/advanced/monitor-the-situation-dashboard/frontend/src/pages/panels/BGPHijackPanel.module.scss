@@ -1,6 +1,13 @@
 // ©AngelaMos | 2026
 // BGPHijackPanel.module.scss
 
+.off {
+  margin: 0;
+  padding: var(--row-py) var(--row-px);
+  font-size: var(--type-body);
+  color: var(--fg-3);
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -13,18 +20,26 @@
   text-transform: uppercase;
   color: var(--fg-3);
   text-align: left;
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) var(--col-px);
   border-bottom: 1px solid var(--fg-4);
   font-weight: 400;
 }
 
 .table tbody td {
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) var(--col-px);
   font-size: var(--type-body);
   color: var(--fg-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.table tr > :first-child {
+  padding-left: var(--row-px);
+}
+
+.table tr > :last-child {
+  padding-right: var(--row-px);
 }
 
 .table tbody tr:hover {
@@ -34,32 +49,41 @@
 .asn {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  width: 18%;
+  width: calc(8ch + var(--row-px) + var(--col-px));
   color: var(--fg-1);
 }
 
 .cc {
   color: var(--fg-3);
-  width: 14%;
+  width: calc(3ch + 2 * var(--col-px));
 }
 
 .isp {
   color: var(--fg-2);
-  width: 34%;
 }
 
 .pfx {
   font-family: var(--font-mono);
   color: var(--fg-2);
-  width: 18%;
+  width: calc(16ch + 2 * var(--col-px));
 }
 
 .ago {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--fg-3);
-  width: 16%;
+  width: calc(4ch + var(--col-px) + var(--row-px));
   text-align: right;
+}
+
+@media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
+  .isp {
+    display: none;
+  }
+
+  .pfx {
+    width: auto;
+  }
 }
 
 .flash {

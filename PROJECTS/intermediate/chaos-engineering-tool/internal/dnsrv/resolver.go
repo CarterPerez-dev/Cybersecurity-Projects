@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,10 @@ const (
 	// the resolution the host has with no configuration and no third party.
 	DefaultUpstream = "127.0.0.11:53"
 
+	// ControlAddress is for a control name nobody chose. It only has to resolve,
+	// so it is in TEST-NET-2, where RFC 5737 lets nothing run.
+	ControlAddress = "198.51.100.53"
+
 	// Under the embedded resolver's own 4s ceiling, so a slow upstream surfaces
 	// here rather than dying a layer up where nothing records it.
 	forwardTimeout = 3 * time.Second
@@ -32,8 +37,8 @@ const (
 	udpNet = "udp"
 	tcpNet = "tcp"
 
-	// Only matters for an ephemeral port: the kernel can hand out a UDP port
-	// something else already holds in the TCP space.
+	// Only matters for an ephemeral port: the kernel can hand out a TCP port
+	// something else already holds in the UDP space.
 	bindAttempts = 8
 )
 
@@ -43,7 +48,7 @@ const (
 	errAlreadyUp    = "%w: this resolver is already serving"
 	errNotUp        = "%w: this resolver is not serving"
 	errEmptyZone    = "%w: a resolver with an empty zone has nothing it could fault"
-	errZoneAddress  = "%w: the zone maps %s to %q"
+	errZoneAddress  = "%w: %s: %w"
 	errControlName  = "%w: %q is not in the zone, so a confirmation could never use it as a control"
 	errFaultedHost  = "%w: %s is the confirmation control and cannot also be the faulted name"
 	errOutsideZone  = "%w: %s is not a name this resolver is authoritative for (zone: %s)"
@@ -61,7 +66,9 @@ var ErrNotServing = errors.New("that resolver is not serving")
 
 var ErrEmptyZone = errors.New("a chaos resolver needs a zone to be wrong about")
 
-var ErrZoneAddress = errors.New("a zone entry must map a name to an IP address")
+var ErrZoneAddress = errors.New(
+	"a zone entry must map a name to an IPv4 address",
+)
 
 var ErrNoControl = errors.New(
 	"a chaos resolver needs a control name its faults never touch",
@@ -140,14 +147,10 @@ func New(cfg Config) (*Resolver, error) {
 	}
 
 	zone := make(map[string]string, len(cfg.Zone))
-	for name, address := range cfg.Zone {
-		if net.ParseIP(address) == nil {
-			return nil, fmt.Errorf(
-				errZoneAddress,
-				ErrZoneAddress,
-				name,
-				address,
-			)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Zone)) {
+		address := cfg.Zone[name]
+		if err := validAddress(address); err != nil {
+			return nil, fmt.Errorf(errZoneAddress, ErrZoneAddress, name, err)
 		}
 		zone[dns.CanonicalName(name)] = address
 	}
@@ -232,31 +235,33 @@ func (r *Resolver) Serve() error {
 
 // bindBoth puts UDP and TCP on the SAME port. They are separate port spaces, so
 // letting each bind port 0 itself yields different ports and a resolver that is
-// unreachable for every RFC 5966 retry.
+// unreachable for every RFC 5966 retry. TCP goes first because its space is the
+// crowded one: a closed connection holds its port for another minute, so that is
+// where the kernel has to choose.
 func bindBoth(listen string) (net.PacketConn, net.Listener, error) {
-	udpAddr, err := net.ResolveUDPAddr(udpNet, listen)
+	tcpAddr, err := net.ResolveTCPAddr(tcpNet, listen)
 	if err != nil {
-		return nil, nil, fmt.Errorf(errBindFailed, udpNet, err)
+		return nil, nil, fmt.Errorf(errBindFailed, tcpNet, err)
 	}
 
 	var last error
 
 	for attempt := 0; attempt < bindAttempts; attempt++ {
-		conn, err := net.ListenUDP(udpNet, udpAddr)
+		listener, err := net.ListenTCP(tcpNet, tcpAddr)
 		if err != nil {
-			return nil, nil, fmt.Errorf(errBindFailed, udpNet, err)
+			return nil, nil, fmt.Errorf(errBindFailed, tcpNet, err)
 		}
 
-		listener, err := net.Listen(tcpNet, conn.LocalAddr().String())
+		conn, err := net.ListenPacket(udpNet, listener.Addr().String())
 		if err == nil {
 			return conn, listener, nil
 		}
 
-		_ = conn.Close()
-		last = fmt.Errorf(errBindFailed, tcpNet, err)
+		_ = listener.Close()
+		last = fmt.Errorf(errBindFailed, udpNet, err)
 
 		// An explicit port cannot be retried into success.
-		if udpAddr.Port != 0 {
+		if tcpAddr.Port != 0 {
 			break
 		}
 	}
@@ -328,8 +333,8 @@ func (r *Resolver) Arm(trap Trap) error {
 	// INERT skips the rotation and keeps everything else, which is the whole
 	// point of the control: an inert arm that still moved the zone would be
 	// confirmed by an oracle reading the served answer, and the one negative
-	// control this package relies on would pass against a mutation it was
-	// built to catch. Measured -- it did.
+	// control this package relies on would pass against a mutation it is there
+	// to catch.
 	if trap.Kind == AddressRotated && !trap.Inert {
 		if r.rotated.name != "" &&
 			dns.CanonicalName(r.rotated.name) != dns.CanonicalName(trap.Host) {
@@ -474,7 +479,11 @@ type Stats struct {
 	// khaos's observable can name what the zone used to say.
 	Rotated string `json:"rotated,omitempty"`
 
-	// Only the queries khaos was AUTHORITATIVE for, keyed by source and name.
+	// HonestTTL is echoed because the container can be older than the khaos that
+	// asks it, and a resolver that does not know the field ignores it silently.
+	HonestTTL uint32 `json:"honest_ttl,omitempty"`
+
+	// Only the lookups khaos was AUTHORITATIVE for, keyed by source and name.
 	// An arrival count alone goes non-zero for a target resolving anything else.
 	Queries map[string]int64 `json:"queries"`
 }
@@ -484,18 +493,19 @@ func (r *Resolver) Stats() Stats {
 	defer r.mu.Unlock()
 
 	return Stats{
-		Armed:    r.trap.Kind,
-		Host:     r.trap.Host,
-		Inert:    r.trap.Inert,
-		Faulted:  r.faulted,
-		Honest:   r.honest,
-		Forward:  r.forward,
-		Errors:   r.errs,
-		Control:  r.controls,
-		Denied:   r.denied,
-		Arrivals: maps.Clone(r.arrival),
-		Queries:  maps.Clone(r.queries),
-		Zone:     maps.Clone(r.zone),
+		Armed:     r.trap.Kind,
+		Host:      r.trap.Host,
+		Inert:     r.trap.Inert,
+		HonestTTL: r.trap.HonestTTL,
+		Faulted:   r.faulted,
+		Honest:    r.honest,
+		Forward:   r.forward,
+		Errors:    r.errs,
+		Control:   r.controls,
+		Denied:    r.denied,
+		Arrivals:  maps.Clone(r.arrival),
+		Queries:   maps.Clone(r.queries),
+		Zone:      maps.Clone(r.zone),
 	}
 }
 
@@ -514,7 +524,11 @@ func (r *Resolver) handle(w dns.ResponseWriter, req *dns.Msg) {
 		return
 	}
 
-	r.recordQuery(sourceAddr(w.RemoteAddr()), honest.Host)
+	// A client that asks for both address families in one lookup is counted
+	// once: every lookup has an A question in it.
+	if question.Qtype == dns.TypeA {
+		r.recordQuery(sourceAddr(w.RemoteAddr()), honest.Host)
+	}
 
 	if !r.applies(trap, honest.Host) {
 		r.countHonest()
@@ -530,7 +544,12 @@ func (r *Resolver) answerState(name string) (Trap, Trap, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	zoneName, found := r.lookup(name)
-	return Trap{Host: zoneName, Address: r.zone[zoneName]}, r.trap, found
+	honest := Trap{Host: zoneName, Address: r.zone[zoneName]}
+	if dns.CanonicalName(r.trap.Host) == zoneName {
+		honest.HonestTTL = r.trap.HonestTTL
+	}
+
+	return honest, r.trap, found
 }
 
 // lookup matches the whole name or the name plus a suffix, because a container's

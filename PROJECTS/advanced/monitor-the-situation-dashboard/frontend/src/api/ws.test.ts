@@ -1,7 +1,7 @@
 // ©AngelaMos | 2026
 // ws.test.ts
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDashboardWS, type WSDriver } from './ws'
 
 class FakeDriver implements WSDriver {
@@ -29,6 +29,11 @@ class FakeDriver implements WSDriver {
     this.onOpen?.()
   }
 }
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 describe('dashboard WS', () => {
   it('does not send init until setReady() is called', () => {
@@ -78,6 +83,25 @@ describe('dashboard WS', () => {
     ws.disconnect()
   })
 
+  it('buffers again while it is held', () => {
+    const drv = new FakeDriver()
+    const events: unknown[] = []
+    const ws = createDashboardWS({
+      driver: () => drv,
+      topics: ['heartbeat'],
+      onEvent: (e) => events.push(e),
+    })
+    ws.connect()
+    drv.open()
+    ws.setReady()
+    ws.hold()
+    drv.fire(JSON.stringify({ topic: 'heartbeat', payload: {} }))
+    expect(events).toHaveLength(0)
+    ws.setReady()
+    expect(events).toHaveLength(1)
+    ws.disconnect()
+  })
+
   it('reconnects with backoff after drop and resends init when ready', async () => {
     const drivers: FakeDriver[] = []
     const ws = createDashboardWS({
@@ -100,6 +124,59 @@ describe('dashboard WS', () => {
     expect(drivers.length).toBeGreaterThanOrEqual(2)
     drivers[1].open()
     expect(drivers[1].sent).toContain('{"op":"init"}')
+    ws.disconnect()
+  })
+
+  it.each([
+    ['after it was lost', true],
+    ['after the first attempt failed', false],
+  ])('reports a connection %s', async (_, wasOpen) => {
+    const drivers: FakeDriver[] = []
+    const onReconnect = vi.fn()
+    const ws = createDashboardWS({
+      driver: () => {
+        const d = new FakeDriver()
+        drivers.push(d)
+        return d
+      },
+      topics: ['heartbeat'],
+      onReconnect,
+      backoff: { initialMs: 5, maxMs: 20 },
+    })
+    ws.connect()
+    if (wasOpen) drivers[0].open()
+    drivers[0].close()
+    await vi.waitFor(() => expect(drivers).toHaveLength(2))
+    expect(onReconnect).not.toHaveBeenCalled()
+
+    drivers[1].open()
+    expect(onReconnect).toHaveBeenCalledOnce()
+    ws.disconnect()
+  })
+
+  it.each([
+    ['earliest', 0, 500],
+    ['latest', 0.999, 999],
+  ])('spreads reconnects: %s', (_, random, delayMs) => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(random)
+    const drivers: FakeDriver[] = []
+    const ws = createDashboardWS({
+      driver: () => {
+        const d = new FakeDriver()
+        drivers.push(d)
+        return d
+      },
+      topics: ['heartbeat'],
+      backoff: { initialMs: 1_000, maxMs: 30_000 },
+    })
+    ws.connect()
+    drivers[0].close()
+
+    vi.advanceTimersByTime(delayMs - 1)
+    expect(drivers).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(drivers).toHaveLength(2)
     ws.disconnect()
   })
 

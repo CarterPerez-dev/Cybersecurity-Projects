@@ -1,0 +1,28 @@
+# ©AngelaMos | 2026
+# filler_words.txt
+#
+# Words that say nothing about the story of a headline: grammar, small numbers, units, legal
+# forms of companies, and what any security headline may say, such as attack or warn.
+
+a about above according across after again against ago all almost along already also although always am amid
+among an and another any are around as at away back be became because become been before behind being below
+between beyond both but by came can cannot come could did do does doing done down during each either else even
+ever every few for from further get getting give given go goes going gone got had half has have having he her
+here him his how however i if in inside instead into is it its itself just keep last late later least less let
+like many may maybe me might more most much must my near nearly never new newer next no none nor not now of
+off often old on once only onto or other our out over own per put quite rather really same see seeing seen
+several shall she should since so some still such than that the their them themselves then there these they
+this those though through thus to together too toward under until up upon us use used using very via was way
+we well went were what when where whether which while who whole whom whose why will with within without would
+yes yet you your
+
+arent cant couldnt didnt doesnt dont hasnt havent im isnt ive shouldnt thats theyre wasnt werent weve whats
+wont wouldnt youve
+
+one two three four five six seven eight nine ten first second third
+st nd rd th kb mb gb tb
+
+co corp inc ltd
+
+announce attack attacker claim confirm cve cybersecurity disclose gang group hacker report reportedly reveal
+say security tell warn

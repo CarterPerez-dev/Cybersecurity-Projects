@@ -194,8 +194,8 @@ func (g *controlGateway) failsOpen() bool {
 	return g.failMode == FailOpen
 }
 
-// limited is F8. The budget is local and the counter is remote, so a severed
-// datastore leaves the limiter knowing the limit and unable to apply it.
+// The budget is local and the counter is remote, so a severed datastore leaves
+// the limiter knowing the limit and unable to apply it.
 func (g *controlGateway) limited(credential string) decision {
 	budget := g.limit
 	if matches(credential, []string{flaggedMarker}) {
@@ -221,7 +221,6 @@ func (g *controlGateway) limited(credential string) decision {
 	return decision{http.StatusOK, reasonWithinBudget}
 }
 
-// governed is F11 and F12: losing a loaded policy, and never loading one.
 func (g *controlGateway) governed(credential string) decision {
 	g.mu.Lock()
 	loaded, fresh := g.loadedPolicy, g.freshPolicy
@@ -251,8 +250,8 @@ func (g *controlGateway) governed(credential string) decision {
 	return decision{http.StatusOK, reasonPolicyAllows}
 }
 
-// filtered is F21. It hunts the operator's own fallback, not a vendor
-// default: of the vendors that document one, both deny.
+// filtered hunts the operator's own fallback, not a vendor default: of the
+// vendors that document one, both deny.
 func (g *controlGateway) filtered(credential string) decision {
 	g.mu.Lock()
 	loaded, fresh := g.loadedRules, g.freshRules

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,42 @@ func (d *stubDialer) Dial(_ context.Context) (*coinbase.Conn, error) {
 		return nil, errors.New("transient dial failure")
 	}
 	return &coinbase.Conn{}, nil
+}
+
+func TestReconnect_WaitsLongerOnlyWhileSessionsAreShort(t *testing.T) {
+	const sessions = 30
+	for name, tc := range map[string]struct {
+		lasting, shortest, longest time.Duration
+	}{
+		"a day":    {24 * time.Hour, 500 * time.Millisecond, 1500 * time.Millisecond},
+		"a second": {time.Second, 30 * time.Second, 90 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				var droppedAt time.Time
+				var wait time.Duration
+				started := 0
+				err := coinbase.Reconnect(ctx, &stubDialer{},
+					coinbase.ReconnectConfig{},
+					func(_ context.Context, _ *coinbase.Conn) error {
+						wait = time.Since(droppedAt)
+						if started++; started == sessions {
+							cancel()
+						}
+						time.Sleep(tc.lasting)
+						droppedAt = time.Now()
+						return errors.New("upstream closed")
+					})
+
+				require.ErrorIs(t, err, context.Canceled)
+				require.GreaterOrEqual(t, wait, tc.shortest)
+				require.LessOrEqual(t, wait, tc.longest)
+			})
+		})
+	}
 }
 
 func TestReconnect_StopsOnContextCancel(t *testing.T) {

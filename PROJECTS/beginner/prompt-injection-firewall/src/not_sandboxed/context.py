@@ -53,6 +53,17 @@ class Span(BaseModel):
             raise ValueError(f"a {self.trust} span cannot have an origin")
         return self
 
+    @property
+    def written(self) -> tuple[str, ...]:
+        """
+        Every string this span brings with it, the origin included,
+        because whoever names a file is as untrusted as what is in it
+        """
+        if self.origin is None:
+            return (self.text,
+                    )
+        return (self.text, self.origin.channel, self.origin.ref)
+
 
 def _new_nonce() -> str:
     return secrets.token_hex(config.NONCE_BYTES)

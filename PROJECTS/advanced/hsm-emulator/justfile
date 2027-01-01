@@ -3,14 +3,13 @@
 # justfile
 # =============================================================================
 
-set dotenv-load
-set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 project    := file_name(justfile_directory())
-version    := `git describe --tags --always 2>/dev/null || echo "dev"`
+version    := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 module     := justfile_directory() / "zig-out/lib/libhsm.so"
-spy        := "/usr/lib/x86_64-linux-gnu/pkcs11-spy.so"
+spy        := `ls /usr/lib/*/pkcs11-spy.so /usr/lib64/pkcs11-spy.so 2>/dev/null | head -n 1`
 image      := "angelamos-hsm:latest"
 
 # =============================================================================
@@ -30,11 +29,11 @@ build:
 
 [group('build')]
 debug:
-    zig build -Doptimize=Debug
+    zig build -Doptimize=debug
 
 [group('build')]
 release:
-    zig build -Doptimize=ReleaseSafe
+    zig build -Doptimize=safe
 
 # =============================================================================
 # Test
@@ -70,19 +69,19 @@ fmt-check:
 
 [group('pkcs11')]
 inspect: build
-    pkcs11-tool --module {{module}} -I
+    pkcs11-tool --module {{quote(module)}} -I
 
 [group('pkcs11')]
 slots: build
-    pkcs11-tool --module {{module}} -L
+    pkcs11-tool --module {{quote(module)}} -L
 
 [group('pkcs11')]
 mechs: build
-    pkcs11-tool --module {{module}} -M
+    pkcs11-tool --module {{quote(module)}} -M
 
 [group('pkcs11')]
 spy *ARGS: build
-    PKCS11SPY={{module}} pkcs11-tool --module {{spy}} {{ARGS}}
+    PKCS11SPY={{quote(module)}} pkcs11-tool --module {{spy}} "$@"
 
 # =============================================================================
 # Docker (build the image, then run the end-to-end pkcs11-tool demo)

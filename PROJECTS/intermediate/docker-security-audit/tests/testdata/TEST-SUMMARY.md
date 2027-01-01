@@ -140,7 +140,7 @@ Full integration testing of the tool:
 
 #### E2E Tests:
 - All core tests passing
-- Detects 21 findings in bad Dockerfiles
+- Detects 25 findings in bad Dockerfiles
 - Detects 0 findings in good Dockerfiles
 - Detects 17 findings in bad compose files
 
@@ -183,7 +183,7 @@ Full integration testing of the tool:
 $ go test -v ./internal/analyzer/...
 
 === RUN   TestDockerfileAnalyzer_BadSecrets
-    Findings: 21 (HIGH: 19, MEDIUM: 1, LOW: 1)
+    Findings: 25 (HIGH: 19, MEDIUM: 5, LOW: 1)
     Detected AWS credentials
     Detected GitHub tokens
     Detected Stripe keys
@@ -198,11 +198,11 @@ $ go test -v ./internal/analyzer/...
 --- PASS: TestComposeAnalyzer_BadDockerSocket
 
 === RUN   TestE2E_MultipleFiles
-    testdata/dockerfiles/bad-secrets.Dockerfile: 21 findings
+    testdata/dockerfiles/bad-secrets.Dockerfile: 25 findings
     testdata/dockerfiles/good-minimal.Dockerfile: 0 findings
     testdata/compose/bad-privileged.yml: 11 findings
     testdata/compose/good-production.yml: 5 findings
-    Overall: CRITICAL: 4, HIGH: 23, MEDIUM: 8, LOW: 1, INFO: 1
+    Overall: CRITICAL: 4, HIGH: 23, MEDIUM: 12, LOW: 1, INFO: 1
 --- PASS: TestE2E_MultipleFiles
 ```
 

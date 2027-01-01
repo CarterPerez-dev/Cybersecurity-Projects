@@ -3,5 +3,6 @@
   "module": "strings-symbols",
   "title": "Name the function",
   "mission": "One function in this binary decides whether the gate opens. Read the symbol table and name it.",
-  "answer": { "category": "identified_symbol", "name": "check" }
+  "answer": { "category": "identified_symbol", "name": "judge" },
+  "gate": 4198733
 }

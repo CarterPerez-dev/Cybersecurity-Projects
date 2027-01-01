@@ -5,25 +5,35 @@
 
 require "../../audit/audit_log"
 require "../../audit/signing"
-require "../../persistence/sqlite/sqlite_persistence"
 require "../bootstrap"
 
 module CRE::Cli::Commands
   class Audit
+    USAGE = <<-USAGE
+    Usage: cre audit verify [--db=URL] [--public-key=PATH] [--allow-empty]
+           cre audit public-key
+
+    verify checks the audit log in three layers:
+      - hash chain   (always)
+      - HMAC ratchet (always; requires CRE_HMAC_KEY_HEX, and the seeds it
+        replaced in CRE_HMAC_KEY_HEX_PREVIOUS, oldest first)
+      - Merkle batch signatures (when --public-key=PATH or
+        CRE_AUDIT_PUBLIC_KEY_HEX is set). If the signing key was ever changed,
+        they have to hold every public key, oldest first: one per line in the
+        file, separated by commas in the variable
+    An empty log fails unless --allow-empty is given.
+
+    public-key prints the public half of CRE_SIGNING_KEY_HEX, for
+    --public-key here and in 'cre verify-bundle'.
+    USAGE
+
     def execute(argv : Array(String), io : IO) : Int32
       sub = argv.shift?
       case sub
-      when "verify" then verify(argv, io)
+      when "verify"     then verify(argv, io)
+      when "public-key" then print_public_key(io)
       when nil, "--help", "-h"
-        io.puts <<-USAGE
-        Usage: cre audit verify [--db=PATH] [--public-key=PATH]
-
-        Verifies the local audit log in three layers:
-          - hash chain   (always)
-          - HMAC ratchet (always; requires CRE_HMAC_KEY_HEX)
-          - Merkle batch signatures (when --public-key=PATH or
-            CRE_AUDIT_PUBLIC_KEY_HEX is set)
-        USAGE
+        io.puts USAGE
         0
       else
         io.puts "unknown audit subcommand: #{sub}"
@@ -32,64 +42,69 @@ module CRE::Cli::Commands
     end
 
     private def verify(argv : Array(String), io : IO) : Int32
-      db_path = ENV["CRE_DB_PATH"]? || "cre.db"
-      public_key_hex = ENV["CRE_AUDIT_PUBLIC_KEY_HEX"]?
+      _help_requested = false
+      db_flag = nil
       public_key_path = nil
+      allow_empty = false
 
       OptionParser.parse(argv) do |parser|
-        parser.on("--db=PATH", "") { |p| db_path = p }
-        parser.on("--public-key=PATH", "Ed25519 public key (32 bytes hex) for batch signature verification") { |p| public_key_path = p }
+        parser.banner = "Usage: cre audit verify [options]"
+        parser.on("--db=URL", Bootstrap::DB_OPTION_HELP) { |u| db_flag = u }
+        parser.on("--public-key=PATH", "Ed25519 public keys (32 bytes hex) that signed the batches, one per line, oldest first") { |p| public_key_path = p }
+        parser.on("--allow-empty", "accept a log that has no entries") { allow_empty = true }
+        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
+      return 0 if _help_requested
 
       hmac_key = Bootstrap.require_hmac_key
+      previous_keys = Bootstrap.previous_hmac_keys
+      verifiers = Bootstrap.audit_verifiers(public_key_path)
 
-      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(db_path)
-      persist.migrate!
-
-      log = CRE::Audit::AuditLog.new(persist, hmac_key, 1, 1024)
-
-      hash_ok = log.verify_hash_chain
-      hmac_ok = log.verify_hmac_ratchet(hmac_key)
-      latest_seq = persist.audit.latest_seq
-
-      verifier_pem_hex = if path = public_key_path
-                           File.read(path).strip
-                         else
-                           public_key_hex
-                         end
-
-      batches_ok = true
-      if (hex = verifier_pem_hex) && !hex.empty?
-        if hex.size != 64
-          io.puts "✗ public key must be 64 hex chars (32 bytes); got #{hex.size}"
-          persist.close
+      Bootstrap.with_existing_database(db_flag) do |persist|
+        entries = persist.audit.count
+        if entries == 0 && !allow_empty
+          io.puts "audit log is empty, so nothing was verified (pass --allow-empty if that is expected)"
           return 2
         end
-        verifier = CRE::Audit::Signing::Ed25519Verifier.new(hex.hexbytes)
-        batches_ok = log.verify_batches(verifier)
-      end
 
-      persist.close
+        log = CRE::Audit::AuditLog.new(persist, hmac_key)
+        results = [
+          report(io, "hash chain", log.verify_hash_chain),
+          report(io, "HMAC ratchet", log.verify_hmac_ratchet(hmac_key, previous_keys)),
+        ]
+        if verifiers.empty?
+          io.puts "  Merkle batches: not checked (no public key supplied)"
+        else
+          problem = log.batch_problem(verifiers)
+          results << report(io, "Merkle batches", problem.nil?, problem || last_seal(persist))
+        end
 
-      print_result(io, "hash chain", hash_ok)
-      print_result(io, "HMAC ratchet", hmac_ok)
-      if verifier_pem_hex
-        print_result(io, "Merkle batches", batches_ok)
-      else
-        io.puts "  -  Merkle batches not checked (no public key supplied)"
-      end
-
-      if hash_ok && hmac_ok && batches_ok
-        io.puts "✓ audit chain valid: #{latest_seq} entries"
-        0
-      else
-        io.puts "✗ audit chain BROKEN — verification failed"
-        2
+        if results.all?
+          io.puts "audit chain valid: #{entries} entries"
+          0
+        else
+          io.puts "audit chain BROKEN: verification failed"
+          2
+        end
       end
     end
 
-    private def print_result(io : IO, label : String, ok : Bool) : Nil
-      io.puts "  #{ok ? "✓" : "✗"}  #{label}: #{ok ? "OK" : "FAILED"}"
+    private def print_public_key(io : IO) : Int32
+      signer = Bootstrap.signer
+      raise Bootstrap::ConfigError.new("#{Bootstrap::SIGNING_KEY_VAR} is not set") if signer.nil?
+      io.puts signer.public_key.hexstring
+      0
+    end
+
+    # Entries cut off the end leave no trace in the log itself. Only this line, kept outside the
+    # database, can show later that the log once went further.
+    private def last_seal(persist : CRE::Persistence::Persistence) : String?
+      persist.audit.last_batch.try { |batch| "sealed up to seq #{batch.end_seq}, root #{batch.merkle_root.hexstring}" }
+    end
+
+    private def report(io : IO, label : String, ok : Bool, detail : String? = nil) : Bool
+      io.puts "  #{label}: #{ok ? "OK" : "FAILED"}#{" (#{detail})" if detail}"
+      ok
     end
   end
 end

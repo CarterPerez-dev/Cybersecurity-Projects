@@ -90,7 +90,7 @@ export function HexViewer({ cid, size }: HexViewerProps): React.ReactElement {
             type="text"
             value={jump}
             onChange={(e) => setJump(e.target.value)}
-            placeholder="offset e.g. 0x2000"
+            placeholder="offset e.g. 0x40"
             aria-label="Jump to offset"
           />
           <button type="submit">Go</button>

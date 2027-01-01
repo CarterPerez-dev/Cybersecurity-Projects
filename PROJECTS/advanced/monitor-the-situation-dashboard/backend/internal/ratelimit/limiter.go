@@ -60,6 +60,9 @@ func (l *Limiter[T]) Do(
 	fn func(context.Context) (T, error),
 ) (T, error) {
 	var zero T
+	if l.cb.State() == gobreaker.StateOpen {
+		return zero, gobreaker.ErrOpenState
+	}
 	if err := l.rl.Wait(ctx); err != nil {
 		return zero, err
 	}

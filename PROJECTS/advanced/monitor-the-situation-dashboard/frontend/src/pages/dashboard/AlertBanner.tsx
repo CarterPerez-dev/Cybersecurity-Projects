@@ -9,7 +9,7 @@ import styles from './AlertBanner.module.scss'
 const AUTO_DISMISS_MS = 30_000
 
 export function AlertBanner(): React.ReactElement | null {
-  const alert = useUIStore((s) => s.currentAlert)
+  const alert = useUIStore((s) => s.alerts.at(0))
   const dismiss = useUIStore((s) => s.dismissAlert)
 
   useEffect(() => {

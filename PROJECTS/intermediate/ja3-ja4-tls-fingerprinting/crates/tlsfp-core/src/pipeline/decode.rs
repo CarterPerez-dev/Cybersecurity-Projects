@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use etherparse::{EtherType, NetSlice, SlicedPacket, TransportSlice};
+use etherparse::{EtherType, LaxNetSlice, LaxSlicedPacket, TransportSlice};
 use smallvec::SmallVec;
 
 use crate::ja4t::TcpFingerprintInput;
@@ -14,9 +14,14 @@ use crate::ja4t::TcpFingerprintInput;
 /// redeclared here as plain constants because pcap file readers and live
 /// captures both report them as bare integers, and the decoder is the single
 /// place that interprets them.
+///
+/// Files carry LINKTYPE numbers and live captures carry DLT numbers. The two
+/// agree on everything here except raw IP, the link type of VPN and tunnel
+/// interfaces, which libpcap calls 12 on Linux and macOS and 101 in a file.
 pub mod link_type {
     pub const NULL: i32 = 0;
     pub const ETHERNET: i32 = 1;
+    pub const DLT_RAW: i32 = 12;
     pub const RAW: i32 = 101;
     pub const LOOP: i32 = 108;
     pub const LINUX_SLL: i32 = 113;
@@ -28,9 +33,15 @@ pub mod link_type {
 /// The BSD null and loopback link headers are four bytes of address family.
 const NULL_HEADER_LEN: usize = 4;
 
+/// The Linux cooked capture header is sixteen bytes with the protocol in the
+/// last two.
+const SLL_HEADER_LEN: usize = 16;
+const SLL_PROTOCOL_OFFSET: usize = 14;
+
 /// The Linux cooked capture v2 header is twenty bytes with the protocol in the
 /// first two.
 const SLL2_HEADER_LEN: usize = 20;
+const SLL2_PROTOCOL_OFFSET: usize = 0;
 
 /// The TCP kind numbers the JA4T walk extracts values from.
 const TCP_OPT_END: u8 = 0;
@@ -98,6 +109,9 @@ impl TcpFlags {
 #[derive(Debug, Clone, Copy)]
 pub struct TcpMeta {
     pub seq: u32,
+    /// Everything before this has reached the sender of the segment, if its ACK
+    /// flag is set.
+    pub ack: u32,
     pub flags: TcpFlags,
     pub window_size: u16,
 }
@@ -115,6 +129,9 @@ pub struct DecodedSegment<'pkt> {
     pub tcp: TcpMeta,
     pub syn_fingerprint: Option<TcpFingerprintInput>,
     pub payload: &'pkt [u8],
+    /// True when the capture kept only the start of the segment, as it does
+    /// for every long packet when it was taken with a snap length.
+    pub clipped: bool,
 }
 
 /// One UDP datagram decoded out of a captured frame.
@@ -160,40 +177,38 @@ pub enum Skip {
 /// failing the capture: a fingerprinting pipeline must shrug off the GRE
 /// tunnel, the ARP chatter, and the malformed frame that share every real
 /// network with the TLS and QUIC it cares about.
+///
+/// A packet longer than what was captured of it is still decoded. What is left
+/// of a TCP segment goes into its stream, where the missing rest shows up as a
+/// handshake that never completes, so a clipped capture reports misses instead
+/// of silence. A clipped datagram is skipped, because an Initial cannot be
+/// opened without the authentication tag at its end.
 pub fn decode_frame(link: i32, data: &[u8]) -> Result<Decoded<'_>, Skip> {
     let sliced = match link {
-        link_type::ETHERNET => SlicedPacket::from_ethernet(data),
-        link_type::LINUX_SLL => SlicedPacket::from_linux_sll(data),
-        link_type::RAW | link_type::IPV4 | link_type::IPV6 => SlicedPacket::from_ip(data),
+        link_type::ETHERNET => LaxSlicedPacket::from_ethernet(data).map_err(|_| Skip::Malformed)?,
+        link_type::LINUX_SLL => slice_cooked(data, SLL_PROTOCOL_OFFSET, SLL_HEADER_LEN)?,
+        link_type::LINUX_SLL2 => slice_cooked(data, SLL2_PROTOCOL_OFFSET, SLL2_HEADER_LEN)?,
+        link_type::RAW | link_type::DLT_RAW | link_type::IPV4 | link_type::IPV6 => slice_ip(data)?,
         link_type::NULL | link_type::LOOP => {
-            let Some(inner) = data.get(NULL_HEADER_LEN..) else {
-                return Err(Skip::Malformed);
-            };
-            SlicedPacket::from_ip(inner)
-        }
-        link_type::LINUX_SLL2 => {
-            let Some(proto) = data.first_chunk::<2>() else {
-                return Err(Skip::Malformed);
-            };
-            let Some(inner) = data.get(SLL2_HEADER_LEN..) else {
-                return Err(Skip::Malformed);
-            };
-            SlicedPacket::from_ether_type(EtherType(u16::from_be_bytes(*proto)), inner)
+            slice_ip(data.get(NULL_HEADER_LEN..).ok_or(Skip::Malformed)?)?
         }
         _ => return Err(Skip::UnsupportedLinkType),
     };
-    let sliced = sliced.map_err(|_| Skip::Malformed)?;
+    let damaged = sliced.stop_err.is_some();
 
-    let (src_ip, dst_ip): (IpAddr, IpAddr) = match &sliced.net {
-        Some(NetSlice::Ipv4(v4)) => (
+    let (src_ip, dst_ip, clipped): (IpAddr, IpAddr, bool) = match &sliced.net {
+        Some(LaxNetSlice::Ipv4(v4)) => (
             IpAddr::V4(v4.header().source_addr()),
             IpAddr::V4(v4.header().destination_addr()),
+            v4.payload().incomplete,
         ),
-        Some(NetSlice::Ipv6(v6)) => (
+        Some(LaxNetSlice::Ipv6(v6)) => (
             IpAddr::V6(v6.header().source_addr()),
             IpAddr::V6(v6.header().destination_addr()),
+            v6.payload().incomplete,
         ),
-        Some(NetSlice::Arp(_)) | None => return Err(Skip::NotIp),
+        None if damaged => return Err(Skip::Malformed),
+        Some(LaxNetSlice::Arp(_)) | None => return Err(Skip::NotIp),
     };
 
     match &sliced.transport {
@@ -208,20 +223,47 @@ pub fn decode_frame(link: i32, data: &[u8]) -> Result<Decoded<'_>, Skip> {
                 dst: SocketAddr::new(dst_ip, tcp.destination_port()),
                 tcp: TcpMeta {
                     seq: tcp.sequence_number(),
+                    ack: tcp.acknowledgment_number(),
                     flags,
                     window_size: tcp.window_size(),
                 },
                 syn_fingerprint,
                 payload: tcp.payload(),
+                clipped,
             }))
         }
-        Some(TransportSlice::Udp(udp)) => Ok(Decoded::Udp(DecodedDatagram {
+        Some(TransportSlice::Udp(udp)) if !clipped => Ok(Decoded::Udp(DecodedDatagram {
             src: SocketAddr::new(src_ip, udp.source_port()),
             dst: SocketAddr::new(dst_ip, udp.destination_port()),
             payload: udp.payload(),
         })),
+        Some(TransportSlice::Udp(_)) => Err(Skip::Malformed),
+        None if damaged => Err(Skip::Malformed),
         _ => Err(Skip::NotTransport),
     }
+}
+
+fn slice_ip(packet: &[u8]) -> Result<LaxSlicedPacket<'_>, Skip> {
+    LaxSlicedPacket::from_ip(packet).map_err(|_| Skip::Malformed)
+}
+
+/// Slices a Linux cooked frame by its protocol field alone.
+///
+/// The ARP hardware type in the same header only names the device the frame
+/// came from. Loopback, PPP, WireGuard, and tunnel devices each have their own,
+/// and all of them carry plain IP.
+fn slice_cooked(
+    data: &[u8],
+    protocol_offset: usize,
+    header_len: usize,
+) -> Result<LaxSlicedPacket<'_>, Skip> {
+    let packet = data.get(header_len..).ok_or(Skip::Malformed)?;
+    let protocol = data
+        .get(protocol_offset..)
+        .and_then(|rest| rest.first_chunk::<2>())
+        .ok_or(Skip::Malformed)?;
+    let ether_type = EtherType(u16::from_be_bytes(*protocol));
+    Ok(LaxSlicedPacket::from_ether_type(ether_type, packet))
 }
 
 /// Walks raw TCP options into the JA4T input.
@@ -233,8 +275,8 @@ pub fn decode_frame(link: i32, data: &[u8]) -> Result<Decoded<'_>, Skip> {
 /// it was found on, so a hostile SYN cannot push the parser out of bounds.
 pub fn tcp_fingerprint_input(window_size: u16, options: &[u8]) -> TcpFingerprintInput {
     let mut kinds: SmallVec<[u8; 8]> = SmallVec::new();
-    let mut mss = 0u16;
-    let mut window_scale = 0u8;
+    let mut mss = None;
+    let mut window_scale = None;
 
     let mut i = 0;
     while i < options.len() {
@@ -254,14 +296,10 @@ pub fn tcp_fingerprint_input(window_size: u16, options: &[u8]) -> TcpFingerprint
             break;
         };
         if kind == TCP_OPT_MSS && len == TCP_OPT_MSS_LEN {
-            if let Some(value) = body.first_chunk::<2>() {
-                mss = u16::from_be_bytes(*value);
-            }
+            mss = body.first_chunk().map(|value| u16::from_be_bytes(*value));
         }
         if kind == TCP_OPT_WSCALE && len == TCP_OPT_WSCALE_LEN {
-            if let Some(&value) = body.first() {
-                window_scale = value;
-            }
+            window_scale = body.first().copied();
         }
         i += usize::from(len);
     }
@@ -349,6 +387,105 @@ mod tests {
         assert_eq!(datagram.payload, &[0xde, 0xad, 0xbe, 0xef]);
     }
 
+    fn ip_packet() -> Vec<u8> {
+        let builder =
+            PacketBuilder::ipv4([10, 8, 0, 2], [203, 0, 113, 9], 64).tcp(40002, 443, 1, 64240);
+        let mut out = Vec::with_capacity(builder.size(5));
+        builder.write(&mut out, b"hello").unwrap();
+        out
+    }
+
+    #[test]
+    fn decodes_raw_ip_under_the_file_number_and_the_live_one() {
+        let packet = ip_packet();
+        for link in [link_type::RAW, link_type::DLT_RAW] {
+            assert_eq!(tcp_segment(link, &packet).payload, b"hello", "link {link}");
+        }
+    }
+
+    /// The hardware types are Linux ARPHRD values. Interface `any` stamps each
+    /// frame with the one of the device it came from.
+    #[test]
+    fn decodes_cooked_frames_from_every_kind_of_device() {
+        const IPV4: [u8; 2] = [0x08, 0x00];
+        for (hardware, device) in [
+            (1u16, "ethernet"),
+            (512, "ppp"),
+            (519, "raw ip"),
+            (768, "ipip tunnel"),
+            (772, "loopback"),
+            (776, "sit tunnel"),
+            (778, "gre tunnel"),
+            (0xfffe, "wireguard and tun"),
+        ] {
+            let mut sll = vec![0, 0];
+            sll.extend_from_slice(&hardware.to_be_bytes());
+            sll.extend_from_slice(&[0, 6, 2, 2, 2, 2, 2, 2, 0, 0]);
+            sll.extend_from_slice(&IPV4);
+            sll.extend_from_slice(&ip_packet());
+            let segment = tcp_segment(link_type::LINUX_SLL, &sll);
+            assert_eq!(segment.payload, b"hello", "{device}");
+
+            let mut sll2 = IPV4.to_vec();
+            sll2.extend_from_slice(&[0, 0, 0, 0, 0, 2]);
+            sll2.extend_from_slice(&hardware.to_be_bytes());
+            sll2.extend_from_slice(&[0, 6, 2, 2, 2, 2, 2, 2, 0, 0]);
+            sll2.extend_from_slice(&ip_packet());
+            let segment = tcp_segment(link_type::LINUX_SLL2, &sll2);
+            assert_eq!(segment.payload, b"hello", "{device}, version 2");
+        }
+        for link in [link_type::LINUX_SLL, link_type::LINUX_SLL2] {
+            assert!(matches!(decode_frame(link, &[0; 10]), Err(Skip::Malformed)));
+        }
+    }
+
+    #[test]
+    fn a_segment_the_capture_cut_short_keeps_what_was_captured() {
+        let whole = tcp_frame(b"hello world");
+        assert!(!tcp_segment(link_type::ETHERNET, &whole).clipped);
+
+        let cut = tcp_segment(link_type::ETHERNET, &whole[..whole.len() - 6]);
+        assert!(cut.clipped);
+        assert_eq!(cut.payload, b"hello");
+        assert_eq!(cut.tcp.seq, 1000);
+    }
+
+    #[test]
+    fn a_datagram_the_capture_cut_short_is_skipped() {
+        let builder = PacketBuilder::ethernet2([1; 6], [2; 6])
+            .ipv4([10, 0, 0, 1], [10, 0, 0, 2], 64)
+            .udp(50000, 443);
+        let mut udp = Vec::with_capacity(builder.size(100));
+        builder.write(&mut udp, &[0; 100]).unwrap();
+        assert!(matches!(
+            decode_frame(link_type::ETHERNET, &udp[..udp.len() - 1]),
+            Err(Skip::Malformed)
+        ));
+    }
+
+    #[test]
+    fn a_frame_cut_inside_its_headers_is_malformed() {
+        let frame = tcp_frame(&[]);
+        for kept in [10, 20, 40, frame.len() - 1] {
+            assert!(
+                matches!(
+                    decode_frame(link_type::ETHERNET, &frame[..kept]),
+                    Err(Skip::Malformed)
+                ),
+                "{kept} bytes kept"
+            );
+        }
+    }
+
+    #[test]
+    fn padding_after_a_short_packet_is_not_payload() {
+        let mut frame = tcp_frame(b"hi");
+        frame.resize(60, 0);
+        let segment = tcp_segment(link_type::ETHERNET, &frame);
+        assert_eq!(segment.payload, b"hi");
+        assert!(!segment.clipped);
+    }
+
     #[test]
     fn non_transport_and_garbage_are_skips_not_panics() {
         let builder = PacketBuilder::ethernet2([1; 6], [2; 6])
@@ -394,7 +531,7 @@ mod tests {
     fn ja4t_walk_survives_truncated_options() {
         let input = tcp_fingerprint_input(1024, &[0x02, 0x04, 0x05]);
         assert_eq!(input.option_kinds.as_slice(), &[0x02]);
-        assert_eq!(input.mss, 0);
+        assert_eq!(input.mss, None);
 
         let zero_len = tcp_fingerprint_input(1024, &[0x05, 0x00, 0x02]);
         assert_eq!(zero_len.option_kinds.as_slice(), &[0x05]);

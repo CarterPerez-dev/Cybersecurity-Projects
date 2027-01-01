@@ -7,8 +7,10 @@ Thread-safe active session tracker
 Manages the lifecycle of honeypot sessions from connect to
 disconnect. Each connection gets a unique session ID (UUID v7)
 and is tracked in an in-memory map. Session metadata accumulates
-as the attacker interacts: command counts, login status, MITRE
-technique tags, and threat scores.
+as the attacker interacts: command counts, login status, and the
+client version. MITRE techniques are not kept here, the store reads
+them from the detections because a session often ends before its last
+events have been classified.
 */
 
 package session
@@ -137,27 +139,6 @@ func (t *Tracker) SetLogin(
 		sess.Username = username
 		sess.ClientVersion = clientVersion
 	}
-}
-
-func (t *Tracker) AddTechnique(
-	sessionID, techniqueID string,
-) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	sess, exists := t.sessions[sessionID]
-	if !exists {
-		return
-	}
-
-	for _, t := range sess.MITRETechniques {
-		if t == techniqueID {
-			return
-		}
-	}
-	sess.MITRETechniques = append(
-		sess.MITRETechniques, techniqueID,
-	)
 }
 
 func (t *Tracker) Count() int {

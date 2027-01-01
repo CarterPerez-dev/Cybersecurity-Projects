@@ -3,27 +3,41 @@
 TLS.hs
 -}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module Aenebris.TLS
   ( TLSSettings
   , createTLSSettings
   , createSNISettings
-  , validateCertificate
   , CertificateError(..)
   , strongCipherSuites
   ) where
 
 import Control.Exception (SomeException, try)
+import Crypto.Number.Serialize (i2ospOf_)
+import qualified Crypto.PubKey.ECC.Generate as ECC
+import qualified Crypto.PubKey.ECC.Types as ECC
+import qualified Crypto.PubKey.Ed25519 as Ed25519
+import qualified Crypto.PubKey.Ed448 as Ed448
+import qualified Crypto.PubKey.RSA as RSA
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
-import Data.Default.Class (def)
-import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.X509 (SignedCertificate)
-import Data.X509.File (readSignedObject)
+import Data.Word (Word8)
+import Data.X509
+  ( Certificate(..)
+  , CertificateChain(..)
+  , PrivKey(..)
+  , PrivKeyEC(..)
+  , PubKey(..)
+  , PubKeyEC(..)
+  , SerializedPoint(..)
+  , getCertificate
+  )
+import Data.X509.EC (ecPrivKeyCurve, ecPrivKeyCurveName)
 import qualified Network.TLS as TLS
 import qualified Network.TLS.Extra.Cipher as Cipher
 import Network.Wai.Handler.WarpTLS
@@ -32,6 +46,14 @@ import System.IO (hPutStrLn, stderr)
 
 httpsRequiredMessage :: LBS.ByteString
 httpsRequiredMessage = "This server requires HTTPS"
+
+evenPointTag, oddPointTag, fullPointTag :: Word8
+evenPointTag = 2
+oddPointTag  = 3
+fullPointTag = 4
+
+bitsPerByte :: Int
+bitsPerByte = 8
 
 data CertificateError
   = CertFileNotFound FilePath
@@ -44,7 +66,35 @@ createTLSSettings
   :: FilePath
   -> FilePath
   -> IO (Either CertificateError TLSSettings)
-createTLSSettings certFile keyFile = do
+createTLSSettings certFile keyFile =
+  (hardened (tlsSettings certFile keyFile) <$) <$> loadPair certFile keyFile
+
+createSNISettings
+  :: [(Text, FilePath, FilePath)]
+  -> FilePath
+  -> FilePath
+  -> IO (Either CertificateError TLSSettings)
+createSNISettings domains defaultCert defaultKey = do
+  loaded <- mapM (uncurry loadPair) (defaultPair : Map.elems pairs)
+  pure (settings <$ sequence_ loaded)
+  where
+    settings = hardened (tlsSettingsSni (uncurry credentialsOrNone . pairFor))
+    defaultPair = (defaultCert, defaultKey)
+    pairs = Map.fromList
+      [(T.toLower domain, (cert, key)) | (domain, cert, key) <- domains]
+    pairFor hostname = fromMaybe defaultPair $
+      hostname >>= \name -> Map.lookup (T.toLower (T.pack name)) pairs
+
+hardened :: TLSSettings -> TLSSettings
+hardened settings = settings
+  { tlsAllowedVersions = [TLS.TLS13, TLS.TLS12]
+  , tlsCiphers = strongCipherSuites
+  , onInsecure = DenyInsecure httpsRequiredMessage
+  }
+
+loadPair
+  :: FilePath -> FilePath -> IO (Either CertificateError TLS.Credential)
+loadPair certFile keyFile = do
   certExists <- doesFileExist certFile
   keyExists  <- doesFileExist keyFile
   if not certExists
@@ -53,85 +103,56 @@ createTLSSettings certFile keyFile = do
       then pure (Left (KeyFileNotFound keyFile))
       else do
         result <- try $ TLS.credentialLoadX509 certFile keyFile
-        case result of
+        pure $ case result of
           Left (err :: SomeException) ->
-            pure (Left (InvalidCertificate certFile (show err)))
+            Left (InvalidCertificate certFile (show err))
           Right (Left err) ->
-            pure (Left (InvalidCertificate certFile err))
-          Right (Right _) ->
-            pure (Right (configureTLS certFile keyFile))
+            Left (InvalidKey keyFile err)
+          Right (Right (CertificateChain [], _)) ->
+            Left (InvalidCertificate certFile "no certificate found")
+          Right (Right credential@(CertificateChain (leaf : _), key))
+            | not (canSign key) ->
+                Left (InvalidKey keyFile
+                  "is not an RSA, P-256, Ed25519 or Ed448 key")
+            | not (certPubKey (getCertificate leaf) `belongsTo` key) ->
+                Left (InvalidKey keyFile ("does not belong to " <> certFile))
+            | otherwise ->
+                Right credential
 
-configureTLS :: FilePath -> FilePath -> TLSSettings
-configureTLS certFile keyFile = (tlsSettings certFile keyFile)
-  { tlsAllowedVersions = [TLS.TLS13, TLS.TLS12]
-  , tlsCiphers = strongCipherSuites
-  , onInsecure = DenyInsecure httpsRequiredMessage
-  }
+-- The TLS library signs on no other curve than P-256. It loads a key on another
+-- one all the same, and then every handshake fails.
+canSign :: PrivKey -> Bool
+canSign key = case key of
+  PrivKeyRSA _     -> True
+  PrivKeyEC ecKey  -> ecPrivKeyCurveName ecKey == Just ECC.SEC_p256r1
+  PrivKeyEd25519 _ -> True
+  PrivKeyEd448 _   -> True
+  _                -> False
 
-createSNISettings
-  :: [(Text, FilePath, FilePath)]
-  -> FilePath
-  -> FilePath
-  -> IO (Either CertificateError TLSSettings)
-createSNISettings domains defaultCert defaultKey = do
-  defaultCertOk <- doesFileExist defaultCert
-  defaultKeyOk  <- doesFileExist defaultKey
-  if not defaultCertOk
-    then pure (Left (CertFileNotFound defaultCert))
-    else if not defaultKeyOk
-      then pure (Left (KeyFileNotFound defaultKey))
-      else do
-        validations <- mapM validateDomainCert domains
-        case sequence validations of
-          Left err -> pure (Left err)
-          Right _ -> pure (Right (configureSNI domains defaultCert defaultKey))
+belongsTo :: PubKey -> PrivKey -> Bool
+belongsTo (PubKeyRSA public) (PrivKeyRSA key) = RSA.private_pub key == public
+belongsTo (PubKeyEC public) (PrivKeyEC key) = case ecPrivKeyCurve key of
+  Nothing    -> False
+  Just curve -> pubkeyEC_pub public `elem`
+    pointEncodings curve (ECC.generateQ curve (privkeyEC_priv key))
+belongsTo (PubKeyEd25519 public) (PrivKeyEd25519 key) =
+  Ed25519.toPublic key == public
+belongsTo (PubKeyEd448 public) (PrivKeyEd448 key) = Ed448.toPublic key == public
+belongsTo _ _ = False
 
-configureSNI
-  :: [(Text, FilePath, FilePath)]
-  -> FilePath
-  -> FilePath
-  -> TLSSettings
-configureSNI domains defaultCert defaultKey =
-  let baseTLS = tlsSettings defaultCert defaultKey
-  in baseTLS
-       { tlsAllowedVersions = [TLS.TLS13, TLS.TLS12]
-       , tlsCiphers = strongCipherSuites
-       , onInsecure = DenyInsecure httpsRequiredMessage
-       , tlsServerHooks = def
-           { TLS.onServerNameIndication = \mHostname -> case mHostname of
-               Nothing -> credentialsOrDefault defaultCert defaultKey
-               Just hostname ->
-                 sniCallback domains defaultCert defaultKey hostname
-           }
-       }
+-- A certificate states the point in full, or as x and the parity of y.
+pointEncodings :: ECC.Curve -> ECC.Point -> [SerializedPoint]
+pointEncodings _ ECC.PointO = []
+pointEncodings curve (ECC.Point x y) = map SerializedPoint
+  [ BS.cons fullPointTag (coordinate x <> coordinate y)
+  , BS.cons (if even y then evenPointTag else oddPointTag) (coordinate x)
+  ]
+  where
+    coordinate = i2ospOf_ $
+      (ECC.curveSizeBits curve + bitsPerByte - 1) `div` bitsPerByte
 
-validateDomainCert
-  :: (Text, FilePath, FilePath) -> IO (Either CertificateError ())
-validateDomainCert (_domain, certFile, keyFile) = do
-  certExists <- doesFileExist certFile
-  keyExists  <- doesFileExist keyFile
-  if not certExists
-    then pure (Left (CertFileNotFound certFile))
-    else if not keyExists
-      then pure (Left (KeyFileNotFound keyFile))
-      else pure (Right ())
-
-sniCallback
-  :: [(Text, FilePath, FilePath)]
-  -> FilePath
-  -> FilePath
-  -> String
-  -> IO TLS.Credentials
-sniCallback domains defaultCert defaultKey hostname =
-  let domainMap :: Map Text (FilePath, FilePath)
-      domainMap = Map.fromList [(d, (c, k)) | (d, c, k) <- domains]
-  in case Map.lookup (T.pack hostname) domainMap of
-       Nothing -> credentialsOrDefault defaultCert defaultKey
-       Just (certFile, keyFile) ->
-         credentialsOrDefault certFile keyFile
-
-credentialsOrDefault :: FilePath -> FilePath -> IO TLS.Credentials
-credentialsOrDefault certFile keyFile = do
+credentialsOrNone :: FilePath -> FilePath -> IO TLS.Credentials
+credentialsOrNone certFile keyFile = do
   result <- TLS.credentialLoadX509 certFile keyFile
   case result of
     Left err -> do
@@ -141,20 +162,6 @@ credentialsOrDefault certFile keyFile = do
       pure (TLS.Credentials [])
     Right credential ->
       pure (TLS.Credentials [credential])
-
-validateCertificate
-  :: FilePath -> IO (Either CertificateError [SignedCertificate])
-validateCertificate certFile = do
-  exists <- doesFileExist certFile
-  if not exists
-    then pure (Left (CertFileNotFound certFile))
-    else do
-      result <- try $ readSignedObject certFile
-      case result of
-        Left (err :: SomeException) ->
-          pure (Left (InvalidCertificate certFile (show err)))
-        Right certs ->
-          pure (Right certs)
 
 strongCipherSuites :: [TLS.Cipher]
 strongCipherSuites =

@@ -6,6 +6,8 @@
 import { useMemo, useState } from 'react'
 import { useChallenge, useElf, useProgress } from '@/api/hooks'
 import type { Target } from '@/api/types'
+import { PREFERRED_FUNCTIONS } from '@/config'
+import { ApiErrorCode } from '@/core/api'
 import { AnswerRunner } from './AnswerRunner'
 import { CfgPane } from './CfgPane'
 import { DisasmPane } from './DisasmPane'
@@ -26,10 +28,8 @@ const TAB_LABEL: Record<Tab, string> = {
   strings: 'Strings',
 }
 
-const PREFERRED = ['check', 'main', '_start']
-
 function pickDefault(targets: Target[]): Target | null {
-  for (const name of PREFERRED) {
+  for (const name of PREFERRED_FUNCTIONS) {
     const hit = targets.find((t) => t.label === name)
     if (hit) {
       return hit
@@ -58,11 +58,17 @@ export function Workspace({ cid }: { cid: string }): React.ReactElement {
     }))
   }, [elf.data])
 
-  if (challenge.isLoading) {
+  if (challenge.isPending) {
     return <div className={styles.state}>Loading challenge...</div>
   }
-  if (challenge.isError || !challenge.data) {
-    return <div className={styles.state}>Challenge not found</div>
+  if (challenge.isError) {
+    return (
+      <div className={styles.state}>
+        {challenge.error.code === ApiErrorCode.NOT_FOUND
+          ? 'Challenge not found'
+          : challenge.error.getUserMessage()}
+      </div>
+    )
   }
 
   const detail = challenge.data
@@ -70,6 +76,7 @@ export function Workspace({ cid }: { cid: string }): React.ReactElement {
   const selected =
     targets.find((t) => t.label === targetKey) ?? pickDefault(targets)
   const needsTarget = tab === 'disasm' || tab === 'graph'
+  const needsElf = needsTarget || tab === 'sections'
 
   return (
     <div className={styles.workspace}>
@@ -113,24 +120,21 @@ export function Workspace({ cid }: { cid: string }): React.ReactElement {
 
         <div className={styles.pane}>
           {tab === 'hex' && <HexViewer cid={cid} size={detail.size} />}
-          {tab === 'disasm' &&
-            (elf.isLoading ? (
-              <div className={styles.state}>Loading ELF...</div>
-            ) : (
-              <DisasmPane cid={cid} target={selected} />
-            ))}
-          {tab === 'graph' &&
-            (elf.isLoading ? (
-              <div className={styles.state}>Loading ELF...</div>
-            ) : (
-              <CfgPane cid={cid} target={selected} />
-            ))}
-          {tab === 'sections' &&
-            (elf.isLoading ? (
-              <div className={styles.state}>Loading ELF...</div>
-            ) : (
-              <SectionMap sections={elf.data?.sections ?? []} />
-            ))}
+          {needsElf && elf.isLoading && (
+            <div className={styles.state}>Loading ELF...</div>
+          )}
+          {needsElf && elf.error && (
+            <div className={styles.state}>
+              Failed to read the binary: {elf.error.message}
+            </div>
+          )}
+          {tab === 'disasm' && elf.data && (
+            <DisasmPane cid={cid} target={selected} />
+          )}
+          {tab === 'graph' && elf.data && <CfgPane cid={cid} target={selected} />}
+          {tab === 'sections' && elf.data && (
+            <SectionMap sections={elf.data.sections} />
+          )}
           {tab === 'strings' && <StringsPane cid={cid} />}
         </div>
       </section>

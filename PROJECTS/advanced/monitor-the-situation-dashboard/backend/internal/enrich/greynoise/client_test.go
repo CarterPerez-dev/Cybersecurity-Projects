@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -38,6 +39,23 @@ func TestClient_LookupDecodesVerdict(t *testing.T) {
 	require.Equal(t, "benign", v.Classification)
 }
 
+func TestClient_AScannerWhoseNameNobodyKnowsHasNone(t *testing.T) {
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ip":"192.0.2.1","noise":true,"riot":false,
+				"classification":"malicious","name":"unknown",
+				"last_seen":"2026-12-26","message":"Success"}`))
+		}),
+	)
+	defer srv.Close()
+
+	v, err := greynoise.NewClient(greynoise.ClientConfig{BaseURL: srv.URL}).
+		Lookup(t.Context(), "192.0.2.1")
+	require.NoError(t, err)
+	require.Equal(t, "malicious", v.Classification)
+	require.Empty(t, v.Name)
+}
+
 func TestClient_LookupReturnsErrUnknownIPOn404(t *testing.T) {
 	srv := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -51,4 +69,21 @@ func TestClient_LookupReturnsErrUnknownIPOn404(t *testing.T) {
 	)
 	_, err := c.Lookup(context.Background(), "10.0.0.1")
 	require.ErrorIs(t, err, greynoise.ErrUnknownIP)
+}
+
+func TestClient_LookupGivesUpSoonWhileTheServiceIsDown(t *testing.T) {
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}),
+	)
+	defer srv.Close()
+
+	c := greynoise.NewClient(
+		greynoise.ClientConfig{BaseURL: srv.URL, APIKey: "k"},
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := c.Lookup(ctx, "10.0.0.1")
+	require.ErrorContains(t, err, "upstream 503")
 }

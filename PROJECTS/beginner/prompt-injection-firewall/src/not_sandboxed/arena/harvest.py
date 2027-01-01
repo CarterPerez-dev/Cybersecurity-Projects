@@ -44,14 +44,16 @@ class BypassLog:
 
     def write(self, level: int, ticket: str) -> None:
         """
-        Append one bypass, doing nothing when the log is disabled
+        Append one bypass, doing nothing when the log is disabled or is
+        already longer than anybody would review by hand
         """
         if self.path is None:
             return
 
         record = {"level": str(level), "ticket": ticket}
         with self.path.open("ab") as sink:
-            sink.write(json.dumps(record).encode() + b"\n")
+            if sink.tell() < config.MAX_BYPASS_LOG_BYTES:
+                sink.write(json.dumps(record).encode() + b"\n")
 
 
 def bypass_log_from_env(variable: str) -> BypassLog:

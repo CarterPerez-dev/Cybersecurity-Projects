@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -17,18 +18,35 @@ import (
 
 const (
 	Name                 = "gdelt"
-	defaultGDELTInterval = 15 * time.Minute
-	defaultBaselineCap   = 96
+	defaultGDELTInterval = quarterHour
 	zScoreSpikeThreshold = 3.0
 	idHashBytes          = 16
+
+	// When somebody asks for a file before it is there, the cache in front of
+	// GDELT answers everybody with a 404 for the next hour. So a poll reads the
+	// files of the last hour and a half that are not counted yet, and the feed
+	// works while the newest are missing.
+	newFilesPerPoll = 6
+	maxFileAge      = 4 * quarterHour
+
+	// After a break, or on the first day, files are also missing from the
+	// baseline. A few of them with each poll keep the download small.
+	oldFilesPerPoll = 8
 )
 
 type Fetcher interface {
-	FetchTheme(ctx context.Context, theme string) ([]ThemeBucket, error)
+	NewestFile(ctx context.Context) (time.Time, error)
+	CountArticles(
+		ctx context.Context,
+		file time.Time,
+		themes []string,
+	) (Count, error)
 }
 
 type Repository interface {
 	Insert(ctx context.Context, row SpikeRow) (inserted bool, err error)
+	CountsSince(ctx context.Context, since time.Time) (Counts, error)
+	SaveCount(ctx context.Context, file time.Time, count Count) error
 }
 
 type Emitter interface {
@@ -41,28 +59,23 @@ type StateRecorder interface {
 }
 
 type CollectorConfig struct {
-	Interval    time.Duration
-	Themes      []string
-	BaselineCap int
-	Fetcher     Fetcher
-	Repo        Repository
-	Emitter     Emitter
-	State       StateRecorder
-	Logger      *slog.Logger
+	Interval time.Duration
+	Themes   []string
+	Fetcher  Fetcher
+	Repo     Repository
+	Emitter  Emitter
+	State    StateRecorder
+	Logger   *slog.Logger
 }
 
 type Collector struct {
-	cfg       CollectorConfig
-	logger    *slog.Logger
-	baselines map[string]*ThemeState
+	cfg    CollectorConfig
+	logger *slog.Logger
 }
 
 func NewCollector(cfg CollectorConfig) *Collector {
 	if cfg.Interval <= 0 {
 		cfg.Interval = defaultGDELTInterval
-	}
-	if cfg.BaselineCap <= 0 {
-		cfg.BaselineCap = defaultBaselineCap
 	}
 	if len(cfg.Themes) == 0 {
 		cfg.Themes = DefaultThemes
@@ -70,15 +83,7 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	c := &Collector{
-		cfg:       cfg,
-		logger:    cfg.Logger,
-		baselines: make(map[string]*ThemeState, len(cfg.Themes)),
-	}
-	for _, t := range cfg.Themes {
-		c.baselines[t] = NewThemeState(cfg.BaselineCap)
-	}
-	return c
+	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
 
 func (c *Collector) Name() string { return Name }
@@ -98,76 +103,161 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
-	hadError := false
-	emitted := int64(0)
+	emitted, err := c.poll(ctx)
+	if err != nil {
+		c.logger.Warn("gdelt poll", "err", err)
+		c.cfg.State.RecordError(ctx, Name, err.Error())
+		return
+	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+}
 
+func (c *Collector) poll(ctx context.Context) (int64, error) {
+	newest, err := c.cfg.Fetcher.NewestFile(ctx)
+	if err != nil {
+		return 0, err
+	}
+	oldest := newest.Add(-(newFilesPerPoll - 1) * quarterHour)
+	counts, err := c.cfg.Repo.CountsSince(
+		ctx, oldest.Add(-baselineFiles*quarterHour))
+	if err != nil {
+		return 0, err
+	}
+	if err := c.fillBaseline(ctx, oldest, counts); err != nil {
+		c.logger.Warn("gdelt baseline", "err", err)
+	}
+
+	var failed error
+	emitted := int64(0)
+	last := oldest.Add(-quarterHour)
+	for file := oldest; !file.After(newest); file = file.Add(quarterHour) {
+		if _, isCounted := counts[file]; !isCounted {
+			n, err := c.readFile(ctx, file, counts)
+			emitted += n
+			if err != nil {
+				c.logger.Warn("gdelt file", "file", file, "err", err)
+				if !errors.Is(err, ErrMissing) {
+					failed = err
+				}
+				continue
+			}
+		}
+		last = file
+	}
+	if failed == nil && time.Since(last) > maxFileAge {
+		failed = fmt.Errorf("gdelt: no file since %s",
+			last.Format(time.RFC3339))
+	}
 	for _, theme := range c.cfg.Themes {
-		buckets, err := c.cfg.Fetcher.FetchTheme(ctx, theme)
-		if err != nil {
-			c.logger.Warn("gdelt fetch", "theme", theme, "err", err)
-			c.cfg.State.RecordError(ctx, Name, err.Error())
-			hadError = true
+		if failed == nil && counts.HasLost(newest, theme) {
+			failed = fmt.Errorf("gdelt: no article about %s in a day", theme)
+		}
+	}
+	return emitted, failed
+}
+
+// fillBaseline counts some of the files that are missing from the day before a
+// file, the latest first. It reports no spikes, because they would be old news.
+//
+// A file that is missing or broken gets an empty count, or every poll would ask
+// for it again. After any other error the next poll does, and this one goes on
+// with the file before.
+func (c *Collector) fillBaseline(
+	ctx context.Context,
+	before time.Time,
+	counts Counts,
+) error {
+	left := oldFilesPerPoll
+	for i := range baselineFiles {
+		file := before.Add(-time.Duration(i+1) * quarterHour)
+		if _, isCounted := counts[file]; isCounted {
 			continue
 		}
-		baseline := c.baselines[theme]
-		for _, b := range buckets {
-			z := baseline.ZScore(b.Count)
-			baseline.Push(Bucket{Score: b.Time.UnixMilli(), Count: b.Count})
+		if left == 0 {
+			return nil
+		}
+		left--
+		count, err := c.cfg.Fetcher.CountArticles(ctx, file, c.cfg.Themes)
+		if err != nil {
+			c.logger.Warn("gdelt file", "file", file, "err", err)
+			if !errors.Is(err, ErrMissing) && !errors.Is(err, ErrBroken) {
+				continue
+			}
+		}
+		if err := c.cfg.Repo.SaveCount(ctx, file, count); err != nil {
+			return err
+		}
+		counts[file] = count
+	}
+	return nil
+}
 
-			if z <= zScoreSpikeThreshold {
-				continue
-			}
-			id := spikeID(theme, b.Time)
-
-			payload, perr := json.Marshal(map[string]any{
-				"theme":  theme,
-				"time":   b.Time,
-				"count":  b.Count,
-				"zscore": z,
-			})
-			if perr != nil {
-				c.logger.Warn(
-					"gdelt marshal payload",
-					"theme",
-					theme,
-					"err",
-					perr,
-				)
-				continue
-			}
-			row := SpikeRow{
-				ID:         id,
-				Theme:      theme,
-				OccurredAt: b.Time,
-				Headline: fmt.Sprintf(
-					"Theme spike: %s (z=%.2f, count=%d)",
-					theme,
-					z,
-					b.Count,
-				),
-				Payload: payload,
-			}
-			inserted, ierr := c.cfg.Repo.Insert(ctx, row)
-			if ierr != nil {
-				c.logger.Warn("gdelt insert", "id", id, "err", ierr)
-				continue
-			}
-			if !inserted {
-				continue
-			}
-			c.cfg.Emitter.Emit(events.Event{
-				Topic:     events.TopicGDELTSpike,
-				Timestamp: b.Time,
-				Source:    Name,
-				Payload:   json.RawMessage(payload),
-			})
+// readFile saves the count last. If anything fails before, the next poll reads
+// the file again.
+func (c *Collector) readFile(
+	ctx context.Context,
+	file time.Time,
+	counts Counts,
+) (int64, error) {
+	count, err := c.cfg.Fetcher.CountArticles(ctx, file, c.cfg.Themes)
+	if err != nil {
+		return 0, err
+	}
+	counts[file] = count
+	emitted := int64(0)
+	for _, theme := range c.cfg.Themes {
+		z := counts.ZScore(file, theme)
+		if z <= zScoreSpikeThreshold {
+			continue
+		}
+		isNew, err := c.reportSpike(ctx, file, theme, count.Themes[theme], z)
+		if err != nil {
+			return emitted, err
+		}
+		if isNew {
 			emitted++
 		}
 	}
+	return emitted, c.cfg.Repo.SaveCount(ctx, file, count)
+}
 
-	if !hadError {
-		c.cfg.State.RecordSuccess(ctx, Name, emitted)
+func (c *Collector) reportSpike(
+	ctx context.Context,
+	file time.Time,
+	theme string,
+	count int,
+	z float64,
+) (isNew bool, err error) {
+	// The name of a file is the end of its quarter hour, which can be in the
+	// future.
+	start := file.Add(-quarterHour)
+	payload, err := json.Marshal(map[string]any{
+		"theme":  theme,
+		"time":   start,
+		"count":  count,
+		"zscore": z,
+	})
+	if err != nil {
+		return false, fmt.Errorf("gdelt spike %s: %w", theme, err)
 	}
+	isNew, err = c.cfg.Repo.Insert(ctx, SpikeRow{
+		ID:         spikeID(theme, start),
+		Theme:      theme,
+		OccurredAt: start,
+		Headline: fmt.Sprintf(
+			"Theme spike: %s (z=%.2f, count=%d)", theme, z, count),
+		Payload: payload,
+	})
+	if err != nil || !isNew {
+		return false, err
+	}
+	c.cfg.Emitter.Emit(events.Event{
+		Topic:     events.TopicGDELTSpike,
+		Timestamp: start,
+		Source:    Name,
+		Payload:   json.RawMessage(payload),
+	})
+	return true, nil
 }
 
 func spikeID(theme string, t time.Time) string {

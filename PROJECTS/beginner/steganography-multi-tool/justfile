@@ -3,11 +3,11 @@
 # justfile - crypha steganography multi-tool
 # =============================================================================
 
+set positional-arguments := true
 set shell := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 binary := "crypha"
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -38,7 +38,7 @@ lint:
 
 [group('test')]
 test *ARGS:
-    go test ./... {{ARGS}}
+    go test ./... "$@"
 
 [group('test')]
 test-race:
@@ -59,11 +59,11 @@ cov-html: cov
 
 [group('build')]
 build:
-    go build -o dist/{{binary}} ./cmd/{{binary}}
+    CGO_ENABLED=0 go build -o dist/{{binary}} ./cmd/{{binary}}
 
 [group('build')]
 run *ARGS:
-    go run ./cmd/{{binary}} {{ARGS}}
+    go run ./cmd/{{binary}} "$@"
 
 # =============================================================================
 # CI / Housekeeping

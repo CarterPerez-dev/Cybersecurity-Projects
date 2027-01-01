@@ -5,7 +5,7 @@ const std = @import("std");
 
 const Entry = struct { port: u16, payload: []const u8 };
 
-const ntp_client = [_]u8{0x1b} ++ [_]u8{0} ** 47;
+const ntp_client = [_]u8{0x1b} ++ @as([47]u8, @splat(0));
 
 const dns_version_bind = [_]u8{
     0x13, 0x37,
@@ -57,7 +57,7 @@ const netbios_node_status = [_]u8{
     0x00, 0x00,
     0x20, 'C',
     'K',
-} ++ ([_]u8{'A'} ** 30) ++ [_]u8{
+} ++ @as([30]u8, @splat('A')) ++ [_]u8{
     0x00,
     0x00,
     0x21,

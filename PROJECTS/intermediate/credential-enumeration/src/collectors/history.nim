@@ -4,187 +4,185 @@
 # Shell history and environment file collector
 #
 # Scans for secrets leaked through shell history and .env files.
-# scanHistoryFile reads up to 50000 lines from each history file
-# (.bash_history, .zsh_history, .fish_history, .sh_history,
-# .python_history) and matches lines against two pattern sets:
-# secret assignments (KEY=, SECRET=, TOKEN=, PASSWORD=, etc. with
-# export prefix detection) capped at 20 reported findings, and
-# sensitive commands (curl with auth headers, wget with passwords,
-# mysql -p, psql password, sshpass) capped at 10. Redacts matched
-# values using redactLine to avoid exposing actual secrets.
-# scanEnvFiles recursively walks subdirectories up to depth 5 looking
-# for .env, .env.local, .env.production, and .env.staging files,
+# scanHistoryFile reads the newest 50000 lines of each history file
+# (bash, zsh, fish, sh, Python) and the first MaxCommandLength bytes of
+# each line. decodeEntry turns a line into the command that was typed:
+# zsh escapes some bytes, fish entries are YAML. The timestamp that zsh
+# writes in front needs no decoding, because it reads like a command of
+# its own. Each command is checked for a secret assignment, capped at 20
+# reported findings, and then for a client that was given a credential on
+# the command line, capped at 10. Both caps report the total. A secret is
+# shown as its variable name and a redacted value from redactLine, a
+# command only by program and flag, so no part of the line itself reaches
+# the report. scanEnvFiles recursively walks subdirectories up to depth 5
+# looking for .env, .env.local, .env.production, and .env.staging files,
 # skipping hidden dirs and common vendored paths.
 #
 # Connects to:
-#   collectors/base.nim - expandHome, safeFileExists, readFileLines,
-#                          isWorldReadable, isGroupReadable, makeFinding,
-#                          makeFindingWithCred, matchesExclude, redactValue
-#   config.nim          - HistoryFiles, SecretPatterns,
-#                          HistoryCommandPatterns, EnvFilePatterns
+#   collectors/base.nim     - expandHome, readFileContent, walkEntries,
+#                              addStoreFinding, makeFinding,
+#                              makeFindingWithCred, escalate, redactValue
+#   collectors/commands.nim - findAssignment, credentialCommand
+#   config.nim              - HistoryFiles, EnvFilePatterns,
+#                              MaxHistoryBytes, MaxCommandLength
 
 {.push raises: [].}
 
-import std/[os, strutils, tables, monotimes, times]
+import std/[monotimes, options, os, strutils, tables, times]
 import ../types
 import ../config
 import base
+import commands
 
 const
   MaxHistoryLines = 50000
+  MaxSecretFindings = 20
+  MaxCommandFindings = 10
   MaxEnvDepth = 5
+  FishEntry = "- cmd: "
+  ZshMeta = '\x83'
+  ZshMetaMask = 0x20
 
-proc redactLine*(line: string): string =
-  let eqIdx = line.find('=')
-  if eqIdx < 0:
-    return line
-  let key = line[0 ..< eqIdx]
-  let valStart = eqIdx + 1
-  if valStart >= line.len:
-    return line
-  let value = line[valStart .. ^1].strip()
-  let cleanValue =
-    if (value.startsWith("\"") and value.endsWith("\"")) or
-        (value.startsWith("'") and value.endsWith("'")):
-      value[1 ..< ^1]
+proc unmetafy(line: string): string =
+  var i = 0
+  while i < line.len:
+    if line[i] == ZshMeta and i < line.high:
+      inc i
+      result.add(chr(line[i].ord xor ZshMetaMask))
     else:
-      value
-  result = key & "=" & redactValue(cleanValue, 4)
+      result.add(line[i])
+    inc i
 
-proc matchesSecretPattern*(line: string): bool =
-  let upper = line.toUpperAscii()
-  for pattern in SecretPatterns:
-    if pattern in upper:
-      if "export " in line.toLowerAscii() or
-          line.strip().startsWith(pattern.split("=")[0]):
-        return true
+proc decodeEntry(line: string, format: HistoryFormat): string =
+  case format
+  of hfShell, hfPython:
+    result = line
+  of hfZsh:
+    result = unmetafy(line)
+  of hfFish:
+    if line.startsWith(FishEntry):
+      result = line[FishEntry.len .. ^1].multiReplace(("\\n", "\n"), ("\\\\", "\\"))
+
+proc redactLine*(line: string, format = hfShell): string =
+  let secret = findAssignment(line, format)
+  if secret.isSome:
+    let (name, value) = secret.get
+    result = name & "=" & redactValue(value, 4)
+
+proc matchesSecretPattern*(line: string, format = hfShell): bool =
+  findAssignment(line, format).isSome
 
 proc matchesCommandPattern*(line: string): bool =
-  let lower = line.toLowerAscii()
-  for pattern in HistoryCommandPatterns:
-    let parts = pattern.split(".*")
-    if parts.len >= 2:
-      var allFound = true
-      var searchFrom = 0
-      for part in parts:
-        let idx = lower.find(part, start = searchFrom)
-        if idx < 0:
-          allFound = false
-          break
-        searchFrom = idx + part.len
-      if allFound:
-        return true
-    elif pattern in lower:
-      return true
+  credentialCommand(line).len > 0
 
 proc scanHistoryFile(
-    config: HarvestConfig, fileName: string, result: var CollectorResult
+    config: HarvestConfig,
+    fileName: string,
+    format: HistoryFormat,
+    result: var CollectorResult,
 ) =
   let path = expandHome(config, fileName)
-  if not safeFileExists(path):
+  let content = readFileContent(config, path, result, MaxHistoryBytes)
+  if content.isNone:
     return
 
-  let lines = readFileLines(path, MaxHistoryLines)
+  let olderLines = content.get.count('\n') - MaxHistoryLines
+  var lineNumber = 0
   var secretCount = 0
   var commandCount = 0
 
-  for i, line in lines:
-    let stripped = line.strip()
-    if stripped.len == 0:
+  for line in content.get.splitLines():
+    inc lineNumber
+    if lineNumber <= olderLines:
       continue
 
-    if matchesSecretPattern(stripped):
+    let command = decodeEntry(line[0 ..< min(line.len, MaxCommandLength)], format)
+    let where = "(line ~" & $lineNumber & ")"
+
+    if matchesSecretPattern(command, format):
       inc secretCount
-      if secretCount <= 20:
+      if secretCount <= MaxSecretFindings:
         var cred = Credential(
           source: path,
           credType: "history_secret",
-          preview: redactLine(stripped),
+          preview: redactLine(command, format),
           metadata: initTable[string, string](),
         )
-        cred.setMeta("line_region", $(i + 1))
+        cred.setMeta("line_region", $lineNumber)
 
         result.findings.add(
           makeFindingWithCred(
             path,
-            "Secret in shell history (line ~" & $(i + 1) & ")",
+            "Secret in shell history " & where,
             catHistory,
-            svHigh,
+            escalate(svHigh, path),
             cred,
           )
         )
-    elif matchesCommandPattern(stripped):
+    elif matchesCommandPattern(command):
       inc commandCount
-      if commandCount <= 10:
-        let preview =
-          if stripped.len > 60:
-            stripped[0 ..< 60] & "..."
-          else:
-            stripped
-
+      if commandCount <= MaxCommandFindings:
         result.findings.add(
           makeFinding(
-            path, "Sensitive command in history: " & preview, catHistory, svMedium
+            path,
+            "Sensitive command in history " & where & ": " & credentialCommand(command),
+            catHistory,
+            escalate(svMedium, path),
           )
         )
 
-  if secretCount > 20:
+  if secretCount > MaxSecretFindings:
     result.findings.add(
       makeFinding(
         path,
-        $secretCount & " total secret patterns found (showing first 20)",
+        $secretCount & " total secret patterns found (showing first " &
+          $MaxSecretFindings & ")",
+        catHistory,
+        svInfo,
+      )
+    )
+  if commandCount > MaxCommandFindings:
+    result.findings.add(
+      makeFinding(
+        path,
+        $commandCount & " total sensitive commands found (showing first " &
+          $MaxCommandFindings & ")",
         catHistory,
         svInfo,
       )
     )
 
 proc walkForEnv(
-    dir: string, depth: int, excludePatterns: seq[string], result: var CollectorResult
+    config: HarvestConfig, dir: string, depth: int, result: var CollectorResult
 ) =
   if depth > MaxEnvDepth:
     return
-  try:
-    for kind, path in walkDir(dir):
-      if matchesExclude(path, excludePatterns):
+  for kind, path in walkEntries(config, dir, result):
+    case kind
+    of pcFile, pcLinkToFile:
+      let name = path.extractFilename()
+      if name in EnvFilePatterns:
+        addStoreFinding(config, path, "Environment file: " & name, catHistory, result)
+    of pcDir:
+      let dirName = path.extractFilename()
+      if dirName.startsWith(".") and dirName notin [".config", ".local"]:
         continue
-      case kind
-      of pcFile:
-        let name = path.extractFilename()
-        for envPattern in EnvFilePatterns:
-          if name == envPattern:
-            let sev =
-              if isWorldReadable(path):
-                svCritical
-              elif isGroupReadable(path):
-                svHigh
-              else:
-                svMedium
-            result.findings.add(
-              makeFinding(path, "Environment file: " & name, catHistory, sev)
-            )
-            break
-      of pcDir:
-        let dirName = path.extractFilename()
-        if dirName.startsWith(".") and dirName notin [".config", ".local"]:
-          continue
-        if dirName in
-            ["node_modules", "vendor", ".git", "__pycache__", ".venv", "venv", ".cache"]:
-          continue
-        walkForEnv(path, depth + 1, excludePatterns, result)
-      else:
-        discard
-  except CatchableError as e:
-    result.errors.add("Error scanning for env files in " & dir & ": " & e.msg)
+      if dirName in
+          ["node_modules", "vendor", ".git", "__pycache__", ".venv", "venv", ".cache"]:
+        continue
+      walkForEnv(config, path, depth + 1, result)
+    of pcLinkToDir:
+      discard
 
 proc scanEnvFiles(config: HarvestConfig, result: var CollectorResult) =
-  walkForEnv(config.targetDir, 0, config.excludePatterns, result)
+  walkForEnv(config, config.targetDir, 0, result)
 
 proc collect*(config: HarvestConfig): CollectorResult =
   result = newCollectorResult("history", catHistory)
   let start = getMonoTime()
 
-  for histFile in HistoryFiles:
-    scanHistoryFile(config, histFile, result)
+  for (fileName, format) in HistoryFiles:
+    scanHistoryFile(config, fileName, format, result)
 
   scanEnvFiles(config, result)
 

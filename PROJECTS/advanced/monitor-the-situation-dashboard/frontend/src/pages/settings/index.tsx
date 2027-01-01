@@ -11,6 +11,7 @@ import {
   useChangePassword,
   useDeleteAlertRule,
   useLogout,
+  useRestoreAlertRules,
   useUpdateAlertRule,
   useUpdateEmail,
   useUpdateProfile,
@@ -27,8 +28,10 @@ import {
 import {
   type ChannelType,
   createChannelRequestSchema,
+  NOTIFICATION_ERROR_MESSAGES,
   registerTelegramRequestSchema,
 } from '@/api/types'
+import { ApiError, ApiErrorCode } from '@/core/api'
 import { useUser } from '@/core/lib'
 import styles from './settings.module.scss'
 
@@ -227,6 +230,7 @@ function TelegramSection() {
   const testTelegram = useTestTelegram()
 
   const tg = data?.telegram
+  const linkCommand = `/start ${tg?.link_code ?? ''}`
 
   const copyToClipboard = (text: string) => {
     void navigator.clipboard.writeText(text)
@@ -256,7 +260,19 @@ function TelegramSection() {
                     pending link
                   </span>
                 ))}
+              {tg?.invalid === true && (
+                <span className={`${styles.badge} ${styles.badgeInvalid}`}>
+                  invalid
+                </span>
+              )}
             </div>
+
+            {tg?.invalid === true && (
+              <p className={styles.telegramDesc}>
+                This bot gets no alerts, because you blocked it or revoked its
+                token. Unblock it and send a test, or register it again.
+              </p>
+            )}
 
             {tg?.configured !== true && !showForm && (
               <p className={styles.telegramDesc}>
@@ -315,10 +331,19 @@ function TelegramSection() {
               Action required — link your account
             </span>
             <p className={styles.linkStep}>
-              Open your bot in Telegram and send any message (e.g.{' '}
-              <code>/start</code>). It will capture your chat ID and activate
-              automatically.
+              Open your bot in Telegram and send it this command. Alerts go to the
+              chat that sends it, so keep the code to yourself.
             </p>
+            <div className={styles.webhookURLRow}>
+              <span className={styles.webhookURL}>{linkCommand}</span>
+              <button
+                className={styles.copyBtn}
+                type="button"
+                onClick={() => copyToClipboard(linkCommand)}
+              >
+                Copy
+              </button>
+            </div>
             {tg.webhook_url != null && (
               <div>
                 <p className={styles.linkStep}>
@@ -585,19 +610,24 @@ function AlertRulesSection() {
   const { data: rules, isLoading } = useAlertRules()
   const updateRule = useUpdateAlertRule()
   const deleteRule = useDeleteAlertRule()
+  const restoreRules = useRestoreAlertRules()
 
   return (
     <div className={styles.section}>
       <div className={styles.sectionHeader}>
         <span className={styles.sectionTitle}>Alert rules</span>
+        <button
+          type="button"
+          className={styles.addBtn}
+          disabled={restoreRules.isPending}
+          onClick={() => restoreRules.mutate()}
+        >
+          Restore defaults
+        </button>
       </div>
       {isLoading && <p className={styles.emptyText}>Loading rules…</p>}
       {!isLoading && (rules?.length ?? 0) === 0 && (
-        <div className={styles.empty}>
-          <p className={styles.emptyText}>
-            No rules yet. Defaults are seeded on registration.
-          </p>
-        </div>
+        <Notice text="Without rules no alerts are sent. Restore the defaults to get some." />
       )}
       <div className={styles.channelList}>
         {rules?.map((r: AlertRule) => (
@@ -699,11 +729,7 @@ function WebhookChannelsSection() {
       >
         {isLoading && <p className={styles.emptyText}>Loading...</p>}
         {!isLoading && channels.length === 0 && addingType == null && (
-          <div className={styles.empty}>
-            <p className={styles.emptyText}>
-              No channels configured. Add Slack or Discord to get started.
-            </p>
-          </div>
+          <Notice text="No channels configured. Add Slack or Discord to get started." />
         )}
         {channels.map((ch) => {
           const colorClass =
@@ -727,6 +753,13 @@ function WebhookChannelsSection() {
                       </span>
                     )}
                   </div>
+                  {ch.invalid && (
+                    <span className={styles.channelType}>
+                      This webhook gets no alerts, because it was deleted or its
+                      channel was archived. Repair it and send a test, or remove
+                      it.
+                    </span>
+                  )}
                 </div>
               </div>
               <div className={styles.channelActions}>
@@ -752,6 +785,38 @@ function WebhookChannelsSection() {
         })}
       </div>
     </div>
+  )
+}
+
+function Notice({ text }: { text: string }) {
+  return (
+    <div className={styles.empty}>
+      <p className={styles.emptyText}>{text}</p>
+    </div>
+  )
+}
+
+function NotificationSections() {
+  const { error, isLoadingError } = useNotificationChannels()
+  if (
+    error instanceof ApiError &&
+    error.code === ApiErrorCode.NOTIFICATIONS_DISABLED
+  ) {
+    return <Notice text={error.getUserMessage()} />
+  }
+
+  return (
+    <>
+      <AlertRulesSection />
+      {isLoadingError ? (
+        <Notice text={NOTIFICATION_ERROR_MESSAGES.LIST_FAILED} />
+      ) : (
+        <>
+          <TelegramSection />
+          <WebhookChannelsSection />
+        </>
+      )}
+    </>
   )
 }
 
@@ -788,9 +853,7 @@ export function Component(): React.ReactElement {
           </p>
         </div>
 
-        <AlertRulesSection />
-        <TelegramSection />
-        <WebhookChannelsSection />
+        <NotificationSections />
       </div>
     </div>
   )

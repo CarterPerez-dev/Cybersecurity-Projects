@@ -119,15 +119,17 @@ func runeForBit(bit byte) rune {
 }
 
 func findFrame(bits []byte) ([]byte, bool) {
-	for start := 0; start+len(textMagicBits) <= len(bits); start++ {
-		if !matchAt(bits, textMagicBits, start) {
+	start, end := 0, 0
+	for at := 0; at+len(textMagicBits) <= len(bits); at++ {
+		if !matchAt(bits, textMagicBits, at) {
 			continue
 		}
-		if payload, ok := parseFrame(bits, start+len(textMagicBits)); ok {
-			return payload, true
+		from, to, ok := payloadRange(bits, at+len(textMagicBits))
+		if ok && to > end {
+			start, end = from, to
 		}
 	}
-	return nil, false
+	return bitsToBytes(bits[start:end]), end > 0
 }
 
 func extractBits(data []byte) []byte {
@@ -173,18 +175,14 @@ func matchAt(haystack, needle []byte, at int) bool {
 	return true
 }
 
-func parseFrame(bits []byte, headerStart int) ([]byte, bool) {
-	if headerStart+lengthBits > len(bits) {
-		return nil, false
+func payloadRange(bits []byte, headerStart int) (start, end int, ok bool) {
+	start = headerStart + lengthBits
+	if start > len(bits) {
+		return 0, 0, false
 	}
-	length := binary.BigEndian.Uint32(bitsToBytes(bits[headerStart : headerStart+lengthBits]))
-	if length == 0 {
-		return nil, false
+	length := binary.BigEndian.Uint32(bitsToBytes(bits[headerStart:start]))
+	if length == 0 || uint64(length)*bitsPerByte > uint64(len(bits)-start) {
+		return 0, 0, false
 	}
-	payloadStart := headerStart + lengthBits
-	remaining := len(bits) - payloadStart
-	if uint64(length)*bitsPerByte != uint64(remaining) {
-		return nil, false
-	}
-	return bitsToBytes(bits[payloadStart:]), true
+	return start, start + int(length)*bitsPerByte, true
 }

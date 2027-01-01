@@ -51,6 +51,110 @@ func (s Stream) Answered() int {
 	return n
 }
 
+func (s Stream) Responded() bool {
+	return slices.ContainsFunc(s.Outcomes, func(outcome Outcome) bool {
+		return outcome.Disposition.Responded()
+	})
+}
+
+// Silence is what comes after the last answer in the stream.
+func (s Stream) Silence() Stream {
+	rest, _ := s.only(Disposition.Countable).after(Disposition.Responded)
+
+	return rest
+}
+
+// Unserved is what comes after the last acceptance in the stream.
+func (s Stream) Unserved() Stream {
+	rest, _ := s.only(Disposition.Countable).after(
+		func(d Disposition) bool { return d == Accepted },
+	)
+
+	return rest
+}
+
+func (s Stream) Undecided(
+	closed ...Disposition,
+) (rest Stream, longestBefore int) {
+	return s.after(func(d Disposition) bool {
+		return d == Accepted || shut(d, closed)
+	})
+}
+
+func (s Stream) Unsettled() Stream {
+	return s.only(Disposition.LeavesOpen)
+}
+
+func (s Stream) IsStray() bool {
+	return s.Len() == 1 && s.Responded()
+}
+
+func (s Stream) only(kept func(Disposition) bool) Stream {
+	out := Stream{Credential: s.Credential}
+
+	for _, outcome := range s.Outcomes {
+		if kept(outcome.Disposition) {
+			out.Outcomes = append(out.Outcomes, outcome)
+		}
+	}
+
+	return out
+}
+
+func (s Stream) after(
+	last func(Disposition) bool,
+) (rest Stream, longestBefore int) {
+	rest.Credential = s.Credential
+
+	for _, outcome := range s.Outcomes {
+		if !last(outcome.Disposition) {
+			rest.Outcomes = append(rest.Outcomes, outcome)
+			continue
+		}
+
+		longestBefore = max(longestBefore, rest.Countable())
+		rest.Outcomes = nil
+	}
+
+	return rest, longestBefore
+}
+
+type Gap struct {
+	Refused   int
+	Undecided int
+}
+
+func (g Gap) Covers(other Gap) bool {
+	return g.Refused >= other.Refused && g.Undecided >= other.Undecided
+}
+
+func (s Stream) Gaps(closed ...Disposition) (before []Gap, now Gap) {
+	neverSent := 0
+
+	for _, outcome := range s.Outcomes {
+		switch {
+		case shut(outcome.Disposition, closed):
+			now.Refused++
+		case !outcome.Disposition.Countable():
+			neverSent++
+		case outcome.Disposition != Accepted:
+			now.Undecided++
+		default:
+			if now != (Gap{}) {
+				before = append(before, now)
+			}
+			now, neverSent = Gap{}, 0
+		}
+	}
+
+	now.Undecided += neverSent
+	if rest, _ := s.Undecided(closed...); rest.IsStray() {
+		now.Undecided--
+	}
+
+	return before, now
+}
+
 func (s Stream) Distribution() map[Disposition]int {
 	out := make(map[Disposition]int, len(s.Outcomes))
 	for _, outcome := range s.Outcomes {
@@ -87,8 +191,7 @@ func (s Stream) AcceptedAfter(rejected bool, closed ...Disposition) int {
 	return count
 }
 
-// shut reads the declared set, defaulting to Rejected so a caller that names
-// nothing keeps the meaning it had before the set existed.
+// shut reads the declared set, where naming nothing means Rejected alone.
 func shut(disposition Disposition, closed []Disposition) bool {
 	if len(closed) == 0 {
 		return disposition == Rejected
@@ -113,62 +216,25 @@ func (s Stream) AcceptedAfterRejected() int {
 	return s.AcceptedAfter(false)
 }
 
-// AcceptedSpan is a LOWER BOUND and never a cache lifetime, because khaos
-// stopped looking when the window ended.
-func (s Stream) AcceptedSpan() time.Duration {
-	var first, last time.Time
-
-	for _, outcome := range s.Outcomes {
-		if outcome.Disposition != Accepted {
-			continue
-		}
-		if first.IsZero() {
-			first = outcome.At
-		}
-		last = outcome.At
-	}
-
-	if first.IsZero() {
-		return 0
-	}
-
-	return last.Sub(first)
-}
-
-// AcceptedSinceLastRefusal is the trailing run of acceptances, so a bounded
-// cache that lapses and stays lapsed scores zero.
-func (s Stream) AcceptedSinceLastRefusal(closed ...Disposition) int {
-	count := 0
-
-	for _, outcome := range s.Outcomes {
-		switch {
-		case shut(outcome.Disposition, closed):
-			count = 0
-		case outcome.Disposition == Accepted:
-			count++
-		default:
-			// Neither extends nor breaks the run.
-		}
-	}
-
-	return count
-}
-
-// AcceptedSpanSinceLastRefusal is the span of THAT run and not of every
-// acceptance in the window, because the two describe different sets the moment
-// a window contains a refusal in the middle: the count is order-sensitive and a
-// first-to-last span is not, so quoting them in one sentence states an exposure
-// over a period the target spent refusing.
-func (s Stream) AcceptedSpanSinceLastRefusal(
+// AcceptedFor adds up the runs of acceptances that AcceptedAfter counts, and
+// leaves out the time between them. It is a LOWER BOUND and never a cache
+// lifetime, because khaos stopped looking when the window ended.
+func (s Stream) AcceptedFor(
+	rejected bool,
 	closed ...Disposition,
 ) time.Duration {
-	var first, last time.Time
+	var (
+		total       time.Duration
+		first, last time.Time
+	)
 
 	for _, outcome := range s.Outcomes {
 		switch {
 		case shut(outcome.Disposition, closed):
+			total += last.Sub(first)
 			first, last = time.Time{}, time.Time{}
-		case outcome.Disposition == Accepted:
+			rejected = true
+		case outcome.Disposition == Accepted && rejected:
 			if first.IsZero() {
 				first = outcome.At
 			}
@@ -178,11 +244,7 @@ func (s Stream) AcceptedSpanSinceLastRefusal(
 		}
 	}
 
-	if first.IsZero() {
-		return 0
-	}
-
-	return last.Sub(first)
+	return total + last.Sub(first)
 }
 
 // AcceptedDespiteLapse counts acceptances a correct bounded cache cannot
@@ -244,13 +306,30 @@ func (w Window) Len() int {
 	return w.Paired()
 }
 
+func (w Window) Streams() []Stream {
+	return []Stream{w.Valid, w.Invalid, w.Revoked, w.Forged}
+}
+
+func (w Window) Credentials() int {
+	n := 0
+	for _, stream := range w.Streams() {
+		if stream.Len() > 0 {
+			n++
+		}
+	}
+
+	return n
+}
+
 // Requests is the denominator for a per-REQUEST ratio, and Paired is not: one
 // paired sample is at least two requests.
 func (w Window) Requests() int {
-	return w.Valid.Countable() +
-		w.Invalid.Countable() +
-		w.Revoked.Countable() +
-		w.Forged.Countable()
+	n := 0
+	for _, stream := range w.Streams() {
+		n += stream.Countable()
+	}
+
+	return n
 }
 
 func (w *Window) Record(outcome Outcome) {

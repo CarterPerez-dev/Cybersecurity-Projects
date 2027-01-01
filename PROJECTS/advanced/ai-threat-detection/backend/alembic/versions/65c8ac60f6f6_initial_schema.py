@@ -2,6 +2,10 @@
 ©AngelaMos | 2026
 initial schema
 
+SQLModel.metadata.create_all makes the same tables without
+recording a revision. if_not_exists lets this one adopt a
+database that was set up that way
+
 Revision ID: 65c8ac60f6f6
 Revises:
 Create Date: 2026-02-11 17:43:24.263837
@@ -76,17 +80,28 @@ def upgrade() -> None:
             nullable=True,
         ),
         sa.PrimaryKeyConstraint("id"),
+        if_not_exists=True,
     )
 
-    op.create_index("idx_threat_events_created_at", "threat_events", ["created_at"])
-    op.create_index("idx_threat_events_source_ip", "threat_events", ["source_ip"])
-    op.create_index("idx_threat_events_severity", "threat_events", ["severity"])
-    op.create_index("idx_threat_events_score", "threat_events", ["threat_score"])
+    for column in ("created_at", "source_ip", "severity"):
+        op.create_index(
+            f"idx_threat_events_{column}",
+            "threat_events",
+            [column],
+            if_not_exists=True,
+        )
+    op.create_index(
+        "idx_threat_events_score",
+        "threat_events",
+        ["threat_score"],
+        if_not_exists=True,
+    )
     op.create_index(
         "idx_threat_events_reviewed",
         "threat_events",
         ["reviewed"],
         postgresql_where=sa.text("reviewed = FALSE"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -120,6 +135,7 @@ def upgrade() -> None:
         sa.Column("threshold", sa.Float(), nullable=True),
         sa.Column("notes", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
+        if_not_exists=True,
     )
 
     op.create_index(
@@ -128,6 +144,7 @@ def upgrade() -> None:
         ["model_type"],
         unique=True,
         postgresql_where=sa.text("is_active = TRUE"),
+        if_not_exists=True,
     )
 
 

@@ -6,6 +6,7 @@
 import { Link, useParams } from 'react-router-dom'
 import { TestResultCard } from '@/components/scan/TestResultCard'
 import { useGetScan } from '@/hooks/useScan'
+import { summarizeScan } from '@/lib/scanSummary'
 import { formatDateTime } from '@/lib/utils'
 import './ScanResultsPage.css'
 
@@ -46,10 +47,7 @@ export const ScanResultsPage = (): React.ReactElement => {
   }
 
   const scanDate = formatDateTime(scan.scan_date)
-
-  const vulnerableCount = scan.test_results.filter(
-    (r) => r.status === 'vulnerable'
-  ).length
+  const summary = summarizeScan(scan.test_results)
 
   return (
     <div className="scan-results">
@@ -77,13 +75,9 @@ export const ScanResultsPage = (): React.ReactElement => {
             <div className="scan-results__meta-item">
               <span className="scan-results__meta-label">Vulnerabilities:</span>
               <span
-                className={`scan-results__vuln-count ${
-                  vulnerableCount > 0
-                    ? 'scan-results__vuln-count--danger'
-                    : 'scan-results__vuln-count--safe'
-                }`}
+                className={`scan-results__vuln-count scan-results__vuln-count--${summary.tone}`}
               >
-                {vulnerableCount}
+                {summary.text}
               </span>
             </div>
           </div>

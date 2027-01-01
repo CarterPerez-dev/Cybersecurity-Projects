@@ -14,26 +14,33 @@
 [![Live Demo](https://img.shields.io/badge/Live-bugbounty.carterperez--dev.com-green?style=flat&logo=googlechrome)](https://bugbounty.carterperez-dev.com/)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?style=flat&logo=docker)](https://www.docker.com)
 
-> Production-ready enterprise bug bounty platform with role-based access, CVSS scoring, and full report triage workflows.
+> Bug bounty platform where companies publish programs, researchers report vulnerabilities, and both follow each report from triage to bounty.
 
 *This is a quick overview — security theory, architecture, and full walkthroughs are in the [learn modules](#learn).*
 
 ## What It Does
 
-- Role-based access control for Researchers, Companies, and Admins with JWT refresh token rotation
-- CVSS vulnerability scoring with full report triage and bounty award workflows
-- Program management with configurable scope, reward tiers, and SLA tracking
-- Multi-device session management with token versioning for instant invalidation
-- Rate limiting, audit logging, and input validation across all endpoints
-- Repository pattern with strict type safety across ~7,000 lines of backend code
+- Programs with a scope, reward tiers per severity, and a stated response time
+- Reports that move through a fixed triage workflow, with a final severity, CVSS score, CWE ID, and bounty set by the company
+- Comments between researcher and company, and internal notes that only the company sees
+- Earnings and a reputation score for researchers, calculated from their accepted reports
+- Short-lived JWT access tokens and rotating refresh tokens, with one session per login and a way to end all of them at once
+- Admin panel for users, programs, and reports, and ownership checks everywhere else
+- Input validation and rate limits on every endpoint, with stricter limits for login, sign-up, and password changes
+- Layered backend (routes, services, repositories) with strict type checks across ~7,000 lines of code
 
 ## Quick Start
 
 ```bash
+just setup
 docker compose up -d
 ```
 
+`just setup` writes `.env` with random secrets for this installation. Without `just`, run `bash setup.sh`. To get an admin account, set `ADMIN_EMAIL` in `.env` before you start the containers and sign up with that address.
+
 Visit `http://localhost:8420` or the live demo at [bugbounty.carterperez-dev.com](https://bugbounty.carterperez-dev.com/)
+
+To publish the site through a Cloudflare Tunnel, set `CLOUDFLARE_TUNNEL_TOKEN` in `.env` and run `just tunnel-start` instead of `docker compose up -d`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
@@ -44,20 +51,19 @@ Visit `http://localhost:8420` or the live demo at [bugbounty.carterperez-dev.com
 
 **Backend:** FastAPI, SQLAlchemy 2.0+, PostgreSQL 18, Redis 7, Alembic, Argon2id, JWT
 
-**Frontend:** React 19, TypeScript 5.9, Vite 7, React Router 7.1, TanStack Query v5, Zustand
+**Frontend:** React 19, TypeScript 5.9, Vite 8, React Router 7, TanStack Query v5, Zustand
 
 ## Learn
 
-This project includes step-by-step learning materials covering security theory, architecture, and implementation.
+This project includes learning materials covering security theory, architecture, and implementation.
 
 | Module | Topic |
 |--------|-------|
-| [00 - Overview](learn/00-OVERVIEW.md) | Prerequisites and quick start |
-| [01 - Concepts](learn/01-CONCEPTS.md) | Security theory and real-world breaches |
-| [02 - Architecture](learn/02-ARCHITECTURE.md) | System design and data flow |
-| [03 - Implementation](learn/03-IMPLEMENTATION.md) | Code walkthrough |
-| [04 - Challenges](learn/04-CHALLENGES.md) | Extension ideas and exercises |
-
+| [Architecture](learn/ARCHITECTURE.md) | System design, layers, and infrastructure |
+| [Design Patterns](learn/PATTERNS.md) | Dependency injection, repositories, and other patterns |
+| [Database Design](learn/DATABASE.md) | Schema, report workflow, indexes, and migrations |
+| [Security](learn/SECURITY.md) | Authentication, authorization, passwords, and rate limiting |
+| [Getting Started](learn/GETTING-STARTED.md) | Building the first slice of a similar platform from scratch |
 
 ## License
 

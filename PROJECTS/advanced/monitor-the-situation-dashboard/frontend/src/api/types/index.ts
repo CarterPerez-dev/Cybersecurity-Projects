@@ -5,6 +5,7 @@
 
 export * from './auth.types'
 export * from './coinbase.types'
+export * from './collector.types'
 export * from './cve.types'
 export * from './geo.types'
 export * from './intel.types'

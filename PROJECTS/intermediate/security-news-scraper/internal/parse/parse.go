@@ -4,13 +4,24 @@
 package parse
 
 import (
+	"errors"
 	"fmt"
+	"html"
 	"io"
 	"strings"
 	"time"
 
 	"github.com/mmcdole/gofeed"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
+
+const (
+	typeJSON        = "json"
+	jsonFeedVersion = "jsonfeed.org/version/"
+)
+
+var errNotAFeed = errors.New("the answer is not a feed")
 
 type Item struct {
 	Title      string
@@ -26,22 +37,40 @@ var timeLayouts = []string{time.RFC1123Z, time.RFC1123, time.RFC822Z, time.RFC82
 
 func Feed(r io.Reader) ([]Item, error) {
 	feed, err := gofeed.NewParser().Parse(r)
+	if err == nil && !isFeed(feed) {
+		err = errNotAFeed
+	}
 	if err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
 	items := make([]Item, 0, len(feed.Items))
 	for _, it := range feed.Items {
 		items = append(items, Item{
-			Title:      strings.TrimSpace(it.Title),
-			Link:       strings.TrimSpace(it.Link),
+			Title:      decodeLine(it.Title),
+			Link:       strings.TrimSpace(normalize.CleanText(it.Link)),
 			Summary:    it.Description,
 			Body:       it.Content,
-			Author:     author(it),
+			Author:     decodeLine(author(it)),
 			Published:  published(it),
 			Categories: it.Categories,
 		})
 	}
 	return items, nil
+}
+
+func isFeed(feed *gofeed.Feed) bool {
+	switch {
+	case len(feed.Items) > 0:
+		return true
+	case feed.FeedType == typeJSON:
+		return strings.Contains(feed.FeedVersion, jsonFeedVersion)
+	default:
+		return feed.Title != "" || feed.Link != "" || feed.Description != ""
+	}
+}
+
+func decodeLine(s string) string {
+	return normalize.CleanLine(html.UnescapeString(s))
 }
 
 func author(it *gofeed.Item) string {

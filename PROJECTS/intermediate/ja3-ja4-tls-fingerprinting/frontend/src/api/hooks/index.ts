@@ -22,6 +22,7 @@ import {
   type FpKind,
   isLiveMessage,
   type LiveMessage,
+  type Rule,
   type StatsResponse,
   statsResponseSchema,
 } from '../types'
@@ -31,9 +32,9 @@ async function getStats(): Promise<StatsResponse> {
   return statsResponseSchema.parse(data)
 }
 
-async function getAlerts(limit: number): Promise<Alert[]> {
+async function getAlerts(limit: number, rules: string): Promise<Alert[]> {
   const { data } = await apiClient.get(API_ENDPOINTS.ALERTS, {
-    params: { limit },
+    params: { limit, rules: rules || undefined },
   })
   return alertSchema.array().parse(data)
 }
@@ -57,12 +58,16 @@ export function useStats(): UseQueryResult<StatsResponse> {
   })
 }
 
+// A page of recent alerts fills up with first sightings, so whoever is after a
+// rarer rule has to have the server leave out the rest.
 export function useRecentAlerts(
-  limit: number = LIVE.ALERT_PAGE
+  limit: number = LIVE.ALERT_PAGE,
+  only: readonly Rule[] = []
 ): UseQueryResult<Alert[]> {
+  const rules = only.join(',')
   return useQuery({
-    queryKey: QUERY_KEYS.ALERTS(limit),
-    queryFn: () => getAlerts(limit),
+    queryKey: QUERY_KEYS.ALERTS(limit, rules),
+    queryFn: () => getAlerts(limit, rules),
     refetchInterval: QUERY_CONFIG.STALE_TIME.FREQUENT,
   })
 }
@@ -92,14 +97,14 @@ export interface LiveItem {
 export interface LiveState {
   feed: LiveItem[]
   connected: boolean
-  flowCount: number
+  fingerprintCount: number
   alertCount: number
 }
 
 const EMPTY_LIVE: LiveState = {
   feed: [],
   connected: false,
-  flowCount: 0,
+  fingerprintCount: 0,
   alertCount: 0,
 }
 
@@ -114,7 +119,9 @@ function parseMessage(data: string): LiveMessage | null {
 
 // Subscribes to the Server-Sent Events stream and keeps a bounded, newest-first
 // window of what has come over the wire, plus running counts for the masthead.
-// EventSource reconnects on its own, so a dropped link recovers without help.
+// EventSource only comes back on its own from a connection that broke. An answer
+// that is no stream, like the 502 of a proxy whose server restarts, closes it
+// for good, and then a new one has to be opened.
 export function useLiveStream(maxItems: number = LIVE.STREAM_BUFFER): LiveState {
   const [state, setState] = useState<LiveState>(EMPTY_LIVE)
   const max = useRef(maxItems)
@@ -122,37 +129,48 @@ export function useLiveStream(maxItems: number = LIVE.STREAM_BUFFER): LiveState 
   const seq = useRef(0)
 
   useEffect(() => {
-    const source = new EventSource(STREAM_URL)
+    let source: EventSource
+    let reopening: ReturnType<typeof setTimeout> | undefined
+    let delay: number = LIVE.REOPEN_MIN_MS
 
-    source.onopen = () => {
-      setState((prev) => ({ ...prev, connected: true }))
-    }
-
-    source.onerror = () => {
-      setState((prev) => ({ ...prev, connected: false }))
-    }
-
-    source.onmessage = (event) => {
+    const receive = (event: MessageEvent<string>): void => {
       const message = parseMessage(event.data)
       if (!message) return
       seq.current += 1
       const item: LiveItem = { seq: seq.current, message }
       setState((prev) => {
         const feed = [item, ...prev.feed].slice(0, max.current)
-        const flowCount = prev.flowCount + (message.type === 'flow' ? 1 : 0)
+        const fingerprints = message.type === 'flow' ? 1 : 0
         const inlineAlerts =
           message.type === 'flow' ? (message.alerts?.length ?? 0) : 0
         const standalone = message.type === 'alert' ? 1 : 0
         return {
           feed,
           connected: true,
-          flowCount,
+          fingerprintCount: prev.fingerprintCount + fingerprints,
           alertCount: prev.alertCount + inlineAlerts + standalone,
         }
       })
     }
 
+    const open = (): void => {
+      source = new EventSource(STREAM_URL)
+      source.onmessage = receive
+      source.onopen = () => {
+        delay = LIVE.REOPEN_MIN_MS
+        setState((prev) => ({ ...prev, connected: true }))
+      }
+      source.onerror = () => {
+        setState((prev) => ({ ...prev, connected: false }))
+        if (source.readyState !== EventSource.CLOSED) return
+        reopening = setTimeout(open, delay)
+        delay = Math.min(2 * delay, LIVE.REOPEN_MAX_MS)
+      }
+    }
+
+    open()
     return () => {
+      clearTimeout(reopening)
       source.close()
     }
   }, [])

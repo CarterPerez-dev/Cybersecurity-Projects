@@ -1,7 +1,8 @@
 // ©AngelaMos | 2026
 // quic.rs
 
-//! QUIC version 1 Initial packet decryption, from RFC 9001 and RFC 9000.
+//! Decryption of QUIC Initial packets, from RFC 9000 and RFC 9001, and from RFC
+//! 9369 for version 2.
 //!
 //! A QUIC ClientHello is not sent in the clear. It travels inside CRYPTO
 //! frames in one or more Initial packets, and those packets are encrypted,
@@ -18,9 +19,11 @@
 //! 1. The initial secret is `HKDF-Extract(initial_salt, dcid)`, where `dcid`
 //!    is the Destination Connection ID of the client's first Initial packet
 //!    and `initial_salt` is a constant fixed by the QUIC version.
-//! 2. The client traffic secret is `HKDF-Expand-Label(initial_secret,
-//!    "client in", "", 32)`, and from it come the AEAD key, the AEAD IV, and
-//!    the header protection key, each its own `HKDF-Expand-Label`.
+//! 2. Each side protects its packets under a secret of its own. The client's is
+//!    `HKDF-Expand-Label(initial_secret, "client in", "", 32)`, and the
+//!    server's has the label `"server in"` instead. From it come the AEAD key,
+//!    the AEAD IV, and the header protection key, each its own
+//!    `HKDF-Expand-Label`.
 //! 3. Header protection masks the low bits of the first byte and the whole
 //!    packet number with `AES-ECB(hp, sample)`, where `sample` is sixteen
 //!    bytes of ciphertext taken four bytes past the start of the packet
@@ -29,11 +32,12 @@
 //!    associated data and a nonce built by XORing the packet number into the
 //!    IV.
 //!
+//! Version 2 keeps this recipe. It changes the salt, the labels of the three
+//! keys, and the bits that mark a packet as an Initial.
+//!
 //! Everything here is bounds checked and allocation light. A malformed or
 //! truncated Initial is an ordinary error, never a panic, because this code
 //! runs against whatever a network hands it.
-
-use std::collections::BTreeMap;
 
 use aes::Aes128;
 use aes::cipher::{BlockEncrypt, KeyInit as _, generic_array::GenericArray};
@@ -44,13 +48,18 @@ use sha2::Sha256;
 use smallvec::SmallVec;
 
 use crate::error::{ParseError, Result};
-use crate::registry::handshake_type;
+use crate::parse::message_header;
+use crate::reassembly::{PushOutcome, Reassembly, ReassemblyLimits};
 
 /// The QUIC version 1 code point, from RFC 9000.
 pub const VERSION_1: u32 = 0x0000_0001;
 
 /// The QUIC version 2 code point, from RFC 9369.
 pub const VERSION_2: u32 = 0x6b33_43cf;
+
+/// What stands in place of a version when a server lists the ones it knows, from
+/// RFC 8999 Section 6.
+const VERSION_NEGOTIATION: u32 = 0;
 
 /// The version 1 Initial salt, from RFC 9001 Section 5.2. This constant is
 /// what binds a set of Initial keys to one QUIC version: a different version
@@ -91,11 +100,16 @@ const PN_SAMPLE_OFFSET: usize = 4;
 const MAX_CID_LEN: usize = 20;
 
 /// The high bit of the first byte marks a long header; the next bit is the
-/// version independent fixed bit. The two type bits identify an Initial, but
-/// their value differs by version, `0b00` in v1 and `0b01` in v2, so the type
-/// code is carried per version rather than as one constant.
+/// fixed bit, which every deployed version sets. The two type bits identify an
+/// Initial, but their value differs by version, `0b00` in v1 and `0b01` in v2,
+/// so the type code is carried per version rather than as one constant.
 const LONG_HEADER_FORM: u8 = 0x80;
+const FIXED_BIT: u8 = 0x40;
 const PACKET_TYPE_MASK: u8 = 0x30;
+
+/// The size to which both sides pad a datagram with an Initial that asks for an
+/// answer, from RFC 9000 Section 14.1.
+const MIN_INITIAL_DATAGRAM: usize = 1200;
 
 /// Header protection masks the low four bits of a long header's first byte.
 const LONG_HEADER_PN_MASK: u8 = 0x0f;
@@ -193,8 +207,8 @@ fn hkdf_expand_label(secret: &[u8], label: &[u8], out: &mut [u8]) {
 ///
 /// QUIC v1 (RFC 9001) and v2 (RFC 9369) differ in all of these. Binding them to
 /// the version is what makes keys derived under the wrong version fail the AEAD
-/// tag rather than silently misread a packet, and the `client in` secret label
-/// is shared because it comes from the TLS 1.3 derivation, which v2 left alone.
+/// tag rather than silently misread a packet. The labels of the two secrets are
+/// shared because they come from the TLS 1.3 derivation, which v2 left alone.
 #[derive(Clone, Copy)]
 struct QuicVersion {
     salt: &'static [u8; 20],
@@ -232,7 +246,24 @@ impl QuicVersion {
     }
 }
 
-/// The AEAD and header protection keys for one direction of one QUIC Initial.
+/// The two ends of a QUIC connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Client,
+    Server,
+}
+
+impl Side {
+    /// The label that derives the secret this side protects its Initials with.
+    const fn secret_label(self) -> &'static [u8] {
+        match self {
+            Side::Client => b"client in",
+            Side::Server => b"server in",
+        }
+    }
+}
+
+/// The AEAD and header protection keys of one side of one QUIC connection.
 pub struct InitialKeys {
     key: [u8; KEY_LEN],
     iv: [u8; IV_LEN],
@@ -240,27 +271,27 @@ pub struct InitialKeys {
 }
 
 impl InitialKeys {
-    /// Derives the client's Initial keys from a Destination Connection ID, under
-    /// the salt and labels of the given QUIC version.
+    /// Derives the Initial keys of one side from the connection ID the client
+    /// chose for the server, under the salt and labels of the given QUIC version.
     ///
     /// A passive observer derives these from the connection ID alone, with no
-    /// secret input, which is exactly why the AEAD tag rather than secrecy is
-    /// what tells a client Initial apart from a server one: only a packet the
-    /// client actually protected under these keys will verify.
+    /// secret input, for the client and for the server alike. No field in the
+    /// clear says which of the two sent a packet. The AEAD tag does, because a
+    /// packet only verifies under the keys it was protected with.
     #[must_use]
-    fn client(dcid: &[u8], version: QuicVersion) -> Self {
+    fn derive(dcid: &[u8], version: QuicVersion, side: Side) -> Self {
         let (initial_secret, _) = Hkdf::<Sha256>::extract(Some(version.salt), dcid);
-        let mut client_secret = [0u8; 32];
-        hkdf_expand_label(&initial_secret, b"client in", &mut client_secret);
+        let mut secret = [0u8; 32];
+        hkdf_expand_label(&initial_secret, side.secret_label(), &mut secret);
 
         let mut keys = Self {
             key: [0u8; KEY_LEN],
             iv: [0u8; IV_LEN],
             hp: [0u8; HP_LEN],
         };
-        hkdf_expand_label(&client_secret, version.key_label, &mut keys.key);
-        hkdf_expand_label(&client_secret, version.iv_label, &mut keys.iv);
-        hkdf_expand_label(&client_secret, version.hp_label, &mut keys.hp);
+        hkdf_expand_label(&secret, version.key_label, &mut keys.key);
+        hkdf_expand_label(&secret, version.iv_label, &mut keys.iv);
+        hkdf_expand_label(&secret, version.hp_label, &mut keys.hp);
         keys
     }
 }
@@ -277,7 +308,7 @@ pub struct InitialPacket<'pkt> {
     /// The Destination Connection ID, which seeds key derivation.
     pub dcid: &'pkt [u8],
     /// The QUIC version this packet declared, selecting the salt and labels its
-    /// client keys derive under.
+    /// keys derive under.
     version: QuicVersion,
     /// Absolute offset of this packet's first byte within the datagram.
     start: usize,
@@ -304,6 +335,11 @@ impl<'pkt> InitialPacket<'pkt> {
     /// when the packet is a long header of a QUIC version this code has no
     /// salt for. Both are routine on real traffic and feed counters rather
     /// than failing a capture.
+    ///
+    /// Half of all DNS queries and every RTP packet have the first bit of a long
+    /// header too. A version is therefore only called unsupported when the rest
+    /// of the datagram fits QUIC as well, or a capture without any QUIC would
+    /// report hundreds of handshakes it could not read.
     pub fn parse(datagram: &'pkt [u8], start: usize) -> Result<Self> {
         let buf = datagram.get(start..).ok_or(ParseError::NotQuicInitial)?;
         let first = *buf.first().ok_or(ParseError::NotQuicInitial)?;
@@ -317,16 +353,23 @@ impl<'pkt> InitialPacket<'pkt> {
                 .try_into()
                 .expect("a four byte slice is four bytes"),
         );
+        let mut pos = 5usize;
+        let dcid = read_cid(buf, &mut pos)?;
+        let _scid = read_cid(buf, &mut pos)?;
+
         let Some(version) = QuicVersion::from_code(version_code) else {
-            return Err(ParseError::UnsupportedQuicVersion(version_code));
+            let fits_quic = first & FIXED_BIT != 0
+                && version_code != VERSION_NEGOTIATION
+                && datagram.len() >= MIN_INITIAL_DATAGRAM;
+            return Err(if fits_quic {
+                ParseError::UnsupportedQuicVersion(version_code)
+            } else {
+                ParseError::NotQuicInitial
+            });
         };
         if first & PACKET_TYPE_MASK != version.initial_type {
             return Err(ParseError::NotQuicInitial);
         }
-
-        let mut pos = 5usize;
-        let dcid = read_cid(buf, &mut pos)?;
-        let _scid = read_cid(buf, &mut pos)?;
 
         let (token_len, n) = read_varint(buf.get(pos..).ok_or(ParseError::NotQuicInitial)?)
             .map_err(|_| ParseError::NotQuicInitial)?;
@@ -360,22 +403,26 @@ impl<'pkt> InitialPacket<'pkt> {
         })
     }
 
-    /// Derives the client Initial keys for this packet, from its own Destination
-    /// Connection ID under the salt and labels of the version it declared.
+    /// Derives the Initial keys of one side of the connection this packet opens,
+    /// from its Destination Connection ID under the salt and labels of the
+    /// version it declared.
+    ///
+    /// Both sides get their keys from the first packet of the client. The
+    /// connection IDs in later packets, and in those of the server, derive
+    /// nothing.
     #[must_use]
-    pub fn client_keys(&self) -> InitialKeys {
-        InitialKeys::client(self.dcid, self.version)
+    pub fn keys(&self, side: Side) -> InitialKeys {
+        InitialKeys::derive(self.dcid, self.version, side)
     }
 
     /// Removes header protection and decrypts the payload, returning the
     /// cleartext QUIC frames.
     ///
-    /// `largest_pn` is the largest packet number already decrypted on this
-    /// flow, used to reconstruct the full packet number for the AEAD nonce.
+    /// `largest_pn` is the largest packet number already decrypted from the same
+    /// side, used to reconstruct the full packet number for the AEAD nonce.
     /// A failure to authenticate is reported as
-    /// [`ParseError::QuicCryptoFailure`]; for a passive observer this most
-    /// often means the packet was a server Initial, protected under keys the
-    /// observer did not derive, rather than corruption.
+    /// [`ParseError::QuicCryptoFailure`]. It rarely means corruption: usually
+    /// the packet comes from the other side, or from another connection.
     pub fn open(&self, keys: &InitialKeys, largest_pn: Option<u64>) -> Result<OpenedInitial> {
         let sample_start = self.pn_offset + PN_SAMPLE_OFFSET;
         let sample = self
@@ -541,28 +588,18 @@ pub fn walk_crypto_frames(frames: &[u8], mut on_crypto: impl FnMut(u64, &[u8])) 
 /// CRYPTO frames are the QUIC analogue of a TCP byte stream: each carries an
 /// absolute offset, frames can arrive out of order and span packets, and a
 /// ClientHello routinely splits across several. This is the QUIC counterpart
-/// of the TCP reassembler, kept separate because CRYPTO offsets are sixty
-/// four bit and start at zero per stream rather than at a negotiated sequence
-/// number. Contiguous bytes from offset zero accumulate in one buffer;
-/// everything ahead of the write cursor parks until the gap before it fills.
-/// Both buffers are capped so a hostile sender cannot turn the assembler into
-/// a memory bomb.
+/// of the TCP reassembler and needs less, because CRYPTO offsets are sixty four
+/// bit and start at zero rather than at a negotiated sequence number.
 pub struct CryptoAssembler {
-    assembled: Vec<u8>,
-    pending: BTreeMap<u64, Vec<u8>>,
-    pending_bytes: usize,
-    max_bytes: usize,
+    stream: Reassembly,
     overflowed: bool,
 }
 
 impl CryptoAssembler {
     #[must_use]
-    pub fn new(max_bytes: usize) -> Self {
+    pub fn new(limits: ReassemblyLimits) -> Self {
         Self {
-            assembled: Vec::new(),
-            pending: BTreeMap::new(),
-            pending_bytes: 0,
-            max_bytes,
+            stream: Reassembly::new(limits),
             overflowed: false,
         }
     }
@@ -570,120 +607,64 @@ impl CryptoAssembler {
     /// Returns the contiguous handshake bytes assembled from offset zero.
     #[must_use]
     pub fn data(&self) -> &[u8] {
-        &self.assembled
+        self.stream.data()
+    }
+
+    /// The heap memory the buffers occupy, spare capacity included.
+    #[must_use]
+    pub fn buffered_bytes(&self) -> usize {
+        self.stream.buffered_bytes()
     }
 
     /// Adds one CRYPTO frame's bytes at their stream offset.
     ///
-    /// Bytes wholly before the write cursor are duplicates and ignored; bytes
-    /// straddling it extend the contiguous run and then pull in any parked
-    /// segments the new bytes made contiguous; bytes wholly ahead of it park.
-    /// Anything that would push either buffer past its cap is dropped and the
-    /// assembler latches an overflow so the flow can be abandoned.
+    /// A frame there is no room for latches an overflow, so the flow can be
+    /// abandoned. The room is limited in frames as well as in bytes, and a hello
+    /// is split into a few dozen of them at most.
     pub fn push(&mut self, offset: u64, data: &[u8]) {
-        if data.is_empty() || self.overflowed {
-            return;
-        }
-        let Ok(cursor) = u64::try_from(self.assembled.len()) else {
-            self.overflowed = true;
-            return;
-        };
-
-        if offset > cursor {
-            self.park(offset, data);
-            return;
-        }
-        let skip = usize::try_from(cursor - offset).unwrap_or(usize::MAX);
-        if skip >= data.len() {
-            return;
-        }
-        if !self.extend(&data[skip..]) {
-            return;
-        }
-        self.drain_pending();
-    }
-
-    fn extend(&mut self, bytes: &[u8]) -> bool {
-        if self.assembled.len() + bytes.len() > self.max_bytes {
-            self.overflowed = true;
-            return false;
-        }
-        self.assembled.extend_from_slice(bytes);
-        true
-    }
-
-    fn park(&mut self, offset: u64, data: &[u8]) {
-        if self.pending_bytes + data.len() > self.max_bytes {
-            self.overflowed = true;
-            return;
-        }
-        if let Some(existing) = self.pending.get(&offset) {
-            if existing.len() >= data.len() {
-                return;
-            }
-            self.pending_bytes -= existing.len();
-        }
-        self.pending_bytes += data.len();
-        self.pending.insert(offset, data.to_vec());
-    }
-
-    fn drain_pending(&mut self) {
-        while let Some((&offset, _)) = self.pending.iter().next() {
-            let Ok(cursor) = u64::try_from(self.assembled.len()) else {
-                self.overflowed = true;
-                return;
-            };
-            if offset > cursor {
-                break;
-            }
-            let segment = self.pending.remove(&offset).expect("offset just observed");
-            self.pending_bytes -= segment.len();
-            let skip = usize::try_from(cursor - offset).unwrap_or(usize::MAX);
-            if skip < segment.len() && !self.extend(&segment[skip..]) {
-                return;
-            }
+        if !self.overflowed {
+            let outcome = self.stream.add(offset, data);
+            self.overflowed = outcome == PushOutcome::Dropped || self.stream.capped();
         }
     }
 
-    /// Returns the body of the leading ClientHello once it is fully present.
+    /// Returns the body of the message the stream begins with, once it is fully
+    /// present.
     ///
-    /// The QUIC Initial cryptographic stream begins with the ClientHello
-    /// handshake message: a one byte type, a three byte length, then the
-    /// body. This reports the body once the contiguous bytes hold all of it,
-    /// reports that the stream does not begin with a ClientHello, or reports
+    /// The first thing a client sends is a ClientHello, and the first thing a
+    /// server sends is a ServerHello: a one byte type, a three byte length, then
+    /// the body. This reports the body once the contiguous bytes hold all of it,
+    /// reports that the stream begins with a message of another type, or reports
     /// that more bytes are still needed.
     #[must_use]
-    pub fn client_hello(&self) -> ClientHelloState<'_> {
-        if self.assembled.len() < 4 {
-            return if self.overflowed {
-                ClientHelloState::Abandoned
-            } else {
-                ClientHelloState::Incomplete
-            };
+    pub fn hello(&self, expected_type: u8) -> HelloState<'_> {
+        let missing = if self.overflowed {
+            HelloState::Abandoned
+        } else {
+            HelloState::Incomplete
+        };
+        let Some((message_type, len, rest)) = message_header(self.data()) else {
+            return missing;
+        };
+        if message_type != expected_type {
+            return HelloState::OtherMessage;
         }
-        if self.assembled[0] != handshake_type::CLIENT_HELLO {
-            return ClientHelloState::NotClientHello;
+        if len > self.stream.limits().max_assembled_bytes {
+            return HelloState::Abandoned;
         }
-        let len = usize::from(self.assembled[1]) << 16
-            | usize::from(self.assembled[2]) << 8
-            | usize::from(self.assembled[3]);
-        match self.assembled.get(4..4 + len) {
-            Some(body) => ClientHelloState::Ready(body),
-            None if self.overflowed => ClientHelloState::Abandoned,
-            None => ClientHelloState::Incomplete,
-        }
+        rest.get(..len).map_or(missing, HelloState::Ready)
     }
 }
 
-/// What [`CryptoAssembler::client_hello`] found in the assembled bytes.
+/// What [`CryptoAssembler::hello`] found in the assembled bytes.
 #[derive(Debug, PartialEq, Eq)]
-pub enum ClientHelloState<'a> {
-    /// The full ClientHello body is present.
+pub enum HelloState<'a> {
+    /// The full body of the hello is present.
     Ready(&'a [u8]),
-    /// More CRYPTO bytes are needed before the ClientHello is complete.
+    /// More CRYPTO bytes are needed before the hello is complete.
     Incomplete,
-    /// The stream does not begin with a ClientHello and never will.
-    NotClientHello,
+    /// The stream does not begin with the hello and never will.
+    OtherMessage,
     /// A buffer cap was hit; the flow should be given up.
     Abandoned,
 }
@@ -691,9 +672,21 @@ pub enum ClientHelloState<'a> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientHelloState, CryptoAssembler, InitialKeys, InitialPacket, QuicVersion,
-        decode_packet_number, hkdf_expand_label, read_varint, walk_crypto_frames,
+        CryptoAssembler, HelloState, InitialKeys, InitialPacket, MAX_CID_LEN, MIN_INITIAL_DATAGRAM,
+        QuicVersion, Side, VERSION_NEGOTIATION, decode_packet_number, hkdf_expand_label,
+        read_varint, walk_crypto_frames,
     };
+    use crate::error::ParseError;
+    use crate::reassembly::ReassemblyLimits;
+    use crate::registry::handshake_type::CLIENT_HELLO;
+
+    fn assembler(max_bytes: usize) -> CryptoAssembler {
+        CryptoAssembler::new(ReassemblyLimits {
+            max_assembled_bytes: max_bytes,
+            max_pending_bytes: max_bytes,
+            max_pending_segments: 128,
+        })
+    }
 
     /// RFC 9000 Appendix A.1 sample variable length integer decodings.
     #[test]
@@ -723,7 +716,7 @@ mod tests {
     #[test]
     fn client_initial_keys_match_rfc9001_appendix_a1() {
         let dcid = hex("8394c8f03e515708");
-        let keys = InitialKeys::client(&dcid, QuicVersion::V1);
+        let keys = InitialKeys::derive(&dcid, QuicVersion::V1, Side::Client);
         assert_eq!(keys.key.to_vec(), hex("1f369613dd76d5467730efcbe3b1a22d"));
         assert_eq!(keys.iv.to_vec(), hex("fa044b2f42a3fd3b46fb255c"));
         assert_eq!(keys.hp.to_vec(), hex("9f50449e04a0e810283a1e9933adedd2"));
@@ -734,10 +727,35 @@ mod tests {
     #[test]
     fn client_initial_keys_match_rfc9369_appendix_a() {
         let dcid = hex("8394c8f03e515708");
-        let keys = InitialKeys::client(&dcid, QuicVersion::V2);
+        let keys = InitialKeys::derive(&dcid, QuicVersion::V2, Side::Client);
         assert_eq!(keys.key.to_vec(), hex("8b1a0bc121284290a29e0971b5cd045d"));
         assert_eq!(keys.iv.to_vec(), hex("91f73e2351d8fa91660e909f"));
         assert_eq!(keys.hp.to_vec(), hex("45b95e15235d6f45a6b19cbcb0294ba9"));
+    }
+
+    /// The same two appendices list the keys of the server, which come from the
+    /// same connection ID.
+    #[test]
+    fn server_initial_keys_match_rfc9001_and_rfc9369() {
+        for (version, key, iv, hp) in [
+            (
+                QuicVersion::V1,
+                "cf3a5331653c364c88f0f379b6067e37",
+                "0ac1493ca1905853b0bba03e",
+                "c206b8d9b9f0f37644430b490eeaa314",
+            ),
+            (
+                QuicVersion::V2,
+                "82db637861d55e1d011f19ea71d5d2a7",
+                "dd13c276499c0249d3310652",
+                "edf6d05c83121201b436e16877593c3a",
+            ),
+        ] {
+            let keys = InitialKeys::derive(&hex("8394c8f03e515708"), version, Side::Server);
+            assert_eq!(keys.key.to_vec(), hex(key));
+            assert_eq!(keys.iv.to_vec(), hex(iv));
+            assert_eq!(keys.hp.to_vec(), hex(hp));
+        }
     }
 
     /// RFC 9001 Appendix A.1 also pins the intermediate expand label output.
@@ -763,34 +781,84 @@ mod tests {
         let packet = InitialPacket::parse(&datagram, 0).unwrap();
         assert_eq!(packet.dcid, &hex("8394c8f03e515708")[..]);
 
-        let keys = packet.client_keys();
+        let keys = packet.keys(Side::Client);
         let opened = packet.open(&keys, None).unwrap();
         assert_eq!(opened.packet_number, 2);
 
         let expected_head = hex("060040f1010000ed0303ebf8fa56f12939b9584a3896472ec40bb863cfd3e868");
         assert_eq!(&opened.frames[..expected_head.len()], &expected_head[..]);
 
-        let mut assembler = CryptoAssembler::new(1 << 16);
+        let mut assembler = assembler(1 << 16);
         walk_crypto_frames(&opened.frames, |offset, data| assembler.push(offset, data)).unwrap();
-        let ClientHelloState::Ready(body) = assembler.client_hello() else {
+        let HelloState::Ready(body) = assembler.hello(CLIENT_HELLO) else {
             panic!("expected a complete ClientHello");
         };
         let hello = crate::parse::parse_client_hello(body).unwrap();
         assert!(!hello.cipher_suites.is_empty());
     }
 
+    /// RFC 9001 Appendix A.3 carries the protected Initial the server answers the
+    /// packet of Appendix A.2 with. Its own connection ID derives nothing.
+    #[test]
+    fn opens_rfc9001_appendix_a3_server_initial() {
+        let sent = rfc9001_a2_protected_packet();
+        let answer = hex(concat!(
+            "cf000000010008f067a5502a4262b5004075c0d95a482cd0991cd25b0aac406a",
+            "5816b6394100f37a1c69797554780bb38cc5a99f5ede4cf73c3ec2493a1839b3",
+            "dbcba3f6ea46c5b7684df3548e7ddeb9c3bf9c73cc3f3bded74b562bfb19fb84",
+            "022f8ef4cdd93795d77d06edbb7aaf2f58891850abbdca3d20398c276456cbc4",
+            "2158407dd074ee",
+        ));
+        let client = InitialPacket::parse(&sent, 0).unwrap();
+        let server = InitialPacket::parse(&answer, 0).unwrap();
+        for keys in [client.keys(Side::Client), server.keys(Side::Server)] {
+            assert!(server.open(&keys, None).is_err());
+        }
+
+        let opened = server.open(&client.keys(Side::Server), None).unwrap();
+        assert_eq!(opened.packet_number, 1);
+        assert_eq!(opened.frames, server_initial_frames());
+    }
+
+    /// RFC 9369 Appendix A.3 carries the same answer in version 2.
+    #[test]
+    fn opens_rfc9369_appendix_a3_server_initial() {
+        let answer = hex(concat!(
+            "dc6b3343cf0008f067a5502a4262b5004075d92faaf16f05d8a4398c47089698",
+            "baeea26b91eb761d9b89237bbf87263017915358230035f7fd3945d88965cf17",
+            "f9af6e16886c61bfc703106fbaf3cb4cfa52382dd16a393e42757507698075b2",
+            "c984c707f0a0812d8cd5a6881eaf21ceda98f4bd23f6fe1a3e2c43edd9ce7ca8",
+            "4bed8521e2e140",
+        ));
+        let server = InitialPacket::parse(&answer, 0).unwrap();
+        let keys = InitialKeys::derive(&hex("8394c8f03e515708"), QuicVersion::V2, Side::Server);
+        let opened = server.open(&keys, None).unwrap();
+        assert_eq!(opened.packet_number, 1);
+        assert_eq!(opened.frames, server_initial_frames());
+    }
+
+    /// The ACK and the ServerHello inside the server Initials of both RFCs.
+    fn server_initial_frames() -> Vec<u8> {
+        hex(concat!(
+            "02000000000600405a020000560303eefce7f7b37ba1d1632e96677825ddf739",
+            "88cfc79825df566dc5430b9a045a1200130100002e00330024001d00209d3c94",
+            "0d89690b84d08a60993c144eca684d1081287c834d5311bcf32bb9da1a002b00",
+            "020304",
+        ))
+    }
+
     #[test]
     fn assembler_orders_out_of_order_crypto_frames() {
-        let mut a = CryptoAssembler::new(1 << 16);
+        let mut a = assembler(1 << 16);
         a.push(5, b"world");
-        assert_eq!(a.client_hello(), ClientHelloState::Incomplete);
+        assert_eq!(a.hello(CLIENT_HELLO), HelloState::Incomplete);
         a.push(0, b"hello");
         assert_eq!(a.data(), b"helloworld");
     }
 
     #[test]
     fn assembler_ignores_pure_duplicates_and_overlap() {
-        let mut a = CryptoAssembler::new(1 << 16);
+        let mut a = assembler(1 << 16);
         a.push(0, b"hello");
         a.push(0, b"hel");
         a.push(2, b"llo world");
@@ -799,11 +867,55 @@ mod tests {
 
     #[test]
     fn assembler_latches_overflow_past_the_cap() {
-        let mut a = CryptoAssembler::new(8);
-        a.push(0, b"12345678");
+        let mut a = assembler(8);
+        a.push(0, b"\x01\x00\x00\x055678");
+        assert_eq!(a.hello(CLIENT_HELLO), HelloState::Incomplete);
         a.push(8, b"9");
-        assert_eq!(a.data(), b"12345678");
-        assert_eq!(a.client_hello(), ClientHelloState::NotClientHello);
+        assert_eq!(a.data(), b"\x01\x00\x00\x055678");
+        assert_eq!(a.hello(CLIENT_HELLO), HelloState::Abandoned);
+    }
+
+    #[test]
+    fn assembler_does_not_wait_for_a_hello_longer_than_the_cap() {
+        for (header, state) in [
+            (b"\x01\x00\x00\x64", HelloState::Incomplete),
+            (b"\x01\x00\x00\x65", HelloState::Abandoned),
+        ] {
+            let mut a = assembler(0x64);
+            a.push(0, header);
+            assert_eq!(a.hello(CLIENT_HELLO), state);
+        }
+    }
+
+    #[test]
+    fn assembler_gives_up_on_a_flood_of_tiny_parked_frames() {
+        let mut a = assembler(1 << 16);
+        for i in 0..1_000u64 {
+            a.push(1 + 2 * i, b"x");
+        }
+        assert_eq!(a.hello(CLIENT_HELLO), HelloState::Abandoned);
+        assert!(a.buffered_bytes() < 1 << 16);
+    }
+
+    #[test]
+    fn assembler_takes_a_hello_cut_into_many_frames_sent_backwards() {
+        let mut message = vec![0x01, 0x00, 0x03, 0xe8];
+        message.extend(std::iter::repeat_n(0x5a, 1_000));
+        let mut a = assembler(1 << 16);
+        for (i, frame) in message.chunks(10).enumerate().rev() {
+            let offset = u64::try_from(i * 10).unwrap();
+            a.push(offset, frame);
+            a.push(offset, frame);
+        }
+        assert_eq!(a.hello(CLIENT_HELLO), HelloState::Ready(&message[4..]));
+    }
+
+    #[test]
+    fn assembler_tells_the_hello_it_wants_from_other_messages() {
+        let mut a = assembler(1 << 16);
+        a.push(0, b"\x02\x00\x00\x01x");
+        assert_eq!(a.hello(CLIENT_HELLO), HelloState::OtherMessage);
+        assert_eq!(a.hello(0x02), HelloState::Ready(b"x"));
     }
 
     #[test]
@@ -812,11 +924,39 @@ mod tests {
         assert!(InitialPacket::parse(udp, 0).is_err());
     }
 
+    /// The version is the one of draft 29, which was in wide use before RFC 9000.
+    #[test]
+    fn only_a_datagram_that_fits_quic_has_an_unsupported_version() {
+        const DRAFT_29: u32 = 0xff00_001d;
+        let long = |first: u8, version: u32, dcid_len: usize| {
+            let mut packet = vec![first];
+            packet.extend_from_slice(&version.to_be_bytes());
+            packet.push(u8::try_from(dcid_len).unwrap());
+            packet.resize(packet.len() + dcid_len, 7);
+            packet.push(0);
+            packet.resize(MIN_INITIAL_DATAGRAM, 0);
+            packet
+        };
+        let unsupported = |packet: &[u8]| {
+            InitialPacket::parse(packet, 0).err()
+                == Some(ParseError::UnsupportedQuicVersion(DRAFT_29))
+        };
+        let initial = long(0xc3, DRAFT_29, 8);
+        assert!(unsupported(&initial));
+        for (what, other) in [
+            ("a short datagram", initial[..initial.len() - 1].to_vec()),
+            ("an RTP packet", long(0x80, DRAFT_29, 8)),
+            ("too long an ID", long(0xc3, DRAFT_29, MAX_CID_LEN + 1)),
+            ("a negotiation", long(0xc3, VERSION_NEGOTIATION, 8)),
+        ] {
+            let result = InitialPacket::parse(&other, 0);
+            assert_eq!(result.err(), Some(ParseError::NotQuicInitial), "{what}");
+        }
+    }
+
     /// A QUIC v2 long header Initial is recognized by its version code and its
     /// remapped Initial type bits, `0b01`, where the v1 Initial code `0b00` is
-    /// not an Initial in v2. This proves the version specific parse logic; the v2
-    /// key schedule is pinned by the keys KAT above, and the AEAD decryption path
-    /// is the one the RFC 9001 Appendix A.2 test already exercises unchanged.
+    /// not an Initial in v2.
     #[test]
     fn parses_a_quic_v2_initial_header() {
         let mut packet = vec![0xd3];

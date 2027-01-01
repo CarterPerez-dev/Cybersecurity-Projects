@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -157,6 +158,47 @@ func wantClosedSession(t *testing.T, session *Session) {
 	}
 	if err := session.Close(); err != nil {
 		t.Fatalf("repeating session close: %v", err)
+	}
+}
+
+func TestTerminatingSessionsThatAreEndingAlready(t *testing.T) {
+	const rounds, sessions = 12, 24
+
+	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
+		t.Run(string(engine), func(t *testing.T) {
+			config := liveConfig(t, engine)
+
+			ctx, cancel := context.WithTimeout(t.Context(), liveTimeout)
+			defer cancel()
+
+			client, role := liveRole(t, ctx, config)
+			cred := Credential{Role: role, Password: "khaos" + rand.Text()}
+			if err := client.Rotate(ctx, cred); err != nil {
+				t.Fatalf("setting the password: %v", err)
+			}
+
+			for range rounds {
+				open := make([]*Session, sessions)
+				for i := range open {
+					session, err := client.Hold(ctx, cred)
+					if err != nil {
+						t.Fatalf("holding a session: %v", err)
+					}
+					open[i] = session
+				}
+
+				var ending sync.WaitGroup
+				for _, session := range open {
+					ending.Go(func() { _ = session.Close() })
+				}
+
+				_, err := client.Terminate(ctx, role)
+				ending.Wait()
+				if err != nil {
+					t.Fatalf("terminating: %v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -482,111 +524,125 @@ func TestAwkwardPasswordsRoundTripAcrossSQLModes(t *testing.T) {
 // Every kind is driven, because each one reads a different thing back and a
 // control on one arm alibis the others.
 func TestAnInertArmIsRefusedByTheConfirmation(t *testing.T) {
-	for _, kind := range []Kind{Rotate, RotateTerminate, Lock, Expire} {
-		t.Run(string(kind), func(t *testing.T) {
-			config := liveConfig(t, Postgres)
+	observeLive(t, true, func(t *testing.T, seen string, confirmed bool) {
+		t.Helper()
 
-			ctx, cancel := context.WithTimeout(
-				context.Background(),
-				liveTimeout,
+		if confirmed {
+			t.Fatalf(
+				"an inert arm was CONFIRMED, so the oracle is not reading the engine back: %s",
+				seen,
 			)
-			defer cancel()
-
-			tier := NewTier(Trap{
-				Kind:   kind,
-				Role:   MintedRole(),
-				Minted: true,
-				Inert:  true,
-			})
-
-			if err := tier.Open(ctx, config, Credential{}); err != nil {
-				t.Fatalf("opening the tier: %v", err)
-			}
-
-			t.Cleanup(func() {
-				closing, stop := context.WithTimeout(
-					context.Background(),
-					liveTimeout,
-				)
-				defer stop()
-
-				if err := tier.Close(closing); err != nil {
-					t.Errorf("closing the tier: %v", err)
-				}
-			})
-
-			if err := tier.Arm(ctx); err != nil {
-				t.Fatalf("arming inert: %v", err)
-			}
-
-			observable, confirmed, err := tier.Observe(ctx)
-			if err != nil {
-				t.Fatalf("observing: %v", err)
-			}
-
-			if confirmed {
-				t.Fatalf(
-					"an inert %s arm was CONFIRMED, so the oracle is not reading the engine back: %s",
-					kind,
-					observable,
-				)
-			}
-		})
-	}
+		}
+	})
 }
 
 // TestAnArmedFaultIsConfirmed is the other end of the same control: the same
 // kinds, armed for real, must all confirm. Without this the inert control above
 // is satisfied by an oracle that always says no.
 func TestAnArmedFaultIsConfirmed(t *testing.T) {
-	for _, kind := range []Kind{Rotate, RotateTerminate, Lock, Expire} {
-		t.Run(string(kind), func(t *testing.T) {
-			config := liveConfig(t, Postgres)
+	observeLive(t, false, func(t *testing.T, seen string, confirmed bool) {
+		t.Helper()
 
-			ctx, cancel := context.WithTimeout(
-				context.Background(),
-				liveTimeout,
-			)
-			defer cancel()
+		if !confirmed {
+			t.Fatal("an armed fault was not confirmed")
+		}
 
-			tier := NewTier(Trap{
-				Kind:   kind,
-				Role:   MintedRole(),
-				Minted: true,
-			})
+		if seen == "" {
+			t.Fatal("confirmed with no observable, which is not evidence")
+		}
+	})
+}
 
-			if err := tier.Open(ctx, config, Credential{}); err != nil {
-				t.Fatalf("opening the tier: %v", err)
-			}
+func observeLive(
+	t *testing.T,
+	inert bool,
+	check func(t *testing.T, seen string, confirmed bool),
+) {
+	t.Helper()
 
-			t.Cleanup(func() {
-				closing, stop := context.WithTimeout(
+	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
+		for _, kind := range []Kind{Rotate, RotateTerminate, Lock, Expire} {
+			t.Run(string(engine)+"/"+string(kind), func(t *testing.T) {
+				config := liveConfig(t, engine)
+
+				ctx, cancel := context.WithTimeout(
 					context.Background(),
 					liveTimeout,
 				)
-				defer stop()
+				defer cancel()
 
-				if err := tier.Close(closing); err != nil {
-					t.Errorf("closing the tier: %v", err)
+				tier := NewTier(Trap{
+					Kind:   kind,
+					Role:   MintedRole(),
+					Minted: true,
+					Inert:  inert,
+				})
+
+				if err := tier.Open(ctx, config, Credential{}); err != nil {
+					t.Fatalf("opening the tier: %v", err)
 				}
+
+				t.Cleanup(func() {
+					closing, stop := context.WithTimeout(
+						context.Background(),
+						liveTimeout,
+					)
+					defer stop()
+
+					if err := tier.Close(closing); err != nil {
+						t.Errorf("closing the tier: %v", err)
+					}
+				})
+
+				if err := tier.Arm(ctx); err != nil {
+					t.Fatalf("arming: %v", err)
+				}
+
+				seen, confirmed, err := tier.Observe(ctx)
+				if err != nil {
+					t.Fatalf("observing: %v", err)
+				}
+				check(t, seen, confirmed)
 			})
+		}
+	}
+}
 
-			if err := tier.Arm(ctx); err != nil {
-				t.Fatalf("arming: %v", err)
+// TestAnEngineAtItsLimitDoesNotRefuseTheCredential presents the RIGHT password
+// to an engine that has no connection left for the role. Each engine has its
+// own error for that, and none of them is about the password.
+func TestAnEngineAtItsLimitDoesNotRefuseTheCredential(t *testing.T) {
+	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
+		t.Run(string(engine), func(t *testing.T) {
+			config := liveConfig(t, engine)
+			ctx, cancel := context.WithTimeout(t.Context(), liveTimeout)
+			defer cancel()
+			client, role := liveRole(t, ctx, config)
+
+			limit := "ALTER ROLE %s CONNECTION LIMIT 1"
+			if engine.MySQLFamily() {
+				limit = "ALTER USER %s@'%%' WITH MAX_USER_CONNECTIONS 1"
+			}
+			if err := client.exec(ctx, limit, role); err != nil {
+				t.Fatalf("limiting the role to one connection: %v", err)
 			}
 
-			observable, confirmed, err := tier.Observe(ctx)
+			cred := Credential{Role: role, Password: "khaos" + rand.Text()}
+			if err := client.Rotate(ctx, cred); err != nil {
+				t.Fatalf("setting the password: %v", err)
+			}
+			session, err := client.Hold(ctx, cred)
 			if err != nil {
-				t.Fatalf("observing: %v", err)
+				t.Fatalf("holding the only session: %v", err)
 			}
+			defer func() { _ = session.Close() }()
 
-			if !confirmed {
-				t.Fatalf("an armed %s arm was not confirmed", kind)
-			}
-
-			if observable == "" {
-				t.Fatal("confirmed with no observable, which is not evidence")
-			}
+			wantAnswer(
+				t,
+				"the right password with no connection left",
+				client.Try(ctx, cred),
+				Unreachable,
+			)
 		})
 	}
 }

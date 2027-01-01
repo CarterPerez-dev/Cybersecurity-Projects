@@ -64,10 +64,6 @@ func (g *Generator) Trigger(
 		},
 	}
 
-	if t == nil {
-		return nil, resp, nil
-	}
-
 	evt := &event.Event{
 		TokenID:   t.ID,
 		SourceIP:  middleware.RealIP(r),

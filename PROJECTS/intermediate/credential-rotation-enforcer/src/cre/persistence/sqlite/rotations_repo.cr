@@ -14,15 +14,16 @@ module CRE::Persistence::Sqlite
     def initialize(@db : DB::Database)
     end
 
-    def insert(rotation : RotationRecord) : Nil
+    def insert(rotation : RotationRecord) : Bool
       @db.exec(
-        "INSERT INTO rotations (id, credential_id, rotator_kind, state, started_at, completed_at, failure_reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO rotations (id, credential_id, rotator_kind, state, started_at, completed_at, failure_reason) SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM rotations WHERE credential_id = ? AND #{IN_FLIGHT})",
         rotation.id.to_s, rotation.credential_id.to_s,
         rotation.rotator_kind.to_s, rotation.state.to_s,
         rotation.started_at.to_rfc3339,
         rotation.completed_at.try(&.to_rfc3339),
         rotation.failure_reason,
-      )
+        rotation.credential_id.to_s,
+      ).rows_affected > 0
     end
 
     def update_state(id : UUID, state : RotationState, error : String? = nil) : Nil
@@ -34,18 +35,25 @@ module CRE::Persistence::Sqlite
     end
 
     def in_flight : Array(RotationRecord)
-      placeholders = TERMINAL_STATES.map { "?" }.join(",")
-      args = TERMINAL_STATES.map { |s| s.to_s.as(DB::Any) }
-      sql = "SELECT #{SELECT_COLS} FROM rotations WHERE state NOT IN (#{placeholders})"
-      @db.query_all(sql, args: args, as: {String, String, String, String, String, String?, String?})
-        .map { |row| row_to_record(row) }
+      @db.query_all(
+        "SELECT #{SELECT_COLS} FROM rotations WHERE #{IN_FLIGHT}",
+        as: {String, String, String, String, String, String?, String?},
+      ).map { |row| row_to_record(row) }
+    end
+
+    def completed_since(time : Time) : Int32
+      @db.query_one(
+        "SELECT count(*) FROM rotations WHERE state = ? AND completed_at >= ?",
+        RotationState::Completed.to_s, time.to_rfc3339,
+        as: Int64,
+      ).to_i32
     end
 
     private def row_to_record(row) : RotationRecord
       RotationRecord.new(
         id: UUID.new(row[0]),
         credential_id: UUID.new(row[1]),
-        rotator_kind: RotatorKind.parse(row[2]),
+        rotator_kind: Domain::CredentialKind.parse(row[2]),
         state: RotationState.parse(row[3]),
         started_at: Time.parse_rfc3339(row[4]),
         completed_at: row[5].try { |s| Time.parse_rfc3339(s) },

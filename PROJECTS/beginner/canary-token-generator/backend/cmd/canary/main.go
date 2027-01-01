@@ -37,8 +37,8 @@ import (
 )
 
 const (
-	drainDelay         = 5 * time.Second
-	shutdownGraceExtra = 5 * time.Second
+	drainDelay            = 5 * time.Second
+	telemetryFlushTimeout = 5 * time.Second
 )
 
 func main() {
@@ -99,19 +99,20 @@ func run(configPath string) error {
 	}
 	logger.Info("redis connected")
 
-	geo, geoCloser := openGeoIP(cfg, logger)
+	var wg sync.WaitGroup
+	geo, geoCloser := startGeoIP(ctx, cfg, logger, &wg)
 	defer geoCloser()
 
+	whSender := newWebhookSender(cfg)
 	notifySvc, eventSvc := buildEventStack(
-		cfg, logger, eventRepo, tokenRepo, rdb, geo,
+		cfg, logger, eventRepo, tokenRepo, rdb, geo, whSender,
 	)
 	tokenSvc, verifier, healthH, tokenH := buildHTTPDeps(
-		cfg, logger, db, rdb, eventRepo, tokenRepo, eventSvc,
+		cfg, logger, db, rdb, eventRepo, tokenRepo, eventSvc, whSender,
 	)
 	adminH := admin.NewHandler(tokenRepo, eventRepo, tokenSvc, logger)
 	srv := mountRouter(cfg, logger, rdb, healthH, tokenH, adminH, verifier)
 
-	var wg sync.WaitGroup
 	spawnMySQLListener(ctx, cfg, logger, &wg, tokenSvc, eventSvc)
 	spawnRetentionLoop(ctx, cfg, &wg, eventSvc)
 
@@ -125,18 +126,11 @@ func run(configPath string) error {
 		logger.Info("shutdown signal received")
 	}
 
-	shutdownErr := gracefulShutdown(cfg, logger, srv, telemetry, rdb, db)
-	logger.Info("waiting for in-flight notifications")
-	notifyShutdownCtx, notifyShutdownCancel := context.WithTimeout(
-		context.Background(),
-		cfg.Server.ShutdownTimeout,
+	serveErr := stopServing(cfg, logger, srv)
+	closeErr := drainAndClose(
+		cfg, logger, &wg, notifySvc, telemetry, rdb, db,
 	)
-	if nErr := notifySvc.Shutdown(notifyShutdownCtx); nErr != nil {
-		logger.Warn("notify shutdown timed out", "error", nErr)
-	}
-	notifyShutdownCancel()
-	wg.Wait()
-	return shutdownErr
+	return errors.Join(serveErr, closeErr)
 }
 
 func buildHTTPDeps(
@@ -147,6 +141,7 @@ func buildHTTPDeps(
 	eventRepo *event.Repository,
 	tokenRepo *token.Repository,
 	eventSvc *event.Service,
+	whSender *webhook.Sender,
 ) (*token.Service, *turnstile.Verifier, *health.Handler, *token.Handler) {
 	genRegistry := registry.Build(registry.Config{
 		BaseURL:         cfg.Canary.BaseURL,
@@ -157,8 +152,9 @@ func buildHTTPDeps(
 		tokenRepo,
 		registryAdapter{r: genRegistry},
 		token.ServiceConfig{
-			BaseURL:   cfg.Canary.BaseURL,
-			ManageURL: cfg.Canary.ManageURL,
+			BaseURL:         cfg.Canary.BaseURL,
+			ManageURL:       cfg.Canary.ManageURL,
+			ValidateWebhook: whSender.Validate,
 		},
 	)
 	verifier := turnstile.NewVerifier(
@@ -181,6 +177,17 @@ func buildHTTPDeps(
 	return tokenSvc, verifier, healthH, tokenH
 }
 
+func newWebhookSender(cfg *config.Config) *webhook.Sender {
+	return webhook.NewSender(webhook.Config{
+		ManageURL:         cfg.Canary.ManageURL,
+		HMACSecret:        cfg.Notify.WebhookHMACSecret,
+		MaxTries:          cfg.Notify.MaxTries,
+		MaxElapsed:        cfg.Notify.MaxElapsed,
+		InitialInterval:   cfg.Notify.InitialInterval,
+		AllowPrivateHosts: cfg.Notify.WebhookAllowPrivateHosts,
+	})
+}
+
 func buildEventStack(
 	cfg *config.Config,
 	logger *slog.Logger,
@@ -188,17 +195,11 @@ func buildEventStack(
 	tokenRepo *token.Repository,
 	rdb *core.Redis,
 	geo geoip.Lookuper,
+	whSender *webhook.Sender,
 ) (*notify.Service, *event.Service) {
 	tgSender := telegram.NewSender(telegram.Config{
 		APIBase:         cfg.Notify.TelegramAPIBase,
 		ManageURL:       cfg.Canary.ManageURL,
-		MaxTries:        cfg.Notify.MaxTries,
-		MaxElapsed:      cfg.Notify.MaxElapsed,
-		InitialInterval: cfg.Notify.InitialInterval,
-	})
-	whSender := webhook.NewSender(webhook.Config{
-		ManageURL:       cfg.Canary.ManageURL,
-		HMACSecret:      cfg.Notify.WebhookHMACSecret,
 		MaxTries:        cfg.Notify.MaxTries,
 		MaxElapsed:      cfg.Notify.MaxElapsed,
 		InitialInterval: cfg.Notify.InitialInterval,
@@ -221,20 +222,23 @@ func buildEventStack(
 			GeoIP:    geo,
 		},
 	)
+	notifySvc.OnFailure(eventSvc.DeliveryFailed)
 	return notifySvc, eventSvc
 }
 
-func openGeoIP(
+func startGeoIP(
+	ctx context.Context,
 	cfg *config.Config,
 	logger *slog.Logger,
+	wg *sync.WaitGroup,
 ) (geoip.Lookuper, func()) {
-	svc, err := geoip.Open(cfg.GeoIP.Path)
-	if err != nil {
-		logger.Warn("geoip unavailable, enrichment disabled",
-			"path", cfg.GeoIP.Path, "error", err)
-		return geoip.NopService(), func() {}
-	}
-	logger.Info("geoip opened", "path", cfg.GeoIP.Path)
+	svc := geoip.Open(geoip.Config{
+		Dir:               cfg.GeoIP.Dir,
+		MaxMindAccountID:  cfg.GeoIP.MaxMindAccountID,
+		MaxMindLicenseKey: cfg.GeoIP.MaxMindLicenseKey,
+		Logger:            logger,
+	})
+	wg.Go(func() { svc.RunUpdateLoop(ctx) })
 	return svc, func() {
 		if cErr := svc.Close(); cErr != nil {
 			logger.Warn("geoip close error", "error", cErr)
@@ -302,6 +306,7 @@ func mountRouter(
 	})
 	r := srv.Router()
 
+	r.Use(middleware.Tracing(health.IsProbe))
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logger(logger))
 	r.Use(middleware.Recovery(logger))
@@ -337,11 +342,12 @@ func mountRouter(
 		api.Use(middleware.CORS(cfg.CORS))
 		api.Use(
 			middleware.NewRateLimiter(rdb.Client, middleware.RateLimitConfig{
-				Limit: middleware.PerMinute(
+				Limit: middleware.PerWindow(
+					cfg.RateLimit.Window,
 					cfg.RateLimit.Requests,
 					cfg.RateLimit.Burst,
 				),
-				KeyFunc:  middleware.KeyByFingerprint,
+				KeyFunc:  middleware.KeyByIP,
 				FailOpen: true,
 			}).Handler,
 		)
@@ -376,34 +382,60 @@ func mountAdminRoutes(
 }
 
 func keyByCreateMin(r *http.Request) string {
-	return "ratelimit:create:min:" + middleware.ExtractFingerprint(r)
+	return "ratelimit:create:min:" + middleware.ClientNetwork(r)
 }
 
 func keyByCreateHour(r *http.Request) string {
-	return "ratelimit:create:hour:" + middleware.ExtractFingerprint(r)
+	return "ratelimit:create:hour:" + middleware.ClientNetwork(r)
 }
 
-func gracefulShutdown(
+func stopServing(
 	cfg *config.Config,
 	logger *slog.Logger,
 	srv *server.Server,
+) error {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		drainDelay+cfg.Server.ShutdownTimeout,
+	)
+	defer cancel()
+	if err := srv.Shutdown(ctx, drainDelay); err != nil {
+		logger.Error("server shutdown error", "error", err)
+		return fmt.Errorf("server shutdown: %w", err)
+	}
+	return nil
+}
+
+func drainAndClose(
+	cfg *config.Config,
+	logger *slog.Logger,
+	background *sync.WaitGroup,
+	notifySvc *notify.Service,
 	telemetry *core.Telemetry,
 	rdb *core.Redis,
 	db *core.Database,
 ) error {
-	shutdownCtx, cancel := context.WithTimeout(
+	logger.Info("waiting for background work")
+	background.Wait()
+
+	logger.Info("waiting for in-flight notifications")
+	notifyCtx, notifyCancel := context.WithTimeout(
 		context.Background(),
-		cfg.Server.ShutdownTimeout+drainDelay+shutdownGraceExtra,
+		cfg.Server.ShutdownTimeout,
 	)
-	defer cancel()
+	defer notifyCancel()
+	if err := notifySvc.Shutdown(notifyCtx); err != nil {
+		logger.Warn("notify shutdown timed out", "error", err)
+	}
 
 	var errs []error
-	if err := srv.Shutdown(shutdownCtx, drainDelay); err != nil {
-		logger.Error("server shutdown error", "error", err)
-		errs = append(errs, fmt.Errorf("server shutdown: %w", err))
-	}
 	if telemetry != nil {
-		if err := telemetry.Shutdown(shutdownCtx); err != nil {
+		flushCtx, flushCancel := context.WithTimeout(
+			context.Background(),
+			telemetryFlushTimeout,
+		)
+		defer flushCancel()
+		if err := telemetry.Shutdown(flushCtx); err != nil {
 			logger.Error("telemetry shutdown error", "error", err)
 			errs = append(errs, fmt.Errorf("telemetry shutdown: %w", err))
 		}

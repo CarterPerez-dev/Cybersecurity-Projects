@@ -6,14 +6,14 @@
 # Uses .env.development
 # =============================================================================
 
-name: ${APP_NAME:-canary-token-generator}-dev
+name: canary-token-generator-dev
 
 services:
   nginx:
     image: nginx:1.29-alpine
-    container_name: ${APP_NAME:-canary-token-generator}-nginx-dev
+    container_name: canary-token-generator-nginx-dev
     ports:
-      - "${NGINX_HOST_PORT:-22784}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-58495}:80"
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infra/nginx/dev.nginx:/etc/nginx/conf.d/default.conf:ro
@@ -30,16 +30,15 @@ services:
     build:
       context: ./frontend
       dockerfile: ../infra/docker/vite.dev.dockerfile
-    container_name: ${APP_NAME:-canary-token-generator}-frontend-dev
+    container_name: canary-token-generator-frontend-dev
     ports:
-      - "${FRONTEND_HOST_PORT:-15723}:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-15723}:5173"
     volumes:
       - ./frontend:/app
       - frontend_modules:/app/node_modules
     environment:
       - VITE_API_URL=${VITE_API_URL:-/api}
       - VITE_API_TARGET=${VITE_API_TARGET:-http://canary:8080}
-      - VITE_APP_TITLE=${VITE_APP_TITLE:-Canary Token Generator}
       - VITE_TURNSTILE_SITE_KEY=${VITE_TURNSTILE_SITE_KEY:-}
     networks:
       - app
@@ -49,27 +48,41 @@ services:
     build:
       context: ./backend
       dockerfile: ../infra/docker/canary.dev.dockerfile
-    container_name: ${APP_NAME:-canary-token-generator}-canary-dev
+    container_name: canary-token-generator-canary-dev
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-43306}:3306"
     volumes:
       - ./backend:/app
+      - geoip_dev:/data
       - canary_gocache:/root/.cache/go-build
       - canary_gomodcache:/go/pkg/mod
     environment:
       - APP_ENVIRONMENT=development
       - DATABASE_URL=postgres://canary:canary@postgres:5432/canary?sslmode=disable
       - REDIS_URL=redis://redis:6379/0
-      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:58495}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:${NGINX_HOST_PORT:-58495}}
       - TURNSTILE_SECRET=${TURNSTILE_SECRET:-}
-      - OPERATOR_TOKEN=${OPERATOR_TOKEN:-dev-operator-token}
-      - GEOLITE_PATH=${GEOLITE_PATH:-/app/testdata/GeoLite2-City.mmdb}
+      - OPERATOR_TOKEN=${OPERATOR_TOKEN:-}
       - WEBHOOK_HMAC_SECRET=${WEBHOOK_HMAC_SECRET:-}
+      - WEBHOOK_ALLOW_PRIVATE_HOSTS=${WEBHOOK_ALLOW_PRIVATE_HOSTS:-false}
       - MYSQL_FAKE_ENABLED=${MYSQL_FAKE_ENABLED:-false}
+      - MYSQL_PUBLIC_HOST=${MYSQL_PUBLIC_HOST:-localhost}
+      - MYSQL_PUBLIC_PORT=${MYSQL_PUBLIC_PORT:-${MYSQL_HOST_PORT:-43306}}
       - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - MAXMIND_ACCOUNT_ID=${MAXMIND_ACCOUNT_ID:-}
+      - MAXMIND_LICENSE_KEY=${MAXMIND_LICENSE_KEY:-}
+      - NOTIFY_DEDUP_TTL=${NOTIFY_DEDUP_TTL:-}
+      - NOTIFY_SEND_TIMEOUT=${NOTIFY_SEND_TIMEOUT:-}
+      - NOTIFY_RETENTION_LIMIT=${NOTIFY_RETENTION_LIMIT:-}
+      - RATE_LIMIT_REQUESTS=${RATE_LIMIT_REQUESTS:-}
+      - RATE_LIMIT_WINDOW=${RATE_LIMIT_WINDOW:-}
+      - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-}
       - LOG_LEVEL=debug
       - LOG_FORMAT=text
       - OTEL_ENABLED=${OTEL_ENABLED:-true}
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
       - OTEL_INSECURE=true
+      - OTEL_SAMPLE_RATE=1
     networks:
       - app
     depends_on:
@@ -87,9 +100,9 @@ services:
 
   postgres:
     image: postgres:18-alpine
-    container_name: ${APP_NAME:-canary-token-generator}-postgres-dev
+    container_name: canary-token-generator-postgres-dev
     ports:
-      - "${POSTGRES_DEV_PORT:-5447}:5432"
+      - "127.0.0.1:${POSTGRES_DEV_PORT:-5447}:5432"
     environment:
       POSTGRES_USER: canary
       POSTGRES_PASSWORD: canary
@@ -107,9 +120,9 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: ${APP_NAME:-canary-token-generator}-redis-dev
+    container_name: canary-token-generator-redis-dev
     ports:
-      - "${REDIS_DEV_PORT:-6022}:6379"
+      - "127.0.0.1:${REDIS_DEV_PORT:-6022}:6379"
     command: redis-server --appendonly yes
     volumes:
       - redisdata_dev:/data
@@ -124,11 +137,9 @@ services:
 
   jaeger:
     image: jaegertracing/all-in-one:1.60
-    container_name: ${APP_NAME:-canary-token-generator}-jaeger-dev
+    container_name: canary-token-generator-jaeger-dev
     ports:
-      - "${JAEGER_UI_PORT:-16686}:16686"
-      - "${JAEGER_OTLP_GRPC_PORT:-4317}:4317"
-      - "${JAEGER_OTLP_HTTP_PORT:-4318}:4318"
+      - "127.0.0.1:${JAEGER_UI_PORT:-55441}:16686"
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     networks:
@@ -143,5 +154,6 @@ volumes:
   frontend_modules:
   pgdata_dev:
   redisdata_dev:
+  geoip_dev:
   canary_gocache:
   canary_gomodcache:

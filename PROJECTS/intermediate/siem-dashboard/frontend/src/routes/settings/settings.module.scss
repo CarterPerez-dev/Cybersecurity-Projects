@@ -44,7 +44,7 @@
 }
 
 .roleBadge {
-  display: inline-block;
+  justify-self: start;
   padding: $space-0-5 $space-2;
   border-radius: $radius-sm;
   font-size: $font-size-xs;

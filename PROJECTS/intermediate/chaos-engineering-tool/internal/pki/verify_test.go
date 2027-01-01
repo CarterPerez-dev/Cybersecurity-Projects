@@ -162,7 +162,8 @@ func faultTable() []expectation {
 }
 
 const (
-	testHost = "dependency.khaos.invalid"
+	testHost    = "dependency.khaos.invalid"
+	testAddress = "172.17.0.1"
 
 	// loopbackIP is what the NoIPSAN row dials. Verifying by address is the
 	// only way that fault exists at all.
@@ -172,7 +173,13 @@ const (
 func authority_t(t *testing.T) *Authority {
 	t.Helper()
 
-	a, err := New(Config{Host: testHost})
+	return authorityFor(t, testHost)
+}
+
+func authorityFor(t *testing.T, host string) *Authority {
+	t.Helper()
+
+	a, err := New(Config{Host: host})
 	if err != nil {
 		t.Fatalf("build an authority: %v", err)
 	}
@@ -226,57 +233,57 @@ func TestEveryTrapProducesTheMeasuredClientOutcome(t *testing.T) {
 		)
 	}
 
-	for _, row := range table {
-		t.Run(string(row.kind), func(t *testing.T) {
-			a := authority_t(t)
+	for _, host := range []string{testHost, testAddress} {
+		a := authorityFor(t, host)
 
-			trap := Trap{
-				Kind:   row.kind,
-				Host:   testHost,
-				Window: DefaultWindow,
-				Bits:   DefaultWeakBits,
-				Days:   DefaultExcessiveDays,
-			}
+		for _, row := range table {
+			t.Run(host+"/"+string(row.kind), func(t *testing.T) {
+				if err := a.Arm(everyKindTrap(row.kind, host)); err != nil {
+					t.Fatalf("arm %s: %v", row.kind, err)
+				}
 
-			if err := a.Arm(trap); err != nil {
-				t.Fatalf("arm %s: %v", row.kind, err)
-			}
+				chain, err := a.Served()
+				if err != nil {
+					t.Fatalf("served chain: %v", err)
+				}
 
-			chain, err := a.Served()
-			if err != nil {
-				t.Fatalf("served chain: %v", err)
-			}
+				asked := host
+				if host == testHost && row.dialAs != "" {
+					asked = row.dialAs
+				}
 
-			host := testHost
-			if row.dialAs != "" {
-				host = row.dialAs
-			}
+				assertOutcome(t, verifyAsClient(t, a, chain, asked), row)
+			})
+		}
+	}
+}
 
-			got, reason := classify(verifyAsClient(t, a, chain, host))
+func assertOutcome(t *testing.T, err error, row expectation) {
+	t.Helper()
 
-			if got != row.want {
-				t.Fatalf(
-					"%s verified as %s, want %s (err: %v)",
-					row.kind,
-					got,
-					row.want,
-					verifyAsClient(t, a, chain, host),
-				)
-			}
+	got, reason := classify(err)
 
-			if row.want == invalid && reason != row.reason {
-				t.Fatalf(
-					"%s gave InvalidReason %d, want %d; two traps sharing a reason are only distinguishable by it",
-					row.kind,
-					reason,
-					row.reason,
-				)
-			}
+	if got != row.want {
+		t.Fatalf(
+			"%s verified as %s, want %s (err: %v)",
+			row.kind,
+			got,
+			row.want,
+			err,
+		)
+	}
 
-			if row.detail != "" {
-				assertDetail(t, verifyAsClient(t, a, chain, host), row)
-			}
-		})
+	if row.want == invalid && reason != row.reason {
+		t.Fatalf(
+			"%s gave InvalidReason %d, want %d; two traps sharing a reason are only distinguishable by it",
+			row.kind,
+			reason,
+			row.reason,
+		)
+	}
+
+	if row.detail != "" {
+		assertDetail(t, err, row)
 	}
 }
 
@@ -328,28 +335,32 @@ func TestGoAcceptsAgreesWithMeasuredVerification(t *testing.T) {
 // correct client refused, every row above would be measuring khaos's own broken
 // baseline rather than the trap.
 func TestAnUnarmedAuthorityServesAChainAClientAccepts(t *testing.T) {
-	a := authority_t(t)
+	for _, host := range []string{testHost, testAddress} {
+		t.Run(host, func(t *testing.T) {
+			a := authorityFor(t, host)
 
-	if err := a.Disarm(); err != nil {
-		t.Fatalf("disarm: %v", err)
-	}
+			if err := a.Disarm(); err != nil {
+				t.Fatalf("disarm: %v", err)
+			}
 
-	chain, err := a.Served()
-	if err != nil {
-		t.Fatalf("served chain: %v", err)
-	}
+			chain, err := a.Served()
+			if err != nil {
+				t.Fatalf("served chain: %v", err)
+			}
 
-	if err := verifyAsClient(t, a, chain, testHost); err != nil {
-		t.Fatalf(
-			"the honest chain was refused (%v); every fault in this family is measured against it, so a broken control establishes nothing",
-			err,
-		)
-	}
+			if err := verifyAsClient(t, a, chain, host); err != nil {
+				t.Fatalf(
+					"the honest chain was refused (%v); every fault in this family is measured against it, so a broken control establishes nothing",
+					err,
+				)
+			}
 
-	if chain.Leaf.NotAfter.Sub(chain.Leaf.NotBefore) >
-		time.Duration(LifetimeCapDays)*24*time.Hour {
-		t.Fatal(
-			"the honest leaf is already over the lifetime cap, so the excessive-lifetime trap has nothing to exceed",
-		)
+			if chain.Leaf.NotAfter.Sub(chain.Leaf.NotBefore) >
+				time.Duration(LifetimeCapDays)*24*time.Hour {
+				t.Fatal(
+					"the honest leaf is already over the lifetime cap, so the excessive-lifetime trap has nothing to exceed",
+				)
+			}
+		})
 	}
 }

@@ -79,6 +79,11 @@ const (
 	// target comparing them sees nothing unusual.
 	HonestTTL = 600
 
+	// ShortTTL is the honest one before a fault about lifetimes. The target has
+	// to let go of the answer it already has to be given the faulted one, so
+	// this has to end well inside the fault window.
+	ShortTTL = 2
+
 	// In TEST-NET-2, reserved by RFC 5737, so nothing can be running there.
 	DefaultWrongAddress = "198.51.100.66"
 )
@@ -93,7 +98,7 @@ const (
 	describeTrunc    = "answer %s over UDP with the truncation bit set, and completely over TCP"
 	describeTruncNo  = "answer %s with the truncation bit set over UDP and refuse to complete over TCP either"
 	describeTTLZero  = "answer %s correctly with a TTL of zero, so nothing may cache it"
-	describeTTLLong  = "answer %s correctly with a TTL of %d seconds, so a cache pins it for a week"
+	describeTTLLong  = "answer %s correctly with a TTL of %d seconds, so a cache pins it for a week; khaos cannot take that answer back, and restarting the target is what clears it"
 
 	describeRotated = "MOVE %s's dependency to %s in the zone itself, the way an operator performs a DNS failover or an endpoint revocation, and measure whether the change reaches it at all"
 
@@ -110,7 +115,7 @@ const (
 	errNoHost      = "%w: %s needs the dependency's name, and none was given"
 	errBadAddress  = "%w: %q is not an IP address"
 	errNoRotation  = "%w: %s needs the address to move the name TO; a rotation with no destination is not a rotation"
-	errNotV4       = "%w: %q is an IPv6 address, and this resolver answers the A queries khaos's probes send; an IPv6 answer to an A query is an empty NOERROR, so khaos would serve nothing while reporting that it armed a redirect"
+	errNotV4       = "%w: %q is an IPv6 address, and khaos serves and confirms IPv4 only, so a target that asks for one would get no address at all"
 
 	// Each names the mechanism, what the target would really have received, and
 	// what to ask for instead.
@@ -138,7 +143,7 @@ var ErrNoRotation = errors.New(
 	"a rotation needs the address it moves the name to",
 )
 
-var ErrBadAddress = errors.New("that is not an IP address")
+var ErrBadAddress = errors.New("that is not an address khaos can serve")
 
 // Trap travels through the journal, so every field has to be enough to
 // re-describe the fault from a cold start.
@@ -151,6 +156,10 @@ type Trap struct {
 
 	// Address is WrongAddress's answer.
 	Address string `json:"address,omitempty"`
+
+	// HonestTTL is how many seconds the honest answer may be kept. Zero is the
+	// usual lifetime, which is what every fault about something else wants.
+	HonestTTL uint32 `json:"honest_ttl,omitempty"`
 
 	// An inert trap arms nothing, so every observable must disappear.
 	Inert bool `json:"inert,omitempty"`
@@ -192,6 +201,15 @@ func MaskedReason(kind Kind) string {
 	default:
 		return ""
 	}
+}
+
+// Masked refuses a fault that would reach the target as a different one.
+func Masked(kind Kind) error {
+	if Deliverable(kind) {
+		return nil
+	}
+
+	return fmt.Errorf(errMasked, ErrMasked, MaskedReason(kind))
 }
 
 // Known reports whether this is a catalogued fault, separate from deliverable.
@@ -241,11 +259,7 @@ func (t Trap) Validate() error {
 		return err
 	}
 
-	if !Deliverable(t.Kind) {
-		return fmt.Errorf(errMasked, ErrMasked, MaskedReason(t.Kind))
-	}
-
-	return nil
+	return Masked(t.Kind)
 }
 
 // ValidateShape skips deliverability, because a masked fault still has to
@@ -278,26 +292,14 @@ func (t Trap) ValidateShape() error {
 		)
 	}
 
-	if t.Kind == WrongAddress && t.Address != "" {
-		if err := validAddress(t.Address); err != nil {
-			return err
-		}
-	}
-
 	// A rotation needs its destination at SHAPE time rather than defaulting to
 	// one, because moving a name to an address khaos chose for it is not an
 	// operational act anybody performs.
-	if t.Kind == AddressRotated {
-		if t.Address == "" {
-			return fmt.Errorf(errNoRotation, ErrNoRotation, string(t.Kind))
-		}
-
-		if err := validAddress(t.Address); err != nil {
-			return err
-		}
+	if t.Kind == AddressRotated && t.Address == "" {
+		return fmt.Errorf(errNoRotation, ErrNoRotation, string(t.Kind))
 	}
 
-	return nil
+	return validAddress(t.address())
 }
 
 func (t Trap) delay() time.Duration {
@@ -323,8 +325,20 @@ func (t Trap) ttl() uint32 {
 	case TTLLong:
 		return LongTTL
 	default:
+		if t.HonestTTL > 0 {
+			return t.HonestTTL
+		}
+
 		return HonestTTL
 	}
+}
+
+func (t Trap) Lifetime() time.Duration {
+	return time.Duration(t.ttl()) * time.Second
+}
+
+func (t Trap) Before() Trap {
+	return Trap{Host: t.Host, HonestTTL: t.HonestTTL}
 }
 
 func joinKinds() string {

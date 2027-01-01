@@ -77,6 +77,8 @@ export interface PivotParams {
   ip?: string
   username?: string
   hostname?: string
+  page?: number
+  per_page?: number
 }
 
 export const isValidLogEvent = (data: unknown): data is LogEvent => {

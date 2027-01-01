@@ -134,9 +134,8 @@ func TestKeepStopsWhenRenewalFails(t *testing.T) {
 	defer cancel()
 
 	// The sentinel must be distinct from any error the context itself can
-	// produce. An earlier version of this test returned context.DeadlineExceeded
-	// from the callback under a short deadline, so a Keep that ignored the
-	// callback entirely still returned the expected value and the test passed.
+	// produce, or a Keep that ignores the callback returns the expected value
+	// as well.
 	want := errors.New("journal write failed")
 
 	started := time.Now()

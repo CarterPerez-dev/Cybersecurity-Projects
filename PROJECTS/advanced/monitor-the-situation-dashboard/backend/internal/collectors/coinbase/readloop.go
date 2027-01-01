@@ -5,11 +5,8 @@ package coinbase
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 )
-
-var ErrSequenceGap = errors.New("coinbase: sequence gap detected")
 
 type FrameHandler func(ctx context.Context, f Frame) error
 

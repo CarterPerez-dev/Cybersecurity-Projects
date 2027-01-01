@@ -34,8 +34,9 @@ def create_pat():
 
 @app.route("/user/personal-access-tokens/<int:pat_id>", methods=["DELETE"])
 def delete_pat(pat_id):
-    TOKENS.pop(pat_id, None)
-    return "", 200
+    if TOKENS.pop(pat_id, None) is None:
+        return jsonify({"message": "Not Found"}), 404
+    return "", 204
 
 
 if __name__ == "__main__":

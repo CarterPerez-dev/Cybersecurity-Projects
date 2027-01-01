@@ -3,13 +3,13 @@
 
 .bar {
   grid-area: statusfooter;
-  height: 22px;
+  min-height: 22px;
   border-top: 1px solid var(--rule-strong);
   background: var(--bg);
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px;
+  gap: 4px 12px;
+  padding: 3px 12px;
   font-family: var(--font-sans);
   font-size: 9.5px;
   letter-spacing: 0.08em;
@@ -32,9 +32,9 @@
 
 .list {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  overflow: hidden;
+  gap: 4px 14px;
   flex: 1;
 }
 
@@ -110,8 +110,34 @@
   margin: 0 2px;
 }
 
-@media (height <= 550px) and (orientation: landscape) and (width >= 600px) {
+@media (width <= 749px) {
   .bar {
+    flex-wrap: wrap;
+  }
+
+  .list {
+    flex-basis: 100%;
+  }
+}
+
+// A phone in landscape only has room for the polled feeds that fail. If none
+// does, the line takes no space. Panels and globe show how the live feeds are.
+@media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
+  .bar {
+    min-height: 0;
+    padding-block: 0;
+    border-top: 0;
+  }
+
+  .brand,
+  .sep,
+  .legend,
+  .entry {
     display: none;
+  }
+
+  .entry.failing {
+    display: inline-flex;
+    padding-block: 3px;
   }
 }

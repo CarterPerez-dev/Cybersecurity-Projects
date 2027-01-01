@@ -12,7 +12,12 @@ from dlp_scanner.network.pcap import PacketInfo
 
 log = structlog.get_logger()
 
-FlowKey = tuple[str, str, int, int]
+FlowKey = tuple[str, str, int, int, str]
+Endpoint = tuple[str, int]
+Segment = tuple[int, bytes]
+
+SEQ_MODULUS: int = 1 << 32
+SEQ_HALF_RANGE: int = 1 << 31
 
 
 @dataclass(slots = True)
@@ -30,7 +35,15 @@ class FlowStats:
     total_bytes: int = 0
     start_time: float = 0.0
     end_time: float = 0.0
-    segments: list[tuple[int, bytes]] = field(default_factory = list)
+    segments: dict[Endpoint, list[Segment]] = field(default_factory = dict)
+
+    def describe_from(self, sender: Endpoint) -> str:
+        """
+        Name both ends of the flow, starting with the one that sent the data
+        """
+        source = (self.src_ip, self.src_port)
+        target = (self.dst_ip, self.dst_port)
+        return describe_direction(sender, target if sender == source else source)
 
 
 class FlowTracker:
@@ -63,7 +76,9 @@ class FlowTracker:
         flow.end_time = packet.timestamp
 
         if packet.payload:
-            flow.segments.append((packet.tcp_seq, packet.payload))
+            sender = (packet.src_ip, packet.src_port)
+            segments = flow.segments.setdefault(sender, [])
+            segments.append((packet.tcp_seq, packet.payload))
 
     def get_flows(self) -> list[FlowStats]:
         """
@@ -76,25 +91,6 @@ class FlowTracker:
         Get a specific flow by key
         """
         return self._flows.get(key)
-
-    def reassemble_stream(self, key: FlowKey) -> bytes:
-        """
-        Reassemble TCP payload ordered by sequence number
-        """
-        flow = self._flows.get(key)
-        if flow is None:
-            return b""
-
-        sorted_segments = sorted(flow.segments, key = lambda s: s[0])
-
-        seen_offsets: set[int] = set()
-        parts: list[bytes] = []
-        for seq, data in sorted_segments:
-            if seq not in seen_offsets:
-                seen_offsets.add(seq)
-                parts.append(data)
-
-        return b"".join(parts)
 
     @property
     def flow_count(self) -> int:
@@ -109,17 +105,73 @@ def make_flow_key(
 ) -> FlowKey:
     """
     Create a bidirectional flow key from a packet
+
+    TCP and UDP ports are independent, so two hosts can use the same pair of
+    ports for a flow of each.
     """
     forward = (
         packet.src_ip,
         packet.dst_ip,
         packet.src_port,
         packet.dst_port,
+        packet.protocol,
     )
     reverse = (
         packet.dst_ip,
         packet.src_ip,
         packet.dst_port,
         packet.src_port,
+        packet.protocol,
     )
     return min(forward, reverse)
+
+
+def describe_direction(sender: Endpoint, receiver: Endpoint) -> str:
+    """
+    Name two endpoints in the direction that data went between them
+    """
+    return " -> ".join(
+        f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+        for address, port in (sender, receiver)
+    )
+
+
+def reassemble_sides(flow: FlowStats) -> list[bytes]:
+    """
+    Reassemble what each side of a flow sent
+
+    The two sides number their bytes independently of each other, so their
+    segments cannot be put into one order.
+    """
+    join = _join_segments if flow.protocol == "tcp" else _join_datagrams
+    return [join(segments) for segments in flow.segments.values()]
+
+
+def _join_segments(segments: list[Segment]) -> bytes:
+    """
+    Order TCP payloads by sequence number and drop bytes that were sent twice
+    """
+    first_seq = segments[0][0]
+    ordered = sorted(
+        (
+            ((seq - first_seq + SEQ_HALF_RANGE) % SEQ_MODULUS,
+             data) for seq, data in segments
+        ),
+        key = lambda segment: segment[0],
+    )
+
+    stream = bytearray()
+    position = 0
+    for offset, data in ordered:
+        fresh = data[max(0, position - offset):]
+        if fresh:
+            stream += fresh
+            position = offset + len(data)
+    return bytes(stream)
+
+
+def _join_datagrams(segments: list[Segment]) -> bytes:
+    """
+    Put UDP payloads on separate lines in the order they arrived
+    """
+    return b"\n".join(data for _, data in segments)

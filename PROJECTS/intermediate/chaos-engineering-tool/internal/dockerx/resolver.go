@@ -60,6 +60,7 @@ const (
 	errResolverAddr   = "read the chaos resolver's address on %s: %w"
 	errListResolvers  = "list khaos's resolver containers: %w"
 	errResolverExists = "%w: %s already serves DNS for %s"
+	errNoEmbeddedDNS  = "%w: %s. khaos's resolver hands every name outside its zone to the one Docker runs on a user-defined network, so here the target would lose them all. Put the target on a network made with `docker network create` and serve that one"
 
 	dynamicSelfFix = "khaos imports its OWN binary as a one-layer container image with no base, and two tiers need that: `khaos resolver up`, because an unprivileged process cannot bind port 53 and Docker's --dns carries an address with no port, and the `credential.secret_file_` faults, because read-only is a property of the target's mount rather than of the volume and only a helper mounting it read-write can reach a `:ro` secret. A base-less image carries no shared libraries, so the binary has to be statically linked and this one is not. Rebuild with CGO_ENABLED=0 (the justfile and the release builds both do), or install the released binary. Running `dns.` experiments against a resolver that already exists, including the range's, does not need this, and no other family needs it at all"
 
@@ -76,13 +77,20 @@ var ErrResolverExists = errors.New(
 	"a khaos resolver is already serving that network",
 )
 
-// Resolver is a running chaos resolver container, as khaos addresses it.
+var ErrNoEmbeddedDNS = errors.New(
+	"Docker answers no names for the containers on that network",
+)
+
+// Resolver is a chaos resolver container, as khaos addresses it. Address is
+// empty for one that is stopped AND for one the daemon could not describe, so
+// Running is what says whether the fault in its memory can still be there.
 type Resolver struct {
 	ID      string
 	Name    string
 	Network string
 	Address string
 	Nonce   string
+	Running bool
 }
 
 // ResolverSpec is what khaos needs to stand one up.
@@ -224,6 +232,17 @@ func (c *Client) hasImage(ctx context.Context, tag string) (bool, error) {
 	return false, nil
 }
 
+// RequireEmbeddedDNS refuses the networks that come with Docker. It answers
+// names only on the others, and khaos's resolver forwards to it whatever is not
+// in its own zone.
+func RequireEmbeddedDNS(networkName string) error {
+	if container.NetworkMode(networkName).IsUserDefined() {
+		return nil
+	}
+
+	return fmt.Errorf(errNoEmbeddedDNS, ErrNoEmbeddedDNS, networkName)
+}
+
 // RunResolver reads the address back out of the daemon rather than choosing
 // one, because Docker refuses `--ip` on a network whose subnet it picked, which
 // is also why arming happens in band instead of by recreating the container.
@@ -231,6 +250,10 @@ func (c *Client) RunResolver(
 	ctx context.Context,
 	spec ResolverSpec,
 ) (Resolver, error) {
+	if err := RequireEmbeddedDNS(spec.Network); err != nil {
+		return Resolver{}, err
+	}
+
 	if existing, err := c.FindResolver(ctx, spec.Network); err == nil {
 		return Resolver{}, fmt.Errorf(
 			errResolverExists,
@@ -247,7 +270,7 @@ func (c *Client) RunResolver(
 		return Resolver{}, err
 	}
 
-	created, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
+	id, err := c.create(ctx, client.ContainerCreateOptions{
 		Name: spec.Name,
 		Config: &container.Config{
 			Image: image,
@@ -273,30 +296,35 @@ func (c *Client) RunResolver(
 		},
 	})
 	if err != nil {
-		return Resolver{}, fmt.Errorf(errCreateResolve, spec.Network, err)
+		cause := fmt.Errorf(errCreateResolve, spec.Network, err)
+		if id != "" {
+			return Resolver{}, c.DiscardResolver(ctx, id, cause)
+		}
+		return Resolver{}, cause
 	}
 
 	if _, err := c.api.ContainerStart(
 		ctx,
-		created.ID,
+		id,
 		client.ContainerStartOptions{},
 	); err != nil {
-		return Resolver{}, c.DiscardResolver(ctx, created.ID,
-			fmt.Errorf(errStartResolve, ShortID(created.ID), err))
+		return Resolver{}, c.DiscardResolver(ctx, id,
+			fmt.Errorf(errStartResolve, ShortID(id), err))
 	}
 
-	address, err := c.NetworkAddress(ctx, created.ID, spec.Network)
+	address, err := c.NetworkAddress(ctx, id, spec.Network)
 	if err != nil {
-		return Resolver{}, c.DiscardResolver(ctx, created.ID,
+		return Resolver{}, c.DiscardResolver(ctx, id,
 			fmt.Errorf(errResolverAddr, spec.Network, err))
 	}
 
 	return Resolver{
-		ID:      created.ID,
+		ID:      id,
 		Name:    spec.Name,
 		Network: spec.Network,
 		Address: address,
 		Nonce:   spec.Nonce,
+		Running: true,
 	}, nil
 }
 
@@ -359,6 +387,7 @@ func (c *Client) Resolvers(ctx context.Context) ([]Resolver, error) {
 			Name:    containerName(summary.Names),
 			Network: networkName,
 			Nonce:   summary.Labels[ResolverNonceLabel],
+			Running: started(summary.State),
 		}
 
 		// From the daemon, not the summary: a created-but-never-started

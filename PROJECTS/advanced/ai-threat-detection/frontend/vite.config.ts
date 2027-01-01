@@ -7,19 +7,23 @@
  *
  * Loads environment from the parent directory via loadEnv,
  * resolves VITE_API_TARGET for the dev server proxy
- * (/api rewrite and /ws WebSocket passthrough), sets @ path
- * alias to src, enables SCSS preprocessing, builds to
- * esnext with oxc minification and hidden sourcemaps in
- * production, and splits vendor chunks into vendor-react
- * (react-dom, react-router), vendor-query (TanStack), and
- * vendor-state (zustand). Connects to src/main.tsx,
- * src/App.tsx, src/config.ts
+ * (/api rewrite and /ws WebSocket passthrough), and adds the
+ * API key to requests that carry DASHBOARD_HEADERS, as
+ * vigil.conf does in production. The key stays on the server:
+ * only VITE_ variables reach the browser. Sets @ path alias
+ * to src, enables SCSS preprocessing, builds to esnext with
+ * oxc minification and hidden sourcemaps in production, and
+ * splits vendor chunks into vendor-react (react-dom,
+ * react-router), vendor-query (TanStack), and vendor-state
+ * (zustand). Connects to src/main.tsx, src/App.tsx,
+ * src/config.ts
  */
 
 import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
 import tsconfigPaths from 'vite-tsconfig-paths'
+import { DASHBOARD_HEADERS } from './src/config.ts'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, path.resolve(import.meta.dirname, '..'), '')
@@ -50,6 +54,14 @@ export default defineConfig(({ mode }) => {
           target: apiTarget,
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/api/, ''),
+          configure: (proxy) => {
+            proxy.on('proxyReq', (proxyReq, req) => {
+              const sender = req.headers['x-requested-with']
+              if (sender === DASHBOARD_HEADERS['X-Requested-With']) {
+                proxyReq.setHeader('X-API-Key', env.API_KEY ?? '')
+              }
+            })
+          },
         },
         '/ws': {
           target: apiTarget,

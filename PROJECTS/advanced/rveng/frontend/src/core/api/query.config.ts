@@ -72,6 +72,7 @@ export type QueryStrategy = keyof typeof QUERY_STRATEGIES
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      networkMode: 'always',
       staleTime: QUERY_CONFIG.STALE_TIME.DEFAULT,
       gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
       retry: shouldRetryQuery,
@@ -81,6 +82,7 @@ export const queryClient = new QueryClient({
       refetchOnReconnect: true,
     },
     mutations: {
+      networkMode: 'always',
       retry: QUERY_CONFIG.RETRY.NONE,
     },
   },

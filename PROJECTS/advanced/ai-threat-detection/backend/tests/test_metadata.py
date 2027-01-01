@@ -9,15 +9,17 @@ TestComputeModelVersion verifies 12-char hex output,
 deterministic hashing (same file = same version), and
 distinct versions for different files. TestSaveModel
 Metadata uses an in-memory SQLite session and fake ONNX
-artifacts to validate 3-row creation (one per model type),
-is_active flag on new rows, correct model_type values
-(autoencoder, random_forest, isolation_forest), previous
-active row deactivation on re-save, and inactive row
-preservation (6 total rows after two saves)
+artifacts to validate that the ensemble and each of the
+three models get a row with their own metrics, the
+is_active flag on new rows, an ensemble version that
+follows every model, previous active row deactivation on
+re-save, and inactive row preservation (8 total rows
+after two saves)
 
 Connects to:
   ml/metadata             - compute_model_version,
                             save_model_metadata
+  ml/validation           - ValidationResult
   models/model_metadata   - ModelMetadata ORM model
 """
 
@@ -36,6 +38,7 @@ from sqlmodel import SQLModel
 
 from app.models.model_metadata import ModelMetadata
 from ml.metadata import compute_model_version, save_model_metadata
+from ml.validation import ValidationResult
 
 
 @pytest.fixture
@@ -114,25 +117,56 @@ class TestSaveModelMetadata:
     Test model metadata persistence to database
     """
     @pytest.mark.asyncio
-    async def test_creates_three_rows(
+    async def test_every_row_has_its_own_numbers(
         self,
         db_session: AsyncSession,
         model_artifacts: Path,
     ) -> None:
         """
-        save_model_metadata creates one row per model type
+        No model is credited with the result of the ensemble or with the
+        threshold of the autoencoder
         """
         rows = await save_model_metadata(
             db_session,
             model_dir = model_artifacts,
             training_samples = 500,
-            metrics = {
-                "f1": 0.9,
-                "pr_auc": 0.88
-            },
+            validation = ValidationResult(
+                precision = 0.99,
+                recall = 0.98,
+                f1 = 0.97,
+                pr_auc = 0.96,
+                roc_auc = 0.95,
+                confusion_matrix = [[50,
+                                     1],
+                                    [1,
+                                     48]],
+                passed_gates = True,
+                model_metrics = {
+                    "ae": {
+                        "f1": 0.7
+                    },
+                    "rf": {
+                        "f1": 0.9
+                    },
+                    "if": {
+                        "f1": 0.5
+                    },
+                },
+            ),
+            ae_threshold = 0.05,
         )
+        shown = {row.model_type: (row.metrics["f1"], row.threshold) for row in rows}
 
-        assert len(rows) == 3
+        assert shown == {
+            "ensemble": (0.97,
+                         None),
+            "autoencoder": (0.7,
+                            0.05),
+            "random_forest": (0.9,
+                              None),
+            "isolation_forest": (0.5,
+                                 None),
+        }
 
     @pytest.mark.asyncio
     async def test_all_rows_active(
@@ -147,33 +181,32 @@ class TestSaveModelMetadata:
             db_session,
             model_dir = model_artifacts,
             training_samples = 500,
-            metrics = {"f1": 0.9},
         )
 
         assert all(r.is_active for r in rows)
 
     @pytest.mark.asyncio
-    async def test_model_types_correct(
+    async def test_ensemble_version_follows_every_model(
         self,
         db_session: AsyncSession,
         model_artifacts: Path,
     ) -> None:
         """
-        Row model types are autoencoder, random_forest, isolation_forest
+        Replacing one of the three models makes another ensemble
         """
-        rows = await save_model_metadata(
-            db_session,
-            model_dir = model_artifacts,
-            training_samples = 500,
-            metrics = {},
-        )
-        types = {r.model_type for r in rows}
+        versions = set()
+        for name in ("ae.onnx", "rf.onnx", "if.onnx"):
+            (model_artifacts / name).write_bytes(b"retrained")
+            [ensemble,
+             *_] = await save_model_metadata(
+                 db_session,
+                 model_dir = model_artifacts,
+                 training_samples = 500,
+             )
+            assert ensemble.model_type == "ensemble"
+            versions.add(ensemble.version)
 
-        assert types == {
-            "autoencoder",
-            "random_forest",
-            "isolation_forest",
-        }
+        assert len(versions) == 3
 
     @pytest.mark.asyncio
     async def test_previous_active_replaced(
@@ -188,7 +221,6 @@ class TestSaveModelMetadata:
             db_session,
             model_dir = model_artifacts,
             training_samples = 500,
-            metrics = {"f1": 0.9},
         )
 
         (model_artifacts / "ae.onnx").write_bytes(b"new-ae-data")
@@ -196,14 +228,13 @@ class TestSaveModelMetadata:
             db_session,
             model_dir = model_artifacts,
             training_samples = 600,
-            metrics = {"f1": 0.95},
         )
 
         result = await db_session.execute(select(ModelMetadata))
         all_rows = result.scalars().all()
         active_rows = [r for r in all_rows if r.is_active]
 
-        assert len(active_rows) == 3
+        assert len(active_rows) == 4
         assert all(r.training_samples == 600 for r in active_rows)
 
     @pytest.mark.asyncio
@@ -219,7 +250,6 @@ class TestSaveModelMetadata:
             db_session,
             model_dir = model_artifacts,
             training_samples = 500,
-            metrics = {"f1": 0.9},
         )
 
         (model_artifacts / "ae.onnx").write_bytes(b"new-ae-data")
@@ -227,13 +257,12 @@ class TestSaveModelMetadata:
             db_session,
             model_dir = model_artifacts,
             training_samples = 600,
-            metrics = {"f1": 0.95},
         )
 
         result = await db_session.execute(select(ModelMetadata))
         all_rows = result.scalars().all()
         inactive = [r for r in all_rows if not r.is_active]
 
-        assert len(all_rows) == 6
-        assert len(inactive) == 3
+        assert len(all_rows) == 8
+        assert len(inactive) == 4
         assert all(r.training_samples == 500 for r in inactive)

@@ -18,6 +18,8 @@ import (
 )
 
 type fakeFetcher struct {
+	sources string
+
 	mu    sync.Mutex
 	calls int
 	err   error
@@ -32,12 +34,13 @@ func (f *fakeFetcher) FetchAll(
 	if f.err != nil {
 		return nil, f.err
 	}
+	sources := f.sources
+	if sources == "" {
+		sources = `[{"ip":"1.2.3.4"}]`
+	}
 	return []dshield.SnapshotPayload{
 		{Kind: dshield.KindTopPorts, Payload: json.RawMessage(`[{"port":22}]`)},
-		{
-			Kind:    dshield.KindTopIPs,
-			Payload: json.RawMessage(`[{"ip":"1.2.3.4"}]`),
-		},
+		{Kind: dshield.KindTopIPs, Payload: json.RawMessage(sources)},
 		{
 			Kind:    dshield.KindDailySummary,
 			Payload: json.RawMessage(`[{"records":42}]`),
@@ -57,6 +60,8 @@ type persistedRow struct {
 }
 
 type fakePersister struct {
+	refused string
+
 	mu   sync.Mutex
 	rows []persistedRow
 }
@@ -69,6 +74,9 @@ func (p *fakePersister) PutSnapshot(
 ) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if kind == p.refused {
+		return errors.New("refused by the database")
+	}
 	p.rows = append(p.rows, persistedRow{Kind: kind, Body: body})
 	return nil
 }
@@ -191,4 +199,97 @@ func TestCollector_FetchErrorRecordsState(t *testing.T) {
 	require.Empty(t, emt.Events())
 	require.Positive(t, st.failures)
 	require.Contains(t, st.lastErr, "upstream 503")
+}
+
+type sourceBook map[string]struct {
+	info dshield.DShieldEnrichment
+	err  error
+}
+
+func (b sourceBook) Lookup(
+	_ context.Context,
+	ip string,
+) (dshield.DShieldEnrichment, error) {
+	return b[ip].info, b[ip].err
+}
+
+func TestCollector_DescribesTheSourcesAsFarAsTheyAreKnown(t *testing.T) {
+	const sources = `[
+		{"rank":1,"source":"192.0.2.1","reports":9,"targets":3},
+		{"rank":2,"source":"192.0.2.2","reports":8,"targets":2}]`
+	first := `{"rank":1,"source":"192.0.2.1","reports":9,"targets":3,
+		"country":"FR","classification":"malicious","actor":"Example"}`
+	known := dshield.DShieldEnrichment{
+		Country: "FR", Classification: "malicious", Actor: "Example",
+	}
+	for name, tc := range map[string]struct {
+		book    sourceBook
+		second  string
+		lastErr string
+	}{
+		"nothing to say": {
+			book: sourceBook{"192.0.2.1": {info: known}},
+			second: `{"rank":2,"source":"192.0.2.2","reports":8,
+				"targets":2}`,
+		},
+		"a part is missing": {
+			book: sourceBook{"192.0.2.1": {info: known}, "192.0.2.2": {
+				info: dshield.DShieldEnrichment{Classification: "benign"},
+				err:  errors.New("upstream 503"),
+			}},
+			second: `{"rank":2,"source":"192.0.2.2","reports":8,
+				"targets":2,"classification":"benign"}`,
+			lastErr: "upstream 503",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prst, emt, st := &fakePersister{}, &fakeEmitter{}, &recordingState{}
+			onePoll, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := dshield.NewCollector(dshield.CollectorConfig{
+				Fetcher: &fakeFetcher{sources: sources}, Persister: prst,
+				Emitter: emt, State: st, Enricher: tc.book,
+			}).Run(onePoll)
+
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, tc.lastErr, st.lastErr)
+			require.Equal(t, tc.lastErr == "", st.successes == 1)
+			require.Len(t, emt.Events(), 1)
+			raw, ok := emt.Events()[0].Payload.(json.RawMessage)
+			require.True(t, ok)
+			var merged map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(raw, &merged))
+			require.JSONEq(t, "["+first+","+tc.second+"]",
+				string(merged[dshield.KindTopIPs]))
+			require.JSONEq(t, string(merged[dshield.KindTopIPs]),
+				string(prst.Rows()[1].Body))
+		})
+	}
+}
+
+func TestCollector_StoreErrorRecordsStateAndStillEmits(t *testing.T) {
+	for _, kind := range []string{
+		dshield.KindTopPorts, dshield.KindTopIPs, dshield.KindDailySummary,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			prst := &fakePersister{refused: kind}
+			emt, st := &fakeEmitter{}, &recordingState{}
+			onePoll, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := dshield.NewCollector(dshield.CollectorConfig{
+				Fetcher:   &fakeFetcher{},
+				Persister: prst,
+				Emitter:   emt,
+				State:     st,
+			}).Run(onePoll)
+
+			require.ErrorIs(t, err, context.Canceled)
+			require.Len(t, prst.Rows(), 2)
+			require.Len(t, emt.Events(), 1)
+			require.Zero(t, st.successes)
+			require.Equal(t, "refused by the database", st.lastErr)
+		})
+	}
 }

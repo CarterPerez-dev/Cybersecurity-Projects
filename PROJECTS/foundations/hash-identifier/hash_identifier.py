@@ -6,10 +6,11 @@ Identify what kind of hash a string is, by inspecting its shape
 
 When someone hands you a string of gibberish like
 `5f4dcc3b5aa765d61d8327deb882cf99` or `$2b$12$EixZaYVK1fsbw1ZfbX3OXe...`,
-the first question is: what algorithm produced it? You can NOT crack
-or analyze a hash without knowing what flavor of hash you are looking
-at. Every cracking tool — hashcat, john the ripper — needs you to
-specify an algorithm before it will start
+the first question is: what algorithm produced it? Cracking tools like
+hashcat and John the Ripper can guess from the shape of the string, but
+several algorithms share a shape, so the decision is still yours. Pick
+the wrong one, and the tool works through its whole wordlist and finds
+nothing
 
 This script does the looking-at part. Given a hash string, it returns
 ranked candidates with a confidence score and a short reason
@@ -19,10 +20,10 @@ How identification actually works
 ────────────────────────────────────────────────────────────────────
 There is no magic here. Hash strings carry shape clues
 
-  1. PREFIX. Many modern hashes are stored in "PHC string format" —
-     a self-describing format that starts with a marker like `$2b$`
-     (bcrypt) or `$argon2id$` (Argon2id). When we see a known prefix
-     we know the algorithm with HIGH confidence
+  1. PREFIX. Most password hashes start with a marker that names the
+     algorithm, like `$2b$` (bcrypt) or `$argon2id$` (Argon2id).
+     When we see a known prefix we know the algorithm with HIGH
+     confidence
 
   2. LENGTH. Raw hex output of a hash function is always the same
      length: MD5 produces 16 bytes = 32 hex chars; SHA-1 produces 20
@@ -56,7 +57,7 @@ What this file exposes
 import argparse
 
 # Standard library: access to interpreter internals — we use it to
-# write to stderr and to exit the process with a specific status code.
+# exit the process with a specific status code.
 import sys
 
 # Standard library: a decorator that turns a class into a small,
@@ -74,6 +75,10 @@ from rich.console import Console
 # Third-party (rich): builds the colored ASCII table we print for
 # ranked hash candidates.
 from rich.table import Table
+
+# Third-party (rich): a piece of text that rich prints as it is. We use
+# it to show the hash that the user typed.
+from rich.text import Text
 
 # =============================================================================
 # Confidence type — only three valid values
@@ -120,14 +125,20 @@ class HashCandidate:
 # =============================================================================
 # Prefix rules — strongest signal we have
 # =============================================================================
-# Modern hashes use PHC-style strings: a leading `$` marker tells you
-# exactly what algorithm produced the hash. When we see one of these
-# prefixes we report HIGH confidence. The third element of each tuple
-# is a short note we include in the reason field
+# A leading marker tells you exactly what algorithm produced the hash.
+# When we see one of these prefixes we report HIGH confidence. The third
+# element of each tuple is a short note we include in the reason field
 #
-# Order matters when prefixes overlap. We list more specific prefixes
-# FIRST so they match before generic ones (e.g. `$argon2id$` before
-# `$argon2$` would matter if both existed in the table)
+# Some notes name the family a marker belongs to. The Modular Crypt
+# Format (MCF) is the old Unix habit of putting a short id between two
+# `$` signs, and what follows is up to each algorithm. A PHC string
+# looks similar but follows a written standard, with every setting
+# spelled out as `name=value`. bcrypt is MCF, Argon2 is PHC
+#
+# The order of the rows does not matter, because no prefix in this table
+# is the start of another one. The closing `$` keeps them apart: a hash
+# that starts with `$argon2id$` does NOT start with `$argon2i$`. Should
+# you ever add two that do overlap, put the longer one first
 
 PREFIX_RULES: list[tuple[str, str, str]] = [
     # Argon2 family — won the 2015 Password Hashing Competition
@@ -136,13 +147,17 @@ PREFIX_RULES: list[tuple[str, str, str]] = [
     ("$argon2d$", "Argon2d", "PHC string, GPU-resistant variant"),
 
     # bcrypt and its many variants — workhorse for the past 15 years
-    ("$2y$", "bcrypt", "bcrypt PHC string, 2y variant (PHP)"),
-    ("$2b$", "bcrypt", "bcrypt PHC string, 2b variant (current)"),
-    ("$2a$", "bcrypt", "bcrypt PHC string, 2a variant (legacy)"),
-    ("$2x$", "bcrypt", "bcrypt PHC string, 2x variant (legacy fix)"),
+    ("$2y$", "bcrypt", "Modular Crypt Format, 2y variant (PHP)"),
+    ("$2b$", "bcrypt", "Modular Crypt Format, 2b variant (current)"),
+    ("$2a$", "bcrypt", "Modular Crypt Format, 2a variant (legacy)"),
+    ("$2x$", "bcrypt", "Modular Crypt Format, 2x variant (legacy fix)"),
 
-    # Unix crypt(3) family — what /etc/shadow uses on Linux
-    ("$6$", "SHA-512 crypt", "Unix crypt(3) using SHA-512 (default on Linux)"),
+    # Unix crypt(3) family — what /etc/shadow uses on Linux. New
+    # passwords get yescrypt on Debian 11+, Ubuntu 22.04+, and Fedora
+    # 35+. An older account keeps its `$6$` until the password changes
+    ("$y$", "yescrypt", "Unix crypt(3) using yescrypt (current Linux default)"),
+    ("$7$", "scrypt", "Unix crypt(3) using scrypt"),
+    ("$6$", "SHA-512 crypt", "Unix crypt(3) using SHA-512 (older Linux default)"),
     ("$5$", "SHA-256 crypt", "Unix crypt(3) using SHA-256"),
     ("$1$", "MD5 crypt", "Unix crypt(3) using MD5 (legacy, weak)"),
 
@@ -153,26 +168,30 @@ PREFIX_RULES: list[tuple[str, str, str]] = [
     # ends with one of these in a .htpasswd file)
     ("$apr1$", "Apache MD5-crypt", "Apache htpasswd MD5 variant (`htpasswd -m`)"),
 
-    # yescrypt — newer Linux default in some distributions
-    ("$y$", "yescrypt", "PHC string, modern Linux crypt successor"),
+    # WordPress — bcrypt since version 6.8, with a SHA-384 step in front
+    ("$wp$2y$", "WordPress bcrypt", "WordPress default since 6.8"),
 
-    # phpass — used by WordPress, phpBB, and other PHP apps
-    ("$P$", "phpass", "WordPress / phpBB password hash"),
+    # phpass — used by older WordPress, phpBB, and other PHP apps
+    ("$P$", "phpass", "WordPress before 6.8 and other PHP apps"),
     ("$H$", "phpass", "phpBB-style phpass variant"),
 
     # Drupal 7
-    ("$S$", "Drupal 7 (SHA-512)", "Drupal 7 PHC-style hash"),
+    ("$S$", "Drupal 7 (SHA-512)", "Drupal 7 password hash"),
 
-    # scrypt as some implementations encode it
-    ("$7$", "scrypt", "scrypt PHC-style hash"),
-
-    # Django's default — recognizable by the algorithm name in the prefix
+    # Django — recognizable by the algorithm name in the prefix
     ("pbkdf2_sha256$", "Django PBKDF2-SHA256", "Django default password hash"),
     ("pbkdf2_sha1$", "Django PBKDF2-SHA1", "Django legacy password hash"),
     ("bcrypt_sha256$", "Django bcrypt-SHA256", "Django bcrypt wrapper"),
+    ("bcrypt$", "Django bcrypt", "Django bcrypt wrapper without the SHA-256 step"),
     ("argon2$", "Django Argon2", "Django Argon2 wrapper"),
+    ("scrypt$", "Django scrypt", "Django scrypt wrapper"),
+
+    # PostgreSQL — what a database role's password is stored as
+    ("SCRAM-SHA-256$", "PostgreSQL SCRAM-SHA-256", "PostgreSQL role password"),
 
     # LDAP password schemes — base64 payload after the marker
+    ("{SSHA512}", "LDAP SSHA512", "LDAP salted SHA-512 (base64 payload)"),
+    ("{SSHA256}", "LDAP SSHA256", "LDAP salted SHA-256 (base64 payload)"),
     ("{SSHA}", "LDAP SSHA", "LDAP salted SHA-1 (base64 payload)"),
     ("{SHA}", "LDAP SHA", "LDAP SHA-1 (base64 payload)"),
     ("{SMD5}", "LDAP SMD5", "LDAP salted MD5 (base64 payload)"),
@@ -193,7 +212,7 @@ PREFIX_RULES: list[tuple[str, str, str]] = [
 HEX_CHARSET: frozenset[str] = frozenset("0123456789abcdefABCDEF")
 
 # Uppercase-only hex charset — some formats (MySQL5) ONLY ever emit
-# uppercase hex because they print via the `%02X` C format specifier,
+# uppercase hex because they take their digits from `0-9A-F` alone,
 # so checking membership in this tighter charset lets us reject
 # lowercase strings as false-positives instead of confidently saying
 # "yes that is MySQL5" to an obviously hand-edited input
@@ -201,19 +220,21 @@ _HEX_UPPER_CHARSET: frozenset[str] = frozenset("0123456789ABCDEF")
 
 # Length-in-hex-chars → list of algorithms, ordered by commonality
 HEX_LENGTH_RULES: dict[int, list[str]] = {
-    # 16 hex chars = 8 bytes = 64 bits. This is the pre-MySQL-4.1
-    # OLD_PASSWORD() output — still produced today by MySQL's
-    # OLD_PASSWORD() SQL function for legacy compatibility, and
-    # still appears in CTFs and old MySQL breach dumps. The only
-    # other thing that produces 16 hex chars in a security context
-    # is a 64-bit CRC, which is rare enough that MySQL323 outranks it
-    16: ["MySQL323", "CRC-64"],
+    # 16 hex chars = 8 bytes = 64 bits. MySQL323 is how MySQL stored
+    # passwords before 4.1. Later versions kept it as OLD_PASSWORD(),
+    # until MySQL removed that function in 5.7.5. MariaDB still ships
+    # it, and the hashes still turn up in CTFs and old breach dumps.
+    # LM is the oldest Windows hash. It is really two separate hashes
+    # of this size, and crackers take the halves one at a time
+    16: ["MySQL323", "LM (half)", "Oracle 10g", "CRC-64"],
     # 32 hex chars = 16 bytes = 128 bits
     32: ["MD5", "NTLM", "MD4", "RIPEMD-128"],
     # 40 hex chars = 20 bytes = 160 bits
     40: ["SHA-1", "RIPEMD-160"],
-    # 48 hex chars = 24 bytes = 192 bits
-    48: ["Tiger-192"],
+    # 48 hex chars = 24 bytes = 192 bits. Mac OS X 10.4 to 10.6 stored a
+    # 4-byte salt followed by the 20 bytes of a SHA-1. Tiger really is
+    # a 192-bit hash, but you will rarely meet one
+    48: ["macOS 10.4-10.6 (salted SHA-1)", "Tiger-192"],
     # 56 hex chars = 28 bytes = 224 bits
     56: ["SHA-224", "SHA3-224"],
     # 64 hex chars = 32 bytes = 256 bits
@@ -258,18 +279,18 @@ def _is_mysql5(text: str) -> bool:
     Return True for MySQL5 password format: `*` then 40 UPPERCASE hex chars
 
     MySQL5 stores SHA-1(SHA-1(password)) printed in uppercase hex with
-    a leading `*`. Real MySQL5 output uses the `%02X` C format
-    specifier, which is uppercase-only. We reject lowercase here so
+    a leading `*`. MySQL takes the hex digits from `0-9A-F`, so real
+    output is uppercase-only. We reject lowercase here so
     we do not return a confident HIGH-confidence "MySQL5" verdict on
     a hand-edited or mistyped string — better to fall through to
     no-match than to lie with conviction
 
     NOTE: we cannot just call `body.isupper()` to enforce the case.
     Python's `str.isupper` returns False when a string contains NO
-    cased characters at all, which would wrongly reject an all-digit
-    hex body like "0123456789ABCDEF..." with no letters in it.
-    Checking membership in an uppercase-only charset is the test
-    that actually matches the spec
+    cased characters at all, which would wrongly reject a hex body
+    that happens to be all digits, like "4096172835...". Checking
+    membership in an uppercase-only charset is the test that actually
+    matches the spec
     """
     if len(text) != _MYSQL5_TOTAL_LENGTH or not text.startswith("*"):
         return False
@@ -309,17 +330,126 @@ def _is_descrypt(text: str) -> bool:
     )
 
 
+# NetNTLM records are six fields joined by `:`. The NTLM protocol fixes
+# how long the challenge and the answers to it are, so these numbers are
+# the same for every record. The lengths count hex characters
+_NETNTLM_FIELD_COUNT = 6
+_NETNTLM_CHALLENGE_LENGTH = 16
+_NETNTLMV1_RESPONSE_LENGTH = 48
+_NETNTLMV2_HMAC_LENGTH = 32
+
+
+def _is_hex_field(text: str, length: int) -> bool:
+    """
+    Return True when text is exactly `length` hex digits
+    """
+    return len(text) == length and _is_hex(text)
+
+
+def _is_netntlmv2(text: str) -> bool:
+    """
+    Return True for a `user::domain:challenge:hmac:blob` record
+
+    We check EVERY field that has a fixed shape, not just one of them.
+    A row copied out of a database dump can easily have an empty column
+    and an MD5 hash in the right spot, and calling that NetNTLM would
+    be a confident lie
+
+    Extra fields at the end are fine. hashcat adds one with the password
+    in it once a record is cracked
+    """
+    fields = text.split(":")
+    if len(fields) < _NETNTLM_FIELD_COUNT:
+        return False
+    # One name per field. `_` is the usual Python name for a value we
+    # have to accept but never look at (here the user and the domain)
+    _, second, _, challenge, hmac, blob = fields[: _NETNTLM_FIELD_COUNT]
+    has_challenge = _is_hex_field(challenge, _NETNTLM_CHALLENGE_LENGTH)
+    has_hmac = _is_hex_field(hmac, _NETNTLMV2_HMAC_LENGTH)
+    return not second and has_challenge and has_hmac and _is_hex(blob)
+
+
+def _is_netntlmv1(text: str) -> bool:
+    """
+    Return True for a `user::domain:lm:nt:challenge` record
+
+    The older version of the format, with different field sizes. hashcat
+    accepts a record with an empty LM response, so we do too
+    """
+    fields = text.split(":")
+    if len(fields) < _NETNTLM_FIELD_COUNT:
+        return False
+    _, second, _, lm, nt, challenge = fields[: _NETNTLM_FIELD_COUNT]
+    has_lm = not lm or _is_hex_field(lm, _NETNTLMV1_RESPONSE_LENGTH)
+    has_nt = _is_hex_field(nt, _NETNTLMV1_RESPONSE_LENGTH)
+    has_challenge = _is_hex_field(challenge, _NETNTLM_CHALLENGE_LENGTH)
+    return not second and has_lm and has_nt and has_challenge
+
+
+# Base64 has two alphabets. The standard one uses `+` and `/`, which mean
+# something else inside a link, so a URL-safe one uses `-` and `_`
+# instead. One string never mixes the two
+_BASE64_CHARSET: frozenset[str] = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "abcdefghijklmnopqrstuvwxyz"
+    "0123456789+/"
+)
+_BASE64_URL_CHARSET: frozenset[str] = (_BASE64_CHARSET - {"+", "/"}) | {"-", "_"}
+
+# Base64 writes every 3 bytes as 4 characters, so its length is always a
+# multiple of 4. When the last group comes up short, one or two `=` fill
+# it. The minimum is our own choice: a shorter text is more likely to be
+# something else, like the sum `a+b=`
+_BASE64_GROUP_LENGTH = 4
+_BASE64_MAX_PADDING = 2
+_BASE64_MIN_LENGTH = 12
+
+
+def _is_base64(text: str) -> bool:
+    """
+    Return True when the WHOLE string is base64 and looks deliberate
+
+    The whole string, because links, file paths, and plenty of real
+    password hashes have a `/` or a `=` in them somewhere
+
+    Deliberate, because `helloworld12` and `/usr/bin/python3` are valid
+    base64 by accident: right characters, right length. So we also want
+    to see `=` at the end, or a `+` or `/` together with a capital
+    letter and a digit. Encoded bytes almost always have those, and
+    ordinary text rarely does
+    """
+    # Long base64 is often broken into lines. The `base64` command on
+    # Linux does it after every 76 characters. So glue the lines back
+    # together, without the spaces around them. A space INSIDE a line
+    # stays, because it means that this is not base64
+    text = "".join(line.strip() for line in text.splitlines())
+    if len(text) < _BASE64_MIN_LENGTH or len(text) % _BASE64_GROUP_LENGTH != 0:
+        return False
+
+    # `<=` between two sets asks "is every item of the left one also in
+    # the right one?"
+    body = text.rstrip("=")
+    used = set(body)
+    if not (used <= _BASE64_CHARSET or used <= _BASE64_URL_CHARSET):
+        return False
+
+    padding = len(text) - len(body)
+    if padding > 0:
+        return padding <= _BASE64_MAX_PADDING
+
+    has_symbol = any(c in "+/" for c in body)
+    has_capital = any(c.isupper() for c in body)
+    has_digit = any(c.isdigit() for c in body)
+    return has_symbol and has_capital and has_digit
+
+
+# A web token is at least three pieces of base64 with dots between them
+_JWT_MIN_DOTS = 2
+
+
 # =============================================================================
 # The actual identifier
 # =============================================================================
-# pylint flags this function for having many return statements and many
-# branches. That is the cost of writing the function as six numbered,
-# linear steps — each step gets its own short block and returns the
-# moment it finds a match, which is the structure that maps cleanly
-# onto the docstring. Refactoring into helper functions would obscure
-# the pedagogical line-by-line flow, so we accept the extra returns
-# here as a deliberate teaching choice and silence the two warnings
-# pylint: disable=too-many-return-statements,too-many-branches
 
 
 def identify(raw_input: str) -> list[HashCandidate]:
@@ -337,7 +467,7 @@ def identify(raw_input: str) -> list[HashCandidate]:
     1. Walk the PREFIX_RULES table. The first prefix that matches
        wins (HIGH confidence). Each table row is unique enough that
        at most one entry can match a given input
-    2. Check special non-PHC formats in order — NetNTLMv1/v2
+    2. Check special formats without a marker, in order — NetNTLMv1/v2
        challenge-response records, MySQL5 (`*<40 hex>`), and the
        legacy 13-char DES crypt. Each has a distinctive shape that
        takes precedence over generic length-based matching
@@ -345,14 +475,14 @@ def identify(raw_input: str) -> list[HashCandidate]:
        HEX_LENGTH_RULES and report each candidate. The first entry
        at each length gets MEDIUM confidence (the modern default);
        the rest LOW
-    4. If the input has a `$<algo>$...` shape but no PREFIX_RULES
-       row matched, fall back to a generic PHC string match — LOW
-       confidence because we only matched the shape, not a specific
-       rule
-    5. If the input looks like a JWT (`eyJ...`) or a base64 blob
-       (contains `+`, `/`, or `=`), say so with LOW confidence —
-       these are not hashes, but a beginner deserves to know what
-       they pasted instead of a silent no-match
+    4. If the input has a `$<name>$...` shape but no PREFIX_RULES
+       row matched, report the name we found between the `$` signs —
+       LOW confidence because we only matched the shape, not a
+       specific rule
+    5. If the input looks like a JWT (`eyJ` plus dots) or is base64
+       from end to end, say so with LOW confidence — neither one
+       names an algorithm, but a beginner deserves to know what they
+       pasted instead of a silent no-match
     6. If nothing matched at all, return an empty list
 
     Parameters
@@ -369,6 +499,17 @@ def identify(raw_input: str) -> list[HashCandidate]:
         confidence (high before medium before low) and within each
         confidence band by likelihood
     """
+    # pylint flags this function for having many return statements and
+    # many branches. That is the cost of writing it as six numbered,
+    # linear steps — each step gets its own short block and returns the
+    # moment it finds a match, which is the structure that maps cleanly
+    # onto the docstring. Refactoring into helper functions would
+    # obscure that line-by-line flow, so we accept the extra returns as
+    # a deliberate teaching choice and silence the two warnings. The
+    # next line does that, and only for the function it stands in. Move
+    # it above the `def` and it covers the whole rest of the file
+    # pylint: disable=too-many-return-statements,too-many-branches
+
     # Trim whitespace — copy-pasted hashes often arrive with trailing
     # newlines or leading spaces. We do not modify case because some
     # formats are case-sensitive
@@ -395,47 +536,34 @@ def identify(raw_input: str) -> list[HashCandidate]:
                 )
             ]
 
-    # ----- Step 2: special non-PHC formats -----
-    # Formats that do not fit the `$algo$...` PHC mold but still have
-    # unmistakable shapes. We check each in turn before falling through
-    # to the generic length-based step
+    # ----- Step 2: special formats without a marker -----
+    # Formats that do not name themselves but still have unmistakable
+    # shapes. We check each in turn before falling through to the
+    # generic length-based step
 
-    # NetNTLMv1 / NetNTLMv2 — the dominant outputs of AD pentest
-    # tools like Responder, secretsdump, ntlmrelayx, and Inveigh.
-    # They are NOT hashes in the "irreversible function" sense —
-    # they are challenge-response records — but every beginner who
-    # runs their first AD lab pastes one of these into a hash
-    # identifier. The literal `::` (an empty second field, where the
-    # LM-hash used to live) is the structural giveaway. We test v2
-    # FIRST because v2's hmac field at index 4 is 32 hex chars while
-    # v1's nthash at the same index is 48 — so if we tested v1 first
-    # we would still match v2 inputs at parts[3] (also 48 in v2's
-    # case for the challenge length in some encodings)
-    if "::" in text and text.count(":") >= 4:
-        parts = text.split(":")
-        # NetNTLMv2 layout:
-        #   user :: domain : challenge : hmac(32 hex) : blob(>=32 hex)
-        # The hmac at parts[4] is exactly 32 hex chars — that single
-        # property is enough to disambiguate v2 from v1
-        if (len(parts) >= 6 and len(parts[4]) == 32 and _is_hex(parts[4])):
-            return [
-                HashCandidate(
-                    algorithm = "NetNTLMv2",
-                    confidence = "high",
-                    reason = "user::domain:challenge:hmac(32 hex):blob shape",
-                )
-            ]
-        # NetNTLMv1 layout:
-        #   user :: domain : lmhash(48 hex) : nthash(48 hex) : challenge
-        # The lmhash at parts[3] is exactly 48 hex chars
-        if (len(parts) >= 6 and len(parts[3]) == 48 and _is_hex(parts[3])):
-            return [
-                HashCandidate(
-                    algorithm = "NetNTLMv1",
-                    confidence = "high",
-                    reason = "user::domain:lm(48 hex):nt(48 hex):challenge shape",
-                )
-            ]
+    # NetNTLMv1 / NetNTLMv2 — what AD pentest tools like Responder,
+    # ntlmrelayx, and Inveigh capture from the network. They are NOT
+    # hashes in the "irreversible function" sense — they are
+    # challenge-response records — but every beginner who runs their
+    # first AD lab pastes one of these into a hash identifier. The two
+    # versions have different field sizes, so no input can be both and
+    # it does not matter which one we test first
+    if _is_netntlmv2(text):
+        return [
+            HashCandidate(
+                algorithm = "NetNTLMv2",
+                confidence = "high",
+                reason = "user::domain:challenge:hmac(32 hex):blob shape",
+            )
+        ]
+    if _is_netntlmv1(text):
+        return [
+            HashCandidate(
+                algorithm = "NetNTLMv1",
+                confidence = "high",
+                reason = "user::domain:lm:nt(48 hex):challenge shape",
+            )
+        ]
 
     # MySQL5 — literal `*` + 40 uppercase hex chars
     if _is_mysql5(text):
@@ -481,75 +609,76 @@ def identify(raw_input: str) -> list[HashCandidate]:
             )
         return candidates
 
-    # ----- Step 4: generic PHC string fallback -----
+    # ----- Step 4: generic `$name$...` fallback -----
     # If the input starts with `$<name>$...` and <name> looks like a
-    # plausible algorithm identifier, it is almost certainly a PHC
-    # string from an algorithm we do not have a specific rule for.
-    # Passlib alone ships ~30 PHC encodings; our PREFIX_RULES table
-    # covers only the most common 20-or-so. Reporting it as a generic
-    # PHC string with the extracted algorithm name is strictly better
-    # than silence, and the LOW confidence label is honest about not
-    # having a specific rule to confirm the algorithm
+    # plausible algorithm identifier, it is almost certainly a hash from
+    # an algorithm we do not have a specific rule for. Reporting the
+    # name we found is strictly better than silence, and the LOW
+    # confidence label is honest about not having a rule to confirm it
     if text.startswith("$"):
         # Drop the leading `$`, then look for the second `$` that
         # closes the algorithm-name field. If there's no second `$`,
-        # this isn't a PHC string at all, just a string that happens
-        # to start with `$` — fall through
+        # there is no marker here, just a string that happens to start
+        # with `$` — fall through
         rest = text[1 :]
         if "$" in rest:
             algo_name = rest.split("$", 1)[0]
-            # The PHC spec restricts algorithm IDs to alphanumeric
-            # plus `-` and `_`. We accept exactly that charset and
-            # reject anything weirder — anything containing spaces,
-            # punctuation, etc. is almost certainly not a real PHC
-            # string and we'd rather stay silent than make up a name
-            if algo_name and all(c.isalnum() or c in "-_" for c in algo_name):
+            # The PHC standard only allows a-z, 0-9, and `-` in a name.
+            # Real tools are looser (`$DCC2$`, `$cram_md5$`), so we
+            # take capitals and `_` as well. A name with spaces,
+            # punctuation, or non-English letters is almost certainly
+            # not a hash format, and we'd rather stay silent than make
+            # one up. `isascii` is what rules out the last kind
+            is_plausible = algo_name.isascii() and all(
+                c.isalnum() or c in "-_" for c in algo_name
+            )
+            if algo_name and is_plausible:
                 return [
                     HashCandidate(
-                        algorithm = f"PHC string ({algo_name})",
+                        algorithm = f"MCF/PHC-style hash ({algo_name})",
                         confidence = "low",
-                        reason =
-                        f"`${algo_name}$...` shape — generic PHC, no specific rule",
+                        reason = f"`${algo_name}$...` shape — no specific rule for it",
                     )
                 ]
 
-    # ----- Step 5: not-a-hash shape hints -----
-    # Beginners often paste JWTs or base64 blobs into a hash
-    # identifier — they are auth tokens, not hashes, but the user
-    # may not know that yet. Returning a short shape-hint at LOW
-    # confidence is more educational than a silent no-match: the
-    # user finds out WHAT they pasted and that this tool is not
-    # going to crack it for them
-    if text.startswith("eyJ"):
-        # JWTs always begin with `eyJ` because their JSON header
-        # `{"alg":...}` base64-encodes to a string starting with
-        # those three characters (`{"` → base64 → `eyI`/`eyJ`)
+    # ----- Step 5: shape hints -----
+    # Beginners often paste JWTs or base64 into a hash identifier, and
+    # may not know that is what they have. Returning a short shape-hint
+    # at LOW confidence is more educational than a silent no-match: the
+    # user finds out WHAT they pasted
+    if text.startswith("eyJ") and text.count(".") >= _JWT_MIN_DOTS:
+        # JWTs begin with `eyJ` because their JSON header `{"alg":...}`
+        # base64-encodes to a string starting with those three
+        # characters. Most compact JSON objects do too, which is why
+        # we also look for the dots. Flask, a Python web framework,
+        # signs its cookies in the same style, and we cannot tell the
+        # two apart without decoding them
         return [
             HashCandidate(
                 algorithm = "JWT (not a hash)",
                 confidence = "low",
-                reason = "leading `eyJ` is base64 of `{\"` — JWT, not a hash",
+                reason = "`eyJ` plus dots — JWT or Flask session cookie, not a hash",
             )
         ]
-    if any(c in text for c in "+/=") and len(text) > 8:
-        # Hex hashes NEVER contain `+`, `/`, or `=`. If our input
-        # does, it is almost certainly base64-encoded data of some
-        # kind. The `> 8` length floor avoids flagging short
-        # strings like "a+b=c" as base64
+    if _is_base64(text):
+        # Base64 is a way to WRITE bytes down, not an algorithm. The
+        # bytes could be a picture, a sentence, or a raw hash digest,
+        # and the shape cannot tell us which. So we name the encoding
+        # and say what to do next, without calling it "not a hash"
         return [
             HashCandidate(
-                algorithm = "Base64 blob (not a hash)",
+                algorithm = "Base64 data",
                 confidence = "low",
-                reason = "contains base64-only chars (`+`, `/`, `=`)",
+                reason = "valid base64 — decode it first, it may hold a raw digest",
             )
         ]
 
     # ----- Step 6: nothing matched -----
     # If we got here, the input has no known prefix, no special
-    # shape, no hex length we recognize, no PHC-string shape, and
-    # no obvious not-a-hash shape either. Returning an empty list
-    # is better than returning bad guesses — the CLI prints a
-    # clean "could not identify" message instead
+    # shape, no hex length we recognize, no `$name$` marker, and is
+    # not a token or base64 either. Returning an empty list is better
+    # than returning bad guesses — the CLI prints a clean "No
+    # identification possible" message instead
     return []
 
 
@@ -597,11 +726,22 @@ def _render_table(
     A Table is a bordered grid. We give it three columns: algorithm,
     confidence (color-coded), and reason
     """
-    table = Table(
-        title = f"Candidates for: {raw_input.strip()}",
-        title_style = "bold cyan",
-        show_lines = False,
-    )
+    # The title repeats what the user typed, and that may come out of a
+    # file somebody else wrote. Two things make it safe to print
+    #   - repr() spells out what you cannot see, the way Python source
+    #     code would. A terminal OBEYS codes hidden in the text it shows,
+    #     and one of them clears your screen. Spelled out as `\x1b[2J`,
+    #     that code is only text. repr() also adds quotes, and [1 :-1]
+    #     cuts them off. We go through the text character by character,
+    #     because repr() would change some that you CAN see: it doubles
+    #     every backslash
+    #   - Text() shows a string as it is. In an ordinary string, rich
+    #     takes [square brackets] for styling instructions, so `[b]`
+    #     would disappear and `[/b]` would crash
+    typed = "".join(c if c.isprintable() else repr(c)[1 :-1] for c in raw_input.strip())
+    title = Text(f"Candidates for: {typed}", style = "bold cyan")
+
+    table = Table(title = title, show_lines = False)
     table.add_column("algorithm", style = "bold white", no_wrap = True)
     table.add_column("confidence", no_wrap = True)
     table.add_column("reason", style = "dim")
@@ -628,6 +768,19 @@ def _render_table(
     console.print(table)
 
 
+# The four algorithms our sibling project ../../beginner/hash-cracker can
+# crack. It sticks to fast, unsalted hashes on purpose, so everything
+# else we recognize needs a bigger tool
+_HASH_CRACKER_ALGORITHMS: frozenset[str] = frozenset(
+    {
+        "MD5",
+        "SHA-1",
+        "SHA-256",
+        "SHA-512",
+    }
+)
+
+
 def main() -> int:
     """
     CLI entry point — return an exit code (0 = ok, 1 = nothing found)
@@ -638,6 +791,11 @@ def main() -> int:
     """
     parser = _build_argument_parser()
     args = parser.parse_args()
+    # argparse makes sure that `--top` is a whole number, but 0 and -1 are
+    # whole numbers too. `parser.error` prints our message and stops with
+    # exit code 2, just like argparse does for the mistakes it finds
+    if args.top < 1:
+        parser.error("argument --top/-n: must be at least 1")
     console = Console()
 
     candidates = identify(args.hash)
@@ -655,18 +813,27 @@ def main() -> int:
     trimmed = candidates[: args.top]
     _render_table(args.hash, trimmed, console)
 
-    # Helpful nudge — point the user at the cracker once they know
-    # what algorithm to target. Foundations tier is meant to chain
-    if trimmed[0].confidence == "high":
+    # Helpful nudge — point the user at a cracker that can handle the
+    # best guess. Foundations tier is meant to chain into hash-cracker.
+    # "If this is" is there because length alone never proves which
+    # algorithm made a hash: an NTLM hash looks exactly like an MD5
+    best = candidates[0]
+    if best.algorithm in _HASH_CRACKER_ALGORITHMS:
         console.print(
-            "\n[dim]Next step: try the matching cracker mode "
-            "(see ../../beginner/hash-cracker).[/dim]"
+            f"\n[dim]Next step: if this is {best.algorithm}, "
+            "try ../../beginner/hash-cracker on it.[/dim]"
+        )
+    elif best.confidence == "high":
+        console.print(
+            f"\n[dim]Next step: look for {best.algorithm} in the mode list of "
+            "hashcat or John the Ripper.[/dim]"
         )
 
     return 0
 
 
-# Standard "if invoked directly as a script" guard — lets the file be
-# imported by tests without firing main()
+# Standard "if invoked directly as a script" guard — the tests and the
+# `hashid` command both import this file, and neither wants main() to
+# fire just because of that
 if __name__ == "__main__":
     sys.exit(main())

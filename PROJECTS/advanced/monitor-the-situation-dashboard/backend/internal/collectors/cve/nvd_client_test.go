@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestNVDClient_FetchSendsAPIKeyAndDecodes(t *testing.T) {
 func TestNVDClient_PrimarySeverityFromV31(t *testing.T) {
 	v := cve.NVDVulnRoot{CVE: cve.NVDCVE{
 		ID: "CVE-2026-X",
-		Metrics: cve.NVDMetrics{
+		Metrics: &cve.NVDMetrics{
 			CVSSv31: []cve.NVDMetricEntry{
 				{
 					CVSSData: cve.NVDCVSSData{
@@ -72,7 +73,7 @@ func TestNVDClient_PrimarySeverityFromV31(t *testing.T) {
 func TestNVDClient_PrimarySeverityFallsBackToV30(t *testing.T) {
 	v := cve.NVDVulnRoot{CVE: cve.NVDCVE{
 		ID: "CVE-2018-X",
-		Metrics: cve.NVDMetrics{
+		Metrics: &cve.NVDMetrics{
 			CVSSv30: []cve.NVDMetricEntry{
 				{
 					CVSSData: cve.NVDCVSSData{
@@ -88,6 +89,85 @@ func TestNVDClient_PrimarySeverityFallsBackToV30(t *testing.T) {
 	require.Equal(t, "HIGH", sev)
 }
 
+func recorded(t *testing.T) string {
+	t.Helper()
+	answer, err := os.ReadFile("testdata/nvd_2h_window.json")
+	require.NoError(t, err)
+	return string(answer)
+}
+
+func TestNVDClient_PrimarySeverityOfEveryCVEInACapturedResponse(
+	t *testing.T,
+) {
+	resp, err := fetchCVEs(t, recorded(t))
+	require.NoError(t, err)
+
+	ratings := map[string]string{}
+	for _, v := range resp.Vulnerabilities {
+		score, severity := v.PrimarySeverity()
+		ratings[v.CVE.ID] = fmt.Sprintf("%.1f %s", score, severity)
+	}
+	require.Equal(t, map[string]string{
+		"CVE-2026-138229": "6.3 MEDIUM",
+		"CVE-2026-141579": "7.0 HIGH",
+		"CVE-2026-142757": "5.3 MEDIUM",
+		"CVE-2026-159222": "6.9 MEDIUM",
+		"CVE-2026-160138": "4.3 MEDIUM",
+	}, ratings)
+}
+
+func fetchCVEs(t *testing.T, answer string) (cve.NVDResponse, error) {
+	t.Helper()
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(answer))
+		}),
+	)
+	defer srv.Close()
+	now := time.Now()
+	return cve.NewNVDClient(cve.NVDClientConfig{BaseURL: srv.URL}).
+		Fetch(t.Context(), now.Add(-time.Hour), now)
+}
+
+func TestNVDClient_ACVEWithoutAFieldOfThePageIsAnError(t *testing.T) {
+	for _, field := range []string{
+		"totalResults", "id", "published", "lastModified", "metrics",
+		"cvssData", "baseScore", "baseSeverity",
+	} {
+		_, err := fetchCVEs(t, strings.ReplaceAll(
+			recorded(t), `"`+field+`"`, `"renamed"`))
+		require.ErrorContains(t, err, "nvd fetch page 0", field)
+	}
+}
+
+func TestNVDClient_ARatingWithoutItsScoreIsNoRating(t *testing.T) {
+	resp, err := fetchCVEs(t,
+		strings.Replace(recorded(t), `"baseScore":7.0,`, "", 1))
+	require.NoError(t, err)
+	require.Len(t, resp.Vulnerabilities, 5)
+	require.Equal(t, "CVE-2026-141579", resp.Vulnerabilities[0].CVE.ID)
+	score, severity := resp.Vulnerabilities[0].PrimarySeverity()
+	require.Zero(t, score)
+	require.Empty(t, severity)
+}
+
+func TestNVDClient_ARatingCanBeMissingOrZero(t *testing.T) {
+	const dates = `"published":"2026-12-27T01:18:00.423",
+		"lastModified":"2026-12-27T01:18:00.423"`
+	for _, metrics := range []string{
+		`{}`,
+		`{"cvssMetricV2":[{"cvssData":{"baseScore":5.0}}]}`,
+		`{"cvssMetricV31":[{"cvssData":{
+			"baseScore":0.0,"baseSeverity":"NONE"}}]}`,
+	} {
+		resp, err := fetchCVEs(t, `{"totalResults":1,"format":"NVD_CVE",
+			"vulnerabilities":[{"cve":{"id":"CVE-2026-0001",`+dates+`,
+			"metrics":`+metrics+`}}]}`)
+		require.NoError(t, err, metrics)
+		require.Len(t, resp.Vulnerabilities, 1)
+	}
+}
+
 func TestNVDClient_PrimarySeverityZeroWhenMissing(t *testing.T) {
 	v := cve.NVDVulnRoot{CVE: cve.NVDCVE{ID: "CVE-X"}}
 	score, sev := v.PrimarySeverity()
@@ -95,10 +175,7 @@ func TestNVDClient_PrimarySeverityZeroWhenMissing(t *testing.T) {
 	require.Empty(t, sev)
 }
 
-// TestNVDClient_FetchPaginatesAcrossMultiplePages: NVD caps a single
-// response at 2000 vulns. With a window like Patch Tuesday that exceeds
-// that, we have to walk startIndex until startIndex >= totalResults.
-// Pre-fix the collector silently dropped everything past page 1.
+// NVD returns at most 2000 CVEs at a time.
 func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 	const total = 4500
 	var hits atomic.Int32
@@ -117,11 +194,15 @@ func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 			}
 			vulns := make([]cve.NVDVulnRoot, 0, end-startIdx)
 			for i := startIdx; i < end; i++ {
-				vulns = append(vulns, cve.NVDVulnRoot{
-					CVE: cve.NVDCVE{ID: fmt.Sprintf("CVE-2026-%05d", i)},
-				})
+				vulns = append(vulns, cve.NVDVulnRoot{CVE: cve.NVDCVE{
+					ID:           fmt.Sprintf("CVE-2026-%05d", i),
+					Published:    cve.NVDTime{Time: time.Now()},
+					LastModified: cve.NVDTime{Time: time.Now()},
+					Metrics:      &cve.NVDMetrics{},
+				}})
 			}
 			resp := cve.NVDResponse{
+				Format:          "NVD_CVE",
 				ResultsPerPage:  perPage,
 				StartIndex:      startIdx,
 				TotalResults:    total,
@@ -133,7 +214,9 @@ func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 	)
 	defer srv.Close()
 
-	c := cve.NewNVDClient(cve.NVDClientConfig{BaseURL: srv.URL})
+	c := cve.NewNVDClient(
+		cve.NVDClientConfig{BaseURL: srv.URL, APIKey: "test-key"},
+	)
 	end := time.Now().UTC()
 	start := end.Add(-2 * time.Hour)
 
@@ -147,4 +230,16 @@ func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 		int32(3),
 		"4500/2000 needs >=3 page calls",
 	)
+}
+
+func TestNVDClient_AnAnswerWithoutItsCVEsIsAnError(t *testing.T) {
+	for answer, isError := range map[string]bool{
+		`{"totalResults":0,"format":"NVD_CVE","vulnerabilities":[]}`: false,
+		`{"totalResults":3,"format":"NVD_CVE","vulnerabilities":[]}`: true,
+		`{"totalResults":3,"format":"NVD_CVE","cves":[{},{},{}]}`:    true,
+		`{"error":"try again later"}`:                                true,
+	} {
+		_, err := fetchCVEs(t, answer)
+		require.Equal(t, isError, err != nil, answer)
+	}
 }

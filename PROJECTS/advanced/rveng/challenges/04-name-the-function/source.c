@@ -1,20 +1,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-int check(int n) {
-    if (n == 1337) {
+int judge(int n) {
+    if (n == 2049) {
         return 1;
     }
     return 0;
 }
 
 int main(int argc, char **argv) {
-    char *secret = "the_flag_is_here";
+    char *secret = "names_are_a_gift";
     int n = 0;
     if (argc > 1) {
         n = atoi(argv[1]);
     }
-    if (check(n)) {
+    if (judge(n)) {
         printf("unlocked: %s\n", secret);
     } else {
         printf("wrong number\n");

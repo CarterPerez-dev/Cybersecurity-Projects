@@ -1,0 +1,21 @@
+# ©AngelaMos | 2026
+# Justfile
+
+set positional-arguments
+set shell := ["bash", "-uc"]
+
+default:
+    @just --list --unsorted
+
+build:
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build
+
+run *ARGS: build
+    ./build/simplePortScanner "$@"
+
+test: build
+    cd build && ctest --output-on-failure
+
+clean:
+    rm -rf build/

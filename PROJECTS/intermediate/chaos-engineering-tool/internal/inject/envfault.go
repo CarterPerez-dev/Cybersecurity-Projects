@@ -36,9 +36,9 @@ const (
 
 	errUnknownEnvKind = "%w: %q (known environment faults: %s)"
 
-	describeEnvUnset = "replace %s with a container that does not carry %s at all, keeping the original aside so the revert is a rename rather than a rebuild"
+	describeEnvUnset = "replace %s with a container on the same volumes that does not carry %s at all, keeping the original aside so the revert is a rename rather than a rebuild"
 
-	describeEnvEmpty = "replace %s with a container whose %s is present and EMPTY, which os.Getenv cannot tell from absent"
+	describeEnvEmpty = "replace %s with a container on the same volumes whose %s is present and EMPTY, which os.Getenv cannot tell from absent"
 
 	confirmEnvUnset = "the replacement's own environment no longer carries %s, and the original is held as %s"
 
@@ -56,6 +56,8 @@ var ErrNoEnvPlan = errors.New(
 var ErrUnknownEnvKind = errors.New(
 	"no environment fault is registered under that name",
 )
+
+var errNotOurs = errors.New("not owned by this mutation; refusing removal")
 
 func EnvKinds() []string {
 	return []string{string(EnvEmpty), string(EnvUnset)}
@@ -78,9 +80,9 @@ type EnvPlan struct {
 	Held string `json:"held"`
 
 	// OriginalID is the container khaos resolved in the plan, and ReplacedID
-	// is what it created. Invariant 8 re-verifies by immutable id, and this
-	// fault class mints a new one, so the handover is recorded rather than
-	// left for the rollback to guess.
+	// is what it created. khaos goes by the immutable id, and this fault mints
+	// a new one, so the handover is recorded rather than left for the rollback
+	// to guess.
 	OriginalID string `json:"original_id"`
 	ReplacedID string `json:"replaced_id,omitempty"`
 	Owner      string `json:"owner,omitempty"`
@@ -117,9 +119,9 @@ func (m envMutator) Describe(env Env, target dockerx.Target) string {
 	return fmt.Sprintf(describeEnvUnset, target.Name, variable)
 }
 
-// Plan refuses both ways this fault can be a no-op: a variable the target does
-// not carry, and one the IMAGE defines as well, where a replacement created
-// without it gets the image's value back.
+// Plan refuses a target khaos could not restart, and both ways this fault can
+// be a no-op: a variable the target does not carry, and one the IMAGE defines
+// as well, where a replacement created without it gets the image's value back.
 func (m envMutator) Plan(
 	ctx context.Context,
 	env Env,
@@ -144,6 +146,10 @@ func (m envMutator) Plan(
 		)
 	}
 
+	if refusal := dockerx.RefuseStop(target); refusal != nil {
+		return nil, refusal
+	}
+
 	spec, err := env.Docker.Capture(ctx, target.ID)
 	if err != nil {
 		return nil, err
@@ -163,7 +169,7 @@ func (m envMutator) Plan(
 	}
 
 	if m.kind == EnvUnset {
-		imageEnv, err := env.Docker.ImageEnv(ctx, spec.Config.Image)
+		imageEnv, err := env.Docker.ImageEnv(ctx, spec.ImageID)
 		if err != nil {
 			return nil, err
 		}
@@ -303,9 +309,8 @@ func (m envMutator) Confirm(
 	), true, nil
 }
 
-// subject is the replacement when there is one, which is the identity handover
-// invariant 8 needs: the id khaos resolved in the plan is not the id it is
-// measuring by the time this runs.
+// subject is the replacement when there is one: the id khaos resolved in the
+// plan is not the id it is measuring by the time this runs.
 func (m envMutator) subject(plan *EnvPlan, target dockerx.Target) string {
 	if plan.ReplacedID != "" {
 		return plan.ReplacedID
@@ -352,14 +357,23 @@ func (m envMutator) Revert(
 		replaced = original
 	}
 
-	if err := m.removeReplacement(ctx, env, plan, replaced); err != nil {
+	spec, err := env.Docker.Capture(ctx, plan.OriginalID)
+	gone := errors.Is(err, dockerx.ErrContainerGone)
+	if err != nil && !gone {
 		return err
 	}
 
-	spec, err := env.Docker.Capture(ctx, plan.OriginalID)
-	if err != nil {
+	removal := m.removeReplacement(ctx, env, plan, replaced)
+
+	// With no original there is nothing to put back, and a container khaos did
+	// not create may have its name for good.
+	if gone && (removal == nil || errors.Is(removal, errNotOurs)) {
 		return err
 	}
+	if removal != nil {
+		return removal
+	}
+
 	if spec.Name != original {
 		if spec.Name != plan.Held {
 			return fmt.Errorf(
@@ -424,21 +438,15 @@ func (m envMutator) removeReplacement(
 		return nil
 	}
 	spec, err := env.Docker.Capture(ctx, id)
+	if errors.Is(err, dockerx.ErrContainerGone) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	if plan.Owner == "" || spec.Config.Labels[ReplacementLabel] != plan.Owner {
-		return fmt.Errorf(
-			"container %s at %q is not owned by this mutation; refusing removal",
-			id,
-			ref,
-		)
+		return fmt.Errorf("container %s at %q is %w", id, ref, errNotOurs)
 	}
 
-	if err := env.Docker.Remove(ctx, id); err != nil &&
-		!errors.Is(err, dockerx.ErrContainerGone) {
-		return err
-	}
-
-	return nil
+	return env.Docker.Remove(ctx, id)
 }

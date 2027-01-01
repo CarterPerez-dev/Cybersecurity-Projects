@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::fingerprint::Ja4Family;
 use crate::grease::is_grease;
-use crate::hash::sha256_hex12;
+use crate::hash::section_hash;
 use crate::parse::{ClientHello, ServerHello};
 use crate::registry::{extension, ja4_version_code};
 
@@ -33,8 +33,6 @@ impl Transport {
     }
 }
 
-const EMPTY_HASH: &str = "000000000000";
-
 /// Computes the JA4 fingerprint of a ClientHello in both hashed and raw forms.
 ///
 /// The fingerprint has three underscore separated sections. The first is ten
@@ -55,10 +53,10 @@ pub fn ja4(ch: &ClientHello, transport: Transport) -> Ja4Family {
     let prefix = ja4_prefix(ch, transport);
 
     let (cipher_csv, _) = sorted_hex_csv(&ch.cipher_suites, &[]);
-    let cipher_hash = truncated_sha256(&cipher_csv);
+    let cipher_hash = section_hash(&cipher_csv);
 
     let ext_raw = ja4_extension_raw(ch);
-    let ext_hash = truncated_sha256(&ext_raw);
+    let ext_hash = section_hash(&ext_raw);
 
     let hash = format!("{prefix}_{cipher_hash}_{ext_hash}");
     let raw = format!("{prefix}_{cipher_csv}_{ext_raw}");
@@ -93,7 +91,7 @@ pub fn ja4s(sh: &ServerHello, transport: Transport) -> Ja4Family {
             .map(|e| e.ext_type)
             .collect::<SmallVec<[u16; 16]>>(),
     );
-    let ext_hash = truncated_sha256(&ext_csv);
+    let ext_hash = section_hash(&ext_csv);
 
     let hash = format!("{prefix}_{cipher_hex}_{ext_hash}");
     let raw = format!("{prefix}_{cipher_hex}_{ext_csv}");
@@ -226,38 +224,19 @@ fn unsorted_hex_csv(values: &[u16]) -> String {
     hexed.join(",")
 }
 
-fn truncated_sha256(input: &str) -> String {
-    if input.is_empty() {
-        return EMPTY_HASH.to_string();
-    }
-    sha256_hex12(input.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{EMPTY_HASH, truncated_sha256};
-
-    #[test]
-    fn empty_input_is_the_zero_hash() {
-        assert_eq!(truncated_sha256(""), EMPTY_HASH);
-    }
-
-    #[test]
-    fn truncation_is_twelve_hex_chars() {
-        let h = truncated_sha256("1301,1302,1303");
-        assert_eq!(h.len(), 12);
-        assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
-    }
+    use crate::hash::section_hash;
 
     #[test]
     fn foxio_cipher_section_vector() {
         let ciphers = "002f,0035,009c,009d,1301,1302,1303,c013,c014,c02b,c02c,c02f,c030,cca8,cca9";
-        assert_eq!(truncated_sha256(ciphers), "8daaf6152771");
+        assert_eq!(section_hash(ciphers), "8daaf6152771");
     }
 
     #[test]
     fn foxio_extension_section_vector() {
         let exts = "0005,000a,000b,000d,0012,0015,0017,001b,0023,002b,002d,0033,4469,ff01_0403,0804,0401,0503,0805,0501,0806,0601";
-        assert_eq!(truncated_sha256(exts), "e5627efa2ab1");
+        assert_eq!(section_hash(exts), "e5627efa2ab1");
     }
 }

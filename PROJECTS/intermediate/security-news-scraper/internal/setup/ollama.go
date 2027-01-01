@@ -4,7 +4,9 @@
 package setup
 
 import (
+	"cmp"
 	_ "embed"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -19,17 +21,20 @@ var ComposeYAML []byte
 const (
 	composeFileName = "ollama.compose.yml"
 	composePerm     = 0o644
+	envHostPort     = "OLLAMA_HOST_PORT"
+	defaultHostPort = "39847"
 	versionPath     = "/api/version"
 	apiV1Suffix     = "/v1"
 )
 
-var ollamaCandidates = []string{
-	"http://localhost:39847",
-	"http://localhost:11434",
+var nativeURL = "http://localhost:11434"
+
+func composeURL() string {
+	return "http://localhost:" + cmp.Or(os.Getenv(envHostPort), defaultHostPort)
 }
 
 func DetectOllama(client *http.Client) string {
-	for _, base := range ollamaCandidates {
+	for _, base := range []string{composeURL(), nativeURL} {
 		resp, err := client.Get(base + versionPath)
 		if err != nil {
 			continue
@@ -42,12 +47,20 @@ func DetectOllama(client *http.Client) string {
 	return ""
 }
 
-func WriteCompose(dir string) (string, error) {
-	path := filepath.Join(dir, composeFileName)
-	if err := os.WriteFile(path, ComposeYAML, composePerm); err != nil {
-		return "", fmt.Errorf("setup: write compose: %w", err)
+func WriteCompose(dir string) (path string, created bool, err error) {
+	path = filepath.Join(dir, composeFileName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, composePerm)
+	if errors.Is(err, os.ErrExist) {
+		return path, false, nil
 	}
-	return path, nil
+	if err != nil {
+		return "", false, fmt.Errorf("setup: write compose: %w", err)
+	}
+	_, err = f.Write(ComposeYAML)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", false, fmt.Errorf("setup: write compose: %w", errors.Join(err, os.Remove(path)))
+	}
+	return path, true, nil
 }
 
 func HasBinary(name string) bool {

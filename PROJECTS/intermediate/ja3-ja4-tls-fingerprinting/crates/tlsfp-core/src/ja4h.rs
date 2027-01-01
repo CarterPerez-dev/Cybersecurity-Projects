@@ -2,7 +2,7 @@
 // ja4h.rs
 
 use crate::fingerprint::Ja4Family;
-use crate::hash::sha256_hex12;
+use crate::hash::{EMPTY_SECTION, section_hash};
 
 /// A parsed HTTP request, holding what JA4H reads.
 ///
@@ -25,31 +25,45 @@ pub struct HttpRequest {
 
 /// Parses an HTTP/1.x request from the start of a reassembled byte stream.
 ///
-/// Returns `None` when the bytes are not a well formed request line followed by
-/// headers. Header values keep their original bytes; header names keep their
-/// original case because JA4H hashes them as sent.
+/// Returns `None` when the first line does not hold a method, a target, and a
+/// version. Header names keep their original case because JA4H hashes them as
+/// sent.
+///
+/// Servers read much more than what is well formed, and a request that is left
+/// out here for a flaw they forgive is one that a client can hide on purpose:
+///
+/// - RFC 9112 allows a server to end a line at an LF, with any number of CRs in
+///   front of it or none (Section 2.2), to split the first line at any whitespace
+///   (Section 3), and to join a line that starts with whitespace to the one before
+///   it (Section 5.2).
+/// - A line without a colon is no header, but the ones behind it are.
+/// - Any byte above 0x7f can turn up in a path or a header value, and old clients
+///   send Latin-1 there. What is not UTF-8 is read as U+FFFD.
 #[must_use]
 pub fn parse_http_request(bytes: &[u8]) -> Option<HttpRequest> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let mut lines = text.split("\r\n");
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
 
-    let request_line = lines.next()?;
-    let mut parts = request_line.split(' ');
-    let method = parts.next()?.to_string();
-    let _target = parts.next()?;
-    let http_token = parts.next()?;
-    if !http_token.starts_with("HTTP/") {
-        return None;
-    }
-    let version = http_token.trim_start_matches("HTTP/").replace('.', "");
+    let mut words = lines.next()?.split_ascii_whitespace();
+    let method = words.next()?.to_string();
+    let _target = words.next()?;
+    let version = words.next_back()?.strip_prefix("HTTP/")?.replace('.', "");
 
-    let mut headers = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {
         if line.is_empty() {
             break;
         }
-        let (name, value) = line.split_once(':')?;
-        headers.push((name.to_string(), value.trim_start().to_string()));
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, value)) = headers.last_mut() {
+                if !value.is_empty() {
+                    value.push(' ');
+                }
+                value.push_str(line.trim());
+            }
+        } else if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.to_string(), value.trim_start().to_string()));
+        }
     }
 
     Some(HttpRequest {
@@ -81,17 +95,22 @@ pub fn ja4h(req: &HttpRequest) -> Ja4Family {
     let lang = accept_language(req);
 
     let prefix = format!("{method}{version}{cookie_flag}{referer_flag}{header_len:02}{lang}");
-    let header_hash = sha12(&counted.join(","));
+    let header_hash = section_hash(&counted.join(","));
 
     let cookies = cookie_pairs(req);
     let (cookie_hash, value_hash, raw_cookie_tail) = if let Some(mut pairs) = cookies {
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
         let names: Vec<&str> = pairs.iter().map(|p| p.0.as_str()).collect();
         let entries: Vec<&str> = pairs.iter().map(|p| p.1.as_str()).collect();
-        let tail = format!("{}_{}", names.join(","), entries.join(","));
-        (sha12(&names.join(",")), sha12(&entries.join(",")), tail)
+        let (names, entries) = (names.join(","), entries.join(","));
+        let tail = format!("{names}_{entries}");
+        (section_hash(&names), section_hash(&entries), tail)
     } else {
-        (ZERO_HASH.to_string(), ZERO_HASH.to_string(), String::new())
+        (
+            EMPTY_SECTION.to_string(),
+            EMPTY_SECTION.to_string(),
+            String::new(),
+        )
     };
 
     let hash = format!("{prefix}_{header_hash}_{cookie_hash}_{value_hash}");
@@ -99,10 +118,10 @@ pub fn ja4h(req: &HttpRequest) -> Ja4Family {
     Ja4Family::new(hash, raw)
 }
 
-const ZERO_HASH: &str = "000000000000";
-
 fn method_code(method: &str) -> String {
-    method.to_lowercase().chars().take(2).collect()
+    let letters = method.chars().filter(char::is_ascii_alphabetic);
+    let code: String = letters.map(|c| c.to_ascii_lowercase()).take(2).collect();
+    format!("{code:0<2}")
 }
 
 fn version_code(version: &str) -> String {
@@ -132,20 +151,21 @@ fn is_counted_header(name: &str) -> bool {
 }
 
 fn accept_language(req: &HttpRequest) -> String {
-    let Some((_, value)) = req
+    let languages = req
         .headers
         .iter()
         .find(|(name, _)| name.to_lowercase() == "accept-language")
-    else {
-        return "0000".to_string();
-    };
-    let normalized = value.replace('-', "").replace(';', ",").to_lowercase();
-    let first = normalized.split(',').next().unwrap_or("");
-    let mut code: String = first.chars().take(4).collect();
-    while code.len() < 4 {
-        code.push('0');
+        .map_or("", |(_, value)| value);
+    let first = languages.split([',', ';']).next().unwrap_or_default();
+    let mut code = String::new();
+    for byte in first.bytes() {
+        match byte {
+            b'-' | b' ' | b'\t'..=b'\r' => {}
+            b'a'..=b'z' | b'A'..=b'Z' => code.push(char::from(byte.to_ascii_lowercase())),
+            _ => code.push_str(&hex::encode([byte])),
+        }
     }
-    code
+    format!("{code:0<4.4}")
 }
 
 fn cookie_pairs(req: &HttpRequest) -> Option<Vec<(String, String)>> {
@@ -165,10 +185,6 @@ fn cookie_pairs(req: &HttpRequest) -> Option<Vec<(String, String)>> {
     Some(pairs)
 }
 
-fn sha12(joined: &str) -> String {
-    sha256_hex12(joined.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{parse_http_request, version_code};
@@ -184,6 +200,63 @@ mod tests {
             req.headers[0],
             ("Host".to_string(), "example.com".to_string())
         );
+    }
+
+    #[test]
+    fn a_flaw_in_a_head_changes_nothing_about_the_rest_of_it() {
+        for (flaw, head) in [
+            ("LF line ends", "GET / HTTP/1.1\nHost: a\nX: b c\n\n"),
+            (
+                "mixed line ends",
+                "GET / HTTP/1.1\nHost: a\r\nX: b c\r\r\n\n",
+            ),
+            (
+                "a line without a colon",
+                "GET / HTTP/1.1\r\nHost: a\r\nFoo\r\nX: b c\r\n\r\n",
+            ),
+            (
+                "a folded line",
+                "GET / HTTP/1.1\r\nHost: a\r\nX: b\r\n\t c\r\n\r\n",
+            ),
+            (
+                "a value on a line of its own",
+                "GET / HTTP/1.1\r\nHost:\r\n a\r\nX: b c\r\n\r\n",
+            ),
+            (
+                "a folded line in front of the headers",
+                "GET / HTTP/1.1\r\n Y: z\r\nHost: a\r\nX: b c\r\n\r\n",
+            ),
+            (
+                "two spaces",
+                "GET  /  HTTP/1.1\r\nHost: a\r\nX: b c\r\n\r\n",
+            ),
+            ("tabs", "GET\t/\tHTTP/1.1\r\nHost: a\r\nX: b c\r\n\r\n"),
+            (
+                "a space behind the version",
+                "GET / HTTP/1.1 \r\nHost: a\r\nX: b c\r\n\r\n",
+            ),
+            (
+                "a space in the target",
+                "GET /d e HTTP/1.1\r\nHost: a\r\nX: b c\r\n\r\n",
+            ),
+        ] {
+            let req = parse_http_request(head.as_bytes()).unwrap_or_else(|| panic!("{flaw}"));
+            let headers: Vec<(&str, &str)> = req
+                .headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            assert_eq!((req.method.as_str(), req.version.as_str()), ("GET", "11"));
+            assert_eq!(headers, [("Host", "a"), ("X", "b c")], "{flaw}");
+        }
+    }
+
+    #[test]
+    fn a_first_line_without_a_method_a_target_and_a_version_is_no_request() {
+        for line in ["", "GET", "GET /", "GET HTTP/1.1", "GET / RTSP/1.0"] {
+            let head = format!("{line}\r\nHost: a\r\n\r\n");
+            assert!(parse_http_request(head.as_bytes()).is_none(), "{line:?}");
+        }
     }
 
     #[test]

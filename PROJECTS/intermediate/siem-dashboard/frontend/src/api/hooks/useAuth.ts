@@ -124,9 +124,7 @@ export const useLogin = (): UseMutationResult<
       toast.success(AUTH_SUCCESS_MESSAGES.WELCOME_BACK(userData.username))
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof AuthResponseError ? error.message : 'Login failed'
-      toast.error(message)
+      toast.error(error.message)
     },
   })
 }
@@ -178,9 +176,7 @@ export const useRegister = (): UseMutationResult<
       toast.success(AUTH_SUCCESS_MESSAGES.REGISTERED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof AuthResponseError ? error.message : 'Registration failed'
-      toast.error(message)
+      toast.error(error.message)
     },
   })
 }
@@ -236,7 +232,7 @@ export const useLogout = (): UseMutationResult<void, Error, void> => {
     mutationFn: async (): Promise<void> => {},
     onSuccess: (): void => {
       logout()
-      queryClient.removeQueries({ queryKey: authQueries.all() })
+      queryClient.clear()
       toast.success(AUTH_SUCCESS_MESSAGES.LOGOUT_SUCCESS)
       window.location.href = ROUTES.LOGIN
     },

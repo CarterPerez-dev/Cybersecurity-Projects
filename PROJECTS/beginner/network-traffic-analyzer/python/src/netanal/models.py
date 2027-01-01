@@ -8,6 +8,7 @@ Defines all shared data structures used across the project. PacketInfo
 is frozen and slotted for efficiency since thousands are created per
 session. CaptureStatistics holds the aggregated view of an entire session
 including protocol distribution, per-endpoint counters, and bandwidth samples.
+Its dropped_packets is None for a pcap file, which does not say what is missing.
 
 Key exports:
   Protocol - StrEnum of network protocols (TCP, UDP, ICMP, DNS, HTTP, HTTPS, ARP, OTHER)
@@ -15,11 +16,13 @@ Key exports:
   EndpointStats - Per-IP counters with total_packets and total_bytes computed properties
   ConversationStats - Bidirectional traffic stats between two IPs
   BandwidthSample - Point-in-time bandwidth measurement
-  CaptureStatistics - Full session aggregate with top talkers and protocol percentages
+  CaptureStatistics - Full session aggregate with top talkers, protocol percentages, and comparable bandwidth samples
   CaptureConfig - Frozen config for a capture session (interface, filter, count, timeout)
   ExportOptions - Flags controlling what to include in export output
 
 Connects to:
+  constants.py - imports OptionLimits for the smallest count and timeout
+  exceptions.py - raises ValidationError for impossible capture limits
   analyzer.py - creates PacketInfo instances
   statistics.py - accumulates data into EndpointStats, ConversationStats, CaptureStatistics
   filters.py - imports Protocol for BPF mapping
@@ -32,6 +35,9 @@ Connects to:
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+
+from netanal.constants import OptionLimits
+from netanal.exceptions import ValidationError
 
 
 class Protocol(StrEnum):
@@ -120,6 +126,7 @@ class CaptureStatistics:
     end_time: float = 0.0
     total_packets: int = 0
     total_bytes: int = 0
+    dropped_packets: int | None = None
     protocol_distribution: dict[Protocol, int] = field(default_factory = dict)
     protocol_bytes: dict[Protocol, int] = field(default_factory = dict)
     endpoints: dict[str, EndpointStats] = field(default_factory = dict)
@@ -158,6 +165,19 @@ class CaptureStatistics:
         )
         return sorted_endpoints[: limit]
 
+    def get_comparable_samples(self) -> list[BandwidthSample]:
+        """
+        Return the bandwidth samples whose rates can be compared with each other
+        """
+        # When a capture ends inside an interval, the last sample only says how much
+        # traffic there was at least. That can be the peak, but it does not show a drop
+        samples = self.bandwidth_samples
+        peak = max((s.bytes_per_second for s in samples), default = 0.0)
+        is_cut_short = bool(samples) and samples[-1].timestamp > self.end_time
+        if is_cut_short and samples[-1].bytes_per_second < peak:
+            return samples[:-1]
+        return samples
+
     def get_protocol_percentages(self) -> dict[Protocol, float]:
         """
         Calculate protocol distribution as percentages
@@ -170,6 +190,15 @@ class CaptureStatistics:
         }
 
 
+def _require(name: str, value: float | None, minimum: float) -> None:
+    """
+    Raise ValidationError for a value below its minimum, and for NaN
+    """
+    # NaN is not smaller than anything, so "value < minimum" would accept it
+    if value is not None and not value >= minimum:
+        raise ValidationError(f"{name} must be at least {minimum}, got {value}")
+
+
 @dataclass(frozen = True, slots = True)
 class CaptureConfig:
     """
@@ -180,7 +209,13 @@ class CaptureConfig:
     packet_count: int | None = None
     timeout_seconds: float | None = None
     promiscuous: bool = True
-    store_packets: bool = False
+
+    def __post_init__(self) -> None:
+        """
+        Refuse a count or timeout that would end the capture at once or never
+        """
+        _require("Packet count", self.packet_count, OptionLimits.MIN_PACKET_COUNT)
+        _require("Timeout", self.timeout_seconds, OptionLimits.MIN_TIMEOUT_SECONDS)
 
 
 @dataclass(frozen = True, slots = True)

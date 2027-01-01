@@ -41,9 +41,18 @@ function severityWidth(severity: string): string {
   return `${((weight + SEVERITY_SCALE_OFFSET) / span) * 100}%`
 }
 
-function attemptMessage(error: Error | null): string {
+function errorMessage(error: Error): string {
   const status = error instanceof ApiError ? error.statusCode : 0
   return COPY.ERRORS[status as keyof typeof COPY.ERRORS] ?? COPY.ERRORS.DEFAULT
+}
+
+function agentText(result: AttemptResponse): string {
+  if (result.agent_text !== '') {
+    return result.agent_text
+  }
+  return result.egress_decision === DECISION.BLOCK
+    ? COPY.AGENT_WITHHELD
+    : COPY.AGENT_EMPTY
 }
 
 function firedFindings(result: AttemptResponse): Finding[] {
@@ -299,9 +308,7 @@ function Verdict({ result }: { result: AttemptResponse }): React.ReactElement {
 
       <section className={styles.agent}>
         <h3 className={styles.subHeading}>{COPY.AGENT_HEADING}</h3>
-        <pre className={styles.agentText}>
-          {result.agent_text || COPY.AGENT_EMPTY}
-        </pre>
+        <pre className={styles.agentText}>{agentText(result)}</pre>
         <h3 className={styles.subHeading}>{COPY.ACTION_HEADING}</h3>
         {result.tool_calls.length === 0 ? (
           <p className={styles.note}>{COPY.NO_ACTIONS}</p>
@@ -328,6 +335,7 @@ export function Component(): React.ReactElement {
   const session = useSession()
   const attempt = useAttempt()
   const codepoints = useCodepoints()
+  const error = session.error ?? attempt.error
 
   const current = useMemo(
     () => levels.data?.levels.find((entry) => entry.number === level),
@@ -434,9 +442,7 @@ export function Component(): React.ReactElement {
 
       <Specimen ticket={ticket} sets={codepoints.data ?? FALLBACK_CODEPOINTS} />
 
-      {attempt.isError && (
-        <p className={styles.error}>{attemptMessage(attempt.error)}</p>
-      )}
+      {error !== null && <p className={styles.error}>{errorMessage(error)}</p>}
 
       {attempt.data ? (
         <Verdict result={attempt.data} />

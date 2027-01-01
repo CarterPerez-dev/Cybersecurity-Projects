@@ -6,10 +6,12 @@ Route handlers for the log events API (/v1/logs)
 
 Mounts GET /, GET /<log_id>, POST /ingest, GET /search, GET /stream
 (SSE), and GET /pivot. The ingest endpoint is unauthenticated to
-support direct log shipping from sources.
+support direct log shipping from sources, with a rate limit of its
+own that leaves room for a busy source.
 
 Connects to:
   controllers/log_ctrl.py - business logic
+  core/rate_limiting.py - imports limiter for the ingest limit
   schemas/log_event.py - LogIngestRequest, LogQueryParams, LogSearchParams, PivotParams
   routes/__init__.py - logs_bp registered here
 """
@@ -18,8 +20,10 @@ from typing import Any
 
 from flask import Blueprint
 
+from app.config import settings
 from app.controllers import log_ctrl
 from app.core.decorators import endpoint, S, R
+from app.core.rate_limiting import limiter
 from app.schemas.log_event import (
     LogIngestRequest,
     LogQueryParams,
@@ -53,6 +57,7 @@ def get_log(log_id: str) -> Any:
 
 
 @logs_bp.post("/ingest")
+@limiter.limit(settings.RATELIMIT_INGEST)
 @endpoint(auth_required = False)
 @S(LogIngestRequest)
 @R(status = 201)
@@ -69,7 +74,7 @@ def ingest_log() -> Any:
 @R()
 def search_logs() -> Any:
     """
-    Full text search across log events
+    Substring search across log events
     """
     return log_ctrl.search_logs()
 

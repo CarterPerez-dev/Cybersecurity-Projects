@@ -58,7 +58,7 @@
 
 .row {
   display: grid;
-  grid-template-columns: 6rem 9rem 4rem 1fr auto;
+  grid-template-columns: 6rem 9rem minmax(4rem, max-content) 1fr auto;
   gap: $space-3;
   align-items: center;
   padding: $space-1 $space-2;

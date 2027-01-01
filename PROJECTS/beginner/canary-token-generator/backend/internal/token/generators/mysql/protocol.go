@@ -15,12 +15,12 @@ import (
 const (
 	packetHeaderSize    = 4
 	protocolVersion     = 0x0a
-	serverVersionString = "5.7.40-canary"
+	serverVersionString = "5.7.40-log"
 
 	capabilityFlagsLower = uint16(0xf7ff)
 	capabilityFlagsUpper = uint16(0x81ff)
 
-	characterSetUtf8MB4 = 0x21
+	characterSetUtf8MB3 = 0x21
 	statusFlags         = uint16(0x0002)
 	authPluginDataLen   = byte(0x15)
 
@@ -30,6 +30,9 @@ const (
 	errCodeAccessDenied  = uint16(1045)
 	sqlStateMarker       = '#'
 	sqlStateAccessDenied = "28000"
+	accessDeniedFormat   = "Access denied for user '%.48s'@'%s' (using password: %s)"
+	passwordSent         = "YES"
+	noPasswordSent       = "NO"
 
 	seqIDServerHandshake byte = 0x00
 	seqIDServerErr       byte = 0x02
@@ -43,6 +46,9 @@ const (
 	authPluginDataTotalLen = 20
 	authPluginDataPart1Len = 8
 	authPluginDataPart2Len = 12
+
+	scrambleByteMask     = 0x7f
+	scrambleExcludedByte = '$'
 )
 
 var (
@@ -62,6 +68,7 @@ type ClientAuth struct {
 	MaxPacketSize uint32
 	Charset       uint8
 	Username      string
+	PasswordUsed  bool
 }
 
 func BuildHandshakeV10(
@@ -84,7 +91,7 @@ func BuildHandshakeV10(
 	binary.LittleEndian.PutUint16(capLower[:], capabilityFlagsLower)
 	payload.Write(capLower[:])
 
-	payload.WriteByte(characterSetUtf8MB4)
+	payload.WriteByte(characterSetUtf8MB3)
 
 	var statusBytes [2]byte
 	binary.LittleEndian.PutUint16(statusBytes[:], statusFlags)
@@ -128,20 +135,31 @@ func ReadClientAuth(r io.Reader) (*ClientAuth, error) {
 		Charset:       payload[8],
 	}
 
-	usernameStart := handshakeResponseHeaderBytes
-	rel := bytes.IndexByte(payload[usernameStart:], 0x00)
-	if rel < 0 {
+	username, authResponse, found := bytes.Cut(
+		payload[handshakeResponseHeaderBytes:],
+		[]byte{0x00},
+	)
+	if !found {
 		return nil, ErrUsernameMissing
 	}
-	auth.Username = string(payload[usernameStart : usernameStart+rel])
+	auth.Username = string(username)
+	auth.PasswordUsed = len(authResponse) > 0 && authResponse[0] != 0
 	return auth, nil
 }
 
-func BuildAccessDeniedErr(username, sourceHost string) ([]byte, error) {
+func BuildAccessDeniedErr(
+	auth *ClientAuth,
+	sourceHost string,
+) ([]byte, error) {
+	usingPassword := noPasswordSent
+	if auth.PasswordUsed {
+		usingPassword = passwordSent
+	}
 	msg := fmt.Sprintf(
-		`Access denied for user '%s'@'%s' (using password: YES)`,
-		username,
+		accessDeniedFormat,
+		auth.Username,
 		sourceHost,
+		usingPassword,
 	)
 
 	var payload bytes.Buffer
@@ -208,13 +226,19 @@ func NewRandomAuthData() ([authPluginDataTotalLen]byte, error) {
 	if _, err := rand.Read(data[:]); err != nil {
 		return data, fmt.Errorf("mysql: random auth data: %w", err)
 	}
+	for i := range data {
+		data[i] &= scrambleByteMask
+		if data[i] == 0x00 || data[i] == scrambleExcludedByte {
+			data[i]++
+		}
+	}
 	return data, nil
 }
 
-func NewRandomConnectionID() (uint32, error) {
-	var b [4]byte
+func randomConnectionCount() uint32 {
+	var b [2]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return 0, fmt.Errorf("mysql: random connection id: %w", err)
+		return 0
 	}
-	return binary.LittleEndian.Uint32(b[:]), nil
+	return uint32(binary.LittleEndian.Uint16(b[:]))
 }

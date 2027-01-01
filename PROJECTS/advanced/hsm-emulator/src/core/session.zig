@@ -337,7 +337,7 @@ test "GcmStream enforces the DoS bound" {
 }
 
 test "SignOp.zeroize zeros the EC private scalar" {
-    const scalar = [_]u8{0xAB} ** 32;
+    const scalar: [32]u8 = @splat(0xAB);
     var op: SignOp = .{ .ec = ecdsa.SignState.init(.p256, ck.CKM_ECDSA, &scalar).? };
     const sc: []u8 = &op.ec.scalar;
     op.zeroize();

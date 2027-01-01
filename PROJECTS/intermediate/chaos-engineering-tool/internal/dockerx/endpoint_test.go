@@ -228,12 +228,10 @@ func TestSocketPathRejectsNonUnixHosts(t *testing.T) {
 }
 
 // An explicit DOCKER_CONTEXT=default selects the default endpoint. It is not
-// the same as leaving the variable unset, and khaos treated it as such.
-//
-// Measured against docker 29.1.3: with a saved current context of `ag-server`
-// and DOCKER_CONTEXT=default, the CLI used the LOCAL daemon. khaos used
-// ag-server. `khaos range` shells out to that CLI, so the two halves of one
-// command were acting on different machines.
+// the same as leaving the variable unset: whatever context is saved as the
+// current one, docker 29.1.3 then uses the LOCAL daemon. `khaos range` shells out
+// to that CLI, so reading the variable any other way has the two halves of one
+// command act on different machines.
 func TestAnExplicitDefaultContextSelectsTheLocalDaemon(t *testing.T) {
 	home := t.TempDir()
 	writeContext(t, home, "ag-server", "ssh://ag-server")
@@ -296,8 +294,6 @@ func TestAnExplicitDefaultContextSelectsTheLocalDaemon(t *testing.T) {
 }
 
 // DOCKER_HOST still outranks DOCKER_CONTEXT, which is what the Docker CLI does.
-// Measured: DOCKER_HOST=tcp://127.0.0.1:1 with DOCKER_CONTEXT=ag-server made the
-// CLI try 127.0.0.1:1.
 func TestDockerHostStillOutranksDockerContext(t *testing.T) {
 	home := t.TempDir()
 	writeContext(t, home, "ag-server", "ssh://ag-server")

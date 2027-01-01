@@ -9,11 +9,11 @@ The fastest way to understand this codebase is to change it. These challenges ar
 
 These build familiarity with the pipeline without touching the cryptography.
 
-### 1. Add a fingerprint kind to `intel lookup`
+### 1. Search the catalogue from the command line
 
-The CLI's `intel lookup` accepts a fixed set of fingerprint kinds. Trace `FpKind::from_token` in `model.rs` and the error message in `cli.rs`, and make sure every kind the engine emits is accepted (and that the help text lists them).
+`tlsfp intel lookup` wants a whole fingerprint. Searching by name, or by a piece of a hash, is something only the dashboard can do: its search box calls `/api/search`, and that calls `IntelStore::search`. Add a `tlsfp intel search` command next to the other `intel` commands in `cli.rs`, with an option that narrows it to one kind and one that limits the number of rows.
 
-*Prove it:* run `tlsfp intel lookup ja4t 64240_2-1-3-1-1-4_1460_8` and get a verdict instead of an "unknown kind" error.
+*Prove it:* `tlsfp intel search trickbot` prints the same rows as the search box, and a test in `crates/tlsfp/tests/` runs it against a freshly seeded database.
 
 ### 2. A new readable output column
 
@@ -23,9 +23,9 @@ The streaming output prints the JA4 and JA3 per line. Add the SNI's registered d
 
 ### 3. Seed a fourth feed
 
-`seed.rs` compiles three CSV feeds into the binary. Add a fourth (find a public JA4 or JA3 feed, record its license in `NOTICE.md` and the `intel_source` table). Follow the existing `load_*` functions and the `NewFingerprint` shape.
+`seed.rs` compiles three CSV feeds into the binary. Add a fourth: find a public JA4 or JA3 feed whose license lets you pass it on, and record that license in `NOTICE.md` and the `intel_source` table. Follow the existing `Feed` constants, their `load_*` functions, and the `Listing` shape.
 
-*Prove it:* `tlsfp intel seed` then `tlsfp intel stats` shows the new feed and its row count.
+*Prove it:* `tlsfp intel stats` shows the new feed and its row count, on a new database after `tlsfp intel seed`, and without it on one that was seeded before you added the feed.
 
 ## Intermediate
 
@@ -33,7 +33,9 @@ These require understanding a parser or the detection engine.
 
 ### 4. A new detection rule
 
-`detect.rs` runs six rules over a time window, reading the `observation` table for memory. Add a seventh. A good candidate: **`port_anomaly`**, a TLS handshake whose JA4 says HTTP/2 (`h2` ALPN) arriving on a port that is not 443 or 8443, which is a common C2 trait. The rule reads the event's destination port and the ALPN already in the prefix; it needs no new table.
+`detect.rs` runs six rules, and `history.rs` answers what they ask about earlier connections. Add a seventh. A good candidate: **`port_anomaly`**, a TLS handshake whose JA4 says HTTP/2 (`h2` ALPN) arriving on a port that is not 443 or 8443, which is a common C2 trait. The rule reads the event's destination port and the ALPN already in the prefix; it needs no new table.
+
+A harder one is **`known_pair`**. FoxIO lists Sliver, IcedID, and Cobalt Strike with a JA4 and the JA4S that answered it. `import.rs` takes neither for a proof, because ordinary hosts have each of them, but both on one connection say much more. The rule needs a table of pairs, and the handshake that a ServerHello belongs to.
 
 *Prove it:* add a unit test in `tests/detect.rs` that feeds a crafted `FingerprintEvent` and asserts the alert, the way the existing rule tests do.
 
@@ -41,27 +43,27 @@ These require understanding a parser or the detection engine.
 
 The JA4 code already has a `d` transport marker and a DTLS version word, but the pipeline never feeds it a DTLS handshake. DTLS rides UDP and frames its handshake differently from TLS (it adds message sequence numbers and fragment offsets). Wire a DTLS path in `pipeline/decode.rs` and a DTLS record reader alongside the TLS one in `parse/record.rs`, then route to the existing `ja4` with `Transport::Dtls`.
 
-*Prove it:* capture a WebRTC or OpenVPN-DTLS handshake, add it to `testdata/pcap/`, and add an integration test asserting a `d`-transport JA4.
+*Prove it:* capture a WebRTC or OpenConnect handshake, add it to a folder of its own under `testdata/`, and add an integration test asserting a `d`-transport JA4.
 
 ### 6. Tune and measure the bounds
 
-The reassembler's `ReassemblyLimits` and the pipeline's `PipelineConfig` set the memory ceilings. Build a deliberately adversarial capture (thousands of flows, segments with permanent gaps) with a small script, and watch the counters (`-v`) show `segments_dropped` and flow eviction. Then find the smallest bounds that still fingerprint the vendored captures cleanly.
+The reassembler's `ReassemblyLimits` and the pipeline's `PipelineConfig` set the memory ceilings. Build a deliberately adversarial capture (thousands of flows, segments with permanent gaps) with a small script, run it through `tlsfp pcap --report --json`, and watch `segments_dropped` and `flows_evicted_pressure` rise in its counters. Then find the smallest bounds that still fingerprint the vendored captures cleanly.
 
-*Prove it:* a `cargo bench` run before and after, plus the counters from `-v` on your adversarial capture, showing bounded memory.
+*Prove it:* a `cargo bench` run before and after, plus the counters and the peak memory (`/usr/bin/time -v`) of a run on your adversarial capture, showing bounded memory.
 
 ## Advanced
 
 These reach into the cryptography or the architecture.
 
-### 7. Pin a full QUIC v2 protected-packet vector
+### 7. Read the certificates TLS 1.3 hides
 
-[CONFORMANCE.md](./CONFORMANCE.md) notes that the v2 *key schedule* is pinned to RFC 9369 Appendix A but the full v2 *protected packet* is not, because the only transcription available was byte-corrupted. Obtain the v2 protected packet bytes from a byte-exact source (a raw capture or a trusted hex dump, not a copy-paste through a summarizer), add it to the `quic.rs` tests, and assert the decrypted ClientHello.
+TLS 1.3 encrypts the Certificate message, so JA4X has nothing to say about it. Whoever owns one end of the connection can change that: curl and the browsers write the secrets of their sessions to a file when `SSLKEYLOGFILE` is set. Read such a file, derive the key and the IV of the server's handshake records from its `SERVER_HANDSHAKE_TRAFFIC_SECRET` (RFC 8446 Section 7.3), open the records, and hand the Certificate message to the existing `ja4x`. The HKDF and AEAD code in `quic.rs` is most of what you need.
 
-*Prove it:* a new KAT in `quic.rs` that decrypts the v2 packet and matches the expected ClientHello, alongside the existing v1 full-packet test.
+*Prove it:* record two connections to the same server, one over TLS 1.3 with a key log and one with `curl --tls-max 1.2`, and get the same JA4X from both.
 
 ### 8. Active fingerprint scanning (a separate tool)
 
-This sensor is strictly passive. Build a *separate* binary (a new crate, so the passive guarantee in `tlsfp-core` is never violated) that actively connects to a host, completes a handshake, and fingerprints the *server's* JA4S, the way `tlsd`-style scanners do. This is a different threat model (you are now sending packets and are detectable), so it must be a clearly separate tool.
+This sensor is strictly passive. Build a *separate* binary (a new crate, so the passive guarantee in `tlsfp-core` is never violated) that actively connects to a host, completes a handshake, and fingerprints the *server's* JA4S, in the spirit of [JARM](https://github.com/salesforce/jarm), the active TLS server scanner from Salesforce. This is a different threat model (you are now sending packets and are detectable), so it must be a clearly separate tool.
 
 *Prove it:* fingerprint a known server (for example a Cloudflare host) and confirm its JA4S is stable across runs.
 
@@ -89,7 +91,7 @@ A sophisticated attacker on the monitored network may try to *detect* or *evade*
 
 ### 12. Encrypted Client Hello (ECH)
 
-The whole project rests on the ClientHello being plaintext. **ECH** (Encrypted Client Hello) is the IETF effort to change that, encrypting the sensitive parts of the ClientHello under a key published in DNS. Study the ECH draft, determine exactly what a passive observer can and cannot still see (the outer ClientHello is still visible, and it is itself fingerprintable), and write up how JA4 degrades under ECH adoption and what signal survives.
+The whole project rests on the ClientHello being plaintext. **ECH** (Encrypted Client Hello) is the IETF standard that changes that, encrypting the sensitive parts of the ClientHello under a key published in DNS. Study [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html) from March 2026, determine exactly what a passive observer can and cannot still see (the outer ClientHello is still visible, and it is itself fingerprintable), and write up how JA4 degrades under ECH adoption and what signal survives.
 
 *Prove it:* a written analysis grounded in the ECH specification, plus a capture of an ECH handshake showing what the tool can still fingerprint from the outer hello.
 

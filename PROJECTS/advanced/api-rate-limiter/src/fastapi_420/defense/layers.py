@@ -6,21 +6,26 @@ Three-layer defense system for graduated rate limiting
 
 Layer 1 is per-user per-endpoint (individual abuse). Layer 2 is
 per-endpoint global (endpoint-level flood). Layer 3 is the global
-circuit breaker (full API DDoS). Each layer checks independently
-and the first rejection wins. Defense modes control bypass logic:
-adaptive mode lets authenticated users through when limits hit,
-lockdown mode restricts to known-good and authenticated clients
-only.
+circuit breaker (full API DDoS). Layer 3 comes first, because an
+open circuit rejects a request without asking the storage. Layers 1
+and 2 are decided in one step, so a request that one of them rejects
+does not use up the other. Defense modes decide who passes an open
+circuit: adaptive mode lets authenticated users through, lockdown
+mode nobody. Only a token whose signature was checked makes a user
+authenticated.
 
 Key exports:
-  LayerResult - result from a single defense layer check
-  LayeredDefense - orchestrates all three layers via
-    check_all_layers()
+  LayerResult - what the layers decided about a request
+  LayeredDefense - orchestrates all three layers via evaluate(),
+    and via check_all_layers() for use without a RateLimiter, which
+    leaves storage failures to the caller
 
 Connects to:
+  budgets.py - builds the budgets of layer 1 and 2 and charges them
   circuit_breaker.py - uses CircuitBreaker for layer 3
   exceptions.py - raises EnhanceYourCalm on rejection
-  types.py - imports DefenseContext, DefenseMode, Layer, others
+  limiter.py - calls evaluate() if the defense is enabled
+  types.py - imports DefenseMode, Layer, others
 """
 
 from __future__ import annotations
@@ -30,13 +35,19 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from fastapi_420.algorithms import create_algorithm
+from fastapi_420.budgets import (
+    budget_owners,
+    build_budgets,
+    charge,
+    tightest,
+)
 from fastapi_420.exceptions import EnhanceYourCalm
 from fastapi_420.types import (
-    DefenseContext,
+    BudgetOwner,
     DefenseMode,
     FingerprintData,
     Layer,
-    RateLimitKey,
+    LimitSource,
     RateLimitResult,
     RateLimitRule,
 )
@@ -46,21 +57,45 @@ if TYPE_CHECKING:
 
     from fastapi_420.config import RateLimiterSettings
     from fastapi_420.defense.circuit_breaker import CircuitBreaker
-    from fastapi_420.storage import Storage
+    from fastapi_420.types import StorageBackend
 
 
 logger = logging.getLogger("fastapi_420")
+
+EVERYONE = "global"
+HEAVY_LOAD_DETAIL = "API is under heavy load. Please try again later."
+PASSED_CIRCUITS = "fastapi_420.passed_circuits"
 
 
 @dataclass
 class LayerResult:
     """
-    Result from a defense layer check
+    What the layers decided, and which one is responsible
     """
     layer: Layer
-    allowed: bool
     result: RateLimitResult
-    should_continue: bool = True
+    detail: str | None = None
+
+    @classmethod
+    def overloaded(
+        cls,
+        retry_after: float,
+        layer: Layer = Layer.GLOBAL,
+    ) -> LayerResult:
+        """
+        Reject a request because everyone together sends too many
+
+        How many the API or an endpoint can take is not a limit of this
+        client, so the client is only told when to come back
+        """
+        return cls(layer, RateLimitResult.overloaded(retry_after), HEAVY_LOAD_DETAIL)
+
+    @property
+    def allowed(self) -> bool:
+        """
+        Check if the request may go on
+        """
+        return self.result.allowed
 
 
 class LayeredDefense:
@@ -73,7 +108,7 @@ class LayeredDefense:
     """
     def __init__(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         settings: RateLimiterSettings,
         circuit_breaker: CircuitBreaker | None = None,
     ) -> None:
@@ -90,227 +125,147 @@ class LayeredDefense:
         rules: list[RateLimitRule],
     ) -> RateLimitResult:
         """
-        Check all defense layers in order
+        Count a request, or raise EnhanceYourCalm if a layer rejects it
+
+        Without rules, DEFAULT_LIMITS apply. If the storage fails, this
+        raises StorageError and leaves the decision to the caller. Only a
+        RateLimiter follows FAIL_OPEN and FALLBACK_TO_MEMORY
         """
-        context = DefenseContext(
+        if not self._settings.ENABLED:
+            return RateLimitResult.unlimited()
+
+        rules = rules or self._settings.get_default_rules()
+        verdict = await self.evaluate(
+            request = request,
             fingerprint = fingerprint,
             endpoint = endpoint,
-            method = request.method,
-            is_authenticated = fingerprint.auth_identifier is not None,
-        )
-
-        layer3_result = await self._check_layer3_global(context)
-        if not layer3_result.allowed:
-            self._log_violation(layer3_result, context)
-            raise EnhanceYourCalm(
-                result = layer3_result.result,
-                message = self._settings.HTTP_420_MESSAGE,
-                detail = "API is under heavy load. Please try again later.",
-            )
-
-        layer2_result = await self._check_layer2_endpoint(context, rules)
-        if not layer2_result.allowed:
-            self._log_violation(layer2_result, context)
-            raise EnhanceYourCalm(
-                result = layer2_result.result,
-                message = self._settings.HTTP_420_MESSAGE,
-                detail = self._settings.HTTP_420_DETAIL,
-            )
-
-        layer1_result = await self._check_layer1_user(context, rules)
-        if not layer1_result.allowed:
-            self._log_violation(layer1_result, context)
-            raise EnhanceYourCalm(
-                result = layer1_result.result,
-                message = self._settings.HTTP_420_MESSAGE,
-                detail = self._settings.HTTP_420_DETAIL,
-            )
-
-        return layer1_result.result
-
-    async def _check_layer1_user(
-        self,
-        context: DefenseContext,
-        rules: list[RateLimitRule],
-    ) -> LayerResult:
-        """
-        Layer 1: Per-user per-endpoint rate limiting
-        """
-        identifier = context.fingerprint.to_composite_key(
-            self._settings.fingerprint.LEVEL
-        )
-
-        worst_result: RateLimitResult | None = None
-
-        for rule in rules:
-            key = RateLimitKey(
-                prefix = self._settings.KEY_PREFIX,
-                version = self._settings.KEY_VERSION,
-                layer = Layer.USER,
-                endpoint = context.endpoint,
-                identifier = identifier,
-                window = rule.window_seconds,
-            ).build()
-
-            result = await self._algorithm.check(
-                storage = self._storage,
-                key = key,
-                rule = rule,
-            )
-
-            if not result.allowed:  # noqa: SIM102
-                if worst_result is None or (result.retry_after
-                                            or 0) > (worst_result.retry_after or 0):
-                    worst_result = result
-
-        if worst_result:
-            return LayerResult(
-                layer = Layer.USER,
-                allowed = False,
-                result = worst_result,
-            )
-
-        return LayerResult(
-            layer = Layer.USER,
-            allowed = True,
-            result = result,
-        )
-
-    async def _check_layer2_endpoint(
-        self,
-        context: DefenseContext,
-        rules: list[RateLimitRule],  # noqa: ARG002
-    ) -> LayerResult:
-        """
-        Layer 2: Per-endpoint global rate limiting
-        """
-        endpoint_rules = self._settings.endpoint_limits.get(
-            context.endpoint,
-            self._settings.get_default_rules()
-        )
-
-        for rule in endpoint_rules:
-            key = RateLimitKey(
-                prefix = self._settings.KEY_PREFIX,
-                version = self._settings.KEY_VERSION,
-                layer = Layer.ENDPOINT,
-                endpoint = context.endpoint,
-                identifier = "global",
-                window = rule.window_seconds,
-            ).build()
-
-            endpoint_rule = RateLimitRule(
-                requests = rule.requests *
-                self._settings.defense.ENDPOINT_LIMIT_MULTIPLIER,
-                window_seconds = rule.window_seconds,
-            )
-
-            result = await self._algorithm.check(
-                storage = self._storage,
-                key = key,
-                rule = endpoint_rule,
-            )
-
-            if not result.allowed:
-                return LayerResult(
-                    layer = Layer.ENDPOINT,
-                    allowed = False,
-                    result = result,
-                )
-
-        return LayerResult(
-            layer = Layer.ENDPOINT,
-            allowed = True,
-            result = result,
-        )
-
-    async def _check_layer3_global(
-        self,
-        context: DefenseContext,
-    ) -> LayerResult:
-        """
-        Layer 3: Global circuit breaker
-        """
-        if self._circuit_breaker is None:
-            return LayerResult(
-                layer = Layer.GLOBAL,
-                allowed = True,
-                result = RateLimitResult(
-                    allowed = True,
-                    limit = 0,
-                    remaining = 0,
-                    reset_after = 0,
-                ),
-            )
-
-        is_allowed = await self._circuit_breaker.check(self._storage)
-
-        if not is_allowed:
-            if self._should_bypass_circuit(context):
-                return LayerResult(
-                    layer = Layer.GLOBAL,
-                    allowed = True,
-                    result = RateLimitResult(
-                        allowed = True,
-                        limit = 0,
-                        remaining = 0,
-                        reset_after = 0,
-                    ),
-                )
-
-            return LayerResult(
-                layer = Layer.GLOBAL,
-                allowed = False,
-                result = RateLimitResult(
-                    allowed = False,
-                    limit = self._circuit_breaker.threshold,
-                    remaining = 0,
-                    reset_after = float(self._circuit_breaker.recovery_time),
-                    retry_after = float(self._circuit_breaker.recovery_time),
-                ),
-            )
-
-        await self._circuit_breaker.record_request(self._storage)
-
-        return LayerResult(
-            layer = Layer.GLOBAL,
-            allowed = True,
-            result = RateLimitResult(
-                allowed = True,
-                limit = self._circuit_breaker.threshold,
-                remaining = max(
-                    0,
-                    self._circuit_breaker.threshold -
-                    self._circuit_breaker.current_state.total_requests_in_window,
-                ),
-                reset_after = float(self._circuit_breaker.window_seconds),
+            rules = rules,
+            budgets = build_budgets(
+                budget_owners(fingerprint,
+                              self._settings),
+                rules,
+                endpoint,
+                LimitSource.DEFENSE,
+                self._settings,
             ),
+            source = LimitSource.DEFENSE,
+            keys = [endpoint],
         )
 
-    def _should_bypass_circuit(self, context: DefenseContext) -> bool:
+        if not verdict.allowed:
+            self._log_violation(verdict, request, fingerprint, endpoint)
+            raise EnhanceYourCalm(
+                result = verdict.result,
+                message = self._settings.HTTP_420_MESSAGE,
+                detail = verdict.detail or self._settings.HTTP_420_DETAIL,
+                include_headers = self._settings.INCLUDE_HEADERS,
+            )
+
+        return verdict.result
+
+    async def evaluate(
+        self,
+        request: Request,
+        fingerprint: FingerprintData,
+        endpoint: str,
+        rules: list[RateLimitRule],
+        budgets: dict[str,
+                      RateLimitRule],
+        source: LimitSource,
+        keys: list[str],
+        declared_by: object | None = None,
+    ) -> LayerResult:
+        """
+        Count a request in every layer, or in none if one rejects it
+
+        The budgets are those of layer 1. They can span several routes,
+        while layer 2 counts what each endpoint gets. The first of the keys
+        that is in ENDPOINT_LIMITS says how much that is.
+
+        The circuit is the exception. It decides before the budgets are
+        looked at, and a request that passes a closed circuit stays
+        counted there even if a budget rejects it, because the circuit
+        measures the load and not what is served
+        """
+        rejection = await self._check_circuit(request, fingerprint)
+        if rejection:
+            return rejection
+
+        defense = self._settings.defense
+        shared_rules = defense.get_endpoint_rules(*keys)
+        multiplier = 1 if shared_rules else defense.ENDPOINT_LIMIT_MULTIPLIER
+
+        everyone = build_budgets(
+            [BudgetOwner(EVERYONE,
+                         multiplier)],
+            shared_rules or rules,
+            endpoint,
+            source,
+            self._settings,
+            Layer.ENDPOINT,
+        )
+        results = await charge(
+            request,
+            declared_by,
+            budgets | everyone,
+            self._algorithm,
+            self._storage,
+        )
+
+        user_result = tightest([results[key] for key in budgets])
+        endpoint_result = tightest([results[key] for key in everyone])
+        if user_result.allowed and not endpoint_result.allowed:
+            return LayerResult.overloaded(
+                endpoint_result.retry_after or endpoint_result.reset_after,
+                Layer.ENDPOINT,
+            )
+
+        return LayerResult(Layer.USER, user_result)
+
+    async def _check_circuit(
+        self,
+        request: Request,
+        fingerprint: FingerprintData,
+    ) -> LayerResult | None:
+        """
+        Return a rejection if the circuit is open for this client
+
+        A route can have several limits, and each of them asks. Only the
+        first one counts the request
+        """
+        breaker = self._circuit_breaker
+        if breaker is None:
+            return None
+
+        passed = request.scope.setdefault(PASSED_CIRCUITS, set())
+        if breaker.counter_key in passed:
+            return None
+
+        if await breaker.check(self._storage):
+            await breaker.record_request(self._storage)
+        elif not self._should_bypass_circuit(fingerprint):
+            return LayerResult.overloaded(breaker.open_for)
+
+        passed.add(breaker.counter_key)
+        return None
+
+    def _should_bypass_circuit(self, fingerprint: FingerprintData) -> bool:
         """
         Determine if request should bypass open circuit
         """
         mode = self._settings.defense.MODE
 
-        if mode == DefenseMode.DISABLED:
-            return True
-
-        if mode == DefenseMode.LOCKDOWN:
-            if self._settings.defense.LOCKDOWN_ALLOW_AUTHENTICATED and context.is_authenticated:
-                return True
-
-            return self._settings.defense.LOCKDOWN_ALLOW_KNOWN_GOOD and context.reputation_score >= 0.9
-
         if mode == DefenseMode.ADAPTIVE:
-            return bool(context.is_authenticated)
+            return fingerprint.auth_verified
 
-        return False
+        return mode == DefenseMode.DISABLED
 
     def _log_violation(
         self,
-        layer_result: LayerResult,
-        context: DefenseContext,
+        verdict: LayerResult,
+        request: Request,
+        fingerprint: FingerprintData,
+        endpoint: str,
     ) -> None:
         """
         Log rate limit violation
@@ -321,11 +276,11 @@ class LayeredDefense:
         logger.warning(
             "Rate limit exceeded",
             extra = {
-                "layer": layer_result.layer.value,
-                "endpoint": context.endpoint,
-                "method": context.method,
-                "is_authenticated": context.is_authenticated,
-                "remaining": layer_result.result.remaining,
-                "reset_after": layer_result.result.reset_after,
+                "layer": verdict.layer.value,
+                "endpoint": endpoint,
+                "method": request.method,
+                "is_authenticated": fingerprint.auth_verified,
+                "remaining": verdict.result.remaining,
+                "reset_after": verdict.result.reset_after,
             },
         )

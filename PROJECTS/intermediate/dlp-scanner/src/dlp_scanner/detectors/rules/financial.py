@@ -8,20 +8,69 @@ import re
 from dlp_scanner.detectors.base import DetectionRule
 
 
-VISA_PATTERN = re.compile(r"\b4[0-9]{3}[-\s]?[0-9]{4}[-\s]?[0-9]{4}[-\s]?[0-9]{4}\b")
+NOT_A_FRACTION: str = r"\b(?<!\d\.)"
+
+VISA_PATTERN = re.compile(
+    NOT_A_FRACTION + r"4[0-9]{3}[-\s]?[0-9]{4}[-\s]?[0-9]{4}[-\s]?[0-9]{4}\b"
+)
 
 MASTERCARD_PATTERN = re.compile(
-    r"\b(?:5[1-5][0-9]{2}|222[1-9]|22[3-9][0-9]|2[3-6][0-9]{2}|27[01][0-9]|2720)"
+    NOT_A_FRACTION +
+    r"(?:5[1-5][0-9]{2}|222[1-9]|22[3-9][0-9]|2[3-6][0-9]{2}|27[01][0-9]|2720)"
     r"[-\s]?[0-9]{4}[-\s]?[0-9]{4}[-\s]?[0-9]{4}\b"
 )
 
-AMEX_PATTERN = re.compile(r"\b3[47][0-9]{2}[-\s]?[0-9]{6}[-\s]?[0-9]{5}\b")
-
-DISCOVER_PATTERN = re.compile(
-    r"\b6(?:011|5[0-9]{2})[-\s]?[0-9]{4}[-\s]?[0-9]{4}[-\s]?[0-9]{4}\b"
+AMEX_PATTERN = re.compile(
+    NOT_A_FRACTION + r"3[47][0-9]{2}[-\s]?[0-9]{6}[-\s]?[0-9]{5}\b"
 )
 
-IBAN_PATTERN = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{4}\d{7}[A-Z0-9]{0,16}\b")
+DISCOVER_PATTERN = re.compile(
+    NOT_A_FRACTION + r"6(?:011|5[0-9]{2})[-\s]?[0-9]{4}[-\s]?[0-9]{4}[-\s]?[0-9]{4}\b"
+)
+
+IBAN_COUNTRIES: dict[int,
+                     str] = {
+                         15: "NO",
+                         16: "BE",
+                         18: "DK FI FK FO GL NL SD",
+                         19: "MK SI",
+                         20: "AT BA EE KZ LT LU MN XK",
+                         21: "CH HR LI LV",
+                         22: "BG BH CR DE GB GE IE ME RS VA",
+                         23: "AE GI IL IQ OM SO TL",
+                         24: "AD CZ ES MD PK RO SA SE SK TN VG",
+                         25: "AO CV GW LY MZ PT ST",
+                         26: "DZ IR IS TR",
+                         27: "BI CF CG CM DJ FR GA GQ GR IT KM MC MG MR SM TD",
+                         28:
+                         "AL AZ BF BJ BY CI CY DO GT HN HU LB MA ML NE NI PL SN SV TG",
+                         29: "BR EG PS QA UA",
+                         30: "JO KW MU YE",
+                         31: "MT SC",
+                         32: "LC",
+                         33: "RU",
+                     }
+
+
+def _build_iban_pattern(countries: dict[int, str]) -> re.Pattern[str]:
+    """
+    Match IBANs without spaces, or printed in groups of four characters
+
+    Every country has one fixed length. Without it, a printed IBAN would seem
+    to go on into the next word.
+    """
+    forms = []
+    for length, codes in countries.items():
+        groups, rest = divmod(length - 4, 4)
+        forms.append(
+            rf"(?:{codes.replace(' ', '|')})\d{{2}}"
+            rf"(?:\s?[A-Z0-9]{{4}}){{{groups}}}" +
+            (rf"\s?[A-Z0-9]{{{rest}}}" if rest else "")
+        )
+    return re.compile(rf"\b(?=[A-Z]{{2}}\d{{2}})(?:{'|'.join(forms)})\b")
+
+
+IBAN_PATTERN = _build_iban_pattern(IBAN_COUNTRIES)
 
 NHS_PATTERN = re.compile(r"\b\d{3}[-\s]?\d{3}[-\s]?\d{4}\b")
 
@@ -46,7 +95,7 @@ def iban_check(value: str) -> bool:
     """
     Validate an IBAN using the mod-97 algorithm
     """
-    cleaned = value.replace(" ", "").upper()
+    cleaned = "".join(value.split()).upper()
     if len(cleaned) < 15 or len(cleaned) > 34:
         return False
 
@@ -172,6 +221,7 @@ FINANCIAL_RULES: list[DetectionRule] = [
         base_score = 0.15,
         context_keywords = NHS_CONTEXT,
         validator = nhs_check,
+        boost_needs_context = True,
         compliance_frameworks = ["GDPR"],
     ),
 ]

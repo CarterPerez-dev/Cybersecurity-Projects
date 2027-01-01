@@ -4,11 +4,17 @@ baseline.go
 
 Baseline snapshot save, load, and diff operations
 
-Saves the current scan findings as a JSON snapshot file. On
-subsequent runs, loads the baseline and computes a diff showing
-only new findings that were not present in the clean snapshot.
-This reduces noise on systems with many legitimate persistence
-entries.
+Saves the current scan findings as a JSON snapshot file, where no
+findings are an empty list and not null. On subsequent runs, loads the
+baseline and computes a diff showing only new findings that were not
+present in the clean snapshot. This reduces noise on systems with many
+legitimate persistence entries.
+
+Paths and evidence can hold any bytes, and JSON can only store valid
+UTF-8. encoding/json writes U+FFFD in place of each byte it cannot
+store, so a finding is compared in that form. A conversion to runes and
+back gives the same result. strings.ToValidUTF8 does not, because it
+replaces neighboring bytes together.
 */
 
 package baseline
@@ -30,6 +36,10 @@ type Snapshot struct {
 func Save(
 	path string, findings []types.Finding, hostname string,
 ) error {
+	if findings == nil {
+		findings = []types.Finding{}
+	}
+
 	snap := Snapshot{
 		Version:  types.Version,
 		Hostname: hostname,
@@ -70,20 +80,36 @@ func Load(path string) (Snapshot, error) {
 func Diff(
 	baseline Snapshot, current []types.Finding,
 ) []types.Finding {
-	known := make(map[string]bool, len(baseline.Findings))
+	known := make(map[findingKey]bool, len(baseline.Findings))
 	for _, f := range baseline.Findings {
-		known[findingKey(f)] = true
+		known[keyOf(f)] = true
 	}
 
 	var newFindings []types.Finding
 	for _, f := range current {
-		if !known[findingKey(f)] {
+		if !known[keyOf(f)] {
 			newFindings = append(newFindings, f)
 		}
 	}
 	return newFindings
 }
 
-func findingKey(f types.Finding) string {
-	return f.Scanner + "|" + f.Path + "|" + f.Title
+type findingKey struct {
+	scanner  string
+	path     string
+	title    string
+	evidence string
+}
+
+func keyOf(f types.Finding) findingKey {
+	return findingKey{
+		scanner:  f.Scanner,
+		path:     asStored(f.Path),
+		title:    f.Title,
+		evidence: asStored(f.Evidence),
+	}
+}
+
+func asStored(text string) string {
+	return string([]rune(text))
 }

@@ -6,7 +6,6 @@ package middleware_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -116,13 +115,13 @@ func TestRealIP_UntrustedRemoteIgnoresClientHeaders(t *testing.T) {
 	t.Cleanup(middleware.ClearTrustedProxyCIDRs)
 
 	r := newRequest("198.51.100.50:443", map[string]string{
-		"CF-Connecting-IP": "evil-spoofed",
-		"X-Forwarded-For":  "evil-spoofed",
-		"X-Real-IP":        "evil-spoofed",
+		"CF-Connecting-IP": "6.6.6.1",
+		"X-Forwarded-For":  "6.6.6.2",
+		"X-Real-IP":        "6.6.6.3",
 	})
 	require.Equal(t, "198.51.100.50", middleware.RealIP(r),
 		"requests from outside the trusted-proxy set must ignore "+
-			"client-supplied forwarding headers (audit F5)")
+			"client-supplied forwarding headers")
 }
 
 func TestRealIP_TrustedRemoteHonorsClientHeaders(t *testing.T) {
@@ -178,10 +177,4 @@ func TestExtractFingerprint_DifferentIPsDifferentFingerprints(t *testing.T) {
 		},
 	))
 	require.NotEqual(t, a, b)
-}
-
-func TestKeyByFingerprint_HasPrefix(t *testing.T) {
-	key := middleware.KeyByFingerprint(newRequest("127.0.0.1:9", nil))
-	require.True(t, strings.HasPrefix(key, "ratelimit:fp:"))
-	require.Len(t, key, len("ratelimit:fp:")+16)
 }

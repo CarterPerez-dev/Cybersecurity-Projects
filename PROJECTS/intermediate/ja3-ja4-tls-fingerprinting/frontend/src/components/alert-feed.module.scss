@@ -64,10 +64,8 @@
 }
 
 .ip {
-  @include truncate;
-
   margin-left: auto;
-  max-width: 60%;
+  overflow-wrap: anywhere;
   font-family: $font-mono;
   font-size: $font-size-3xs;
   color: $volt-soft;

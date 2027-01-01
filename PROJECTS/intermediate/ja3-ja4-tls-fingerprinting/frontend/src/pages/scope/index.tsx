@@ -32,14 +32,17 @@ export function Component(): React.ReactElement {
             the lie they tell.
           </p>
         </div>
-        <StatCluster flowCount={live.flowCount} className={styles.stats} />
+        <StatCluster
+          fingerprintCount={live.fingerprintCount}
+          className={styles.stats}
+        />
       </section>
 
       <section className={styles.grid}>
         <LiveStream
           feed={live.feed}
           connected={live.connected}
-          flowCount={live.flowCount}
+          fingerprintCount={live.fingerprintCount}
           className={styles.live}
         />
         <AnomalyHighlights className={styles.anomaly} />

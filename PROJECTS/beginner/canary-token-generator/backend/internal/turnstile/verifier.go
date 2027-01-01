@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,12 @@ var (
 	ErrVerifyFailed = errors.New("turnstile: verification failed")
 	ErrEmptyToken   = errors.New("turnstile: empty response token")
 )
+
+var visitorErrorCodes = []string{
+	"missing-input-response",
+	"invalid-input-response",
+	"timeout-or-duplicate",
+}
 
 type RedisClient interface {
 	Get(ctx context.Context, key string) *redis.StringCmd
@@ -141,8 +148,16 @@ func (v *Verifier) callSiteverify(ctx context.Context, token string) error {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return fmt.Errorf("turnstile: decode response: %w", err)
 	}
-	if !body.Success {
-		return fmt.Errorf("%w: %v", ErrVerifyFailed, body.ErrorCodes)
+	if body.Success {
+		return nil
 	}
-	return nil
+	for _, code := range body.ErrorCodes {
+		if !slices.Contains(visitorErrorCodes, code) {
+			return fmt.Errorf(
+				"turnstile: siteverify could not check: %v",
+				body.ErrorCodes,
+			)
+		}
+	}
+	return fmt.Errorf("%w: %v", ErrVerifyFailed, body.ErrorCodes)
 }

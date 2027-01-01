@@ -4,73 +4,119 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
-	"strings"
 )
 
+type Alert struct {
+	Pending bool
+	KEV     bool
+}
+
+func (s *Store) WatchingSince(now int64) (int64, error) {
+	var since int64
+	if err := s.db.QueryRow(`
+		INSERT INTO watch_state (id, started_at) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET started_at = MIN(started_at, excluded.started_at)
+		RETURNING started_at`, now,
+	).Scan(&since); err != nil {
+		return 0, fmt.Errorf("watching since: %w", err)
+	}
+	return since, nil
+}
+
 func (s *Store) NewlyFetchedClusters(sinceFetched int64) ([]DigestCluster, error) {
-	ids, err := s.clusterIDsFetchedSince(sinceFetched)
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	byID, order, err := s.clusterRowsByID(ids)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.digestAttachArticles(byID); err != nil {
-		return nil, err
-	}
-	if err := s.digestAttachCVEs(byID); err != nil {
-		return nil, err
-	}
-	out := make([]DigestCluster, 0, len(order))
-	for _, id := range order {
-		out = append(out, *byID[id])
-	}
-	return out, nil
+	return s.digest(`
+		SELECT id, cluster_key, size, first_seen, last_seen
+		FROM clusters
+		WHERE id IN (
+			SELECT cm.cluster_id
+			FROM cluster_members cm
+			JOIN articles a ON a.id = cm.article_id
+			WHERE a.fetched_at >= ?
+		)
+		ORDER BY id`, sinceFetched)
 }
 
-func (s *Store) clusterIDsFetchedSince(sinceFetched int64) ([]int64, error) {
-	rows, err := s.db.Query(`
-		SELECT DISTINCT cm.cluster_id
-		FROM cluster_members cm
-		JOIN articles a ON a.id = cm.article_id
-		WHERE a.fetched_at >= ?
-		ORDER BY cm.cluster_id`, sinceFetched)
+func (s *Store) Alerts() (map[int64]Alert, error) {
+	rows, err := s.db.Query(`SELECT article_id, pending, kev FROM watch_alerts`)
 	if err != nil {
-		return nil, fmt.Errorf("newly fetched clusters: %w", err)
+		return nil, fmt.Errorf("alerts: %w", err)
 	}
 	defer rows.Close()
-	var ids []int64
+	out := make(map[int64]Alert)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("newly fetched clusters: scan: %w", err)
+		var articleID int64
+		var a Alert
+		if err := rows.Scan(&articleID, &a.Pending, &a.KEV); err != nil {
+			return nil, fmt.Errorf("alerts: scan: %w", err)
 		}
-		ids = append(ids, id)
+		out[articleID] = a
 	}
-	return ids, rows.Err()
+	return out, rows.Err()
 }
 
-func (s *Store) clusterRowsByID(ids []int64) (map[int64]*DigestCluster, []int64, error) {
-	if len(ids) == 0 {
-		return map[int64]*DigestCluster{}, nil, nil
+func (s *Store) SaveAlerts(byArticle map[int64]Alert) error {
+	if len(byArticle) == 0 {
+		return nil
 	}
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	query := `SELECT id, cluster_key, size, first_seen, last_seen FROM clusters WHERE id IN (` +
-		strings.Join(placeholders, ",") + `) ORDER BY id`
-	rows, err := s.db.Query(query, args...)
+	err := s.inTx(context.Background(), func(tx *sql.Tx) error {
+		for id, a := range byArticle {
+			if _, err := tx.Exec(`
+				INSERT INTO watch_alerts (article_id, pending, kev) VALUES (?, ?, ?)
+				ON CONFLICT(article_id) DO UPDATE SET pending = excluded.pending, kev = excluded.kev`,
+				id, boolToInt(a.Pending), boolToInt(a.KEV),
+			); err != nil {
+				return err
+			}
+		}
+		return keepOneWaitingAlertPerStory(tx)
+	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("cluster rows by id: %w", err)
+		return fmt.Errorf("save alerts: %w", err)
 	}
-	defer rows.Close()
-	return scanClusterRows(rows)
+	return nil
+}
+
+func (s *Store) DropExpiredAlerts() (int, error) {
+	res, err := s.db.Exec(`
+		DELETE FROM watch_alerts
+		WHERE pending = 1 AND article_id NOT IN (SELECT article_id FROM cluster_members)`)
+	if err != nil {
+		return 0, fmt.Errorf("drop expired alerts: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("drop expired alerts: %w", err)
+	}
+	return int(n), nil
+}
+
+func keepOneWaitingAlertPerStory(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		DELETE FROM watch_alerts
+		WHERE pending = 1
+		  AND article_id IN (SELECT article_id FROM cluster_members)
+		  AND article_id NOT IN (SELECT MAX(article_id) FROM cluster_members GROUP BY cluster_id)`)
+	if err != nil {
+		return fmt.Errorf("keep one waiting alert per story: %w", err)
+	}
+	return nil
+}
+
+func shareAlertsWithinClusters(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		INSERT INTO watch_alerts (article_id, pending, kev)
+		SELECT member.article_id, MIN(w.pending), MAX(w.kev)
+		FROM cluster_members member
+		JOIN cluster_members alerted ON alerted.cluster_id = member.cluster_id
+		JOIN watch_alerts w ON w.article_id = alerted.article_id
+		WHERE true
+		GROUP BY member.article_id
+		ON CONFLICT(article_id) DO UPDATE SET pending = excluded.pending, kev = excluded.kev`)
+	if err != nil {
+		return fmt.Errorf("share alerts: %w", err)
+	}
+	return keepOneWaitingAlertPerStory(tx)
 }

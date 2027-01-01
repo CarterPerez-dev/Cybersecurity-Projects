@@ -2,20 +2,19 @@
 // EarthquakePanel.tsx
 
 import { useEffect, useRef, useState } from 'react'
-import { useEarthquakeData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import { useCollectorStatus, useEarthquakeData } from '@/api/hooks'
 import styles from './EarthquakePanel.module.scss'
 import { Panel } from './Panel'
 
 const QUAKE_ROW_LIMIT = 8
 const FLASH_DURATION_MS = 600
-const STALE_AFTER_MS = 600_000
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
 const HOURS_PER_DAY = 24
 
 export function EarthquakePanel(): React.ReactElement {
   const { items } = useEarthquakeData()
+  const { isStale, lastTickAt } = useCollectorStatus('usgs')
   const seenIds = useRef<Set<string>>(new Set())
   const [flashIds, setFlashIds] = useState<Set<string>>(new Set())
 
@@ -39,12 +38,6 @@ export function EarthquakePanel(): React.ReactElement {
 
   const recent = items.slice(0, QUAKE_ROW_LIMIT)
   const now = Date.now()
-
-  const lastTickAt = useFreshness((s) => s.ts.quake)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel

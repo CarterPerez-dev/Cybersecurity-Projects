@@ -4,6 +4,7 @@
 // ===================
 
 import { z } from 'zod'
+import { REPORT_CONSTRAINTS } from '@/config'
 import { Severity } from './program.types'
 
 export const ReportStatus = {
@@ -41,16 +42,20 @@ export const attachmentSchema = z.object({
   size_bytes: z.number(),
 })
 
-export const reportSchema = z.object({
+export const commentListSchema = z.object({
+  items: z.array(commentSchema),
+  total: z.number(),
+  page: z.number(),
+  size: z.number(),
+})
+
+export const reportSummarySchema = z.object({
   id: z.string().uuid(),
   created_at: z.string().datetime(),
   updated_at: z.string().datetime().nullable(),
   program_id: z.string().uuid(),
   researcher_id: z.string().uuid(),
   title: z.string(),
-  description: z.string(),
-  steps_to_reproduce: z.string().nullable(),
-  impact: z.string().nullable(),
   severity_submitted: z.nativeEnum(Severity),
   severity_final: z.nativeEnum(Severity).nullable(),
   status: z.nativeEnum(ReportStatus),
@@ -63,13 +68,18 @@ export const reportSchema = z.object({
   disclosed_at: z.string().datetime().nullable(),
 })
 
+export const reportSchema = reportSummarySchema.extend({
+  description: z.string(),
+  steps_to_reproduce: z.string().nullable(),
+  impact: z.string().nullable(),
+})
+
 export const reportDetailSchema = reportSchema.extend({
-  comments: z.array(commentSchema),
   attachments: z.array(attachmentSchema),
 })
 
 export const reportListSchema = z.object({
-  items: z.array(reportSchema),
+  items: z.array(reportSummarySchema),
   total: z.number(),
   page: z.number(),
   size: z.number(),
@@ -84,37 +94,49 @@ export const reportStatsSchema = z.object({
 
 export const reportCreateSchema = z.object({
   program_id: z.string().uuid(),
-  title: z.string().min(1).max(500),
-  description: z.string().min(1),
-  steps_to_reproduce: z.string().optional(),
-  impact: z.string().optional(),
+  title: z.string().min(1).max(REPORT_CONSTRAINTS.TITLE_MAX_LENGTH),
+  description: z.string().min(1).max(REPORT_CONSTRAINTS.DESCRIPTION_MAX_LENGTH),
+  steps_to_reproduce: z
+    .string()
+    .max(REPORT_CONSTRAINTS.STEPS_MAX_LENGTH)
+    .optional(),
+  impact: z.string().max(REPORT_CONSTRAINTS.IMPACT_MAX_LENGTH).optional(),
   severity_submitted: z.nativeEnum(Severity).default(Severity.MEDIUM),
 })
 
 export const reportUpdateSchema = z.object({
-  title: z.string().min(1).max(500).optional(),
-  description: z.string().min(1).optional(),
-  steps_to_reproduce: z.string().optional(),
-  impact: z.string().optional(),
+  title: z.string().min(1).max(REPORT_CONSTRAINTS.TITLE_MAX_LENGTH).optional(),
+  description: z
+    .string()
+    .min(1)
+    .max(REPORT_CONSTRAINTS.DESCRIPTION_MAX_LENGTH)
+    .optional(),
+  steps_to_reproduce: z
+    .string()
+    .max(REPORT_CONSTRAINTS.STEPS_MAX_LENGTH)
+    .optional(),
+  impact: z.string().max(REPORT_CONSTRAINTS.IMPACT_MAX_LENGTH).optional(),
   severity_submitted: z.nativeEnum(Severity).optional(),
 })
 
 export const reportTriageSchema = z.object({
   status: z.nativeEnum(ReportStatus).optional(),
-  severity_final: z.nativeEnum(Severity).optional(),
-  cvss_score: z.number().min(0).max(10).optional(),
-  cwe_id: z.string().max(20).optional(),
-  bounty_amount: z.number().min(0).optional(),
-  duplicate_of_id: z.string().uuid().optional(),
+  severity_final: z.nativeEnum(Severity).nullable().optional(),
+  cvss_score: z.number().min(0).max(10).nullable().optional(),
+  cwe_id: z.string().max(20).nullable().optional(),
+  bounty_amount: z.number().min(0).nullable().optional(),
+  duplicate_of_id: z.string().uuid().nullable().optional(),
 })
 
 export const commentCreateSchema = z.object({
-  content: z.string().min(1),
+  content: z.string().min(1).max(REPORT_CONSTRAINTS.COMMENT_MAX_LENGTH),
   is_internal: z.boolean().default(false),
 })
 
 export type Comment = z.infer<typeof commentSchema>
+export type CommentList = z.infer<typeof commentListSchema>
 export type Attachment = z.infer<typeof attachmentSchema>
+export type ReportSummary = z.infer<typeof reportSummarySchema>
 export type Report = z.infer<typeof reportSchema>
 export type ReportDetail = z.infer<typeof reportDetailSchema>
 export type ReportList = z.infer<typeof reportListSchema>
@@ -140,6 +162,10 @@ export const isValidReportStats = (data: unknown): data is ReportStats => {
   return reportStatsSchema.safeParse(data).success
 }
 
+export const isValidCommentList = (data: unknown): data is CommentList => {
+  return commentListSchema.safeParse(data).success
+}
+
 export const REPORT_STATUS_LABELS: Record<ReportStatus, string> = {
   new: 'New',
   triaging: 'Triaging',
@@ -162,6 +188,35 @@ export const REPORT_STATUS_COLORS: Record<ReportStatus, string> = {
   not_applicable: '#6b7280',
   resolved: '#22c55e',
   disclosed: '#10b981',
+}
+
+// The server refuses every other step, see NEXT_STATUSES in backend/app/report/Report.py
+export const NEXT_REPORT_STATUSES: Record<ReportStatus, ReportStatus[]> = {
+  new: [ReportStatus.TRIAGING],
+  triaging: [
+    ReportStatus.NEEDS_MORE_INFO,
+    ReportStatus.ACCEPTED,
+    ReportStatus.DUPLICATE,
+    ReportStatus.INFORMATIVE,
+    ReportStatus.NOT_APPLICABLE,
+  ],
+  needs_more_info: [ReportStatus.TRIAGING],
+  accepted: [ReportStatus.RESOLVED],
+  duplicate: [],
+  informative: [],
+  not_applicable: [],
+  resolved: [ReportStatus.DISCLOSED],
+  disclosed: [],
+}
+
+export const getCommentAuthor = (
+  comment: Comment,
+  report: Report,
+  readerId: string | undefined
+): string => {
+  if (comment.author_id === readerId) return 'You'
+  if (comment.author_id === report.researcher_id) return 'Researcher'
+  return 'Program team'
 }
 
 export const isOpenStatus = (status: ReportStatus): boolean => {

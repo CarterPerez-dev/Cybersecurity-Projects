@@ -5,15 +5,21 @@
 
 import { useState } from 'react'
 import { LuPencil, LuTrash2, LuX } from 'react-icons/lu'
+import { toast } from 'sonner'
 import {
   useAdminCreateUser,
   useAdminDeleteUser,
   useAdminUpdateUser,
   useAdminUsers,
 } from '@/api/hooks'
-import type { UserResponse } from '@/api/types'
-import { UserRole } from '@/api/types'
-import { PAGINATION } from '@/config'
+import {
+  ASSIGNABLE_ROLE_LABELS,
+  adminUserCreateRequestSchema,
+  adminUserUpdateRequestSchema,
+  type UserResponse,
+  UserRole,
+} from '@/api/types'
+import { PAGINATION, PASSWORD_HINT } from '@/config'
 import styles from './admin.module.scss'
 
 type ModalState =
@@ -26,7 +32,7 @@ export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
   const [modal, setModal] = useState<ModalState>({ type: 'closed' })
 
-  const { data, isLoading } = useAdminUsers({
+  const { data, isLoading, error } = useAdminUsers({
     page,
     size: PAGINATION.DEFAULT_SIZE,
   })
@@ -35,29 +41,39 @@ export function Component(): React.ReactElement {
   const deleteUser = useAdminDeleteUser()
 
   const handleCreate = (formData: FormData): void => {
-    const email = formData.get('email') as string
-    const password = formData.get('password') as string
-    const fullName = (formData.get('fullName') as string) || undefined
-    const role = formData.get('role') as UserRole
-    const isActive = formData.get('isActive') === 'on'
+    const result = adminUserCreateRequestSchema.safeParse({
+      email: formData.get('email'),
+      password: formData.get('password'),
+      full_name: formData.get('fullName') || undefined,
+      role: formData.get('role'),
+      is_active: formData.get('isActive') === 'on',
+    })
 
-    createUser.mutate(
-      { email, password, full_name: fullName, role, is_active: isActive },
-      { onSuccess: () => setModal({ type: 'closed' }) }
-    )
+    if (!result.success) {
+      toast.error(result.error.issues[0].message)
+      return
+    }
+
+    createUser.mutate(result.data, {
+      onSuccess: () => setModal({ type: 'closed' }),
+    })
   }
 
   const handleUpdate = (userId: string, formData: FormData): void => {
-    const email = formData.get('email') as string
-    const fullName = (formData.get('fullName') as string) || undefined
-    const role = formData.get('role') as UserRole
-    const isActive = formData.get('isActive') === 'on'
+    const result = adminUserUpdateRequestSchema.safeParse({
+      email: formData.get('email'),
+      full_name: String(formData.get('fullName')).trim() || null,
+      role: formData.get('role'),
+      is_active: formData.get('isActive') === 'on',
+    })
+
+    if (!result.success) {
+      toast.error(result.error.issues[0].message)
+      return
+    }
 
     updateUser.mutate(
-      {
-        id: userId,
-        data: { email, full_name: fullName, role, is_active: isActive },
-      },
+      { id: userId, data: result.data },
       { onSuccess: () => setModal({ type: 'closed' }) }
     )
   }
@@ -92,6 +108,10 @@ export function Component(): React.ReactElement {
 
         <div className={styles.tableBody}>
           {isLoading && <div className={styles.loading}>Loading...</div>}
+
+          {error && !data && (
+            <div className={styles.error}>Failed to load users</div>
+          )}
 
           {!isLoading && data?.items.length === 0 && (
             <div className={styles.empty}>No users found</div>
@@ -190,6 +210,7 @@ export function Component(): React.ReactElement {
             </div>
             <form
               className={styles.form}
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault()
                 handleCreate(new FormData(e.currentTarget))
@@ -217,8 +238,8 @@ export function Component(): React.ReactElement {
                   type="password"
                   className={styles.input}
                   required
-                  minLength={8}
                 />
+                <span className={styles.hint}>{PASSWORD_HINT}</span>
               </div>
               <div className={styles.field}>
                 <label className={styles.label} htmlFor="fullName">
@@ -236,8 +257,13 @@ export function Component(): React.ReactElement {
                   Role
                 </label>
                 <select id="role" name="role" className={styles.select}>
-                  <option value={UserRole.USER}>User</option>
-                  <option value={UserRole.ADMIN}>Admin</option>
+                  {Object.entries(ASSIGNABLE_ROLE_LABELS).map(
+                    ([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
               <label className={styles.checkbox}>
@@ -287,6 +313,7 @@ export function Component(): React.ReactElement {
             </div>
             <form
               className={styles.form}
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault()
                 handleUpdate(modal.user.id, new FormData(e.currentTarget))
@@ -327,8 +354,13 @@ export function Component(): React.ReactElement {
                   className={styles.select}
                   defaultValue={modal.user.role}
                 >
-                  <option value={UserRole.USER}>User</option>
-                  <option value={UserRole.ADMIN}>Admin</option>
+                  {Object.entries(ASSIGNABLE_ROLE_LABELS).map(
+                    ([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
               <label className={styles.checkbox}>

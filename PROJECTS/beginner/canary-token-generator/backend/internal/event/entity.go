@@ -17,11 +17,12 @@ const (
 	NotifySent    NotifyStatus = "sent"
 	NotifyFailed  NotifyStatus = "failed"
 	NotifyDeduped NotifyStatus = "deduped"
+	NotifyMuted   NotifyStatus = "muted"
 )
 
 func (s NotifyStatus) Valid() bool {
 	switch s {
-	case NotifyPending, NotifySent, NotifyFailed, NotifyDeduped:
+	case NotifyPending, NotifySent, NotifyFailed, NotifyDeduped, NotifyMuted:
 		return true
 	}
 	return false
@@ -39,6 +40,7 @@ type Event struct {
 	GeoCity      *string         `db:"geo_city"      json:"geo_city"`
 	GeoASN       *int            `db:"geo_asn"       json:"geo_asn"`
 	GeoASNOrg    *string         `db:"geo_asn_org"   json:"geo_asn_org"`
+	GeoSource    *string         `db:"geo_source"    json:"geo_source"`
 	Extra        json.RawMessage `db:"extra"         json:"extra"`
 	NotifyStatus NotifyStatus    `db:"notify_status" json:"notify_status"`
 	NotifiedAt   *time.Time      `db:"notified_at"   json:"notified_at"`
@@ -49,6 +51,7 @@ func (e *Event) AttachGeoIP(l geoip.Lookup) {
 	e.GeoRegion = nonEmptyPtr(l.Region)
 	e.GeoCity = nonEmptyPtr(l.City)
 	e.GeoASNOrg = nonEmptyPtr(l.ASNOrg)
+	e.GeoSource = nonEmptyPtr(l.Source)
 	if l.ASN > 0 {
 		asn := l.ASN
 		e.GeoASN = &asn

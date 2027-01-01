@@ -4,18 +4,21 @@
 # Development Dockerfile for the FastAPI backend
 #
 # Based on python:3.14-slim with uv from the astral-sh
-# image. Installs build-essential, libpq-dev, curl and git,
-# then installs the dev and ml extras at the versions pinned
-# in uv.lock. Copies the backend source and entrypoint
-# script, installs the project in editable mode, creates the
-# model data directory, and runs uvicorn with --reload for
-# live code changes. Connects to dev.compose.yml,
-# entrypoint.sh
+# image. Installs build-essential, libpq-dev, and curl,
+# then installs the dev and ml extras at the versions and
+# from the sources in uv.lock into /opt/venv, outside of the
+# directories that dev.compose.yml mounts. Copies the backend
+# source and entrypoint script, installs the project in
+# editable mode, creates the model data directory, and runs
+# uvicorn with --reload for live code changes. Connects to
+# dev.compose.yml, entrypoint.sh
 
 FROM python:3.14-slim
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
 
@@ -25,17 +28,15 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
-    curl \
-    git && \
+    curl && \
     rm -rf /var/lib/apt/lists/*
 
 COPY backend/pyproject.toml backend/uv.lock ./
-RUN uv export --frozen --no-emit-project --extra dev --extra ml -o /tmp/requirements.txt && \
-    uv pip install --system -r /tmp/requirements.txt
+RUN uv sync --frozen --no-cache --extra dev --extra ml --no-install-project
 
 COPY backend/ .
 COPY infra/docker/entrypoint.sh /entrypoint.sh
-RUN uv pip install --system --no-deps -e . && \
+RUN uv sync --frozen --no-cache --extra dev --extra ml && \
     chmod +x /entrypoint.sh && \
     mkdir -p /app/data/models
 

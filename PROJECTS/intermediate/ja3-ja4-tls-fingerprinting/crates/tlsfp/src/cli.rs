@@ -1,7 +1,8 @@
 // ©AngelaMos | 2026
 // cli.rs
 
-use std::io::Write as _;
+use std::collections::BTreeMap;
+use std::io::{BufWriter, StdoutLock, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -9,16 +10,28 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
-use tlsfp_core::{FingerprintEvent, PcapFileSource, Pipeline, PipelineConfig, SourceError};
+use tlsfp_core::{
+    Counters, FingerprintEvent, PacketSource as _, PcapFileSource, Pipeline, PipelineConfig,
+    Printable, SourceError,
+};
 
+use crate::checks::{Checks, open_to_read, open_to_write};
 use crate::live::{DEFAULT_BPF_FILTER, LiveConfig, LiveSource};
 use crate::report::ReportBuilder;
 use crate::serve::{self, ServeConfig, Source};
-use tlsfp_intel::{Alert, FpKind, IntelStore, MatchReport, MatchStrength, default_db_path};
+use crate::shutdown::ShutdownRequests;
+use tlsfp_intel::{
+    Alert, FpKind, ImportSummary, IntelReader, IntelStore, LIST_URL, MatchReport, default_db_path,
+    is_read_only,
+};
 
 /// How many alerts `intel alerts` shows when no count is given, and the floor a
 /// zero or negative count is raised to.
 const DEFAULT_ALERT_LIMIT: i64 = 50;
+
+/// How many columns the report of an import names, and how much of each name.
+const MAX_COLUMNS: usize = 5;
+const MAX_COLUMN_NAME: usize = 40;
 
 /// JA3/JA4 TLS fingerprinting tool.
 ///
@@ -73,16 +86,16 @@ pub enum Command {
     /// Capture live from a network interface and fingerprint in real time.
     ///
     /// Live capture opens a raw socket, which an unprivileged user cannot
-    /// do. Rather than running the whole tool as root, grant the binary the
-    /// two capabilities libpcap needs:
+    /// do. Under sudo the whole tool runs as root until it ends, so grant
+    /// the binary the one capability it needs instead:
     ///
-    ///   sudo setcap cap_net_raw,cap_net_admin=eip "$(command -v tlsfp)"
+    ///   sudo setcap cap_net_raw=eip "$(command -v tlsfp)"
     ///
-    /// cap_net_raw opens the capture socket, cap_net_admin covers
-    /// promiscuous mode, and =eip marks both permitted, inheritable, and
-    /// effective when the binary runs. File capabilities live on the binary
-    /// itself, so repeat the grant after every rebuild, and point it at
-    /// target/debug/tlsfp or target/release/tlsfp when running from cargo.
+    /// It covers promiscuous mode as well, and =eip marks it permitted,
+    /// inheritable, and effective when the binary runs. File capabilities
+    /// live on the binary itself, so repeat the grant after every rebuild,
+    /// and point it at target/debug/tlsfp or target/release/tlsfp when
+    /// running from cargo.
     ///
     /// The default --filter keeps all TCP (TLS lives on any port, JA4T
     /// wants the SYNs) plus UDP 443 for QUIC, and drops everything else in
@@ -90,11 +103,12 @@ pub enum Command {
     ///
     ///   tlsfp live eth0 --filter "tcp port 443"
     ///
-    /// Stop with ctrl-c: the first one drains and prints final counters, a
-    /// second one exits immediately.
+    /// Stop with ctrl-c or SIGTERM: the first one drains and prints final
+    /// counters, a second one exits immediately.
     #[command(verbatim_doc_comment)]
     Live {
-        /// Interface name, for example eth0, or any for every interface.
+        /// Interface name, for example eth0, or any for all of them. On any
+        /// there is no promiscuous mode, so name the one a mirror port feeds.
         interface: String,
 
         /// Emit one JSON object per event instead of readable lines.
@@ -141,7 +155,8 @@ pub enum Command {
         #[arg(long)]
         db: Option<PathBuf>,
 
-        /// Directory of built dashboard assets to serve.
+        /// Directory of the built dashboard, which `just build-frontend` makes
+        /// in a clone of the repository. Without it only the API works.
         #[arg(long, default_value = "frontend/dist")]
         web: PathBuf,
 
@@ -181,15 +196,19 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 pub enum IntelCommand {
     /// Create the database if needed and load the three bundled feeds.
+    ///
+    /// Once is enough. When the program is updated, the first command that may
+    /// write to the database loads the feeds of the new version.
     Seed {
         /// Path to the intelligence database, defaulting to the data directory.
         #[arg(long)]
         db: Option<PathBuf>,
     },
 
-    /// Import a ja4db.com JSON export, validating every record on the way in.
+    /// Import FoxIO's list of fingerprints, checking every value on the way in.
+    #[command(long_about = import_help())]
     Import {
-        /// Path to the JSON file, or - to read standard input.
+        /// Path to the list, or - to read standard input.
         path: PathBuf,
 
         /// Path to the intelligence database, defaulting to the data directory.
@@ -239,6 +258,32 @@ pub enum IntelCommand {
         #[arg(long)]
         db: Option<PathBuf>,
     },
+}
+
+/// The help of `tlsfp intel import`, with the address that the importer itself
+/// puts on record for the list.
+fn import_help() -> String {
+    format!(
+        "\
+Import FoxIO's list of fingerprints, checking every value on the way in.
+
+The list names a few dozen browsers, libraries, devices, operating systems,
+and malware families. It is a download:
+
+  curl -fsSLo ja4plus-mapping.csv \\
+    {LIST_URL} &&
+    tlsfp intel import ja4plus-mapping.csv
+
+A JSON array of records with the field names of ja4db is read as well, such as a
+dump of that database. The content tells which of the two it is, not the name of
+the file.
+
+Importing the list again replaces the copy that is on record. A dump only
+replaces what is on record from ja4db about the fingerprints in it. Either way
+the import says how many entries are gone. If a dump is in several parts, join
+them first: the last part that has a fingerprint replaces what the others say
+about it."
+    )
 }
 
 impl Cli {
@@ -326,11 +371,29 @@ impl IntelCommand {
     }
 }
 
+/// Prints what a command has to say to stdout.
+///
+/// Everything a command prints goes through a writer and not through `println!`,
+/// which panics when the output is piped into a program that stops reading.
+fn print(write: impl FnOnce(&mut BufWriter<StdoutLock>) -> std::io::Result<()>) -> Result<()> {
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    write(&mut out)
+        .and_then(|()| out.flush())
+        .context("writing to stdout")
+}
+
+/// Writes one value as indented JSON, for the commands that print a single one.
+fn write_json(out: &mut impl std::io::Write, value: &impl serde::Serialize) -> std::io::Result<()> {
+    serde_json::to_writer_pretty(&mut *out, value)?;
+    writeln!(out)
+}
+
 /// Fingerprints a capture file and prints one event per line on stdout.
 ///
 /// The summary goes to the log rather than stdout so that piping the output
 /// into a tool sees only events, while a human still learns how much of the
-/// capture was readable and whether the file was cut short mid packet.
+/// capture was readable and whether the file was cut short mid packet. Once an
+/// event cannot be written, the rest of the capture is not read.
 #[allow(clippy::fn_params_excessive_bools)]
 fn run_pcap(
     path: &Path,
@@ -346,34 +409,45 @@ fn run_pcap(
     }
     let mut source = PcapFileSource::open(path)
         .with_context(|| format!("cannot open capture {}", path.display()))?;
-    let mut store = open_for_run(intel, detect, db)?;
+    let mut checks = open_for_run(intel, detect, db)?;
     let mut pipeline = Pipeline::new(PipelineConfig::default());
 
-    let stdout = std::io::stdout().lock();
-    let mut out = std::io::BufWriter::new(stdout);
-    let mut write_failure: Option<std::io::Error> = None;
-    pipeline.run(&mut source, |event| {
-        if write_failure.is_some() {
-            return;
+    let mut out = BufWriter::new(std::io::stdout().lock());
+    let mut written = Ok(());
+    while let Some(frame) = source.next_frame()? {
+        pipeline.feed(&frame, &mut |event| {
+            if written.is_err() {
+                return;
+            }
+            let (reports, alerts) = checks.run(&event);
+            let alerts = alerts.unwrap_or_default();
+            written = write_event(&mut out, &event, reports, alerts, json);
+        });
+        if written.is_err() {
+            break;
         }
-        let reports = if intel {
-            enrich(store.as_ref(), &event)
-        } else {
-            Vec::new()
-        };
-        let alerts = detect_event(store.as_mut(), detect, &event);
-        if let Err(error) = write_event(&mut out, &event, reports, alerts, json) {
-            write_failure = Some(error);
-        }
-    })?;
-    if let Some(error) = write_failure {
-        return Err(anyhow::Error::from(error).context("writing events to stdout"));
     }
-    out.flush().context("flushing events to stdout")?;
+    written
+        .and_then(|()| out.flush())
+        .context("writing events to stdout")?;
+    pipeline.finish();
 
-    let counters = pipeline.counters();
+    log_counters(pipeline.counters(), "capture processed");
+    if source.truncated() {
+        tracing::warn!("capture file ended mid packet; the tail was not read");
+    }
+    checks.conclude()
+}
+
+/// Logs what a finished run read and, field by field, what it could not.
+fn log_counters(counters: &Counters, outcome: &str) {
     tracing::info!(
         frames = counters.frames,
+        frames_skipped = counters.frames_skipped(),
+        skipped_malformed = counters.skipped_malformed,
+        skipped_not_ip = counters.skipped_not_ip,
+        skipped_not_transport = counters.skipped_not_transport,
+        skipped_unsupported_link_type = counters.skipped_unsupported_link_type,
         tcp_segments = counters.tcp_segments,
         udp_datagrams = counters.udp_datagrams,
         events = counters.events,
@@ -384,13 +458,14 @@ fn run_pcap(
         tls_handshakes = counters.tls_handshakes_fingerprinted,
         unfinished_tls_streams = counters.unfinished_tls_streams,
         tls_miss_rate = counters.tls_miss_rate(),
+        streams_headless = counters.streams_headless,
+        streams_capped = counters.streams_capped,
+        http_gaps = counters.http_gaps,
+        http_heads_unread = counters.http_heads_unread,
+        segments_clipped = counters.segments_clipped,
         segments_dropped = counters.segments_dropped,
-        "capture processed"
+        "{outcome}"
     );
-    if source.truncated() {
-        tracing::warn!("capture file ended mid packet; the tail was not read");
-    }
-    Ok(())
 }
 
 /// Reads a whole capture and prints one forensic summary instead of a stream
@@ -406,34 +481,39 @@ fn run_pcap(
 fn run_pcap_report(path: &Path, json: bool, top: usize, db: Option<&Path>) -> Result<()> {
     let mut source = PcapFileSource::open(path)
         .with_context(|| format!("cannot open capture {}", path.display()))?;
-    let mut store = open_for_report(db)?;
-    let enabled = store.is_some();
+    let mut checks = open_for_report(db)?;
+    let held = checks.ask(IntelStore::stats)?;
     let mut pipeline = Pipeline::new(PipelineConfig::default());
-    let mut builder = ReportBuilder::new(&path.display().to_string());
+    let mut builder = ReportBuilder::new(
+        &path.display().to_string(),
+        held.map(|stats| stats.total),
+        checks.detects(),
+    );
 
     let started = Instant::now();
     pipeline.run(&mut source, |event| {
-        let reports = if enabled {
-            enrich(store.as_ref(), &event)
-        } else {
-            Vec::new()
-        };
-        let alerts = detect_event(store.as_mut(), enabled, &event);
-        builder.observe(&event, &reports, &alerts);
+        let (reports, alerts) = checks.run(&event);
+        builder.observe(&event, &reports, alerts.as_deref());
     })?;
     let elapsed = started.elapsed();
 
-    let report = builder.finish(*pipeline.counters(), source.truncated(), elapsed, top);
-    let stdout = std::io::stdout().lock();
-    let mut out = std::io::BufWriter::new(stdout);
-    if json {
-        serde_json::to_writer_pretty(&mut out, &report).context("writing report as JSON")?;
-        writeln!(out).context("writing report as JSON")?;
-    } else {
-        write!(out, "{}", report.render_text()).context("writing report")?;
+    let span = builder.span();
+    let mut report = builder.finish(*pipeline.counters(), source.truncated(), elapsed, top);
+    report.failed_lookups = checks.failed_lookups();
+    report.failed_detections = checks.failed_detections();
+    if let Some((from, to)) = span {
+        let on_record = checks.ask(|store| store.alerts_between(from, to))?;
+        let on_record = on_record.unwrap_or_default();
+        report.alerts.recorded_earlier = on_record.saturating_sub(report.alerts.total);
     }
-    out.flush().context("flushing the report to stdout")?;
-    Ok(())
+    print(|out| {
+        if json {
+            write_json(out, &report)
+        } else {
+            out.write_all(report.render_text().as_bytes())
+        }
+    })?;
+    checks.conclude()
 }
 
 /// Opens the store for a report run. A report folds in intelligence and
@@ -441,20 +521,31 @@ fn run_pcap_report(path: &Path, json: bool, top: usize, db: Option<&Path>) -> Re
 /// database but never creates one: a forensic read of a capture should not
 /// quietly leave a new database behind, and with none present the report is
 /// still a complete fingerprint inventory.
-fn open_for_report(db: Option<&Path>) -> Result<Option<IntelStore>> {
+fn open_for_report(db: Option<&Path>) -> Result<Checks> {
     let path = db.map_or_else(default_db_path, Path::to_path_buf);
-    if path.exists() {
+    if !path.exists() {
         tracing::info!(
             path = %path.display(),
-            "matching and recording detections against the intelligence database"
+            "no intelligence database found; reporting fingerprints only, run 'tlsfp intel seed' to add verdicts"
         );
-        return Ok(Some(open_or_create(&path)?));
+        return Ok(Checks::default());
     }
+    let store = match open_to_write(&path) {
+        Err(error) if is_read_only(&error) => {
+            let reader = open_to_read(&path)?;
+            tracing::warn!(
+                path = %path.display(),
+                "the intelligence database is write-protected; matching against it without running the detection rules"
+            );
+            return Ok(Checks::matching(reader));
+        }
+        store => store?,
+    };
     tracing::info!(
         path = %path.display(),
-        "no intelligence database found; reporting fingerprints only, run 'tlsfp intel seed' to add verdicts"
+        "matching and recording detections against the intelligence database"
     );
-    Ok(None)
+    Ok(Checks::detecting(store, true))
 }
 
 /// Builds the dashboard configuration from the command line and starts the
@@ -502,7 +593,8 @@ fn run_serve(
     })
 }
 
-/// Captures from an interface until ctrl-c and fingerprints in real time.
+/// Captures from an interface until it is asked to end and fingerprints in real
+/// time.
 ///
 /// The capture itself runs on a dedicated OS thread inside [`LiveSource`];
 /// this function owns the tokio side of the bridge. The runtime is built
@@ -522,41 +614,38 @@ fn run_live(
         filter,
         promiscuous,
     };
-    let store = open_for_run(intel, detect, db)?;
+    let checks = open_for_run(intel, detect, db)?;
     let source = LiveSource::open(interface, &config)?;
-    tracing::info!(interface, filter = %config.filter, "live capture started");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("building the async runtime")?;
-    runtime.block_on(drive_live(source, json, intel, detect, store))
+    runtime.block_on(async {
+        let shutdown = ShutdownRequests::listen()?;
+        tracing::info!(interface, filter = %config.filter, "live capture started");
+        drive_live(source, shutdown, json, checks).await
+    })
 }
 
 /// Drains the live source through the same pipeline the file path uses.
 ///
 /// Events flush per line so the stream is followable as it happens. The
-/// first ctrl-c asks the capture thread to stop and lets the channel
-/// drain, which makes the final counters trustworthy; a second ctrl-c
-/// exits without ceremony. A closed stdout pipe is a normal way for a
-/// live session to end, so it stops the capture instead of reporting an
-/// error.
+/// first request to end asks the capture thread to stop and lets the channel
+/// drain, which makes the final counters trustworthy; a second one exits
+/// without ceremony. An event that cannot be written ends the capture too.
 async fn drive_live(
     mut source: LiveSource,
+    mut shutdown: ShutdownRequests,
     json: bool,
-    intel: bool,
-    detect: bool,
-    mut store: Option<IntelStore>,
+    mut checks: Checks,
 ) -> Result<()> {
     let stop = source.stop_handle();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            tracing::info!("ctrl-c received; draining capture");
-            stop.stop();
-        }
-        if tokio::signal::ctrl_c().await.is_ok() {
-            std::process::exit(130);
-        }
+        shutdown.next().await;
+        tracing::info!("stopping; draining the capture");
+        stop.stop();
+        std::process::exit(shutdown.next().await);
     });
 
     let mut pipeline = Pipeline::new(PipelineConfig::default());
@@ -572,15 +661,7 @@ async fn drive_live(
             Err(error) => break Some(error),
         };
         pipeline.feed(&frame, &mut |event| {
-            write_live_event(
-                &mut out,
-                &mut store,
-                intel,
-                detect,
-                &event,
-                json,
-                &mut write_failure,
-            );
+            write_live_event(&mut out, &mut checks, &event, json, &mut write_failure);
         });
         if write_failure.is_some() {
             break None;
@@ -588,22 +669,7 @@ async fn drive_live(
     };
     pipeline.finish();
 
-    let counters = pipeline.counters();
-    tracing::info!(
-        frames = counters.frames,
-        tcp_segments = counters.tcp_segments,
-        udp_datagrams = counters.udp_datagrams,
-        events = counters.events,
-        flows = counters.flows_created,
-        quic_initials = counters.quic_initials,
-        quic_decrypted = counters.quic_decrypted,
-        quic_version_unsupported = counters.quic_version_unsupported,
-        tls_handshakes = counters.tls_handshakes_fingerprinted,
-        unfinished_tls_streams = counters.unfinished_tls_streams,
-        tls_miss_rate = counters.tls_miss_rate(),
-        segments_dropped = counters.segments_dropped,
-        "live capture stopped"
-    );
+    log_counters(pipeline.counters(), "live capture stopped");
 
     if let Some(stats) = source.close() {
         tracing::info!(
@@ -620,22 +686,18 @@ async fn drive_live(
     }
 
     match (write_failure, capture_failure) {
-        (Some(error), _) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         (Some(error), _) => Err(anyhow::Error::from(error).context("writing events to stdout")),
         (None, Some(error)) => Err(anyhow::Error::from(error).context("live capture failed")),
-        (None, None) => Ok(()),
+        (None, None) => checks.conclude(),
     }
 }
 
 /// Writes one event and flushes it immediately, recording the first
 /// failure instead of panicking inside the pipeline's sink. Later calls
 /// become no-ops once a write has failed.
-#[allow(clippy::too_many_arguments)]
 fn write_live_event(
     out: &mut impl std::io::Write,
-    store: &mut Option<IntelStore>,
-    intel: bool,
-    detect: bool,
+    checks: &mut Checks,
     event: &FingerprintEvent,
     json: bool,
     failure: &mut Option<std::io::Error>,
@@ -643,12 +705,8 @@ fn write_live_event(
     if failure.is_some() {
         return;
     }
-    let reports = if intel {
-        enrich(store.as_ref(), event)
-    } else {
-        Vec::new()
-    };
-    let alerts = detect_event(store.as_mut(), detect, event);
+    let (reports, alerts) = checks.run(event);
+    let alerts = alerts.unwrap_or_default();
     let result = write_event(out, event, reports, alerts, json).and_then(|()| out.flush());
     if let Err(error) = result {
         *failure = Some(error);
@@ -666,45 +724,6 @@ struct EnrichedEvent<'a> {
     reports: Vec<MatchReport>,
     #[serde(rename = "alerts", skip_serializing_if = "Vec::is_empty")]
     alerts: Vec<Alert>,
-}
-
-/// Looks every fingerprint in an event up against the store, returning the
-/// reports that found intelligence. A lookup error degrades to no enrichment
-/// with a warning rather than ending the capture.
-fn enrich(store: Option<&IntelStore>, event: &FingerprintEvent) -> Vec<MatchReport> {
-    let Some(store) = store else {
-        return Vec::new();
-    };
-    match store.match_event(event) {
-        Ok(reports) => reports,
-        Err(error) => {
-            tracing::warn!(%error, "intelligence lookup failed for an event");
-            Vec::new()
-        }
-    }
-}
-
-/// Runs the detection rules for one event when detection is enabled, recording
-/// the observation and any alerts. A per-event failure degrades to a warning so
-/// one bad record cannot end the capture.
-fn detect_event(
-    store: Option<&mut IntelStore>,
-    detect: bool,
-    event: &FingerprintEvent,
-) -> Vec<Alert> {
-    if !detect {
-        return Vec::new();
-    }
-    let Some(store) = store else {
-        return Vec::new();
-    };
-    match store.detect(event) {
-        Ok(alerts) => alerts,
-        Err(error) => {
-            tracing::warn!(%error, "detection failed for an event");
-            Vec::new()
-        }
-    }
 }
 
 /// Writes one event, as JSON or as a readable line, followed by any intel.
@@ -739,38 +758,34 @@ fn write_alert_lines(out: &mut impl std::io::Write, alerts: &[Alert]) -> std::io
             "    alert [{}] {}: {}",
             alert.severity.as_str(),
             alert.rule.as_str(),
-            alert.title,
+            Printable(&alert.title),
         )?;
-        writeln!(out, "      {}", alert.detail)?;
+        writeln!(out, "      {}", Printable(&alert.detail))?;
     }
     Ok(())
 }
 
-/// Writes one indented line per intel report beneath its event.
+/// Writes one indented line per intel report beneath its event. It names a program
+/// once for each kind of match, however many of its versions a feed lists.
 fn write_intel_lines(
     out: &mut impl std::io::Write,
     reports: &[MatchReport],
 ) -> std::io::Result<()> {
     for report in reports {
-        let labels = report
-            .hits
-            .iter()
-            .map(|hit| {
-                if hit.strength == MatchStrength::Exact {
-                    format!("{} ({})", hit.label, hit.source)
-                } else {
-                    format!("{} ({}, {})", hit.label, hit.source, hit.strength.as_str())
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut labels: Vec<String> = Vec::new();
+        for label in report.hits.iter().map(ToString::to_string) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
         writeln!(
             out,
-            "    intel {}={} score={:.2} confidence={:.2} {labels}",
+            "    intel {}={} score={:.2} confidence={:.2} {}",
             report.kind.as_str(),
             report.verdict.as_str(),
             report.threat_score,
             report.confidence,
+            Printable(labels.join(", ")),
         )?;
     }
     Ok(())
@@ -780,26 +795,28 @@ fn write_intel_lines(
 /// without annotation rather than failing. Detection needs somewhere to record
 /// observations, so it creates the database, warning that known-bad matching
 /// stays dark until the feeds are seeded.
-fn open_for_run(intel: bool, detect: bool, db: Option<&Path>) -> Result<Option<IntelStore>> {
+fn open_for_run(intel: bool, detect: bool, db: Option<&Path>) -> Result<Checks> {
     if !intel && !detect {
-        return Ok(None);
+        return Ok(Checks::default());
     }
     let path = db.map_or_else(default_db_path, Path::to_path_buf);
-    if !path.exists() {
-        if detect {
+    if detect {
+        if !path.exists() {
             tracing::warn!(
                 path = %path.display(),
                 "no intelligence database found; creating one to record detections, run 'tlsfp intel seed' to enable known-bad matching"
             );
-            return Ok(Some(open_or_create(&path)?));
         }
+        return Ok(Checks::detecting(open_to_write(&path)?, intel));
+    }
+    if !path.exists() {
         tracing::warn!(
             path = %path.display(),
             "no intelligence database found; run 'tlsfp intel seed' first, continuing without it"
         );
-        return Ok(None);
+        return Ok(Checks::default());
     }
-    Ok(Some(open_or_create(&path)?))
+    Ok(Checks::matching(open_to_read(&path)?))
 }
 
 /// Resolves the database path from the flag or the default data directory.
@@ -807,51 +824,103 @@ fn resolve_db(db: Option<PathBuf>) -> PathBuf {
     db.unwrap_or_else(default_db_path)
 }
 
-/// Opens or creates a store at `path`, used by the commands allowed to build
-/// the database from scratch.
-fn open_or_create(path: &Path) -> Result<IntelStore> {
-    IntelStore::open(path)
-        .with_context(|| format!("opening intelligence database {}", path.display()))
-}
-
 /// Opens a store that is expected to already exist, with a hint to seed first.
-fn open_existing(path: &Path) -> Result<IntelStore> {
+fn open_existing(path: &Path) -> Result<IntelReader> {
     if !path.exists() {
         anyhow::bail!(
             "no intelligence database at {}; run 'tlsfp intel seed' first",
             path.display()
         );
     }
-    open_or_create(path)
+    open_to_read(path)
 }
 
 fn run_intel_seed(db: Option<PathBuf>) -> Result<()> {
     let path = resolve_db(db);
-    let mut store = open_or_create(&path)?;
+    let mut store = open_to_write(&path)?;
     let summary = store.seed_bundled()?;
-    println!(
-        "seeded {} fingerprints into {}",
-        summary.parsed(),
-        path.display()
+    print(|out| {
+        writeln!(
+            out,
+            "seeded {} entries into {}",
+            summary.entries(),
+            path.display()
+        )?;
+        for feed in &summary.feeds {
+            writeln!(out, "  {:<24} {}", feed.name, feed.fingerprints)?;
+        }
+        Ok(())
+    })
+}
+
+fn run_intel_import(path: &Path, db: Option<PathBuf>) -> Result<()> {
+    let list = read_input(path)?;
+    let mut store = open_to_write(&resolve_db(db))?;
+    let summary = store.import_list(&list)?;
+    print(|out| write_import(out, &summary))
+}
+
+/// Writes what an import brought on a line of its own, because the installer
+/// repeats the first line at its end, and below it what is gone from the database
+/// and what became of the other values.
+fn write_import(out: &mut impl std::io::Write, summary: &ImportSummary) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "imported {} fingerprints from the {} records of {}",
+        summary.imported, summary.records, summary.source
+    )?;
+    let unsupported = format!(
+        "are of a kind that is not imported: {}",
+        columns_in(&summary.unsupported)
     );
-    for feed in &summary.feeds {
-        println!(
-            "  {:<24} {} new, {} total",
-            feed.name, feed.inserted, feed.parsed
-        );
+    let unknown = format!(
+        "stand in columns this import does not know: {}",
+        columns_in(&summary.unknown)
+    );
+    for (what, count, explanation) in [
+        (
+            "removed",
+            summary.removed,
+            "entries on record that are not in this list",
+        ),
+        ("merged", summary.merged, "repeat one of them"),
+        (
+            "invalid",
+            summary.skipped,
+            "do not have the shape of their kind, or stand in no column",
+        ),
+        (
+            "shared",
+            summary.shared,
+            "belong to ordinary hosts as much as to malware",
+        ),
+        (
+            "unsupported",
+            summary.unsupported.values().sum(),
+            &unsupported,
+        ),
+        ("unknown", summary.unknown.values().sum(), &unknown),
+    ] {
+        if count > 0 {
+            writeln!(out, "  {what:<12} {count:>6}  {explanation}")?;
+        }
     }
     Ok(())
 }
 
-fn run_intel_import(path: &Path, db: Option<PathBuf>) -> Result<()> {
-    let json = read_input(path)?;
-    let mut store = open_or_create(&resolve_db(db))?;
-    let summary = store.import_ja4db(&json)?;
-    println!(
-        "imported {} fingerprints from {} ja4db records, {} skipped as invalid",
-        summary.imported, summary.records, summary.skipped
-    );
-    Ok(())
+/// Names a few of the columns that were counted. Whoever wrote the list chose how many
+/// there are and what they are called.
+fn columns_in(counted: &BTreeMap<String, usize>) -> String {
+    let names: Vec<String> = counted
+        .keys()
+        .take(MAX_COLUMNS)
+        .map(|name| name.chars().take(MAX_COLUMN_NAME).collect())
+        .collect();
+    let names = Printable(names.join(", "));
+    match counted.len().saturating_sub(MAX_COLUMNS) {
+        0 => names.to_string(),
+        more => format!("{names}, and {more} more"),
+    }
 }
 
 fn run_intel_lookup(kind: &str, value: &str, json: bool, db: Option<PathBuf>) -> Result<()> {
@@ -860,117 +929,116 @@ fn run_intel_lookup(kind: &str, value: &str, json: bool, db: Option<PathBuf>) ->
             "unknown fingerprint kind '{kind}'; expected ja3, ja3s, ja4, ja4s, ja4h, ja4x, ja4t, or ja4ts"
         )
     })?;
-    let store = open_existing(&resolve_db(db))?;
-    let report = store.match_fingerprint(kind, value)?;
-    if json {
-        let stdout = std::io::stdout().lock();
-        serde_json::to_writer_pretty(stdout, &report).context("writing report as JSON")?;
-        println!();
-    } else {
-        print_report(&report);
-    }
-    Ok(())
+    let mut reader = open_existing(&resolve_db(db))?;
+    let report = reader.ask(|store| store.match_fingerprint(kind, value))?;
+    print(|out| {
+        if json {
+            write_json(out, &report)
+        } else {
+            write_report(out, &report)
+        }
+    })
 }
 
 fn run_intel_stats(json: bool, db: Option<PathBuf>) -> Result<()> {
-    let store = open_existing(&resolve_db(db))?;
-    let stats = store.stats()?;
-    if json {
-        let stdout = std::io::stdout().lock();
-        serde_json::to_writer_pretty(stdout, &stats).context("writing stats as JSON")?;
-        println!();
-        return Ok(());
-    }
-    println!("{} fingerprints total", stats.total);
-    println!("feeds:");
-    for source in &stats.sources {
-        println!(
-            "  {:<24} {:<8} {:<14} {}",
-            source.name,
-            source.kind,
-            source.license.as_deref().unwrap_or("-"),
-            source.records,
-        );
-    }
-    println!("by category:");
-    for category in &stats.by_category {
-        println!("  {:<10} {}", category.category, category.records);
-    }
-    Ok(())
+    let mut reader = open_existing(&resolve_db(db))?;
+    let stats = reader.ask(IntelStore::stats)?;
+    print(|out| {
+        if json {
+            return write_json(out, &stats);
+        }
+        let entries = stats.entries();
+        writeln!(out, "{} fingerprints in {entries} entries", stats.total)?;
+        writeln!(out, "feeds:")?;
+        for source in &stats.sources {
+            writeln!(
+                out,
+                "  {:<24} {:<8} {:>6}  {}",
+                source.name,
+                source.kind,
+                source.records,
+                source.license.as_deref().unwrap_or("-"),
+            )?;
+        }
+        writeln!(out, "by category:")?;
+        for category in &stats.by_category {
+            writeln!(out, "  {:<10} {}", category.category, category.records)?;
+        }
+        Ok(())
+    })
 }
 
 fn run_intel_alerts(json: bool, limit: i64, db: Option<PathBuf>) -> Result<()> {
-    let store = open_existing(&resolve_db(db))?;
+    let mut reader = open_existing(&resolve_db(db))?;
     let limit = if limit <= 0 {
         DEFAULT_ALERT_LIMIT
     } else {
         limit
     };
-    let alerts = store.recent_alerts(limit)?;
-    if json {
-        let stdout = std::io::stdout().lock();
-        serde_json::to_writer_pretty(stdout, &alerts).context("writing alerts as JSON")?;
-        println!();
-        return Ok(());
-    }
-    if alerts.is_empty() {
-        println!("no alerts recorded; run a capture with --detect first");
-        return Ok(());
-    }
-    for alert in &alerts {
-        print_alert(alert);
-    }
-    let counts = store.alert_counts()?;
-    if !counts.is_empty() {
-        println!("by rule:");
-        for (rule, count) in &counts {
-            println!("  {:<14} {count}", rule.as_str());
+    let (alerts, counts) =
+        reader.ask(|store| Ok((store.recent_alerts(&[], limit)?, store.alert_counts()?)))?;
+    print(|out| {
+        if json {
+            return write_json(out, &alerts);
         }
-    }
-    Ok(())
+        if alerts.is_empty() {
+            return writeln!(out, "no alerts recorded; run a capture with --detect first");
+        }
+        for alert in &alerts {
+            write_alert(out, alert)?;
+        }
+        writeln!(out, "by rule:")?;
+        for (rule, count) in &counts {
+            writeln!(out, "  {:<14} {count}", rule.as_str())?;
+        }
+        Ok(())
+    })
 }
 
-/// Prints one alert as readable lines: a header naming when, how urgent, which
+/// Writes one alert as readable lines: a header naming when, how urgent, which
 /// rule, and the subject, then the evidence beneath it.
-fn print_alert(alert: &Alert) {
+fn write_alert(out: &mut impl std::io::Write, alert: &Alert) -> std::io::Result<()> {
     let secs = alert.ts_nanos / 1_000_000_000;
     let millis = alert.ts_nanos % 1_000_000_000 / 1_000_000;
     let target = alert.ip.as_deref().unwrap_or("-");
-    println!(
+    writeln!(
+        out,
         "{secs}.{millis:03} [{}] {} {target} {}",
         alert.severity.as_str(),
         alert.rule.as_str(),
-        alert.title,
-    );
-    println!("    {}", alert.detail);
+        Printable(&alert.title),
+    )?;
+    writeln!(out, "    {}", Printable(&alert.detail))
 }
 
-/// Prints a lookup report as readable lines.
-fn print_report(report: &MatchReport) {
-    println!(
+/// Writes a lookup report as readable lines.
+fn write_report(out: &mut impl std::io::Write, report: &MatchReport) -> std::io::Result<()> {
+    writeln!(
+        out,
         "{} {} => {} (threat {:.2}, confidence {:.2})",
         report.kind.as_str(),
         report.observed,
         report.verdict.as_str(),
         report.threat_score,
         report.confidence,
-    );
+    )?;
     if report.hits.is_empty() {
-        println!("  no intelligence on this fingerprint");
-        return;
+        return writeln!(out, "  no intelligence on this fingerprint");
     }
     for hit in &report.hits {
-        println!(
+        writeln!(
+            out,
             "  {:<8} {:<18} {:<22} {}",
             hit.category.as_str(),
             hit.strength.as_str(),
-            hit.label,
+            Printable(&hit.label).to_string(),
             hit.source,
-        );
+        )?;
         if let Some(reference) = &hit.reference {
-            println!("      {reference}");
+            writeln!(out, "      {}", Printable(reference))?;
         }
     }
+    Ok(())
 }
 
 /// Reads the importer's input from a file or from standard input for `-`.
@@ -978,10 +1046,10 @@ fn read_input(path: &Path) -> Result<String> {
     if path.as_os_str() == "-" {
         let mut buffer = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer)
-            .context("reading ja4db JSON from standard input")?;
+            .context("reading the list from standard input")?;
         Ok(buffer)
     } else {
         std::fs::read_to_string(path)
-            .with_context(|| format!("reading ja4db JSON from {}", path.display()))
+            .with_context(|| format!("reading the list from {}", path.display()))
     }
 }

@@ -4,8 +4,12 @@
 // ===================
 
 import { z } from 'zod'
-import { PASSWORD_CONSTRAINTS } from '@/config'
-import { UserRole, userResponseSchema } from './auth.types'
+import {
+  accountEmailSchema,
+  newPasswordSchema,
+  UserRole,
+  userResponseSchema,
+} from './auth.types'
 
 export { type UserResponse, UserRole, userResponseSchema } from './auth.types'
 
@@ -18,10 +22,7 @@ export const userListResponseSchema = z.object({
 
 export const userCreateRequestSchema = z.object({
   email: z.string().email(),
-  password: z
-    .string()
-    .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
-    .max(PASSWORD_CONSTRAINTS.MAX_LENGTH),
+  password: newPasswordSchema,
   full_name: z.string().max(255).nullable().optional(),
 })
 
@@ -30,11 +31,8 @@ export const userUpdateRequestSchema = z.object({
 })
 
 export const adminUserCreateRequestSchema = z.object({
-  email: z.string().email(),
-  password: z
-    .string()
-    .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
-    .max(PASSWORD_CONSTRAINTS.MAX_LENGTH),
+  email: accountEmailSchema,
+  password: newPasswordSchema,
   full_name: z.string().max(255).nullable().optional(),
   role: z.nativeEnum(UserRole).optional(),
   is_active: z.boolean().optional(),
@@ -42,7 +40,7 @@ export const adminUserCreateRequestSchema = z.object({
 })
 
 export const adminUserUpdateRequestSchema = z.object({
-  email: z.string().email().optional(),
+  email: accountEmailSchema.optional(),
   full_name: z.string().max(255).nullable().optional(),
   role: z.nativeEnum(UserRole).optional(),
   is_active: z.boolean().optional(),
@@ -117,8 +115,7 @@ export const USER_SUCCESS_MESSAGES = {
   UPDATED: 'User updated successfully',
   DELETED: 'User deleted successfully',
   PROFILE_UPDATED: 'Profile updated successfully',
-  REGISTERED:
-    'Registration successful! Please check your email to verify your account.',
+  REGISTERED: 'Account created. You can log in now.',
 } as const
 
 export type UserErrorMessage =

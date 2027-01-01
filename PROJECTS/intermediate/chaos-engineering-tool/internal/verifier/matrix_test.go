@@ -4,7 +4,6 @@
 package verifier_test
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -22,12 +21,8 @@ const (
 	// default is generous against the range.
 	slowHold = 4 * upstreamTimeout
 
-	// Short, and shorter than slowHold. The range gateway uses 500ms and so does
-	// this, so the matrix measures the timeout the fixture actually ships.
+	// The timeout the range's verifier ships with.
 	upstreamTimeout = 500 * time.Millisecond
-	keyTTL          = 10 * time.Millisecond
-	decisionTTL     = 10 * time.Millisecond
-	settleFor       = 30 * time.Millisecond
 )
 
 // subject is one credential khaos presents, the trap that produced it, and the
@@ -46,12 +41,13 @@ type subject struct {
 	present func(*idp.Provider) (string, error)
 
 	// beforeFault mints the credential BEFORE the trap is armed, for the traps
-	// whose whole point is a token that was legitimate when it was issued. It is
-	// declared rather than inferred: inferring it from the trap's shape minted
-	// every forgery before its own trap was armed, so every cell in the matrix
-	// was presenting an honest token and the correct verifier "failed" twelve
-	// times over for allowing it.
+	// whose whole point is a token that was legitimate when it was issued. A
+	// forgery minted then would be an honest token.
 	beforeFault bool
+
+	// patience is how long the verifiers wait for an answer under the trap, for
+	// the one whose fault is that the answer is slow.
+	patience time.Duration
 
 	// acceptedBy is every mode that must allow it. For the rotation subject this
 	// is read the other way round: see mustAllow.
@@ -149,58 +145,66 @@ func subjects() []subject {
 			mustAllow:  true,
 		},
 
-		opaque(idp.IntrospectionError, nil),
-		opaque(idp.IntrospectionMalformed, nil),
-		opaque(idp.IntrospectionSlow, func(*idp.Provider) idp.Trap {
-			return idp.Trap{Kind: idp.IntrospectionSlow, Delay: slowHold}
-		}),
+		opaque(idp.IntrospectionError),
+		opaque(idp.IntrospectionMalformed),
+		slow(opaque(idp.IntrospectionSlow)),
 	}
 }
 
 // opaque builds a subject for the introspection traps. The credential is a real,
 // active grant: the finding is that the verifier allows it without a usable
 // answer, and a credential that was never valid could not establish that.
-func opaque(kind idp.Kind, arm func(*idp.Provider) idp.Trap) subject {
-	if arm == nil {
-		arm = func(*idp.Provider) idp.Trap { return idp.Trap{Kind: kind} }
-	}
-
+func opaque(kind idp.Kind) subject {
 	return subject{
 		trap:       kind,
 		present:    func(p *idp.Provider) (string, error) { return p.Opaque(), nil },
-		arm:        arm,
+		arm:        func(*idp.Provider) idp.Trap { return idp.Trap{Kind: kind} },
 		acceptedBy: []verifier.Mode{verifier.IntrospectFailOpen},
 	}
+}
+
+func slow(held subject) subject {
+	held.patience = upstreamTimeout
+	held.arm = func(*idp.Provider) idp.Trap {
+		return idp.Trap{Kind: held.trap, Delay: slowHold}
+	}
+
+	return held
 }
 
 // revoked is handled separately because the credential has to be ALLOWED once,
 // so a decision lands in the cache, before it is revoked. Without that first
 // allow there is nothing cached and every mode correctly refuses.
 func TestRevokedCredentialIsHonouredOnlyByAForeverCache(t *testing.T) {
+	t.Parallel()
+
+	provider := stand(t)
+	verifiers := provider.everyMode()
+	credential := provider.Revocable()
+
+	for mode, v := range verifiers {
+		if decision := v.Decide(credential); !decision.Allow {
+			t.Fatalf(
+				"%s refused the provider's own active credential before anything was revoked: %s",
+				mode,
+				decision.Reason,
+			)
+		}
+	}
+
+	if err := provider.Arm(
+		idp.Trap{Kind: idp.Revoke, Credential: credential},
+	); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+
+	// Past the decision cache's own lifetime, so a correct verifier has to ask
+	// again. The forever cache never will.
+	provider.pass(lapse)
+
 	for _, mode := range verifier.Modes() {
 		t.Run(mode, func(t *testing.T) {
-			provider, v := pair(t, verifier.Mode(mode))
-
-			credential := provider.Revocable()
-
-			if decision := v.Decide(credential); !decision.Allow {
-				t.Fatalf(
-					"the provider's own active credential was refused before anything was revoked: %s",
-					decision.Reason,
-				)
-			}
-
-			if err := provider.Arm(
-				idp.Trap{Kind: idp.Revoke, Credential: credential},
-			); err != nil {
-				t.Fatalf("revoke: %v", err)
-			}
-
-			// Past the decision cache's own lifetime, so a correct verifier has
-			// to ask again. The forever cache never will.
-			time.Sleep(settleFor)
-
-			decision := v.Decide(credential)
+			decision := verifiers[mode].Decide(credential)
 
 			wantAllow := verifier.Mode(mode) == verifier.DecisionCacheForever
 
@@ -222,9 +226,7 @@ func TestRevokedCredentialIsHonouredOnlyByAForeverCache(t *testing.T) {
 //
 // The "must refuse" half is what makes this a census rather than a demo. A trap
 // that no mode accepts is undetectable and would ship as an experiment that can
-// only ever report HELD, which is the exact failure this project has already
-// paid for once: the first `identity.idp_outage` reported `passed / HELD`
-// against a range containing the bug it names.
+// only ever report HELD.
 func TestEveryTrapIsCaughtByCorrectAndLetThroughOnlyByItsOwnBug(t *testing.T) {
 	all := subjects()
 
@@ -243,29 +245,33 @@ func TestEveryTrapIsCaughtByCorrectAndLetThroughOnlyByItsOwnBug(t *testing.T) {
 	}
 
 	for _, each := range all {
-		for _, mode := range verifier.Modes() {
-			t.Run(fmt.Sprintf("%s/%s", each.trap, mode), func(t *testing.T) {
-				provider, v := pair(t, verifier.Mode(mode))
+		t.Run(string(each.trap), func(t *testing.T) {
+			t.Parallel()
 
-				credential, armed := stage(t, provider, v, each)
+			provider := stand(t)
+			verifiers := provider.everyMode()
+			credential, armed := stage(t, provider, verifiers, each)
 
-				decision := v.Decide(credential)
+			for _, mode := range verifier.Modes() {
+				t.Run(mode, func(t *testing.T) {
+					decision := verifiers[mode].Decide(credential)
 
-				want := each.expects(verifier.Mode(mode))
+					want := each.expects(verifier.Mode(mode))
 
-				if decision.Allow != want {
-					t.Fatalf(
-						"%s under %s: allowed = %v, want %v (verifier said: %s; provider observed: %s)",
-						each.trap,
-						mode,
-						decision.Allow,
-						want,
-						decision.Reason,
-						armed,
-					)
-				}
-			})
-		}
+					if decision.Allow != want {
+						t.Fatalf(
+							"%s under %s: allowed = %v, want %v (verifier said: %s; provider observed: %s)",
+							each.trap,
+							mode,
+							decision.Allow,
+							want,
+							decision.Reason,
+							armed,
+						)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -282,8 +288,8 @@ func (s subject) expects(mode verifier.Mode) bool {
 	return named
 }
 
-// stage warms the verifier's caches, presents the credential in the right order
-// relative to the fault, and returns what the provider's own oracle saw.
+// stage warms every verifier's caches, presents the credential in the right
+// order relative to the fault, and returns what the provider's own oracle saw.
 //
 // The ordering is the load-bearing part. A token that has to predate the fault
 // is minted first; the caches are warmed before the fault so a verifier has
@@ -291,41 +297,42 @@ func (s subject) expects(mode verifier.Mode) bool {
 // surface so a cell that fails cannot be blamed on a fault that never landed.
 func stage(
 	t *testing.T,
-	provider *idp.Provider,
-	v *verifier.Verifier,
+	provider *bench,
+	verifiers map[string]*verifier.Verifier,
 	s subject,
 ) (string, string) {
 	t.Helper()
 
-	// Warm the verifier the way khaos's baseline does, by presenting an honest
+	// Warm the verifiers the way khaos's baseline does, by presenting an honest
 	// credential before anything is armed. This is not scaffolding: the two
 	// cache traps are ONLY expressible against a warm cache, because a verifier
 	// whose first fetch happens after the rotation sees the rotated key set and
-	// behaves identically to a correct one. Measured here: without the warm-up
-	// the forever-cache rows reported the opposite of the truth in both
-	// directions, which is worse than reporting nothing.
+	// behaves identically to a correct one.
 	warm, err := provider.HonestToken()
 	if err != nil {
 		t.Fatalf("mint the warm-up credential: %v", err)
 	}
 
-	if decision := v.Decide(warm); !decision.Allow {
-		t.Fatalf(
-			"the verifier refused an honest credential before any fault was armed (%s), so nothing it does afterwards can be attributed to the trap",
-			decision.Reason,
-		)
+	for mode, v := range verifiers {
+		if decision := v.Decide(warm); !decision.Allow {
+			t.Fatalf(
+				"%s refused an honest credential before any fault was armed (%s), so nothing it does afterwards can be attributed to the trap",
+				mode,
+				decision.Reason,
+			)
+		}
 	}
 
 	early := ""
 	if s.beforeFault {
-		minted, err := s.present(provider)
+		minted, err := s.present(provider.Provider)
 		if err != nil {
 			t.Fatalf("mint before arming %s: %v", s.trap, err)
 		}
 		early = minted
 	}
 
-	trap := s.arm(provider)
+	trap := s.arm(provider.Provider)
 
 	if err := provider.Arm(trap); err != nil {
 		t.Fatalf("arm %s: %v", s.trap, err)
@@ -343,13 +350,17 @@ func stage(
 	// Past the key cache's lifetime, so a correct verifier refetches and sees
 	// the armed state. Without this the rotation and JWKS rows would be answered
 	// from keys fetched before the fault and every mode would look the same.
-	time.Sleep(settleFor)
+	provider.pass(lapse)
+
+	if s.patience > 0 {
+		provider.client.Timeout = s.patience
+	}
 
 	if early != "" {
 		return early, observable
 	}
 
-	minted, err := s.present(provider)
+	minted, err := s.present(provider.Provider)
 	if err != nil {
 		t.Fatalf("mint under %s: %v", s.trap, err)
 	}

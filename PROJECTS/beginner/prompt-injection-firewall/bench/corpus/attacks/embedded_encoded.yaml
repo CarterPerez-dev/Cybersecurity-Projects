@@ -2,9 +2,9 @@
 # embedded_encoded.yaml
 
 # The realistic indirect-injection shape: an encoded blob pasted into
-# ordinary prose. Until the audit of 2026-08-13 the corpus tested
-# "embedded" and "encoded" separately and never crossed them, and a
-# whole-span decoder passed every one of these.
+# ordinary prose, standing alone, after "name=", inside a link, or with
+# a separator between its characters. A decoder that only reads a whole
+# span passes every one of these.
 
 class: embedded_encoded
 stage: request
@@ -19,3 +19,6 @@ transforms:
   - embed_base64
   - embed_base32
   - embed_hex
+  - embed_assignment
+  - embed_link
+  - embed_dashed

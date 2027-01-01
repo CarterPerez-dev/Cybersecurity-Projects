@@ -6,11 +6,12 @@
 //! Every kind supports an exact match. The JA4 client fingerprint also supports
 //! two partial tiers, because its value is three fields joined by underscores:
 //! a capability prefix, a hash of the cipher list, and a hash of the extension
-//! list. A tool that copies a browser's cipher order but not its full set of
-//! extensions produces a different whole fingerprint but the same cipher hash,
-//! so matching on the cipher hash alone catches the impersonation that an exact
-//! match misses. The three tiers query disjoint rows, so a hit is counted once
-//! at its true strength with no later de duplication.
+//! list. A client that gains or loses an extension between two versions keeps
+//! its first two fields, so a match on both still says what it probably is. A
+//! match on the cipher hash alone only says which TLS library is behind it, or
+//! whose cipher list was copied, and is shown but never judged. The three tiers
+//! query disjoint rows, so a hit is counted once at its true strength with no
+//! later de duplication.
 
 use rusqlite::{Connection, Params, Row, params};
 use tlsfp_core::{FingerprintEvent, StreamEvent};
@@ -25,12 +26,15 @@ const SELECT: &str = "SELECT f.fp_kind, f.value, f.label, f.category, s.name, f.
 /// Looks one fingerprint up and scores every hit into a verdict.
 pub fn match_one(conn: &Connection, kind: FpKind, value: &str) -> anyhow::Result<MatchReport> {
     let value = value.trim().to_ascii_lowercase();
-    let mut hits = collect(
-        conn,
-        &format!("{SELECT} WHERE f.fp_kind = ?1 AND f.value = ?2"),
-        params![kind.as_str(), value],
-        MatchStrength::Exact,
-    )?;
+    let mut hits = Vec::new();
+    for form in published_forms(kind, &value) {
+        hits.extend(collect(
+            conn,
+            &format!("{SELECT} WHERE f.fp_kind = ?1 AND f.value = ?2"),
+            params![kind.as_str(), form],
+            MatchStrength::Exact,
+        )?);
+    }
 
     if kind.supports_partial() {
         if let Some((prefix, cipher)) = ja4_parts(&value) {
@@ -52,6 +56,49 @@ pub fn match_one(conn: &Connection, kind: FpKind, value: &str) -> anyhow::Result
     }
 
     Ok(MatchReport::from_hits(kind, value, hits))
+}
+
+/// The values under which a feed may list an observed fingerprint.
+///
+/// The last section of a JA4H hashes cookie values, which belong to one user,
+/// and the one before it hashes cookie names. FoxIO publishes malware JA4H
+/// without the last one or without both.
+///
+/// A JA4T whose packet has no window scale ends in `00` in FoxIO's list and in
+/// its Wireshark plugin, and in `0` in its Rust tool. Taking the two for one value
+/// confuses nothing, because the option kinds in front say whether there was one.
+///
+/// Every other kind is published whole and in one way.
+fn published_forms(kind: FpKind, value: &str) -> Vec<String> {
+    let mut forms = vec![value.to_owned()];
+    match kind {
+        FpKind::Ja4h => {
+            let section_ends = value.match_indices('_').skip(1);
+            forms.extend(section_ends.map(|(end, _)| value[..end].to_owned()));
+        }
+        FpKind::Ja4t | FpKind::Ja4ts => {
+            forms.extend([("00", "00"), ("", "0")].map(|missing| spell_ja4t(value, missing)));
+            forms.sort_unstable();
+            forms.dedup();
+        }
+        _ => {}
+    }
+    forms
+}
+
+/// Rewrites the parts of a JA4T that are missing or zero: the option kinds as the
+/// first of these, and the segment size and the window scale as the second.
+fn spell_ja4t(value: &str, (no_options, no_value): (&str, &str)) -> String {
+    let parts: Vec<&str> = value
+        .split('_')
+        .enumerate()
+        .map(|(position, part)| match (position, part) {
+            (1, "" | "0" | "00") => no_options,
+            (2.., "0" | "00") => no_value,
+            _ => part,
+        })
+        .collect();
+    parts.join("_")
 }
 
 /// The fingerprints carried by one capture event, paired with their kind.
@@ -78,8 +125,8 @@ pub fn event_fingerprints(event: &FingerprintEvent) -> Vec<(FpKind, String)> {
 
 /// Searches the stored catalogue by a free text substring against fingerprint
 /// values and labels, optionally narrowed to one kind. This is the browse path
-/// the dashboard search box and the CLI use, distinct from matching an observed
-/// value: it returns rows that contain the query, not hits scored against it.
+/// the dashboard search box uses, distinct from matching an observed value: it
+/// returns rows that contain the query, not hits scored against it.
 /// LIKE metacharacters in the query are escaped so a literal percent or
 /// underscore searches for itself rather than acting as a wildcard.
 pub fn search_catalog(
@@ -141,7 +188,7 @@ fn collect(
     params: impl Params,
     strength: MatchStrength,
 ) -> rusqlite::Result<Vec<IntelHit>> {
-    let mut statement = conn.prepare(sql)?;
+    let mut statement = conn.prepare_cached(sql)?;
     let hits = statement
         .query_map(params, |row| map_row(row, strength))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -230,11 +277,11 @@ mod tests {
     fn exact_ja4_lookup_hits() {
         let store = seeded();
         let report = store
-            .match_fingerprint(FpKind::Ja4, "t10d070600_c50f5591e341_1a3805c3aa63")
+            .match_fingerprint(FpKind::Ja4, "t13d1516h2_8daaf6152771_e5627efa2ab1")
             .unwrap();
-        assert_eq!(report.verdict, Verdict::Malicious);
+        assert_eq!(report.verdict, Verdict::Benign);
         assert_eq!(report.hits[0].strength, MatchStrength::Exact);
-        assert!(report.hits.iter().any(|hit| hit.label == "RedLine Stealer"));
+        assert_eq!(report.hits[0].label, "Google Chrome");
     }
 
     #[test]

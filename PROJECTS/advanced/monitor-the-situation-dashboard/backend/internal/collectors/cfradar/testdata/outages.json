@@ -1,26 +1,37 @@
 {
   "success": true,
   "errors": [],
-  "messages": [],
   "result": {
     "annotations": [
       {
-        "id": "outage-2026-04-30-DE-DTAG",
-        "startDate": "2026-04-30T14:00:00Z",
-        "endDate": "2026-04-30T15:30:00Z",
-        "locations": ["DE"],
+        "id": "550",
         "asns": [3320],
-        "reason": "fiber cut, regional infrastructure",
-        "outageType": "REGIONAL"
+        "asnsDetails": [],
+        "dataSource": "ALL",
+        "description": "Fiber cut in a regional network",
+        "endDate": "2026-04-30T15:30:00Z",
+        "eventType": "OUTAGE",
+        "linkedUrl": "https://radar.example.com/550",
+        "locations": ["DE"],
+        "locationsDetails": [{ "code": "DE", "name": "Germany" }],
+        "outage": { "outageCause": "CABLE_CUT", "outageType": "REGIONAL" },
+        "scope": null,
+        "startDate": "2026-04-30T14:00:00Z"
       },
       {
-        "id": "outage-2026-05-01-IR-MCI",
-        "startDate": "2026-05-01T09:15:00Z",
+        "id": "551",
+        "asns": [],
+        "asnsDetails": [],
+        "dataSource": "ALL",
+        "description": null,
         "endDate": null,
+        "eventType": "OUTAGE",
+        "linkedUrl": null,
         "locations": ["IR"],
-        "asns": [197207],
-        "reason": "government-directed shutdown",
-        "outageType": "NATION_WIDE"
+        "locationsDetails": [{ "code": "IR", "name": "Iran" }],
+        "outage": null,
+        "scope": null,
+        "startDate": "2026-05-01T09:15:00Z"
       }
     ]
   }

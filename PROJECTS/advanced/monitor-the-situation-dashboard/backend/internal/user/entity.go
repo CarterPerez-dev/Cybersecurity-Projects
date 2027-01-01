@@ -8,20 +8,15 @@ import (
 )
 
 type User struct {
-	ID           string     `db:"id"`
-	Email        string     `db:"email"`
-	PasswordHash string     `db:"password_hash"`
-	Name         string     `db:"name"`
-	Role         string     `db:"role"`
-	Tier         string     `db:"tier"`
-	TokenVersion int        `db:"token_version"`
-	CreatedAt    time.Time  `db:"created_at"`
-	UpdatedAt    time.Time  `db:"updated_at"`
-	DeletedAt    *time.Time `db:"deleted_at"`
-}
-
-func (u *User) IsDeleted() bool {
-	return u.DeletedAt != nil
+	ID           string    `db:"id"`
+	Email        string    `db:"email"`
+	PasswordHash string    `db:"password_hash"`
+	Name         string    `db:"name"`
+	Role         string    `db:"role"`
+	Tier         string    `db:"tier"`
+	TokenVersion int       `db:"token_version"`
+	CreatedAt    time.Time `db:"created_at"`
+	UpdatedAt    time.Time `db:"updated_at"`
 }
 
 func (u *User) IsAdmin() bool {

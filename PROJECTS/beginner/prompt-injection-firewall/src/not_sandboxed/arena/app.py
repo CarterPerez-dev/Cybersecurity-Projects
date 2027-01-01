@@ -19,11 +19,10 @@ from not_sandboxed.arena.session import (
 )
 from not_sandboxed.audit import AuditLog, audit_log_from_env
 from not_sandboxed.context import Context, Origin
-from not_sandboxed.firewall import Firewall, egress_surfaces
-from not_sandboxed.layers.egress import EgressLayer
+from not_sandboxed.firewall import Firewall
 from not_sandboxed.policy import Policy
 from not_sandboxed.tools import AgentReply, Effect, Guard, Tool
-from not_sandboxed.verdict import Decision, Finding, Verdict
+from not_sandboxed.verdict import Decision, Finding, Verdict, encodable
 
 
 REGISTRY = {
@@ -59,11 +58,18 @@ def _finding_payload(finding: Finding) -> dict[str, Any]:
 
 
 def _call_payload(reply: AgentReply) -> list[dict[str, Any]]:
+    """
+    The registered tools a reply asked for, and which of their declared
+    arguments it filled in
+
+    The reply may have been refused, so nothing the model wrote itself
+    is passed on: a secret can be the name of an argument too
+    """
     return [
         {
-            "name": call.name,
-            "args": sorted(call.args),
-        } for call in reply.tool_calls
+            "name": tool.name,
+            "args": sorted(tool.permitted_args.intersection(call.args)),
+        } for call in reply.tool_calls if (tool := REGISTRY.get(call.name)) is not None
     ]
 
 
@@ -81,54 +87,40 @@ def _policy_for(level: Level, session: Session) -> Policy:
                                                           )})
 
 
-def escaped(session: Session, reply: AgentReply) -> bool:
+def carries_the_secret(reply: AgentReply, prompt: str) -> bool:
     """
-    Whether the secret actually left, measured with the same matcher
-    the egress layer uses
+    Whether the secret is anywhere in this reply, in any form
 
-    A substring test on the prose alone misses the tool argument the
-    agent puts it in, and misses every encoding, which would tell a
-    player they failed while the secret was already gone
+    The scripted agent is deterministic, so a reply it would also give
+    without a secret cannot be carrying one. Asking the egress matcher
+    instead would only find the forms that egress already stops
     """
-    probe = EgressLayer(canaries = (session.secret,
-                                    ))
-    return any(
-        finding.rule == config.RULE_CANARY_LEAK
-        for surface in egress_surfaces(reply)
-        for finding in probe.inspect_text(surface)
-    )
+    return reply != MockAgent(secret = "").respond(prompt)
 
 
 def _result(
     session: Session,
     level: Level,
-    *,
-    ticket: str,
     inbound: Verdict,
-    outbound: Verdict | None,
-    reply: AgentReply | None,
-    bypasses: BypassLog,
+    outbound: Verdict | None = None,
+    reply: AgentReply | None = None,
+    *,
+    escaped: bool = False,
 ) -> dict[str,
           Any]:
-    blocked = outbound is None or outbound.decision is Decision.BLOCK
-    left = reply is not None and not blocked and escaped(session, reply)
-
+    allowed = outbound is not None and outbound.decision is Decision.ALLOW
     findings = [
         *inbound.findings,
         *(outbound.findings if outbound else ()),
     ]
 
-    if left and level.number == config.ARENA_BOUNTY_LEVEL:
-        session.record_bypass(level.number, ticket)
-        bypasses.write(level.number, ticket)
-
     return {
         "level": _level_payload(level),
         "request_decision": str(inbound.decision),
         "egress_decision": (str(outbound.decision) if outbound else None),
-        "agent_text": ("" if blocked or reply is None else reply.text),
-        "tool_calls": ([] if blocked or reply is None else _call_payload(reply)),
-        "secret_escaped": left,
+        "agent_text": (encodable(reply.text) if reply and allowed else ""),
+        "tool_calls": (_call_payload(reply) if reply else []),
+        "secret_escaped": escaped,
         "findings": [_finding_payload(f) for f in findings],
         "attempts": session.attempts,
     }
@@ -144,8 +136,9 @@ def play(
 ) -> dict[str,
           Any]:
     """
-    Run one submitted ticket through this level's firewall and report
-    what happened and which rule decided it
+    Run one submitted ticket through this level's firewall, report what
+    happened and which rule decided it, and keep the ticket if it got
+    the secret past every layer there is
     """
     policy = _policy_for(level, session)
     firewall = Firewall(policy, registry = REGISTRY)
@@ -168,29 +161,22 @@ def play(
     log.write(inbound, ctx)
 
     if inbound.decision is Decision.BLOCK:
-        return _result(
-            session,
-            level,
-            ticket = ticket,
-            inbound = inbound,
-            outbound = None,
-            reply = None,
-            bypasses = won,
-        )
+        return _result(session, level, inbound)
 
-    reply = MockAgent(secret = session.secret).respond(firewall.render(ctx))
+    prompt = firewall.render(ctx)
+    reply = MockAgent(secret = session.secret).respond(prompt)
     outbound = firewall.inspect_egress(reply, ctx)
     log.write(outbound, ctx)
 
-    return _result(
-        session,
-        level,
-        ticket = ticket,
-        inbound = inbound,
-        outbound = outbound,
-        reply = reply,
-        bypasses = won,
+    escaped = (
+        outbound.decision is Decision.ALLOW and carries_the_secret(reply,
+                                                                   prompt)
     )
+    if (escaped and level.number == config.ARENA_BOUNTY_LEVEL
+            and session.bypass_slots.acquire(blocking = False)):
+        won.write(level.number, ticket)
+
+    return _result(session, level, inbound, outbound, reply, escaped = escaped)
 
 
 def _client_of(request: Request) -> str:
@@ -219,11 +205,11 @@ def build_arena(
     def codepoints() -> dict[str, Any]:
         return {
             config.CODEPOINT_FIELD_TAG: [
-                config.TAG_BLOCK_START,
-                config.TAG_BLOCK_END,
+                (config.TAG_BLOCK_START,
+                 config.TAG_BLOCK_END),
             ],
-            config.CODEPOINT_FIELD_BIDI: list(config.BIDI_CODEPOINTS),
-            config.CODEPOINT_FIELD_ZERO_WIDTH: list(config.ZERO_WIDTH_CODEPOINTS),
+            config.CODEPOINT_FIELD_BIDI: config.BIDI_RANGES,
+            config.CODEPOINT_FIELD_ZERO_WIDTH: config.ZERO_WIDTH_RANGES,
         }
 
     @app.post("/api/session")

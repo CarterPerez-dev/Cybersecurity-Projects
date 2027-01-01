@@ -7,7 +7,9 @@ services:
     container_name: situation-monitor-prod-tunnel
     command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     networks:
-      - backend
+      backend:
+        # nginx.prod.conf believes only this address about who the visitor is.
+        ipv4_address: 10.203.84.250
     depends_on:
       nginx:
         condition: service_started

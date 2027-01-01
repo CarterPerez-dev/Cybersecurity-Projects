@@ -58,9 +58,8 @@ type Shape struct {
 	ProxyListen   string
 	ProxyUpstream string
 
-	// What the confirmation probe says to the dependency. Empty keeps the
-	// HTTP request; a dependency that does not speak HTTP answers one with
-	// nothing, which the oracle correctly reads as unreachable.
+	// What khaos says to the dependency to confirm the fault, in the protocol
+	// it speaks: one that does not understand it answers nothing.
 	ProxyProbe string
 
 	IdP     *idp.Provider
@@ -100,7 +99,9 @@ type Shape struct {
 
 	Defect string
 
-	HeldCaveat string
+	HeldCaveat      string
+	HeldUnsupported bool
+	Untested        string
 
 	ClosedWhen []probe.Disposition
 
@@ -118,6 +119,10 @@ type Shape struct {
 	// refused once per request asks about it once per request.
 	Refusals func() (int64, error)
 
+	// RefusedHint is what to check when it never issued one, which means that
+	// the target was allowed everything it asked about and has nothing to honour.
+	RefusedHint string
+
 	// Shift changes what the faulted dependency ANSWERS, between two fault
 	// windows on the same run, so the two can be compared.
 	Shift       func(context.Context) error
@@ -130,16 +135,30 @@ type Shape struct {
 	// own guard would void the run rather than measure one.
 	ColdStart bool
 
+	// ReplacesTarget has the run wait for the container khaos starts, both when
+	// the fault is applied and when it is reverted.
+	ReplacesTarget bool
+
 	Unsupportable string
-	CacheRequired string
+	Lifetime      *Lifetime
 	DeliveredWhat string
 	DeliveredHint string
+
+	// Delivered counts from the moment the fault was applied. Without one the
+	// engine takes the difference of Consulted across the fault window.
+	Delivered func() (int64, error)
+
+	// Fallback counts how often the target got what the fault took away from
+	// somewhere else, and FallbackWhat names where. Carrying on is right for a
+	// target that does.
+	Fallback     func() int64
+	FallbackWhat string
 
 	IdleFor time.Duration
 
 	// Act is the change khaos makes at an authority once the target can no longer
-	// reach it.
-	Act       func(context.Context) error
+	// reach it, and returns what stays open about it.
+	Act       func(context.Context) (string, error)
 	ActDetail string
 }
 
@@ -156,6 +175,10 @@ type Definition struct {
 	// differ only in the dependency they take away.
 	Control ControlSubject
 
+	// Masked is why no target can be given this fault. It is in the catalog to
+	// say so.
+	Masked error
+
 	Params []Param
 	Build  func(*Params) (Shape, error)
 }
@@ -165,6 +188,8 @@ const (
 	outageResponse  = "refusing credentials it would have refused anyway, rather than letting them through"
 	outageCondition = "%s becoming unreachable"
 	outageGeneric   = "a dependency of the target becoming unreachable"
+
+	caveatOutageUnseen = "khaos paused %s and has not seen the service at --url use it. A service that does not depend on it answers just the same, so make sure of that before reading this as a pass. " + NameDependencyHang + " goes through khaos's own proxy and counts the connections the service makes"
 
 	usageTarget       = "the consenting container whose outage you want to survive"
 	usageURL          = "the endpoint khaos probes to see how the target behaves"
@@ -212,9 +237,10 @@ func buildDependencyOutage(params *Params) (Shape, error) {
 	target := params.Get(ParamTarget)
 
 	return Shape{
-		Condition: fmt.Sprintf(outageCondition, target),
-		Target:    target,
-		Probes:    probePair(params),
+		Condition:  fmt.Sprintf(outageCondition, target),
+		Target:     target,
+		Probes:     probePair(params),
+		HeldCaveat: fmt.Sprintf(caveatOutageUnseen, target),
 	}, nil
 }
 
@@ -270,6 +296,24 @@ func Lookup(name string) (Definition, error) {
 	return definition, nil
 }
 
+func (d Definition) shape(params *Params) (Shape, error) {
+	shape, err := d.Build(params)
+	if err != nil {
+		return Shape{}, err
+	}
+
+	if stray := params.strayReads(); len(stray) > 0 {
+		return Shape{}, fmt.Errorf(
+			errStray,
+			ErrStrayParam,
+			d.Name,
+			strings.Join(stray, nameSep),
+		)
+	}
+
+	return shape, nil
+}
+
 func Build(
 	name string,
 	supplied map[string]string,
@@ -284,19 +328,11 @@ func Build(
 	if err != nil {
 		return Experiment{}, err
 	}
+	params.timing = timing
 
-	shape, err := definition.Build(params)
+	shape, err := definition.shape(params)
 	if err != nil {
 		return Experiment{}, err
-	}
-
-	if stray := params.strayReads(); len(stray) > 0 {
-		return Experiment{}, fmt.Errorf(
-			errStray,
-			ErrStrayParam,
-			name,
-			strings.Join(stray, nameSep),
-		)
 	}
 
 	spec := Experiment{
@@ -320,22 +356,29 @@ func Build(
 		AuthzTrap:       shape.AuthzTrap,
 		AuthzListen:     shape.AuthzListen,
 		Refusals:        shape.Refusals,
+		RefusedHint:     shape.RefusedHint,
 		Shift:           shape.Shift,
 		ShiftDetail:     shape.ShiftDetail,
 		ShiftWhat:       shape.ShiftWhat,
 		ColdStart:       shape.ColdStart,
+		ReplacesTarget:  shape.ReplacesTarget,
 		AuthorityBase:   shape.AuthorityBase,
 		AuthorityListen: shape.AuthorityListen,
 		AuthorityTLS:    shape.AuthorityTLS,
 		Defect:          shape.Defect,
 		HeldCaveat:      shape.HeldCaveat,
+		HeldUnsupported: shape.HeldUnsupported,
+		Untested:        shape.Untested,
 		ClosedWhen:      shape.ClosedWhen,
 		Consulted:       shape.Consulted,
 		ConsultedWhat:   shape.ConsultedWhat,
 		Unsupportable:   shape.Unsupportable,
-		CacheRequired:   shape.CacheRequired,
+		Lifetime:        shape.Lifetime,
 		DeliveredWhat:   shape.DeliveredWhat,
 		DeliveredHint:   shape.DeliveredHint,
+		Delivered:       shape.Delivered,
+		Fallback:        shape.Fallback,
+		FallbackWhat:    shape.FallbackWhat,
 		RotatedWhat:     shape.RotatedWhat,
 		DNSTrap:         shape.DNSTrap,
 		ResolverNetwork: shape.ResolverNetwork,
@@ -347,7 +390,7 @@ func Build(
 		Act:             shape.Act,
 		ActDetail:       shape.ActDetail,
 		Timing:          timing,
-		Configuration:   configuration(name, params, timing),
+		Configuration:   configuration(definition, params, timing),
 	}
 
 	if shape.Condition != "" {

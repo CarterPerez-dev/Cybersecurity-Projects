@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -152,10 +153,7 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return Result{}, 0, false, fmt.Errorf("fetch %s: %w", req.URL, err)
-		}
-		return Result{}, 0, true, fmt.Errorf("fetch %s: %w", req.URL, err)
+		return Result{}, 0, worthRetrying(err), fmt.Errorf("fetch %s: %w", req.URL, err)
 	}
 	defer resp.Body.Close()
 
@@ -170,7 +168,7 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 	case resp.StatusCode == http.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 		if err != nil {
-			return Result{}, 0, true, fmt.Errorf("fetch %s: read body: %w", req.URL, err)
+			return Result{}, 0, worthRetrying(err), fmt.Errorf("fetch %s: read body: %w", req.URL, err)
 		}
 		return Result{
 			Status:       resp.StatusCode,
@@ -179,42 +177,25 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 			LastModified: resp.Header.Get(headerLastModified),
 		}, 0, false, nil
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError:
-		drain(resp.Body)
-		return Result{}, retryAfter(resp), true, fmt.Errorf("fetch %s: server status %d", req.URL, resp.StatusCode)
+		return Result{}, min(RetryAfter(resp.Header), maxRetryAfter), true, fmt.Errorf("fetch %s: server status %d", req.URL, resp.StatusCode)
 	default:
-		drain(resp.Body)
 		return Result{}, 0, false, fmt.Errorf("fetch %s: status %d", req.URL, resp.StatusCode)
 	}
 }
 
-func drain(body io.Reader) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxBodyBytes))
+func worthRetrying(err error) bool {
+	var ne net.Error
+	timedOut := errors.As(err, &ne) && ne.Timeout()
+	return !timedOut && !errors.Is(err, context.Canceled)
 }
 
-func retryAfter(resp *http.Response) time.Duration {
-	v := resp.Header.Get(headerRetryAfter)
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		d := time.Duration(secs) * time.Second
-		if d > maxRetryAfter {
-			return maxRetryAfter
-		}
-		if d < 0 {
-			return 0
-		}
-		return d
+func RetryAfter(header http.Header) time.Duration {
+	v := header.Get(headerRetryAfter)
+	if secs, err := strconv.ParseInt(v, 10, 32); err == nil || errors.Is(err, strconv.ErrRange) {
+		return max(0, time.Duration(secs)*time.Second)
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		d := time.Until(t)
-		if d <= 0 {
-			return 0
-		}
-		if d > maxRetryAfter {
-			return maxRetryAfter
-		}
-		return d
+		return max(0, time.Until(t))
 	}
 	return 0
 }

@@ -6,7 +6,9 @@ Ignore-list configuration for suppressing known-good findings
 
 Loads a YAML ignore file that specifies findings to suppress by
 path, scanner name, title, or combinations thereof. Reduces noise
-on systems with many legitimate persistence entries.
+on systems with many legitimate persistence entries. A field left out
+of a rule matches everything, so a line the parser cannot use is an
+error rather than something to skip: dropping it would widen the rule.
 */
 
 package config
@@ -41,75 +43,101 @@ func LoadIgnoreFile(path string) (IgnoreList, error) {
 		)
 	}
 
-	return parseIgnoreFile(data)
+	list, err := parseIgnoreFile(data)
+	if err != nil {
+		return IgnoreList{}, fmt.Errorf(
+			"parsing ignore file %s: %w", path, err,
+		)
+	}
+	return list, nil
 }
 
 func parseIgnoreFile(data []byte) (IgnoreList, error) {
 	var list IgnoreList
-	var current IgnoreRule
 	inIgnore := false
 
-	for _, rawLine := range strings.Split(string(data), "\n") {
+	for i, rawLine := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(rawLine)
 
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || line == "---" ||
+			strings.HasPrefix(line, "#") {
 			continue
 		}
 
-		if line == "ignore:" {
+		if stripComment(line) == "ignore:" {
 			inIgnore = true
 			continue
 		}
 
-		if !inIgnore {
-			continue
+		field, startsRule := strings.CutPrefix(line, "- ")
+		if startsRule {
+			list.Rules = append(list.Rules, IgnoreRule{})
+		}
+		atMargin := strings.TrimLeft(rawLine, " \t") == rawLine
+		if !inIgnore || len(list.Rules) == 0 ||
+			(atMargin && !startsRule) {
+			return IgnoreList{}, fmt.Errorf(
+				"line %d: expected a rule under \"ignore:\"", i+1,
+			)
 		}
 
-		if strings.HasPrefix(line, "- ") {
-			list.Rules = appendIfSet(list.Rules, current)
-			current = IgnoreRule{}
-			line = strings.TrimPrefix(line, "- ")
-		} else if !isIndented(line, rawLine) {
-			list.Rules = appendIfSet(list.Rules, current)
-			break
+		rule := &list.Rules[len(list.Rules)-1]
+		if err := rule.set(field); err != nil {
+			return IgnoreList{}, fmt.Errorf(
+				"line %d: %w", i+1, err,
+			)
 		}
-
-		parseField(&current, strings.TrimSpace(line))
 	}
 
-	list.Rules = appendIfSet(list.Rules, current)
 	return list, nil
 }
 
-func isIndented(trimmed, raw string) bool {
-	return strings.HasPrefix(trimmed, "  ") ||
-		strings.HasPrefix(raw, "  ")
-}
-
-func appendIfSet(
-	rules []IgnoreRule, r IgnoreRule,
-) []IgnoreRule {
-	if r.Path != "" || r.Scanner != "" || r.Title != "" {
-		return append(rules, r)
-	}
-	return rules
-}
-
-func parseField(rule *IgnoreRule, line string) {
-	key, val, ok := strings.Cut(line, ":")
+func (r *IgnoreRule) set(line string) error {
+	key, raw, ok := strings.Cut(line, ": ")
 	if !ok {
-		return
+		return fmt.Errorf("expected \"key: value\", got %q", line)
 	}
-	val = strings.TrimSpace(val)
+	key = strings.TrimSpace(key)
 
-	switch strings.TrimSpace(key) {
-	case "path":
-		rule.Path = val
-	case "scanner":
-		rule.Scanner = val
-	case "title":
-		rule.Title = val
+	field, known := map[string]*string{
+		"path":    &r.Path,
+		"scanner": &r.Scanner,
+		"title":   &r.Title,
+	}[key]
+	if !known {
+		return fmt.Errorf(
+			"unknown key %q, expected path, scanner or title", key,
+		)
 	}
+	if *field != "" {
+		return fmt.Errorf("%s is set twice in one rule", key)
+	}
+
+	*field = parseValue(strings.TrimSpace(raw))
+	if *field == "" {
+		return fmt.Errorf("no usable value for %s in %q", key, line)
+	}
+	return nil
+}
+
+func parseValue(raw string) string {
+	for _, quote := range []string{`"`, "'"} {
+		quoted, opens := strings.CutPrefix(raw, quote)
+		if !opens {
+			continue
+		}
+		value, rest, closed := strings.Cut(quoted, quote)
+		if !closed || stripComment(rest) != "" {
+			return ""
+		}
+		return value
+	}
+	return stripComment(raw)
+}
+
+func stripComment(text string) string {
+	text, _, _ = strings.Cut(" "+text, " #")
+	return strings.TrimSpace(text)
 }
 
 func (il IgnoreList) Filter(

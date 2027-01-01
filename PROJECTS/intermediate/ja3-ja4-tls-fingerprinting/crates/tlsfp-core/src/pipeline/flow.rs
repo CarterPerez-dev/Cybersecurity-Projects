@@ -1,8 +1,10 @@
 // ©AngelaMos | 2026
 // flow.rs
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
+
+use crate::reassembly::Reassembly;
+pub use crate::reassembly::{PushOutcome, ReassemblyLimits};
 
 /// A bidirectional flow identity.
 ///
@@ -34,6 +36,14 @@ impl Direction {
         }
     }
 
+    #[must_use]
+    pub const fn reverse(self) -> Self {
+        match self {
+            Direction::FromLo => Direction::FromHi,
+            Direction::FromHi => Direction::FromLo,
+        }
+    }
+
     /// The source and destination addresses of traffic flowing this way.
     #[must_use]
     pub const fn addresses(self, key: &FlowKey) -> (SocketAddr, SocketAddr) {
@@ -62,31 +72,16 @@ impl FlowKey {
 /// absurdly far ahead of it.
 const HALF_SERIAL_SPACE: u32 = 0x8000_0000;
 
-/// Resource limits for one reassembled direction of one flow.
-#[derive(Debug, Clone, Copy)]
-pub struct ReassemblyLimits {
-    /// Most contiguous bytes kept. Everything a passive fingerprinter reads
-    /// sits in the first kilobytes of a stream, so this is a cap on patience,
-    /// not on correctness.
-    pub max_assembled_bytes: usize,
-    /// Most bytes parked in the out of order buffer.
-    pub max_pending_bytes: usize,
-    /// Most segments parked in the out of order buffer.
-    pub max_pending_segments: usize,
-}
+/// The largest window TCP allows, from RFC 7323 Section 2.3. No sender has more on
+/// its way than that, so nothing from further back is ever sent again.
+const MAX_WINDOW: u32 = 1 << 30;
 
-/// What [`StreamReassembler::push`] did with a segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushOutcome {
-    /// The contiguous stream grew; the protocol layer should look again.
-    Grew,
-    /// Nothing new: a duplicate, pure overlap, or empty segment.
-    Unchanged,
-    /// The segment was parked out of order for later.
-    Parked,
-    /// The segment fell outside the window this reassembler is willing to
-    /// track, or a buffer limit was hit, and it was dropped.
-    Dropped,
+impl ReassemblyLimits {
+    /// How far past its start a stream still accepts data.
+    const fn window(&self) -> usize {
+        self.max_assembled_bytes
+            .saturating_add(self.max_pending_bytes)
+    }
 }
 
 /// Reassembles one direction of a TCP stream into contiguous bytes.
@@ -97,58 +92,135 @@ pub enum PushOutcome {
 /// reordered on any path with packet loss. The reassembler anchors at the
 /// sequence number the SYN names or, on a flow whose start the capture
 /// missed, at the first segment it sees. Everything else is a relative
-/// offset from that anchor in wrapping serial arithmetic: in order segments
-/// append to one contiguous buffer, out of order segments park in a map
-/// keyed by offset until the gap before them fills.
+/// offset from that anchor in wrapping serial arithmetic. With that offset a
+/// segment goes to [`Reassembly`], which puts it in order and decides what
+/// happens when two of them overlap.
 ///
 /// Data from before the anchor on a SYN-less flow is gone; a streaming
 /// engine cannot retroactively prepend, and accepting that loss explicitly
 /// is what Suricata does for midstream pickup too. A segment that straddles
 /// the anchor is trimmed to its useful part rather than discarded.
 ///
-/// Overlaps resolve first write wins: bytes already accepted are never
-/// rewritten by a later segment. A passive observer cannot know which copy
-/// the receiver kept, and the CVE-2018-6794 capture in the test corpus exists
-/// precisely because inconsistent overlap handling let attackers show an IDS
-/// a different stream than the one the victim read. First write wins is one
-/// deterministic, documented answer.
+/// A stream that carries one message after another can be followed for as long
+/// as it lives: [`StreamReassembler::skip`] moves the anchor past what has been
+/// dealt with, so the buffers only ever hold the message at hand.
 #[derive(Debug)]
 pub struct StreamReassembler {
-    limits: ReassemblyLimits,
+    /// Where the stream began. The anchor starts out here and moves on.
+    origin: Option<u32>,
+    /// The sequence number of the first byte of `stream`.
     anchor: Option<u32>,
-    assembled: Vec<u8>,
-    pending: BTreeMap<u32, Vec<u8>>,
-    pending_bytes: usize,
+    /// How many bytes right before the anchor have been dealt with and can still be
+    /// sent again.
+    passed: u32,
+    stream: Reassembly,
+    /// Segments too far ahead to be parked since the stream last grew.
+    unplaced: usize,
     released: bool,
-    capped: bool,
+    stuck: bool,
 }
 
 impl StreamReassembler {
     #[must_use]
     pub fn new(limits: ReassemblyLimits) -> Self {
         Self {
-            limits,
+            origin: None,
             anchor: None,
-            assembled: Vec::new(),
-            pending: BTreeMap::new(),
-            pending_bytes: 0,
+            passed: 0,
+            stream: Reassembly::new(limits),
+            unplaced: 0,
             released: false,
-            capped: false,
+            stuck: false,
         }
+    }
+
+    #[must_use]
+    pub fn limits(&self) -> &ReassemblyLimits {
+        self.stream.limits()
     }
 
     /// The contiguous bytes assembled so far, from the anchor onward.
     #[must_use]
     pub fn data(&self) -> &[u8] {
-        &self.assembled
+        self.stream.data()
     }
 
     /// Pins the stream start, used when a SYN reveals the true initial
     /// sequence number before any data arrives. Later anchors are ignored.
-    pub fn anchor(&mut self, seq: u32) {
-        if self.anchor.is_none() {
-            self.anchor = Some(seq);
+    /// Returns where the anchor is.
+    pub fn anchor(&mut self, seq: u32) -> u32 {
+        self.origin.get_or_insert(seq);
+        *self.anchor.get_or_insert(seq)
+    }
+
+    /// True when the stream began at exactly this sequence number.
+    #[must_use]
+    pub fn began_at(&self, seq: u32) -> bool {
+        self.origin == Some(seq)
+    }
+
+    /// True when any part of a segment falls where this stream can still place
+    /// data, counting data it already holds.
+    #[must_use]
+    pub fn covers(&self, seq: u32, len: usize) -> bool {
+        let ahead = self.ahead(seq);
+        if ahead >= HALF_SERIAL_SPACE {
+            return (ahead.wrapping_neg() as usize) < len;
         }
+        ahead as usize <= self.limits().window()
+    }
+
+    /// True when a segment starts among the bytes this stream has dealt with, so
+    /// that it can only repeat them.
+    #[must_use]
+    pub fn has_passed(&self, seq: u32) -> bool {
+        let behind = self.anchor.unwrap_or(seq).wrapping_sub(seq);
+        behind > 0 && behind <= self.passed
+    }
+
+    /// How far past the next byte to deal with a segment starts. One that starts
+    /// before that byte is more than half the sequence space ahead, and while the
+    /// stream has no place yet every segment starts right at it.
+    #[must_use]
+    pub fn ahead(&self, seq: u32) -> u32 {
+        seq.wrapping_sub(self.anchor.unwrap_or(seq))
+    }
+
+    /// True when a segment starts at or before the first byte that is missing.
+    #[must_use]
+    pub fn continues_at(&self, seq: u32) -> bool {
+        let ahead = self.ahead(seq);
+        ahead >= HALF_SERIAL_SPACE || ahead as usize <= self.data().len()
+    }
+
+    /// True while segments are parked behind bytes that have not arrived.
+    #[must_use]
+    pub fn has_gap(&self) -> bool {
+        self.stream.has_gap()
+    }
+
+    /// True when so much has come after the first missing byte that the stream
+    /// had to turn data away. The byte is not coming any more, because an
+    /// endpoint that missed it as well would have had it sent again by now.
+    #[must_use]
+    pub fn stuck(&self) -> bool {
+        self.stuck || self.capped()
+    }
+
+    /// True when data has come after a missing byte that lies before this
+    /// sequence number.
+    #[must_use]
+    pub fn lacks_before(&self, seq: u32) -> bool {
+        let ahead = self.ahead(seq);
+        (self.has_gap() || self.unplaced > 0)
+            && ahead < HALF_SERIAL_SPACE
+            && ahead as usize > self.data().len()
+    }
+
+    /// The heap memory the buffers occupy, spare capacity included.
+    #[must_use]
+    pub fn buffered_bytes(&self) -> usize {
+        self.stream.buffered_bytes()
     }
 
     /// Drops every buffer and refuses all future data.
@@ -157,10 +229,42 @@ impl StreamReassembler {
     /// will. This is what keeps memory flat when a capture contains long
     /// lived flows: the flow entry stays, the payload buffers do not.
     pub fn release(&mut self) {
-        self.assembled = Vec::new();
-        self.pending = BTreeMap::new();
-        self.pending_bytes = 0;
+        self.stream.clear();
         self.released = true;
+    }
+
+    /// Moves the anchor forward by `count` bytes that have been read, or that
+    /// nobody has to read. The latter may still be on their way. When they
+    /// arrive they are stale data like any other from before the anchor.
+    pub fn skip(&mut self, count: u32) {
+        self.passed = self.passed.saturating_add(count).min(MAX_WINDOW);
+        self.anchor = self.anchor.map(|anchor| anchor.wrapping_add(count));
+        self.stream.skip(u64::from(count));
+    }
+
+    /// Forgets everything but where the stream began, and goes on at this
+    /// sequence number.
+    pub fn restart(&mut self, seq: u32) {
+        *self = Self {
+            origin: self.origin,
+            anchor: Some(seq),
+            ..Self::new(*self.limits())
+        };
+    }
+
+    /// Hands over the parked segments in order, each with the sequence number it
+    /// starts at.
+    pub fn take_parked(&mut self) -> Vec<(u32, Vec<u8>)> {
+        let anchor = self.anchor.unwrap_or_default();
+        let start = self.stream.start();
+        self.stream
+            .take_parked()
+            .into_iter()
+            .map(|(position, segment)| {
+                let ahead = u32::try_from(position - start).unwrap_or_default();
+                (anchor.wrapping_add(ahead), segment)
+            })
+            .collect()
     }
 
     #[must_use]
@@ -171,7 +275,7 @@ impl StreamReassembler {
     /// True when the assembled cap was hit and the tail of the stream is gone.
     #[must_use]
     pub fn capped(&self) -> bool {
-        self.capped
+        self.stream.capped()
     }
 
     /// Offers one segment to the stream.
@@ -179,10 +283,7 @@ impl StreamReassembler {
         if self.released || payload.is_empty() {
             return PushOutcome::Unchanged;
         }
-        if self.capped {
-            return PushOutcome::Dropped;
-        }
-        let anchor = *self.anchor.get_or_insert(seq);
+        let anchor = self.anchor(seq);
 
         let offset = seq.wrapping_sub(anchor);
         if offset >= HALF_SERIAL_SPACE {
@@ -192,107 +293,29 @@ impl StreamReassembler {
             }
             return self.push(anchor, &payload[stale..]);
         }
-        let window_end = self
-            .limits
-            .max_assembled_bytes
-            .saturating_add(self.limits.max_pending_bytes);
-        if offset as usize > window_end {
+        if offset as usize > self.limits().window() {
+            self.unplaced += 1;
+            self.stuck |= self.unplaced >= self.limits().max_pending_segments;
             return PushOutcome::Dropped;
         }
 
-        let assembled_len = self.assembled.len();
-        if (offset as usize) < assembled_len {
-            let overlap = assembled_len - offset as usize;
-            if overlap >= payload.len() {
-                return PushOutcome::Unchanged;
+        let position = self.stream.start() + u64::from(offset);
+        let outcome = self.stream.add(position, payload);
+        match outcome {
+            PushOutcome::Grew => {
+                self.unplaced = 0;
+                self.stuck = false;
             }
-            return self.append_in_order(&payload[overlap..]);
+            PushOutcome::Dropped => self.stuck = true,
+            PushOutcome::Unchanged | PushOutcome::Parked => {}
         }
-        if offset as usize == assembled_len {
-            return self.append_in_order(payload);
-        }
-
-        if self.pending.len() >= self.limits.max_pending_segments
-            || self.pending_bytes.saturating_add(payload.len()) > self.limits.max_pending_bytes
-        {
-            return PushOutcome::Dropped;
-        }
-        match self.pending.entry(offset) {
-            std::collections::btree_map::Entry::Occupied(existing) => {
-                if existing.get().len() >= payload.len() {
-                    return PushOutcome::Unchanged;
-                }
-                self.pending_bytes += payload.len() - existing.get().len();
-                *existing.into_mut() = payload.to_vec();
-            }
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                self.pending_bytes += payload.len();
-                slot.insert(payload.to_vec());
-            }
-        }
-        PushOutcome::Parked
-    }
-
-    fn append_in_order(&mut self, payload: &[u8]) -> PushOutcome {
-        let room = self
-            .limits
-            .max_assembled_bytes
-            .saturating_sub(self.assembled.len());
-        if room == 0 {
-            self.mark_capped();
-            return PushOutcome::Dropped;
-        }
-        let take = payload.len().min(room);
-        self.assembled.extend_from_slice(&payload[..take]);
-        if take < payload.len() {
-            self.mark_capped();
-        } else {
-            self.drain_pending();
-        }
-        PushOutcome::Grew
-    }
-
-    /// Splices parked segments onto the contiguous buffer while they touch it.
-    fn drain_pending(&mut self) {
-        while let Some(entry) = self.pending.first_entry() {
-            let offset = *entry.key() as usize;
-            if offset > self.assembled.len() {
-                break;
-            }
-            let segment = entry.remove();
-            self.pending_bytes -= segment.len();
-            let overlap = self.assembled.len() - offset;
-            if overlap >= segment.len() {
-                continue;
-            }
-            let room = self
-                .limits
-                .max_assembled_bytes
-                .saturating_sub(self.assembled.len());
-            let take = (segment.len() - overlap).min(room);
-            self.assembled
-                .extend_from_slice(&segment[overlap..overlap + take]);
-            if take < segment.len() - overlap {
-                self.mark_capped();
-                return;
-            }
-        }
-    }
-
-    /// Once the assembled cap is hit nothing later can ever become contiguous,
-    /// so the parked segments are garbage. Drop them and refuse new data, but
-    /// keep the assembled prefix: it is still a valid stream head and whatever
-    /// the protocol layer already read from it stands.
-    fn mark_capped(&mut self) {
-        self.capped = true;
-        self.pending = BTreeMap::new();
-        self.pending_bytes = 0;
+        outcome
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FlowKey, PushOutcome, ReassemblyLimits, StreamReassembler};
+    use super::{FlowKey, MAX_WINDOW, PushOutcome, ReassemblyLimits, StreamReassembler};
 
     fn limits() -> ReassemblyLimits {
         ReassemblyLimits {
@@ -368,7 +391,7 @@ mod tests {
         r.anchor(100);
         assert_eq!(r.push(104, b"efgh"), PushOutcome::Parked);
         assert_eq!(r.push(100, b"abcdEFG"), PushOutcome::Grew);
-        assert_eq!(r.data(), b"abcdEFGh");
+        assert_eq!(r.data(), b"abcdefgh");
     }
 
     #[test]
@@ -399,6 +422,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_covers_exactly_the_segments_it_could_place() {
+        let mut r = reasm();
+        assert!(r.covers(7, 1), "a stream without a start takes any segment");
+        r.anchor(1000);
+        assert!(r.began_at(1000) && !r.began_at(1001));
+        let window = u32::try_from(limits().window()).unwrap();
+        for (seq, len, placed) in [
+            (1000, 1, true),
+            (996, 5, true),
+            (996, 4, false),
+            (1000 + window, 1, true),
+            (1001 + window, 1, false),
+        ] {
+            assert_eq!(r.covers(seq, len), placed, "{len} bytes at {seq}");
+        }
+    }
+
+    #[test]
     fn assembled_cap_truncates_but_keeps_the_prefix() {
         let mut r = reasm();
         let big = vec![0x41u8; 100];
@@ -416,6 +457,112 @@ mod tests {
         assert_eq!(r.push(30, b"c"), PushOutcome::Parked);
         assert_eq!(r.push(40, b"d"), PushOutcome::Parked);
         assert_eq!(r.push(50, b"e"), PushOutcome::Dropped);
+    }
+
+    #[test]
+    fn skipping_moves_past_bytes_whether_or_not_they_arrived() {
+        let mut r = reasm();
+        r.anchor(1000);
+        r.push(1020, b"next");
+        let parked = r.buffered_bytes();
+        r.push(1000, b"head");
+        r.skip(4);
+        assert_eq!(r.data(), b"");
+        assert_eq!(r.buffered_bytes(), parked, "what was read takes no memory");
+
+        r.skip(16);
+        assert_eq!(
+            r.data(),
+            b"next",
+            "what was parked behind the skipped bytes"
+        );
+        assert_eq!(r.push(1004, b"late"), PushOutcome::Unchanged);
+        assert_eq!(r.push(1024, b"!"), PushOutcome::Grew);
+        assert_eq!(r.data(), b"next!");
+        assert!(r.began_at(1000), "a late SYN still belongs to this stream");
+    }
+
+    /// What was read once comes again when an answer gets lost, and that must not
+    /// look like something new.
+    #[test]
+    fn a_stream_knows_every_byte_it_has_dealt_with() {
+        let mut r = reasm();
+        assert_eq!(r.ahead(7), 0, "a stream without a start is anywhere");
+        r.push(u32::MAX - 9, b"head");
+        assert!(!r.has_passed(u32::MAX - 9));
+        r.skip(4 + 1_000_000);
+        for (seq, passed) in [
+            (u32::MAX - 10, false),
+            (u32::MAX - 9, true),
+            (0, true),
+            (999_993, true),
+            (999_994, false),
+        ] {
+            assert_eq!(r.has_passed(seq), passed, "{seq}");
+        }
+        assert_eq!((r.ahead(999_994), r.ahead(1_000_000)), (0, 6));
+
+        r.restart(7);
+        assert!(r.ahead(7) == 0 && !r.has_passed(6));
+        assert!(r.began_at(u32::MAX - 9));
+    }
+
+    #[test]
+    fn a_stream_knows_no_byte_that_is_too_old_to_be_sent_again() {
+        let mut r = reasm();
+        r.anchor(0);
+        for _ in 0..5 {
+            r.skip(MAX_WINDOW);
+        }
+        assert_eq!(r.ahead(MAX_WINDOW), 0, "it went around once");
+        for (seq, passed) in [(0, true), (u32::MAX, false), (MAX_WINDOW + 1, false)] {
+            assert_eq!(r.has_passed(seq), passed, "{seq}");
+        }
+    }
+
+    #[test]
+    fn a_stream_is_stuck_once_it_has_to_turn_data_away() {
+        let segments = u32::try_from(limits().max_pending_segments).unwrap();
+        let far = u32::try_from(limits().window()).unwrap() + 1;
+        for (kind, first) in [("parked", 10), ("far ahead", far)] {
+            let mut r = reasm();
+            r.anchor(0);
+            let mut needed = 0;
+            while !r.stuck() {
+                r.push(first + 2 * needed, b"x");
+                needed += 1;
+            }
+            assert!((segments..=segments + 1).contains(&needed), "{kind}");
+        }
+
+        let mut r = reasm();
+        r.anchor(0);
+        for n in 0..=segments {
+            r.push(10 + 2 * n, b"x");
+        }
+        assert!(r.stuck());
+        r.push(0, b"0123456789");
+        assert!(!r.stuck(), "the missing bytes came after all");
+    }
+
+    #[test]
+    fn parked_segments_are_handed_over_with_their_sequence_numbers() {
+        let mut r = reasm();
+        r.anchor(u32::MAX - 1);
+        r.push(u32::MAX - 1, b"ab");
+        r.skip(2);
+        r.push(10, b"later");
+        r.push(3, b"sooner");
+        assert!(r.continues_at(0) && !r.continues_at(3));
+        assert_eq!(
+            r.take_parked(),
+            [(3, b"sooner".to_vec()), (10, b"later".to_vec())]
+        );
+        assert_eq!(r.buffered_bytes(), 0);
+
+        r.restart(500);
+        assert!(r.continues_at(500) && !r.continues_at(501));
+        assert!(r.began_at(u32::MAX - 1));
     }
 
     #[test]

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/CarterPerez-dev/crypha/internal/config"
+	"github.com/CarterPerez-dev/crypha/internal/report"
 	"github.com/CarterPerez-dev/crypha/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -47,11 +48,15 @@ func newRootCmd() *cobra.Command {
 
 func Execute() {
 	if err := newRootCmd().Execute(); err != nil {
-		msg := err.Error()
-		if !strings.HasPrefix(msg, config.BinaryName) {
-			msg = config.BinaryName + ": " + msg
-		}
-		fmt.Fprintln(os.Stderr, msg)
+		fmt.Fprintln(os.Stderr, errorText(err))
 		os.Exit(1)
 	}
+}
+
+func errorText(err error) string {
+	text := report.Printable(err.Error())
+	if !strings.HasPrefix(text, config.BinaryName) {
+		text = config.BinaryName + ": " + text
+	}
+	return text
 }

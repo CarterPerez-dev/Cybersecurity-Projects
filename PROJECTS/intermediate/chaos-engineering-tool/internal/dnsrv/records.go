@@ -6,7 +6,7 @@ package dnsrv
 import (
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 
 	"github.com/miekg/dns"
 )
@@ -28,29 +28,15 @@ var ErrNoRecord = errors.New(
 	"this fault does not synthesize an answer for that query type",
 )
 
-// addressAnswer is WrongAddress. It answers the question that was ASKED rather
-// than both families, since a target handed a AAAA it never requested would
-// make the fault about khaos instead of about the address.
+// addressAnswer answers for the IPv4 address every zone entry and every trap
+// has. An empty NOERROR is the honest answer about another family: the name
+// exists and has no address of that kind.
 func addressAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
-	address := trap.address()
-
-	parsed := net.ParseIP(address)
-	if parsed == nil {
-		return nil, fmt.Errorf(errBadAddress, ErrBadAddress, address)
-	}
-
-	isV4 := parsed.To4() != nil
-
-	switch {
-	case question.Qtype == dns.TypeA && isV4:
-		return newRR(dns.TypeA, question.Name, trap.ttl(), address)
-	case question.Qtype == dns.TypeAAAA && !isV4:
-		return newRR(dns.TypeAAAA, question.Name, trap.ttl(), address)
-	default:
-		// The family asked for is not the family of the address khaos was
-		// given, so an empty NOERROR is the only honest answer.
+	if question.Qtype != dns.TypeA {
 		return nil, nil
 	}
+
+	return newRR(dns.TypeA, question.Name, trap.ttl(), trap.address())
 }
 
 // chainAnswer is CNAMEChain: a multi-hop CNAME whose last hop lands in a
@@ -139,25 +125,16 @@ func rettl(msg *dns.Msg, ttl uint32) *dns.Msg {
 	return msg
 }
 
-// validAddress refuses a malformed WrongAddress magnitude before the trap arms,
-// where it would answer an empty NOERROR and read as a target that resolved
-// nothing.
-// validAddress requires IPv4, and that is narrower than "parses as an IP" for a
-// measured reason. Every khaos probe asks for an A record, and addressAnswer
-// answers an empty NOERROR when the family asked for is not the family of the
-// address it was given -- correctly, since inventing an A record from an IPv6
-// address builds nothing (measured: `dns: bad A A`). So an IPv6 address passes
-// a parse check, arms cleanly, and then makes khaos serve an EMPTY ANSWER while
-// reporting that it armed a redirect. Refusing it here means the operator finds
-// out when they ask for it rather than reading a verdict about a fault khaos
-// never served.
+// validAddress is the one check every address passes before khaos serves it. An
+// address no A record can hold arms cleanly and then answers with nothing, which
+// is an outage that khaos would report as a redirect.
 func validAddress(address string) error {
-	parsed := net.ParseIP(address)
-	if parsed == nil {
+	parsed, err := netip.ParseAddr(address)
+	if err != nil {
 		return fmt.Errorf(errBadAddress, ErrBadAddress, address)
 	}
 
-	if parsed.To4() == nil {
+	if !parsed.Is4() {
 		return fmt.Errorf(errNotV4, ErrBadAddress, address)
 	}
 
@@ -178,7 +155,7 @@ func newRR(
 		dns.Fqdn(value),
 	)
 
-	if rrtype == dns.TypeA || rrtype == dns.TypeAAAA {
+	if rrtype == dns.TypeA {
 		text = fmt.Sprintf(
 			"%s %d IN %s %s",
 			dns.Fqdn(name),

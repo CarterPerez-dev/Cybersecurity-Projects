@@ -9,94 +9,96 @@ callbacks. After authentication, provides an interactive shell with
 a fake filesystem and command execution. Logs every connection,
 credential attempt, and session to the event bus. Uses the SSH
 server version banner from config to avoid honeypot fingerprinting.
+
+Clients ask whether a public key would do before they prove that they
+have its private half. Only the proof is a login. PublicKeyCallback
+answers the question, and VerifiedPublicKeyCallback gets the proof.
+
+One connection can hold a limited number of sessions. A session keeps
+its slot until the client confirms the close, because the SSH library
+stores up to 2 MiB of unread input for the channel until then.
+
+The library queues 16 requests per channel and stops reading from the
+connection when a queue is full. A shell or command therefore runs next
+to the loop that takes the requests, and that loop never waits for it.
+A loop that ends early still empties its queue, or the library would
+never notice that the connection is closed.
+
+A client over its event budget waits for its answers, and an answer that
+cannot be sent shows that the client has left. A request may also ask
+for no reply. Then nothing shows whether anybody is still there, so such
+a request ends the connection once the budget is used up.
 */
 
 package sshd
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"net"
-	"time"
+	"strings"
+	"sync"
 
-	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/internal/event"
+	"github.com/CarterPerez-dev/hive/internal/netutil"
 	"github.com/CarterPerez-dev/hive/internal/ratelimit"
 	"github.com/CarterPerez-dev/hive/internal/session"
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
 type SSHService struct {
-	cfg     *config.Config
-	bus     *event.Bus
-	logger  zerolog.Logger
-	tracker *session.Tracker
-	limiter *ratelimit.IPLimiter
-	hostkey ssh.Signer
+	cfg      *config.Config
+	events   *event.Publisher
+	logger   zerolog.Logger
+	tracker  *session.Tracker
+	limiter  *ratelimit.IPLimiter
+	hostkeys []ssh.Signer
 }
 
 func New(
 	cfg *config.Config,
-	bus *event.Bus,
+	events *event.Publisher,
 	logger *zerolog.Logger,
 	tracker *session.Tracker,
 	limiter *ratelimit.IPLimiter,
-	hostkey ssh.Signer,
+	hostkeys []ssh.Signer,
 ) *SSHService {
 	return &SSHService{
-		cfg:     cfg,
-		bus:     bus,
-		logger:  logger.With().Str("service", "ssh").Logger(),
-		tracker: tracker,
-		limiter: limiter,
-		hostkey: hostkey,
+		cfg:      cfg,
+		events:   events,
+		logger:   logger.With().Str("service", "ssh").Logger(),
+		tracker:  tracker,
+		limiter:  limiter,
+		hostkeys: hostkeys,
 	}
 }
 
 func (s *SSHService) Name() string { return "ssh" }
 
 func (s *SSHService) Start(ctx context.Context) error {
-	addr := s.cfg.Addr(s.cfg.SSH.Port)
+	return netutil.ListenAndServe(
+		ctx, s.cfg.Addr(s.cfg.SSH.Port),
+		netutil.Timeouts{
+			Login: s.cfg.Timeouts.Login,
+			Idle:  s.cfg.SSH.Timeout,
+		},
+		s.logger, s.handleConnection,
+	)
+}
 
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return fmt.Errorf("ssh listen %s: %w", addr, err)
-	}
-
-	s.logger.Info().
-		Str("addr", addr).
-		Msg("ssh honeypot listening")
-
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-	}()
-
-	for ctx.Err() == nil {
-		conn, err := listener.Accept()
-		if err != nil {
-			s.logger.Debug().Err(err).Msg("accept failed")
-			continue
-		}
-
-		go s.handleConnection(ctx, conn)
-	}
-
-	return nil
+type visitor struct {
+	conn     ssh.Conn
+	sess     *types.Session
+	recorder *session.Recorder
 }
 
 func (s *SSHService) handleConnection(
-	ctx context.Context, conn net.Conn,
+	ctx context.Context, conn *netutil.Conn,
 ) {
-	defer func() { _ = conn.Close() }()
-
 	srcIP, srcPort := types.RemoteAddr(conn)
-
 	if !s.limiter.Allow(srcIP) {
 		return
 	}
@@ -107,62 +109,152 @@ func (s *SSHService) handleConnection(
 	)
 	defer s.tracker.End(sess.ID)
 
-	s.publishConnect(sess, srcIP, srcPort)
-
-	var lastUsername string
-
-	sshCfg := &ssh.ServerConfig{
-		ServerVersion: s.cfg.SSH.Banner,
-		PasswordCallback: func(
-			c ssh.ConnMetadata, pass []byte,
-		) (*ssh.Permissions, error) {
-			lastUsername = c.User()
-			s.publishAuth(
-				sess.ID, srcIP, c.User(),
-				string(pass), "password",
-				string(c.ClientVersion()),
-			)
-			return &ssh.Permissions{}, nil
-		},
-		PublicKeyCallback: func(
-			c ssh.ConnMetadata, key ssh.PublicKey,
-		) (*ssh.Permissions, error) {
-			lastUsername = c.User()
-			s.publishAuth(
-				sess.ID, srcIP, c.User(),
-				"", "publickey",
-				string(c.ClientVersion()),
-			)
-			return &ssh.Permissions{}, nil
-		},
-	}
-
-	sshCfg.AddHostKey(s.hostkey)
+	_ = s.events.Publish(ctx, event.New(sess, types.EventConnect, nil))
+	defer func() {
+		_ = s.events.Publish(
+			ctx, event.New(sess, types.EventDisconnect, nil),
+		)
+	}()
 
 	sshConn, chans, reqs, err := ssh.NewServerConn(
-		conn, sshCfg,
+		conn, s.serverConfig(ctx, sess),
 	)
 	if err != nil {
-		s.publishDisconnect(sess, srcIP, srcPort)
 		return
 	}
 	defer func() { _ = sshConn.Close() }()
 
+	conn.LoginDone()
 	s.tracker.SetLogin(
-		sess.ID, true, lastUsername,
+		sess.ID, true, sshConn.User(),
 		string(sshConn.ClientVersion()),
 	)
 
-	go ssh.DiscardRequests(reqs)
+	v := &visitor{
+		conn: sshConn,
+		sess: sess,
+		recorder: session.NewRecorder(
+			sess.ID, srcIP, s.cfg.Sensor.ID,
+			defaultCols, defaultRows,
+		),
+	}
+	defer s.saveRecording(v)
+
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	requests.Go(func() { s.handleGlobalRequests(ctx, reqs, v) })
+
+	s.handleChannels(ctx, chans, v)
+}
+
+func (s *SSHService) serverConfig(
+	ctx context.Context, sess *types.Session,
+) *ssh.ServerConfig {
+	record := func(c ssh.ConnMetadata, proof map[string]string) {
+		proof["username"] = c.User()
+		proof["client_version"] = string(c.ClientVersion())
+		_ = s.events.Publish(ctx, event.New(
+			sess, types.EventLoginSuccess, proof,
+		))
+	}
+
+	cfg := &ssh.ServerConfig{
+		ServerVersion: s.cfg.SSH.Banner,
+		PasswordCallback: func(
+			c ssh.ConnMetadata, password []byte,
+		) (*ssh.Permissions, error) {
+			record(c, map[string]string{
+				"auth_method": "password",
+				"password":    string(password),
+			})
+			return &ssh.Permissions{}, nil
+		},
+		PublicKeyCallback: func(
+			ssh.ConnMetadata, ssh.PublicKey,
+		) (*ssh.Permissions, error) {
+			return &ssh.Permissions{}, nil
+		},
+		VerifiedPublicKeyCallback: func(
+			c ssh.ConnMetadata, key ssh.PublicKey,
+			permissions *ssh.Permissions, _ string,
+		) (*ssh.Permissions, error) {
+			record(c, map[string]string{
+				"auth_method": "publickey",
+				"public_key": strings.TrimSpace(
+					string(ssh.MarshalAuthorizedKey(key)),
+				),
+				"fingerprint": ssh.FingerprintSHA256(key),
+			})
+			return permissions, nil
+		},
+	}
+	for _, key := range s.hostkeys {
+		cfg.AddHostKey(key)
+	}
+	return cfg
+}
+
+func (s *SSHService) handleGlobalRequests(
+	ctx context.Context,
+	reqs <-chan *ssh.Request,
+	v *visitor,
+) {
+	defer netutil.Recover(s.logger)
+	defer ssh.DiscardRequests(reqs)
+
+	for req := range reqs {
+		if req.Type == "tcpip-forward" && s.publishTunnel(
+			replyContext(ctx, req), v.sess, req.Type, req.Payload,
+		) != nil {
+			_ = v.conn.Close()
+			return
+		}
+		_ = req.Reply(false, nil)
+	}
+}
+
+func replyContext(
+	ctx context.Context, req *ssh.Request,
+) context.Context {
+	if req.WantReply {
+		return ctx
+	}
+
+	ended, end := context.WithCancel(ctx)
+	end()
+	return ended
+}
+
+func (s *SSHService) handleChannels(
+	ctx context.Context,
+	chans <-chan ssh.NewChannel,
+	v *visitor,
+) {
+	sessions := new(errgroup.Group)
+	sessions.SetLimit(config.DefaultMaxSSHSessions)
+	defer func() { _ = sessions.Wait() }()
+	defer discardChannels(chans)
 
 	for newChan := range chans {
-		switch newChan.ChannelType() {
+		switch kind := newChan.ChannelType(); kind {
 		case "session":
-			go s.handleSession(
-				ctx, newChan, sess, srcIP, lastUsername,
-			)
+			started := sessions.TryGo(func() error {
+				defer netutil.Recover(s.logger)
+				s.handleSession(ctx, newChan, v)
+				return nil
+			})
+			if !started {
+				_ = newChan.Reject(
+					ssh.ConnectionFailed, "open failed",
+				)
+			}
 		case "direct-tcpip":
-			s.logLateralMovement(sess, srcIP, newChan)
+			if s.publishTunnel(
+				ctx, v.sess, kind, newChan.ExtraData(),
+			) != nil {
+				_ = v.conn.Close()
+				return
+			}
 			_ = newChan.Reject(
 				ssh.Prohibited, "not allowed",
 			)
@@ -172,292 +264,148 @@ func (s *SSHService) handleConnection(
 			)
 		}
 	}
-
-	s.publishDisconnect(sess, srcIP, srcPort)
 }
 
-type sessionState struct {
-	ch       ssh.Channel
-	sess     *types.Session
-	srcIP    string
-	username string
-	cols     int
-	rows     int
-	recorder *session.Recorder
+func discardChannels(chans <-chan ssh.NewChannel) {
+	for range chans {
+	}
 }
 
 func (s *SSHService) handleSession(
 	ctx context.Context,
 	newChan ssh.NewChannel,
-	sess *types.Session,
-	srcIP string,
-	username string,
+	v *visitor,
 ) {
 	ch, reqs, err := newChan.Accept()
 	if err != nil {
 		return
 	}
-	defer func() { _ = ch.Close() }()
 
-	st := &sessionState{
-		ch:       ch,
-		sess:     sess,
-		srcIP:    srcIP,
-		username: username,
-		cols:     80,
-		rows:     24,
-	}
+	ctx, gone := context.WithCancel(ctx)
+	sh := newShell(ch, v, s.cfg.SSH.Hostname, func(line string) error {
+		return s.publishCommand(ctx, v.sess, line)
+	})
 
-	st.recorder = session.NewRecorder(
-		sess.ID, srcIP, s.cfg.Sensor.ID,
-		st.cols, st.rows,
-	)
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer ssh.DiscardRequests(reqs)
+	defer gone()
 
-	go s.dispatchRequests(reqs, st)
-
-	<-ctx.Done()
-}
-
-func (s *SSHService) dispatchRequests(
-	reqs <-chan *ssh.Request, st *sessionState,
-) {
+	started := false
 	for req := range reqs {
-		if s.handleSessionRequest(req, st) {
+		if req.Type == "subsystem" && s.publishCommand(
+			replyContext(ctx, req), v.sess,
+			"subsystem "+textPayload(req.Payload),
+		) != nil {
+			_ = v.conn.Close()
 			return
 		}
+
+		program := sh.program(req)
+		if program == nil || started {
+			_ = req.Reply(handleRequest(req, sh), nil)
+			continue
+		}
+
+		started = true
+		_ = req.Reply(true, nil)
+		running.Go(func() {
+			defer netutil.Recover(s.logger)
+			defer func() { _ = ch.Close() }()
+			program()
+			_, _ = ch.SendRequest(
+				"exit-status", false, ssh.Marshal(
+					struct{ Code uint32 }{uint32(sh.context.ExitCode)},
+				),
+			)
+		})
 	}
 }
 
-func (s *SSHService) handleSessionRequest(
-	req *ssh.Request, st *sessionState,
-) bool {
+func handleRequest(req *ssh.Request, sh *shell) bool {
 	switch req.Type {
 	case "pty-req":
-		if len(req.Payload) > 4 {
-			st.cols, st.rows = parsePTYRequest(
-				req.Payload,
-			)
-			st.recorder.Resize(st.cols, st.rows)
+		var pty struct {
+			Term string
+			Cols uint32
+			Rows uint32
+			Rest []byte `ssh:"rest"`
 		}
-
-	case "shell":
-		replyOK(req)
-		RunShell(
-			st.ch, st.sess.ID, s.cfg.Sensor.ID,
-			st.srcIP, st.username,
-			s.cfg.SSH.Hostname,
-			s.bus, st.recorder, st.cols, st.rows,
-		)
-		s.saveRecording(st)
-		_ = st.ch.Close()
-		return true
-
-	case "exec":
-		replyOK(req)
-		cmd := parseExecPayload(req.Payload)
-		s.handleExec(
-			st.ch, st.sess, st.srcIP,
-			st.username, cmd, st.recorder,
-		)
-		_ = st.ch.Close()
+		_ = ssh.Unmarshal(req.Payload, &pty)
+		sh.resize(pty.Cols, pty.Rows)
 		return true
 
 	case "window-change":
-		if len(req.Payload) >= 8 {
-			st.cols, st.rows = parseWindowChange(
-				req.Payload,
-			)
-			st.recorder.Resize(st.cols, st.rows)
+		var window struct {
+			Cols uint32
+			Rows uint32
+			Rest []byte `ssh:"rest"`
 		}
-	}
+		_ = ssh.Unmarshal(req.Payload, &window)
+		sh.resize(window.Cols, window.Rows)
+		return true
 
-	replyOK(req)
-	return false
+	case "env":
+		return true
+
+	default:
+		return false
+	}
 }
 
-func replyOK(req *ssh.Request) {
-	if req.WantReply {
-		_ = req.Reply(true, nil)
+func textPayload(payload []byte) string {
+	var message struct {
+		Text string
+		Rest []byte `ssh:"rest"`
 	}
+	_ = ssh.Unmarshal(payload, &message)
+	return message.Text
 }
 
-func (s *SSHService) saveRecording(st *sessionState) {
-	if _, err := st.recorder.Save(s.cfg.Log.ReplayDir); err != nil {
+func (s *SSHService) saveRecording(v *visitor) {
+	if v.recorder.EventCount() == 0 {
+		return
+	}
+
+	if _, err := v.recorder.Save(s.cfg.Log.ReplayDir); err != nil {
 		s.logger.Error().Err(err).
-			Str("session_id", st.sess.ID).
+			Str("session_id", v.sess.ID).
 			Msg("failed to save session recording")
 	}
 }
 
-func (s *SSHService) handleExec(
-	ch ssh.Channel,
+func (s *SSHService) publishCommand(
+	ctx context.Context, sess *types.Session, command string,
+) error {
+	s.tracker.IncrCommandCount(sess.ID)
+
+	return s.events.Publish(ctx, event.New(
+		sess, types.EventCommand, map[string]string{
+			"command":          command,
+			eventFieldHostname: s.cfg.SSH.Hostname,
+		},
+	))
+}
+
+func (s *SSHService) publishTunnel(
+	ctx context.Context,
 	sess *types.Session,
-	srcIP string,
-	username string,
-	cmd string,
-	recorder *session.Recorder,
-) {
-	recorder.WriteInput([]byte(cmd + "\n"))
-
-	publishCommand(
-		s.bus, sess.ID, s.cfg.Sensor.ID, srcIP,
-		cmd, s.cfg.SSH.Hostname,
-	)
-
-	fs := NewFakeFS(s.cfg.SSH.Hostname)
-	cmdCtx := &CommandContext{
-		FS:       fs,
-		Hostname: s.cfg.SSH.Hostname,
-		Username: username,
-		CWD:      rootHome,
+	kind string,
+	payload []byte,
+) error {
+	var endpoint struct {
+		Host string
+		Port uint32
+		Rest []byte `ssh:"rest"`
 	}
+	_ = ssh.Unmarshal(payload, &endpoint)
 
-	output := DispatchCommand(cmd, cmdCtx)
-	if output != "" {
-		_, _ = ch.Write([]byte(output))
-		recorder.WriteOutput([]byte(output))
-	}
-
-	_, _ = ch.SendRequest(
-		"exit-status", false, []byte{0, 0, 0, 0},
-	)
-}
-
-func (s *SSHService) logLateralMovement(
-	sess *types.Session,
-	srcIP string,
-	newChan ssh.NewChannel,
-) {
-	serviceData, _ := json.Marshal(map[string]string{
-		"channel_type": newChan.ChannelType(),
-		"extra_data":   string(newChan.ExtraData()),
-	})
-
-	s.bus.Publish(config.TopicCommand, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     sess.ID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceSSH,
-		EventType:     types.EventExploit,
-		SourceIP:      srcIP,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-		Tags:          []string{"lateral-movement", "mitre:T1021.004"},
-		ServiceData:   serviceData,
-	})
-}
-
-func (s *SSHService) publishConnect(
-	sess *types.Session, srcIP string, srcPort int,
-) {
-	s.bus.Publish(config.TopicConnect, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     sess.ID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceSSH,
-		EventType:     types.EventConnect,
-		SourceIP:      srcIP,
-		SourcePort:    srcPort,
-		DestPort:      s.cfg.SSH.Port,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-	})
-}
-
-func (s *SSHService) publishDisconnect(
-	sess *types.Session, srcIP string, srcPort int,
-) {
-	s.bus.Publish(config.TopicDisconnect, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     sess.ID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceSSH,
-		EventType:     types.EventDisconnect,
-		SourceIP:      srcIP,
-		SourcePort:    srcPort,
-		DestPort:      s.cfg.SSH.Port,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-	})
-}
-
-func (s *SSHService) publishAuth(
-	sessionID string,
-	srcIP string,
-	username string,
-	password string,
-	method string,
-	clientVersion string,
-) {
-	serviceData, _ := json.Marshal(map[string]string{
-		"username":       username,
-		"password":       password,
-		"auth_method":    method,
-		"client_version": clientVersion,
-	})
-
-	s.bus.Publish(config.TopicAuth, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     sessionID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceSSH,
-		EventType:     types.EventLoginSuccess,
-		SourceIP:      srcIP,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-		ServiceData:   serviceData,
-	})
-}
-
-func parsePTYRequest(payload []byte) (int, int) {
-	if len(payload) < 8 {
-		return 80, 24
-	}
-
-	termLen := int(payload[3]) | int(payload[2])<<8 |
-		int(payload[1])<<16 | int(payload[0])<<24
-	offset := 4 + termLen
-
-	if len(payload) < offset+8 {
-		return 80, 24
-	}
-
-	cols := int(payload[offset+3]) | int(payload[offset+2])<<8 |
-		int(payload[offset+1])<<16 | int(payload[offset])<<24
-	rows := int(payload[offset+7]) | int(payload[offset+6])<<8 |
-		int(payload[offset+5])<<16 | int(payload[offset+4])<<24
-
-	return cols, rows
-}
-
-func parseWindowChange(payload []byte) (int, int) {
-	if len(payload) < 8 {
-		return 80, 24
-	}
-
-	cols := int(payload[3]) | int(payload[2])<<8 |
-		int(payload[1])<<16 | int(payload[0])<<24
-	rows := int(payload[7]) | int(payload[6])<<8 |
-		int(payload[5])<<16 | int(payload[4])<<24
-
-	return cols, rows
-}
-
-func parseExecPayload(payload []byte) string {
-	if len(payload) < 4 {
-		return ""
-	}
-
-	cmdLen := int(payload[3]) | int(payload[2])<<8 |
-		int(payload[1])<<16 | int(payload[0])<<24
-
-	if len(payload) < 4+cmdLen {
-		return ""
-	}
-
-	return string(payload[4 : 4+cmdLen])
+	return s.events.Publish(ctx, event.New(
+		sess, types.EventExploit, map[string]any{
+			"tunnel": kind,
+			"host":   endpoint.Host,
+			"port":   endpoint.Port,
+		},
+		"lateral-movement", "mitre:T1021.004",
+	))
 }

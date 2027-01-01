@@ -1,0 +1,38 @@
+# ===================
+# ©AngelaMos | 2026
+# production.cr.example
+# ===================
+
+require "../src/cre/policy/dsl"
+include CRE::Policy::Dsl
+
+policy "shared-signing-keys" do
+  description "Signing keys in Secrets Manager rotate every 30 days"
+  match { |c| c.kind.aws_secretsmgr? && c.tag(:env) == "prod" }
+  max_age 30.days
+  warn_at 25.days
+  enforce :rotate_immediately
+  notify_via :telegram, :structured_log
+end
+
+policy "vault-database-logins" do
+  description "Vault database logins rotate weekly"
+  match { |c| c.kind.vault_dynamic? }
+  max_age 7.days
+  enforce :rotate_immediately
+  notify_via :structured_log
+end
+
+policy "github-tokens" do
+  description "GitHub tokens are replaced by hand, so only report the old ones"
+  match { |c| c.kind.github_pat? }
+  max_age 90.days
+  enforce :notify_only
+  notify_via :telegram
+end
+
+policy "local-env-files" do
+  match { |c| c.kind.env_file? }
+  max_age 30.days
+  enforce :rotate_immediately
+end

@@ -11,7 +11,7 @@
 ```
 
 [![Cybersecurity Projects](https://img.shields.io/badge/Cybersecurity--Projects-Project%20%2333-red?style=flat&logo=github)](https://github.com/CarterPerez-dev/Cybersecurity-Projects/tree/main/PROJECTS/advanced/hsm-emulator)
-[![Zig](https://img.shields.io/badge/Zig-0.16.0-F7A41D?style=flat&logo=zig&logoColor=white)](https://ziglang.org)
+[![Zig](https://img.shields.io/badge/Zig-0.17.1-F7A41D?style=flat&logo=zig&logoColor=white)](https://ziglang.org)
 [![PKCS#11](https://img.shields.io/badge/PKCS%2311-v2.40-4B7BEC?style=flat)](https://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/errata01/os/pkcs11-base-v2.40-errata01-os.html)
 [![Verified with](https://img.shields.io/badge/verified-pkcs11--tool-green?style=flat)](https://github.com/OpenSC/OpenSC)
 [![License: AGPLv3](https://img.shields.io/badge/License-AGPL_v3-purple.svg)](https://www.gnu.org/licenses/agpl-3.0)
@@ -70,7 +70,7 @@ cd Cybersecurity-Projects/PROJECTS/advanced/hsm-emulator
 ./install.sh
 ```
 
-`install.sh` checks for Zig 0.16, OpenSC, and OpenSSL, builds the module in ReleaseSafe, runs the ABI cross-check plus the smoke test, and confirms `pkcs11-tool` can load it. Then drive it like any real token. Point both storage paths at a scratch directory so you do not write into `$HOME`:
+`install.sh` installs OpenSC and the OpenSSL headers if they are missing and downloads Zig 0.17.1 if yours is another version or fails. On Alpine it needs bash, and the community repository, which has OpenSC. Run `apk add bash` and `setup-apkrepos -o` as root there first. The script builds the module in ReleaseSafe, runs the ABI cross-check plus the smoke test, and confirms `pkcs11-tool` can load it. Then drive it like any real token. Point both storage paths at a scratch directory so you do not write into `$HOME`:
 
 ```bash
 export ANGELAMOS_HSM_TOKEN=/tmp/hsm-token
@@ -84,6 +84,8 @@ pkcs11-tool --module $MOD --init-token --label demo --so-pin 12345678
 pkcs11-tool --module $MOD --init-pin --so-pin 12345678 --pin 1234
 pkcs11-tool --module $MOD -l --pin 1234 \
     --keypairgen --key-type rsa:2048 --label signer
+
+echo "sign me" > message.bin
 pkcs11-tool --module $MOD -l --pin 1234 \
     --sign --mechanism SHA256-RSA-PKCS --label signer \
     --input-file message.bin --output-file sig.bin
@@ -96,7 +98,7 @@ Slot 0 (0x0): AngelaMos HSM Emulator Slot 0
 ```
 
 > [!TIP]
-> This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see everything. `just spy -L` wraps the module in `pkcs11-spy.so` and logs every Cryptoki call with its arguments and return code. It is the fastest way to watch the ABI work.
+> This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see everything. `just spy -L` wraps the module in `pkcs11-spy.so` and logs every Cryptoki call with its arguments and return code. It is the fastest way to watch the ABI work. The recipes that build need Zig 0.17.1 on your PATH. If `install.sh` downloaded it for you, run the `export PATH=...` line it prints at the end.
 >
 > Install: `curl -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin`
 
@@ -223,22 +225,22 @@ hsm-emulator/
 
 ## Roadmap
 
-Each milestone ends with a proof from a real external tool. No feature is "done" until `pkcs11-tool` or OpenSSL exercises it.
+Each milestone ends with a proof from a real external tool. No feature is "done" until `pkcs11-tool` or OpenSSL exercises it. All of these are done.
 
 | Milestone | Scope | Proof |
 |-----------|-------|-------|
-| **M0** ✅ | Scaffold + hand-written ABI + loadable `.so` | `pkcs11-tool -L/-M`, `objdump -T` |
-| **M1** ✅ | Sessions + login + PIN (Argon2id, lockout) | `--init-token --init-pin --login --change-pin` |
-| **M2** ✅ | Objects + find, `CKA_PRIVATE` gating | `-O --read-object`, two-call attribute fetch |
-| **M3** ✅ | RNG + SHA-2 + HMAC + AES-CBC/CBC-PAD/GCM | `--hash --sign --encrypt --decrypt --generate-random` |
-| **M4** ✅ | ECDSA P-256/384 + keygen | `--keypairgen EC --sign`, cross-verify with OpenSSL |
-| **M5** ✅ | RSA via libcrypto (v1.5 / PSS / OAEP) | sign / verify / encrypt / decrypt through the module |
-| **M6** ✅ | Encrypted store at rest (AES-256-GCM under Argon2id KEK) | survives restart; wrong PIN and tamper fail closed |
-| **M7** ✅ | Hardening (secret zeroization, fail-closed relock) + Docker | leak-checked build, `just docker-demo` exits 0 |
-| **M9** ✅ | Key management: wrap / unwrap, ECDH derive, digest-key | RFC 3394 KAT, ECDH matches `openssl pkeyutl -derive` |
-| **M10** ✅ | Crypto surface: GCM streaming, dual-function, Sign/VerifyRecover, op-state | chunked GCM equals one-shot, recover round-trips |
-| **M11** ✅ | Conformance pass + `CONFORMANCE.md` | every N/A boundary asserted against the built `.so` |
-| **M12** ✅ | Learn modules + mechanism reference | this `learn/` track |
+| **M0** | Scaffold + hand-written ABI + loadable `.so` | `pkcs11-tool -L/-M`, `objdump -T` |
+| **M1** | Sessions + login + PIN (Argon2id, lockout) | `--init-token --init-pin --login --change-pin` |
+| **M2** | Objects + find, `CKA_PRIVATE` gating | `-O --read-object`, two-call attribute fetch |
+| **M3** | RNG + SHA-2 + HMAC + AES-CBC/CBC-PAD/GCM | `--hash --sign --encrypt --decrypt --generate-random` |
+| **M4** | ECDSA P-256/384 + keygen | `--keypairgen EC --sign`, cross-verify with OpenSSL |
+| **M5** | RSA via libcrypto (v1.5 / PSS / OAEP) | sign / verify / encrypt / decrypt through the module |
+| **M6** | Encrypted store at rest (AES-256-GCM under Argon2id KEK) | survives restart; wrong PIN and tamper fail closed |
+| **M7** | Hardening (secret zeroization, fail-closed relock) + Docker | leak-checked build, `just docker-demo` exits 0 |
+| **M9** | Key management: wrap / unwrap, ECDH derive, digest-key | RFC 3394 KAT, ECDH matches `openssl pkeyutl -derive` |
+| **M10** | Crypto surface: GCM streaming, dual-function, Sign/VerifyRecover, op-state | chunked GCM equals one-shot, recover round-trips |
+| **M11** | Conformance pass + `CONFORMANCE.md` | every N/A boundary asserted against the built `.so` |
+| **M12** | Learn modules + mechanism reference | this `learn/` track |
 
 ## License
 

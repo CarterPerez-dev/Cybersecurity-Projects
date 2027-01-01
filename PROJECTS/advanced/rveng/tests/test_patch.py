@@ -4,7 +4,6 @@ test_patch.py
 """
 
 import pytest
-
 from rveng.engine import disasm, elf, patch
 
 
@@ -50,5 +49,6 @@ def test_patched_gate_removes_conditional_branch(gate_bytes: bytes):
     known_good = patch.apply(gate_bytes, JNE_FILE_OFFSET, NOP_NOP)
     image = elf.ElfImage(known_good)
     check = image.symbol("check")
+    assert check is not None
     ins = disasm.disassemble_symbol(image, check)
     assert not any(i.is_conditional_branch for i in ins)

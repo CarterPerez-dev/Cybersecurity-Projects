@@ -3,7 +3,10 @@
 
 package store
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 func TestNewlyFetchedClustersFiltersByFetchTimeNotPublishTime(t *testing.T) {
 	s := openTemp(t)
@@ -72,13 +75,8 @@ func TestNewlyFetchedClustersAttachesCVEs(t *testing.T) {
 	s := openTemp(t)
 	src, _ := s.UpsertSource(SourceInput{Name: "a", URL: "https://a/f", Type: "rss", Weight: 1, Enabled: true})
 	a1, _ := s.InsertArticle(Article{SourceID: src, CanonicalURL: "https://a/1", ContentHash: "c1", TitleHash: "t1", Title: "kev story", PublishedAt: 5000, FetchedAt: 5000})
-	if err := s.UpsertCVEStub("CVE-2026-9"); err != nil {
-		t.Fatal(err)
-	}
-	score := 9.8
-	if err := s.UpdateCVEEnrichment(CVE{ID: "CVE-2026-9", CVSSScore: &score, IsKEV: true, EnrichedAt: 1, EnrichStatus: EnrichStatusOK}); err != nil {
-		t.Fatal(err)
-	}
+	addCVEs(t, s, "CVE-2026-9")
+	enrich(t, s, "CVE-2026-9", 9.8, true, 1)
 	if err := s.LinkArticleCVE(a1, "CVE-2026-9"); err != nil {
 		t.Fatal(err)
 	}
@@ -96,4 +94,82 @@ func TestNewlyFetchedClustersAttachesCVEs(t *testing.T) {
 	if !got[0].CVEs[0].IsKEV {
 		t.Error("KEV flag should be attached to the newly fetched cluster")
 	}
+}
+
+func TestWatchingSinceIsTheEarliestStart(t *testing.T) {
+	s := openTemp(t)
+	for _, tc := range []struct {
+		name      string
+		now, want int64
+	}{
+		{"first start", 2000, 2000},
+		{"later cycle", 3000, 2000},
+		{"clock was ahead at the first start", 1000, 1000},
+	} {
+		got, err := s.WatchingSince(tc.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: WatchingSince(%d) = %d, want %d", tc.name, tc.now, got, tc.want)
+		}
+	}
+}
+
+func saveAlerts(t *testing.T, s *Store, alerts map[int64]Alert) {
+	t.Helper()
+	if err := s.SaveAlerts(alerts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expectAlerts(t *testing.T, s *Store, want map[int64]Alert) {
+	t.Helper()
+	got, err := s.Alerts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("alerts = %+v, want %+v", got, want)
+	}
+}
+
+func TestStoryHasOneAlertWhateverItsArticles(t *testing.T) {
+	sent, waiting, sentAsKEV := Alert{}, Alert{Pending: true}, Alert{KEV: true}
+	const older, newer, other = 1, 2, 3
+	for _, tc := range []struct {
+		name         string
+		alerts, want map[int64]Alert
+	}{
+		{"a new article joins an alerted story", map[int64]Alert{older: sentAsKEV}, map[int64]Alert{older: sentAsKEV, newer: sentAsKEV}},
+		{"a new article joins a story whose alert is waiting", map[int64]Alert{older: waiting}, map[int64]Alert{newer: waiting}},
+		{"two stories merge, both alerts are waiting", map[int64]Alert{older: waiting, newer: waiting}, map[int64]Alert{newer: waiting}},
+		{"two stories merge, one alert was sent", map[int64]Alert{older: waiting, newer: sent}, map[int64]Alert{older: sent, newer: sent}},
+		{"two stories merge, one was sent as KEV", map[int64]Alert{older: sentAsKEV, newer: sent}, map[int64]Alert{older: sentAsKEV, newer: sentAsKEV}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTemp(t)
+			addArticles(t, s, other)
+			saveAlerts(t, s, tc.alerts)
+			setStories(t, s, []int64{older, newer}, []int64{other})
+			expectAlerts(t, s, tc.want)
+		})
+	}
+}
+
+func TestWaitingAlertExpiresWithTheLastArticleOfItsStory(t *testing.T) {
+	sent, waiting := Alert{}, Alert{Pending: true}
+	s := openTemp(t)
+	ids := addArticles(t, s, 4)
+	alive, gone, delivered := ids[:2], ids[2:3], ids[3:]
+	setStories(t, s, alive, gone, delivered)
+	saveAlerts(t, s, map[int64]Alert{alive[0]: waiting, alive[1]: waiting, gone[0]: waiting, delivered[0]: sent})
+
+	setStories(t, s, alive[1:])
+	for _, want := range []int{1, 0} {
+		if expired, err := s.DropExpiredAlerts(); err != nil || expired != want {
+			t.Errorf("%d alerts expired, %v; want %d", expired, err, want)
+		}
+	}
+	expectAlerts(t, s, map[int64]Alert{alive[1]: waiting, delivered[0]: sent})
 }

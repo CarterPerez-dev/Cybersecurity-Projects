@@ -41,7 +41,9 @@ const (
 	describePause      = "freeze every process in %s so it stops answering without closing its connections"
 	describeRestart    = "stop %s and start it again, so it initialises without a dependency it already had"
 	confirmRestart     = "%s is stopped, read back off the daemon"
-	describeDisconnect = "detach %s from every network, then restore its addresses, aliases, links, gateway priority and driver options; Docker may allocate a new MAC when recreating an endpoint"
+	describeDisconnect = "detach %s from every network, then restore its aliases, links, gateway priority, driver options and any pinned address; Docker may allocate a new MAC when recreating an endpoint, and a new address where none was pinned"
+
+	noteAddressMoved = "%s now has the address %s on network %s, where it had %s before the fault; nobody had pinned one, so Docker chose again"
 )
 
 var ErrAlreadyPaused = errors.New("that container is already paused")
@@ -53,7 +55,12 @@ var ErrUnknownKind = errors.New(
 // Env carries per-run, in-process state, nil and zero for every tier that does
 // not use it, because none of it exists outside the run that owns it.
 type Env struct {
-	Docker     *dockerx.Client
+	Docker *dockerx.Client
+
+	// Note takes what a finished revert could not put back exactly as it was.
+	// It is nil outside a revert.
+	Note func(string)
+
 	Proxy      *proxy.Proxy
 	ProxyFault proxy.Fault
 	IdP        *idp.Provider
@@ -81,14 +88,13 @@ type Env struct {
 	CredTrap dbx.Trap
 	CredPlan CredPlan
 
-	// The only tier that REPLACES the target, so its plan carries the identity
-	// handover invariant 8 needs.
+	// The only tier that REPLACES the target, so its plan says which container
+	// khaos goes on to measure.
 	EnvPlan *EnvPlan
 
 	// A POINTER, like every other tier's per-run state: Plan measures the size
-	// the target had and Confirm reads it back, and a copy would hand
-	// Confirm a zero - which read as "the file did not shrink" and aborted
-	// every truncation run before it measured anything.
+	// the target had and Confirm reads it back, and a copy would hand Confirm a
+	// zero, which reads as "the file did not shrink".
 	SecretPlan *SecretPlan
 }
 
@@ -199,7 +205,6 @@ func PerRunPrefixes() []string {
 
 // ObligationKinds are khaos's own recovery bookkeeping, DERIVED from the
 // registry so the exclusion cannot drift from the mutators that declare it.
-// A hand-written list is how thirty-six pki- kinds once shipped as offerable.
 func ObligationKinds() []string {
 	kinds := make([]string, 0, len(registry))
 
@@ -449,7 +454,9 @@ func (disconnectMutator) Revert(
 
 	for _, entry := range payload.Attachments {
 		if current, attached := endpoints[entry.Network]; attached {
-			failures = append(failures, entry.verify(current))
+			failures = append(
+				failures, entry.restored(env, record.TargetName, current),
+			)
 			continue
 		}
 		if err := env.Docker.Connect(
@@ -466,16 +473,54 @@ func (disconnectMutator) Revert(
 			failures = append(failures, err)
 			continue
 		}
-		failures = append(failures, entry.verify(current[entry.Network]))
+		failures = append(failures, entry.restored(
+			env, record.TargetName, current[entry.Network],
+		))
 	}
 
 	return errors.Join(failures...)
+}
+
+// restored verifies one endpoint and says where the target is now, because a
+// peer that remembered the old address is not going to find it there.
+func (a attachment) restored(
+	env Env,
+	target string,
+	current *network.EndpointSettings,
+) error {
+	if err := a.verify(current); err != nil {
+		return err
+	}
+
+	for _, address := range []struct{ before, now netip.Addr }{
+		{a.Address, current.IPAddress},
+		{a.IPv6, current.GlobalIPv6Address},
+	} {
+		if env.Note != nil && address.before.IsValid() &&
+			address.now.IsValid() && address.before != address.now {
+			env.Note(fmt.Sprintf(
+				noteAddressMoved,
+				target,
+				address.now,
+				a.Network,
+				address.before,
+			))
+		}
+	}
+
+	return nil
 }
 
 func (a attachment) verify(current *network.EndpointSettings) error {
 	if current == nil {
 		return fmt.Errorf("network %s has no restored endpoint", a.Network)
 	}
+
+	pinned := network.EndpointIPAMConfig{}
+	if a.IPAMConfig != nil {
+		pinned = *a.IPAMConfig
+	}
+
 	fields := map[string]bool{
 		"aliases":          sameNames(a.Aliases, current.Aliases),
 		"links":            sameNames(a.Links, current.Links),
@@ -483,10 +528,10 @@ func (a attachment) verify(current *network.EndpointSettings) error {
 		"gateway priority": a.GwPriority == current.GwPriority,
 		"MAC address": a.MacAddress == "" || a.recreated(current) ||
 			strings.EqualFold(a.MacAddress, current.MacAddress.String()),
-		"IPv4 address": !a.Address.IsValid() ||
-			a.Address == current.IPAddress,
-		"IPv6 address": !a.IPv6.IsValid() ||
-			a.IPv6 == current.GlobalIPv6Address,
+		"IPv4 address": a.Address == current.IPAddress ||
+			a.reassigned(a.Address, pinned.IPv4Address, current),
+		"IPv6 address": a.IPv6 == current.GlobalIPv6Address ||
+			a.reassigned(a.IPv6, pinned.IPv6Address, current),
 		"IPAM": a.IPAMConfig == nil ||
 			reflect.DeepEqual(a.IPAMConfig, current.IPAMConfig),
 	}
@@ -503,9 +548,22 @@ func (a attachment) verify(current *network.EndpointSettings) error {
 	return errors.Join(failures...)
 }
 
+// recreated covers a target that is down as well: the daemon drops its endpoint
+// and keeps the configuration, so there is no address or MAC to compare yet.
 func (a attachment) recreated(current *network.EndpointSettings) bool {
-	return a.EndpointID != "" && current.EndpointID != "" &&
-		a.EndpointID != current.EndpointID && current.MacAddress.String() != ""
+	return a.EndpointID != "" && a.EndpointID != current.EndpointID
+}
+
+// reassigned excuses a different address: khaos never recorded one, or the
+// daemon made the endpoint again and nobody had pinned what it should be. A
+// pinned address is excused only while the target is down, where the IPAM
+// configuration is what says it will come back.
+func (a attachment) reassigned(
+	before, pinned netip.Addr,
+	current *network.EndpointSettings,
+) bool {
+	return !before.IsValid() || a.recreated(current) &&
+		(!pinned.IsValid() || current.EndpointID == "")
 }
 
 func sameNames(a, b []string) bool {

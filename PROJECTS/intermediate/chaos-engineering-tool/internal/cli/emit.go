@@ -165,7 +165,7 @@ func writeProjections(rec record.Record, into Projections) error {
 		} else {
 			failures = errors.Join(
 				failures,
-				record.WriteFile(into.JUnit, body),
+				record.WriteFile(into.JUnit, body, record.PrivateMode),
 			)
 		}
 	}
@@ -173,7 +173,9 @@ func writeProjections(rec record.Record, into Projections) error {
 	if into.Metrics != "" {
 		failures = errors.Join(
 			failures,
-			record.WriteFile(into.Metrics, record.Metrics(rec)),
+			record.WriteFile(
+				into.Metrics, record.Metrics(rec), record.MetricsMode,
+			),
 		)
 	}
 

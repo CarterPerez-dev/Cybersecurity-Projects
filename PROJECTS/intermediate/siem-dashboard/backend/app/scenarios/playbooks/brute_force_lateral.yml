@@ -5,11 +5,11 @@ name: Brute Force with Lateral Movement
 description: >
   Simulates an external attacker brute-forcing SSH credentials on a
   perimeter host, gaining access, then moving laterally to internal
-  servers using stolen credentials. Maps to MITRE ATT&CK Initial
+  servers using stolen credentials. Maps to MITRE ATT&CK Credential
   Access and Lateral Movement tactics.
 
 mitre_tactics:
-  - TA0001
+  - TA0006
   - TA0008
 mitre_techniques:
   - T1110.001
@@ -28,7 +28,7 @@ events:
     action: allow
     protocol: tcp
     rule_name: ssh-management
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.3
@@ -43,7 +43,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.2
@@ -58,7 +58,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.2
@@ -73,7 +73,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -88,7 +88,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -103,7 +103,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -118,7 +118,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -133,7 +133,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -148,7 +148,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -163,7 +163,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -178,7 +178,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -193,7 +193,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -208,7 +208,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -223,7 +223,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -238,7 +238,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -253,7 +253,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -268,7 +268,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -283,7 +283,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -298,7 +298,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.15
@@ -313,7 +313,7 @@ events:
     result: failure
     failure_reason: invalid_password
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 0.8
@@ -327,7 +327,7 @@ events:
     signature_name: ET SCAN Potential SSH Brute Force
     classification: attempted-admin
     priority: 1
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 1.5
@@ -341,7 +341,7 @@ events:
     auth_method: password
     result: success
     service: sshd
-    mitre_tactic: TA0001
+    mitre_tactic: TA0006
     mitre_technique: T1110.001
 
   - delay_seconds: 3.0
@@ -370,7 +370,7 @@ events:
     process_id: 28467
     parent_process: bash
     command_line: find / -name id_rsa -type f 2>/dev/null
-    mitre_tactic: TA0007
+    mitre_tactic: TA0006
     mitre_technique: T1552.004
 
   - delay_seconds: 2.5

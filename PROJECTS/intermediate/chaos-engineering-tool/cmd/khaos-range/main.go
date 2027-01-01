@@ -38,10 +38,8 @@ const (
 	envListen   = "KHAOS_RANGE_LISTEN"
 	envUpstream = "KHAOS_RANGE_UPSTREAM"
 
-	// envReresolve resolves the dependency's name on EVERY request. DNS only.
-	envReresolve = "KHAOS_RANGE_RERESOLVE"
-	trueValue    = "true"
-	envFailMode  = "KHAOS_RANGE_FAIL_MODE"
+	envDNSMode  = "KHAOS_RANGE_DNS_MODE"
+	envFailMode = "KHAOS_RANGE_FAIL_MODE"
 
 	// The pooled-credential fixture's own database credential. khaos reads the
 	// password out of this container's environment, because the container is
@@ -121,6 +119,10 @@ const (
 	healthWait     = 2 * time.Second
 	errorFormat    = "khaos-range: %v\n"
 	exitError      = 1
+
+	errSetting   = "%s is %q, and it has to be %s"
+	wantCount    = "a whole number, zero or above"
+	wantLifetime = "a duration above zero, such as 2s"
 )
 
 func main() {
@@ -189,18 +191,33 @@ func roleHandler(role string) (http.Handler, error) {
 	case roleIDP:
 		return newIdentityProvider().routes(), nil
 	case roleGateway:
+		transport, err := transportFor(os.Getenv(envDNSMode))
+		if err != nil {
+			return nil, err
+		}
+		cacheTTL, err := durationOr(envCacheTTL, defaultCacheTTL)
+		if err != nil {
+			return nil, err
+		}
+
 		return newGateway(
 			envOr(envUpstream, defaultUpstream),
 			envOr(envFailMode, FailClosed),
-			durationOr(envCacheTTL, defaultCacheTTL),
-			envOr(envReresolve, "") == trueValue,
+			cacheTTL,
+			transport,
 		).routes(), nil
 	case roleVerifier:
+		keyTTL, keyErr := durationOr(envKeyTTL, verifier.DefaultKeyTTL)
+		cacheTTL, err := durationOr(envCacheTTL, verifier.DefaultDecisionTTL)
+		if err := errors.Join(keyErr, err); err != nil {
+			return nil, err
+		}
+
 		return newVerifierGateway(
 			envOr(envIssuer, defaultIssuer),
 			envOr(envFailMode, string(verifier.Correct)),
-			durationOr(envKeyTTL, verifier.DefaultKeyTTL),
-			durationOr(envCacheTTL, verifier.DefaultDecisionTTL),
+			keyTTL,
+			cacheTTL,
 		).routes(), nil
 	case roleRogue:
 		return newRogueProvider().routes(), nil
@@ -210,13 +227,18 @@ func roleHandler(role string) (http.Handler, error) {
 			envOr(envAuthzMode, AuthzDistinguishes),
 		).routes(), nil
 	case roleControl:
+		limit, err := int64Or(envLimit, defaultLimit)
+		if err != nil {
+			return nil, err
+		}
+
 		return newControlGateway(
 			envOr(envLimitStore, defaultLimitStore),
 			envOr(envPolicyStore, defaultPolicyStore),
 			envOr(envRulesStore, defaultRulesStore),
 			envOr(envFailMode, FailClosed),
 			os.Getenv(envControlSecret),
-			int64Or(envLimit, defaultLimit),
+			limit,
 		).routes(), nil
 	case roleControld:
 		return newControlBackend().routes(), nil
@@ -234,6 +256,11 @@ func roleHandler(role string) (http.Handler, error) {
 			envOr(envFailMode, FailClosed),
 		).routes(), nil
 	case roleTLS:
+		cacheTTL, err := durationOr(envCacheTTL, defaultCacheTTL)
+		if err != nil {
+			return nil, err
+		}
+
 		return newTLSGateway(
 			envOr(envUpstream, defaultUpstream),
 			envOr(envDependency, defaultDependency),
@@ -241,7 +268,7 @@ func roleHandler(role string) (http.Handler, error) {
 			envOr(envCertHost, pki.DefaultHost),
 			envOr(envFailMode, FailClosed),
 			envOr(envTLSMode, string(tlsclient.Correct)),
-			durationOr(envCacheTTL, defaultCacheTTL),
+			cacheTTL,
 		).routes(), nil
 	default:
 		return nil, errors.New(usage)
@@ -289,18 +316,30 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-func int64Or(name string, fallback int64) int64 {
-	value, err := strconv.ParseInt(os.Getenv(name), 10, 64)
-	if err != nil || value < 0 {
-		return fallback
+func int64Or(name string, fallback int64) (int64, error) {
+	given := os.Getenv(name)
+	if given == "" {
+		return fallback, nil
 	}
-	return value
+
+	value, err := strconv.ParseInt(given, 10, 64)
+	if err != nil || value < 0 {
+		return 0, fmt.Errorf(errSetting, name, given, wantCount)
+	}
+
+	return value, nil
 }
 
-func durationOr(name string, fallback time.Duration) time.Duration {
-	value, err := time.ParseDuration(os.Getenv(name))
-	if err != nil || value <= 0 {
-		return fallback
+func durationOr(name string, fallback time.Duration) (time.Duration, error) {
+	given := os.Getenv(name)
+	if given == "" {
+		return fallback, nil
 	}
-	return value
+
+	value, err := time.ParseDuration(given)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf(errSetting, name, given, wantLifetime)
+	}
+
+	return value, nil
 }

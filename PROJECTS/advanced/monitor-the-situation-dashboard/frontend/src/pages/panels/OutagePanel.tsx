@@ -2,23 +2,52 @@
 // OutagePanel.tsx
 
 import { useEffect, useRef, useState } from 'react'
-import { useOutageData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import {
+  type OutageSource,
+  useCollectorStatus,
+  useOutageData,
+  useOutageSource,
+} from '@/api/hooks'
+import type { InternetOutage } from '@/api/types'
 import styles from './OutagePanel.module.scss'
-import { Panel } from './Panel'
+import { Panel, type PanelProps } from './Panel'
 
 const OUTAGE_ROW_LIMIT = 6
 const REGIME_CC = 'IR'
 const PERSIA_LABEL = 'Persia'
 const REGIME_LABEL = 'regime 👎'
 const FLASH_DURATION_MS = 600
-const STALE_AFTER_MS = 1_800_000
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
 const HOURS_PER_DAY = 24
 
+const CREDITS: Record<
+  OutageSource,
+  Pick<PanelProps, 'subtitle' | 'source' | 'rawHref' | 'rawLabel'>
+> = {
+  cfradar: {
+    subtitle: 'CF RADAR',
+    source: 'cloudflare radar',
+    rawHref: 'https://radar.cloudflare.com/outage-center',
+    rawLabel: 'Cloudflare Radar Outage Center',
+  },
+  ioda: {
+    subtitle: 'IODA',
+    source: 'georgia tech',
+    rawHref: 'https://ioda.inetintel.cc.gatech.edu/dashboard/country',
+    rawLabel: 'IODA Outages Dashboard',
+  },
+}
+
+const DETAIL_COLUMN: Record<OutageSource, string> = {
+  cfradar: 'Cause',
+  ioda: 'Down',
+}
+
 export function OutagePanel(): React.ReactElement {
   const { items } = useOutageData()
+  const source = useOutageSource()
+  const { isStale, lastTickAt } = useCollectorStatus(source)
   const seenIds = useRef<Set<string>>(new Set())
   const [flashIds, setFlashIds] = useState<Set<string>>(new Set())
 
@@ -43,20 +72,11 @@ export function OutagePanel(): React.ReactElement {
   const recent = items.slice(0, OUTAGE_ROW_LIMIT)
   const now = Date.now()
 
-  const lastTickAt = useFreshness((s) => s.ts.outage)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
-
   return (
     <Panel
       title="OUTAGES"
-      subtitle="CF RADAR"
-      source="cloudflare radar"
+      {...CREDITS[source]}
       accent="outage"
-      rawHref="https://radar.cloudflare.com/outage-center"
-      rawLabel="Cloudflare Radar Outage Center"
       isStale={isStale}
       lastTickAt={lastTickAt}
       batch
@@ -65,24 +85,30 @@ export function OutagePanel(): React.ReactElement {
         <thead>
           <tr>
             <th className={styles.cc}>CC</th>
-            <th className={styles.info}>Cause</th>
+            <th className={styles.info}>{DETAIL_COLUMN[source]}</th>
             <th className={styles.state}>State</th>
-            <th className={styles.ago}>Started</th>
+            <th className={styles.ago}>
+              <Fitting wide="Started" narrow="Ago" />
+            </th>
           </tr>
         </thead>
         <tbody>
           {recent.map((o) => {
             const isFlashing = flashIds.has(o.id)
+            const detail = fmtDetail(o)
             return (
               <tr key={o.id} className={isFlashing ? styles.flash : undefined}>
-                <td className={styles.cc}>{fmtCC(o.locations)}</td>
-                <td
-                  className={styles.info}
-                  title={o.reason ?? o.outageType ?? ''}
-                >
-                  {isRegime(o.locations)
-                    ? REGIME_LABEL
-                    : fmtCause(o.reason, o.outageType)}
+                <td className={styles.cc}>
+                  <Fitting
+                    wide={fmtCC(o.locations, PERSIA_LABEL)}
+                    narrow={fmtCC(o.locations, REGIME_CC)}
+                  />
+                </td>
+                <td className={styles.info} title={detail}>
+                  <Fitting
+                    wide={isRegime(o.locations) ? REGIME_LABEL : detail}
+                    narrow={detail}
+                  />
                 </td>
                 <td className={styles.state}>{fmtState(o.endDate)}</td>
                 <td className={styles.ago}>{fmtAgo(o.startDate, now)}</td>
@@ -97,25 +123,46 @@ export function OutagePanel(): React.ReactElement {
 
 OutagePanel.displayName = 'OutagePanel'
 
+interface FittingProps {
+  wide: string
+  narrow: string
+}
+
+// On a phone in landscape the panel is only 142 pixels wide.
+function Fitting({ wide, narrow }: FittingProps): React.ReactElement {
+  if (wide === narrow) return <>{wide}</>
+  return (
+    <>
+      <span className={styles.wide}>{wide}</span>
+      <span className={styles.narrow}>{narrow}</span>
+    </>
+  )
+}
+
 function isRegime(locations: string[] | undefined): boolean {
   return locations?.[0] === REGIME_CC
 }
 
-function fmtCC(locations: string[] | undefined): string {
+function fmtCC(locations: string[] | undefined, regimeLabel: string): string {
   if (!locations || locations.length === 0) return '—'
   const raw = locations[0] ?? '—'
-  const first = raw === REGIME_CC ? PERSIA_LABEL : raw
+  const first = raw === REGIME_CC ? regimeLabel : raw
   if (locations.length === 1) return first
   return `${first} +${locations.length - 1}`
 }
 
-function fmtCause(
-  reason: string | undefined,
-  outageType: string | undefined
-): string {
-  if (reason?.trim()) return reason
-  if (outageType?.trim()) return outageType
-  return '—'
+// IODA measures how many networks are down, and Radar names the cause with a
+// constant such as CABLE_CUT.
+function fmtDetail({
+  networksDownPct,
+  reason,
+  outageType,
+}: InternetOutage): string {
+  if (networksDownPct !== undefined) return `${networksDownPct}%`
+  const constant = reason || outageType
+  if (!constant) return '—'
+  const words = constant.toLowerCase().replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 function fmtState(endDate: string | null | undefined): string {

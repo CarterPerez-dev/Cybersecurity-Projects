@@ -5,6 +5,7 @@ const std = @import("std");
 const classify = @import("classify");
 const dedup = @import("dedup");
 const cookie = @import("cookie");
+const rawsock = @import("rawsock");
 
 pub const Result = classify.Result;
 pub const State = classify.State;
@@ -52,26 +53,17 @@ const linux = std.os.linux;
 pub const ETH_P_IP: u16 = 0x0800;
 pub const ETH_P_IPV6: u16 = 0x86dd;
 
-pub const OpenError = error{
-    NeedCapNetRaw,
-    SocketFailed,
-    IfIndexFailed,
-    BindFailed,
-};
-
 const POLL_TICK_MS: i32 = 100;
 
 pub const RecvPlan = union(enum) { stop, poll: i32 };
 
 pub fn planDrain(
     now_ns: u64,
-    hard_deadline_ns: u64,
     tx_done: bool,
     drain_anchor_ns: *?u64,
     drain_window_ns: u64,
     tick_ms: i32,
 ) RecvPlan {
-    if (now_ns >= hard_deadline_ns) return .stop;
     if (!tx_done) return .{ .poll = tick_ms };
     if (drain_anchor_ns.* == null) drain_anchor_ns.* = now_ns;
     const deadline = drain_anchor_ns.*.? + drain_window_ns;
@@ -83,13 +75,12 @@ pub fn planDrain(
 }
 
 pub const Receiver = struct {
-    fd: i32,
-    tx_done: *std.atomic.Value(bool),
+    socket: rawsock.Socket,
+    tx_done: *const std.atomic.Value(bool),
+    stopped: *const std.atomic.Value(bool),
     drain_window_ns: u64,
-    hard_cap_ns: u64,
-    started: bool = false,
-    hard_deadline_ns: u64 = 0,
     drain_anchor_ns: ?u64 = null,
+    left: ?rawsock.Tally = null,
 
     fn monoNow() u64 {
         var ts: linux.timespec = undefined;
@@ -97,71 +88,22 @@ pub const Receiver = struct {
         return @as(u64, @intCast(ts.sec)) * NS_PER_SEC + @as(u64, @intCast(ts.nsec));
     }
 
-    pub fn open(ifname: []const u8, proto: u16, tx_done: *std.atomic.Value(bool), drain_window_ns: u64, hard_cap_ns: u64) OpenError!Receiver {
-        const rc_sock = linux.socket(
-            linux.AF.PACKET,
-            linux.SOCK.RAW,
-            std.mem.nativeToBig(u16, proto),
-        );
-        switch (linux.errno(rc_sock)) {
-            .SUCCESS => {},
-            .PERM, .ACCES => return error.NeedCapNetRaw,
-            else => return error.SocketFailed,
-        }
-        const fd: i32 = @intCast(rc_sock);
-        errdefer _ = linux.close(fd);
-
-        var ifr = std.mem.zeroes(linux.ifreq);
-        if (ifname.len >= ifr.ifrn.name.len) return error.IfIndexFailed;
-        @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-        if (linux.errno(linux.ioctl(fd, linux.SIOCGIFINDEX, @intFromPtr(&ifr))) != .SUCCESS)
-            return error.IfIndexFailed;
-        const ifindex: i32 = ifr.ifru.ivalue;
-
-        var ignore_outgoing: u32 = 1;
-        _ = linux.setsockopt(fd, linux.SOL.PACKET, linux.PACKET.IGNORE_OUTGOING, std.mem.asBytes(&ignore_outgoing), @sizeOf(u32));
-
-        var sll = std.mem.zeroes(linux.sockaddr.ll);
-        sll.family = linux.AF.PACKET;
-        sll.protocol = std.mem.nativeToBig(u16, proto);
-        sll.ifindex = ifindex;
-        if (linux.errno(linux.bind(fd, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll))) != .SUCCESS)
-            return error.BindFailed;
-
-        return .{ .fd = fd, .tx_done = tx_done, .drain_window_ns = drain_window_ns, .hard_cap_ns = hard_cap_ns };
-    }
-
     pub fn recv(self: *Receiver, buf: []u8) ?usize {
-        while (true) {
-            const now = monoNow();
-            if (!self.started) {
-                self.started = true;
-                self.hard_deadline_ns = now +| self.hard_cap_ns;
-            }
+        while (!self.stopped.load(.monotonic)) {
             const done = self.tx_done.load(.acquire);
-            const timeout: i32 = switch (planDrain(now, self.hard_deadline_ns, done, &self.drain_anchor_ns, self.drain_window_ns, POLL_TICK_MS)) {
-                .stop => return null,
-                .poll => |t| t,
-            };
-            var pfd = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
-            const pr = linux.poll(&pfd, 1, timeout);
-            switch (linux.errno(pr)) {
-                .SUCCESS => {},
-                .INTR => continue,
-                else => return null,
-            }
-            if (pr == 0) continue;
-            const rc = linux.recvfrom(self.fd, buf.ptr, buf.len, 0, null, null);
-            switch (linux.errno(rc)) {
-                .SUCCESS => return @intCast(rc),
-                .INTR, .AGAIN => continue,
-                else => return null,
+            switch (planDrain(monoNow(), done, &self.drain_anchor_ns, self.drain_window_ns, POLL_TICK_MS)) {
+                .poll => |timeout_ms| if (self.socket.recv(buf, timeout_ms)) |n| return n,
+                .stop => return self.recvQueued(buf),
             }
         }
+        return null;
     }
 
-    pub fn close(self: *Receiver) void {
-        _ = linux.close(self.fd);
+    fn recvQueued(self: *Receiver, buf: []u8) ?usize {
+        if (self.left == null) self.left = self.socket.tally();
+        if (self.left.?.unread == 0) return null;
+        self.left.?.unread -= 1;
+        return self.socket.recv(buf, 0);
     }
 };
 
@@ -281,9 +223,9 @@ test "Io.Queue hands the deduped set from a producer to a consumer fiber" {
 
 const ms: u64 = 1_000_000;
 
-test "planDrain keeps polling while TX is still in flight (no quiet-gap early exit)" {
+test "planDrain keeps polling for as long as TX is still in flight" {
     var anchor: ?u64 = null;
-    const p = planDrain(5 * ms, 100_000 * ms, false, &anchor, 2_000 * ms, POLL_TICK_MS);
+    const p = planDrain(100_000_000 * ms, false, &anchor, 2_000 * ms, POLL_TICK_MS);
     switch (p) {
         .poll => |t| try std.testing.expectEqual(POLL_TICK_MS, t),
         .stop => return error.ShouldNotStopDuringTx,
@@ -294,7 +236,7 @@ test "planDrain keeps polling while TX is still in flight (no quiet-gap early ex
 test "planDrain anchors the drain window at TX completion, not socket-open" {
     var anchor: ?u64 = null;
     const now: u64 = 30_000 * ms;
-    const p = planDrain(now, 100_000 * ms, true, &anchor, 2_000 * ms, POLL_TICK_MS);
+    const p = planDrain(now, true, &anchor, 2_000 * ms, POLL_TICK_MS);
     try std.testing.expectEqual(@as(?u64, now), anchor);
     switch (p) {
         .poll => |t| try std.testing.expect(t >= 1 and t <= POLL_TICK_MS),
@@ -304,12 +246,6 @@ test "planDrain anchors the drain window at TX completion, not socket-open" {
 
 test "planDrain stops once the post-TX drain window elapses" {
     var anchor: ?u64 = 30_000 * ms;
-    const p = planDrain(32_001 * ms, 100_000 * ms, true, &anchor, 2_000 * ms, POLL_TICK_MS);
-    try std.testing.expect(std.meta.activeTag(p) == .stop);
-}
-
-test "planDrain honors the hard safety cap even if TX never signalled done" {
-    var anchor: ?u64 = null;
-    const p = planDrain(9_999, 9_999, false, &anchor, 1, POLL_TICK_MS);
+    const p = planDrain(32_001 * ms, true, &anchor, 2_000 * ms, POLL_TICK_MS);
     try std.testing.expect(std.meta.activeTag(p) == .stop);
 }

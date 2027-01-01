@@ -4,6 +4,8 @@
 package experiment
 
 import (
+	"time"
+
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
@@ -86,15 +88,21 @@ func init() {
 
 // honestToken mints the credential the rollover will orphan, at BUILD time, so
 // it is signed by the key the rotation is about to withdraw.
-func honestToken(provider *idp.Provider) (string, error) {
-	return provider.HonestToken()
+func honestToken(
+	provider *idp.Provider,
+	lifetime time.Duration,
+) (string, error) {
+	return provider.HonestTokenFor(lifetime)
 }
 
 // corruptedToken breaks one bit of a correct credential's signature and leaves
 // everything else right, so only the signature can be refused: a garbage string
 // would be refused even by a verifier that never checks one.
-func corruptedToken(provider *idp.Provider) (string, error) {
-	honest, err := provider.HonestToken()
+func corruptedToken(
+	provider *idp.Provider,
+	lifetime time.Duration,
+) (string, error) {
+	honest, err := provider.HonestTokenFor(lifetime)
 	if err != nil {
 		return "", err
 	}

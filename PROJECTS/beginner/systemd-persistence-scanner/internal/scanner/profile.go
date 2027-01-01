@@ -4,10 +4,12 @@ profile.go
 
 Scans shell initialization files for injected persistence commands
 
-Checks system-wide and per-user shell RC files (bash, zsh, profile)
-for suspicious patterns: network callbacks, encoded payloads, alias
-hijacking, PATH manipulation, LD_PRELOAD exports, and background
-process launchers.
+Checks the startup and logout files of bash and zsh, system-wide and per
+user, for suspicious patterns: network callbacks, encoded payloads,
+alias hijacking, PATH manipulation, LD_PRELOAD exports, and background
+process launchers. The lists hold the files both shells read themselves
+and those that the stock files of Debian, Fedora, and openSUSE source
+from there.
 
 MITRE ATT&CK:
   T1546.004 - Event Triggered Execution: Unix Shell Configuration Modification
@@ -17,6 +19,7 @@ package scanner
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
 )
@@ -24,23 +27,42 @@ import (
 const (
 	profileScannerName = "profile"
 	mitreProfile       = "T1546.004"
+	userBashrcDir      = ".bashrc.d"
 )
 
 var systemProfiles = []string{
 	"/etc/profile",
+	"/etc/profile.local",
+	"/etc/bashrc",
 	"/etc/bash.bashrc",
-	"/etc/zsh/zshrc",
+	"/etc/bash.bashrc.local",
+	"/etc/bash.bash_logout",
+	"/etc/zshenv",
+	"/etc/zprofile",
+	"/etc/zshrc",
+	"/etc/zlogin",
+	"/etc/zlogout",
+	"/etc/zsh/zshenv",
 	"/etc/zsh/zprofile",
+	"/etc/zsh/zshrc",
+	"/etc/zsh/zlogin",
+	"/etc/zsh/zlogout",
+	"/etc/zsh.zshrc.local",
 }
 
 var userProfileFiles = []string{
-	".bashrc",
-	".bash_profile",
+	".profile",
+	".alias",
+	".bash_aliases",
 	".bash_login",
 	".bash_logout",
-	".profile",
-	".zshrc",
+	".bash_profile",
+	".bashrc",
+	".zshenv",
 	".zprofile",
+	".zshrc",
+	".zlogin",
+	".zlogout",
 }
 
 func init() {
@@ -54,41 +76,28 @@ func (p *ProfileScanner) Name() string {
 }
 
 func (p *ProfileScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
-	var findings []types.Finding
-
-	for _, path := range systemProfiles {
-		resolved := ResolveRoot(root, path)
-		findings = append(
-			findings,
-			ScanFileForPatterns(
-				resolved, profileScannerName, mitreProfile,
-			)...,
-		)
-	}
-
-	profileD := ResolveRoot(root, "/etc/profile.d")
-	for _, path := range ListFiles(profileD) {
-		findings = append(
-			findings,
-			ScanFileForPatterns(
-				path, profileScannerName, mitreProfile,
-			)...,
-		)
-	}
-
-	for _, home := range FindUserDirs(root) {
+	paths := slices.Concat(
+		systemProfiles, root.ListFiles("/etc/profile.d"),
+	)
+	for _, home := range root.FindUserDirs() {
 		for _, name := range userProfileFiles {
-			path := filepath.Join(home, name)
-			findings = append(
-				findings,
-				ScanFileForPatterns(
-					path, profileScannerName, mitreProfile,
-				)...,
-			)
+			paths = append(paths, filepath.Join(home, name))
 		}
+		paths = append(
+			paths, root.ListFiles(filepath.Join(home, userBashrcDir))...,
+		)
 	}
 
+	var findings []types.Finding
+	for _, path := range paths {
+		findings = append(
+			findings,
+			ScanFileForPatterns(
+				root, path, profileScannerName, mitreProfile,
+			)...,
+		)
+	}
 	return findings
 }

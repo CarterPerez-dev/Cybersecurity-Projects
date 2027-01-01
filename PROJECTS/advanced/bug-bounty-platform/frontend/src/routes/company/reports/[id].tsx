@@ -5,18 +5,20 @@
 
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useAddComment, useReport, useTriageReport } from '@/api/hooks'
+import { useReport, useTriageReport } from '@/api/hooks'
 import {
-  type Comment,
+  NEXT_REPORT_STATUSES,
   REPORT_STATUS_LABELS,
+  type Report,
   type ReportDetail,
   type ReportStatus,
-  ReportStatus as ReportStatusEnum,
   SEVERITY_LABELS,
   type Severity,
   Severity as SeverityEnum,
 } from '@/api/types'
 import { ROUTES } from '@/config'
+import { Comments } from '@/core/app/comments'
+import { changedFields } from '@/core/lib'
 import styles from './triage.module.scss'
 
 function formatDate(dateString: string): string {
@@ -36,77 +38,6 @@ function formatCurrency(cents: number): string {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   }).format(cents / 100)
-}
-
-function CommentItem({ comment }: { comment: Comment }): React.ReactElement {
-  return (
-    <div
-      className={styles.comment}
-      data-internal={comment.is_internal ? 'true' : undefined}
-    >
-      <div className={styles.commentHeader}>
-        <span className={styles.commentAuthor}>User</span>
-        <span className={styles.commentDate}>
-          {formatDate(comment.created_at)}
-        </span>
-        {comment.is_internal && (
-          <span className={styles.internalBadge}>Internal</span>
-        )}
-      </div>
-      <div className={styles.commentContent}>{comment.content}</div>
-    </div>
-  )
-}
-
-function CommentForm({ reportId }: { reportId: string }): React.ReactElement {
-  const [content, setContent] = useState('')
-  const [isInternal, setIsInternal] = useState(false)
-  const addComment = useAddComment()
-
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-    if (!content.trim()) return
-
-    try {
-      await addComment.mutateAsync({
-        reportId,
-        data: { content, is_internal: isInternal },
-      })
-      setContent('')
-      setIsInternal(false)
-    } catch {
-      // Error handled by mutation
-    }
-  }
-
-  return (
-    <form onSubmit={handleSubmit} className={styles.commentForm}>
-      <textarea
-        value={content}
-        onChange={(e) => setContent(e.target.value)}
-        className={styles.commentInput}
-        placeholder="Add a comment..."
-        rows={3}
-      />
-      <div className={styles.commentActions}>
-        <label className={styles.internalCheck}>
-          <input
-            type="checkbox"
-            checked={isInternal}
-            onChange={(e) => setIsInternal(e.target.checked)}
-          />
-          Internal note (hidden from researcher)
-        </label>
-        <button
-          type="submit"
-          className={styles.commentButton}
-          disabled={addComment.isPending || !content.trim()}
-        >
-          {addComment.isPending ? 'Posting...' : 'Post Comment'}
-        </button>
-      </div>
-    </form>
-  )
 }
 
 function ReportContent({ report }: { report: ReportDetail }): React.ReactElement {
@@ -132,19 +63,7 @@ function ReportContent({ report }: { report: ReportDetail }): React.ReactElement
       )}
 
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>
-          Comments ({report.comments.length})
-        </h2>
-        <div className={styles.commentList}>
-          {report.comments.length === 0 ? (
-            <p className={styles.noComments}>No comments yet</p>
-          ) : (
-            report.comments.map((comment) => (
-              <CommentItem key={comment.id} comment={comment} />
-            ))
-          )}
-        </div>
-        <CommentForm reportId={report.id} />
+        <Comments key={report.id} report={report} canWriteNotes />
       </section>
     </div>
   )
@@ -152,6 +71,7 @@ function ReportContent({ report }: { report: ReportDetail }): React.ReactElement
 
 function TriagePanel({ report }: { report: ReportDetail }): React.ReactElement {
   const triageReport = useTriageReport()
+  const [saved, setSaved] = useState<Report>(report)
   const [status, setStatus] = useState<ReportStatus>(report.status)
   const [severity, setSeverity] = useState<Severity | ''>(
     report.severity_final ?? ''
@@ -159,38 +79,26 @@ function TriagePanel({ report }: { report: ReportDetail }): React.ReactElement {
   const [cvss, setCvss] = useState<string>(report.cvss_score?.toString() ?? '')
   const [cwe, setCwe] = useState(report.cwe_id ?? '')
   const [bounty, setBounty] = useState<string>(
-    report.bounty_amount ? (report.bounty_amount / 100).toString() : ''
+    report.bounty_amount !== null ? (report.bounty_amount / 100).toString() : ''
   )
 
-  const handleTriage = async (): Promise<void> => {
-    try {
-      await triageReport.mutateAsync({
-        id: report.id,
-        data: {
-          status: status !== report.status ? status : undefined,
-          severity_final: severity || undefined,
-          cvss_score: cvss ? parseFloat(cvss) : undefined,
-          cwe_id: cwe || undefined,
-          bounty_amount: bounty
-            ? Math.round(parseFloat(bounty) * 100)
-            : undefined,
-        },
-      })
-    } catch {
-      // Error handled by mutation
+  const handleTriage = (): void => {
+    const edited = {
+      status,
+      severity_final: severity || null,
+      cvss_score: cvss ? parseFloat(cvss) : null,
+      cwe_id: cwe.trim() || null,
+      bounty_amount: bounty ? Math.round(parseFloat(bounty) * 100) : null,
     }
+    triageReport.mutate(
+      { id: report.id, data: changedFields(edited, saved) },
+      { onSuccess: setSaved }
+    )
   }
 
   const statusOptions: ReportStatus[] = [
-    ReportStatusEnum.NEW,
-    ReportStatusEnum.TRIAGING,
-    ReportStatusEnum.NEEDS_MORE_INFO,
-    ReportStatusEnum.ACCEPTED,
-    ReportStatusEnum.DUPLICATE,
-    ReportStatusEnum.INFORMATIVE,
-    ReportStatusEnum.NOT_APPLICABLE,
-    ReportStatusEnum.RESOLVED,
-    ReportStatusEnum.DISCLOSED,
+    report.status,
+    ...NEXT_REPORT_STATUSES[report.status],
   ]
 
   const severityOptions: Severity[] = [
@@ -382,7 +290,7 @@ export function Component(): React.ReactElement {
 
         <div className={styles.layout}>
           <ReportContent report={report} />
-          <TriagePanel report={report} />
+          <TriagePanel key={report.status} report={report} />
         </div>
       </div>
     </div>

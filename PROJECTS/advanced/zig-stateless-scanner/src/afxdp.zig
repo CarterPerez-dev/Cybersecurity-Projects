@@ -2,12 +2,15 @@
 // afxdp.zig
 
 const std = @import("std");
+const netutil = @import("netutil");
 const xdp = @import("xdp");
 const linux = std.os.linux;
 
 const page = std.heap.page_size_min;
+const release_ns: u64 = 1 * std.time.ns_per_s;
+const release_poll_ns: u64 = 10 * std.time.ns_per_ms;
 
-pub const Mode = enum { zerocopy, copy };
+pub const Mode = enum { fastest, copy };
 
 pub const OpenError = error{
     NeedCapNetRaw,
@@ -19,13 +22,16 @@ pub const OpenError = error{
     MmapOffsetsFailed,
     RingMmapFailed,
     BindFailed,
+    WakeupFailed,
     BadConfig,
     OutOfMemory,
 };
 
+// The frames lock 4 MiB. The usual limit is 8 MiB for everything that a user locks, so there is
+// room for two scans at the same time.
 pub const Config = struct {
     frame_size: u32 = 2048,
-    num_frames: u32 = 4096,
+    num_frames: u32 = 2048,
     tx_size: u32 = 2048,
     comp_size: u32 = 2048,
     fill_size: u32 = 2048,
@@ -49,10 +55,17 @@ fn ringPtr(comptime T: type, map: []align(page) u8, offset: u64) T {
     return @ptrCast(@alignCast(map.ptr + @as(usize, @intCast(offset))));
 }
 
+fn wake(fd: i32) linux.E {
+    var dummy: u8 = 0;
+    return linux.errno(linux.sendto(fd, @ptrCast(&dummy), 0, linux.MSG.DONTWAIT, null, 0));
+}
+
 pub const Backend = struct {
     allocator: std.mem.Allocator,
     fd: i32,
-    mode: Mode,
+    zerocopy: bool,
+    link_down: bool = false,
+    refused: u64 = 0,
     frame_size: u32,
     umem: []align(page) u8,
     tx_map: []align(page) u8,
@@ -76,13 +89,7 @@ pub const Backend = struct {
         }
         const fd: i32 = @intCast(rc_sock);
         errdefer _ = linux.close(fd);
-
-        var ifr = std.mem.zeroes(linux.ifreq);
-        if (ifname.len >= ifr.ifrn.name.len) return error.IfIndexFailed;
-        @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-        if (linux.errno(linux.ioctl(fd, linux.SIOCGIFINDEX, @intFromPtr(&ifr))) != .SUCCESS)
-            return error.IfIndexFailed;
-        const ifindex: u32 = @intCast(ifr.ifru.ivalue);
+        const ifindex: u32 = @intCast(netutil.ifaceIndex(ifname) catch return error.IfIndexFailed);
 
         const umem_len: usize = @as(usize, cfg.num_frames) * cfg.frame_size;
         const rc_umem = linux.mmap(null, umem_len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
@@ -99,8 +106,15 @@ pub const Backend = struct {
             .flags = 0,
             .tx_metadata_len = 0,
         };
-        if (linux.errno(linux.setsockopt(fd, xdp.SOL_XDP, xdp.sockopt.UMEM_REG, std.mem.asBytes(&reg), @sizeOf(xdp.UmemReg))) != .SUCCESS)
-            return error.UmemRegFailed;
+        // The kernel takes back the locked memory and the queue of a closed socket a moment later, so
+        // a scan that has just ended can still hold both.
+        var clock = netutil.RealClock{};
+        const give_up_ns = clock.now() + release_ns;
+        while (true) switch (linux.errno(linux.setsockopt(fd, xdp.SOL_XDP, xdp.sockopt.UMEM_REG, std.mem.asBytes(&reg), @sizeOf(xdp.UmemReg)))) {
+            .SUCCESS => break,
+            .NOBUFS => if (clock.now() < give_up_ns) clock.sleepNs(release_poll_ns) else return error.UmemRegFailed,
+            else => return error.UmemRegFailed,
+        };
 
         try setU32(fd, xdp.sockopt.UMEM_FILL_RING, cfg.fill_size);
         try setU32(fd, xdp.sockopt.UMEM_COMPLETION_RING, cfg.comp_size);
@@ -137,30 +151,33 @@ pub const Backend = struct {
             .size = cfg.comp_size,
         };
 
-        const zc: u16 = if (mode == .zerocopy) xdp.bind_flags.ZEROCOPY else xdp.bind_flags.COPY;
         var sxdp = linux.sockaddr.xdp{
-            .flags = xdp.bind_flags.USE_NEED_WAKEUP | zc,
+            .flags = xdp.bind_flags.USE_NEED_WAKEUP | @as(u16, if (mode == .copy) xdp.bind_flags.COPY else 0),
             .ifindex = ifindex,
             .queue_id = cfg.queue_id,
             .shared_umem_fd = 0,
         };
-        switch (linux.errno(linux.bind(fd, @ptrCast(&sxdp), @sizeOf(linux.sockaddr.xdp)))) {
-            .SUCCESS => {},
+        while (true) switch (linux.errno(linux.bind(fd, @ptrCast(&sxdp), @sizeOf(linux.sockaddr.xdp)))) {
+            .SUCCESS => break,
+            .BUSY => if (clock.now() < give_up_ns) clock.sleepNs(release_poll_ns) else return error.BindFailed,
             .PERM, .ACCES => return error.NeedCapNetRaw,
             else => return error.BindFailed,
+        };
+
+        // Several drivers bind in zero-copy mode without an XDP program and then refuse every send.
+        switch (wake(fd)) {
+            .SUCCESS, .AGAIN, .BUSY => {},
+            else => return error.WakeupFailed,
         }
 
-        var actual_mode = mode;
         var xopt = xdp.Options{ .flags = 0 };
         var xopt_len: linux.socklen_t = @sizeOf(xdp.Options);
-        if (linux.errno(linux.getsockopt(fd, xdp.SOL_XDP, xdp.sockopt.OPTIONS, std.mem.asBytes(&xopt), &xopt_len)) == .SUCCESS) {
-            actual_mode = if ((xopt.flags & xdp.OPTIONS_ZEROCOPY) != 0) .zerocopy else .copy;
-        }
+        _ = linux.getsockopt(fd, xdp.SOL_XDP, xdp.sockopt.OPTIONS, std.mem.asBytes(&xopt), &xopt_len);
 
         return .{
             .allocator = allocator,
             .fd = fd,
-            .mode = actual_mode,
+            .zerocopy = (xopt.flags & xdp.OPTIONS_ZEROCOPY) != 0,
             .frame_size = cfg.frame_size,
             .umem = umem,
             .tx_map = tx_map,
@@ -173,7 +190,7 @@ pub const Backend = struct {
     }
 
     pub fn submit(self: *Backend, frame: []const u8) bool {
-        if (frame.len > self.frame_size) return false;
+        if (self.link_down or frame.len > self.frame_size) return false;
         const off = self.frames.pop() orelse return false;
         const slot = self.tx.reserve() orelse {
             self.frames.push(off);
@@ -187,8 +204,9 @@ pub const Backend = struct {
 
     pub fn kick(self: *Backend) void {
         self.tx.publish();
-        var dummy: u8 = 0;
-        _ = linux.sendto(self.fd, @ptrCast(&dummy), 0, linux.MSG.DONTWAIT, null, 0);
+        const outcome = wake(self.fd);
+        self.link_down = outcome == .NETDOWN or outcome == .NXIO;
+        if (outcome == .BUSY and !self.zerocopy) self.refused += 1;
         const n = self.comp.peek();
         var i: u32 = 0;
         while (i < n) : (i += 1) {
@@ -197,16 +215,21 @@ pub const Backend = struct {
         if (n > 0) self.comp.release(n);
     }
 
+    pub fn pending(self: *const Backend) u64 {
+        return self.frame_backing.len - self.frames.available();
+    }
+
+    // In copy mode EBUSY means the driver threw one frame away, which still counts as completed.
+    pub fn lost(self: *const Backend) u64 {
+        return self.refused;
+    }
+
     pub fn close(self: *Backend) void {
         _ = linux.munmap(self.tx_map.ptr, self.tx_map.len);
         _ = linux.munmap(self.comp_map.ptr, self.comp_map.len);
         _ = linux.munmap(self.umem.ptr, self.umem.len);
         self.allocator.free(self.frame_backing);
         _ = linux.close(self.fd);
-    }
-
-    pub fn zerocopy(self: *const Backend) bool {
-        return self.mode == .zerocopy;
     }
 };
 

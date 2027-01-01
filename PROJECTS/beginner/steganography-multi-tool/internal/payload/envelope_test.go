@@ -9,7 +9,11 @@ package payload
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"hash/crc32"
+	"strings"
 	"testing"
 )
 
@@ -64,25 +68,79 @@ func TestMissingPassphraseFails(t *testing.T) {
 	}
 }
 
-func TestTamperDetected(t *testing.T) {
-	env, err := Pack(secret, Options{Passphrase: []byte("right")})
-	if err != nil {
-		t.Fatal(err)
+func TestEnvelopesBuiltByOtherLibrariesOpen(t *testing.T) {
+	const passphrase, message = "correct horse battery staple", "meet at noon"
+	const params, salt, nonce = "000000030001000004", "000102030405060708090a0b0c0d0e0f", "a0a1a2a3a4a5a6a7a8a9aaab"
+	envelopes := map[string]string{
+		"chacha20": "c71a9e5b 01 01 00" + params + salt + nonce +
+			"0000001c 9b6aed253a6344f7f1af7468be7f735876945e077c21b601263039e6 a9767b41",
+		"aes256gcm, compressed": "c71a9e5b 01 03 01" + params + salt + nonce +
+			"0000001e a9d5f519c651509a67e2dd06e48ce87e41bf233fde0da9b03dc3dba16097 cd64e71f",
 	}
-	env[len(env)-6] ^= 0xFF // flip a byte inside the ciphertext body
-	if _, err := Unpack(env, []byte("right")); err == nil {
-		t.Error("expected an error on tampered envelope")
+	for name, fields := range envelopes {
+		t.Run(name, func(t *testing.T) {
+			env, err := hex.DecodeString(strings.ReplaceAll(fields, " ", ""))
+			if err != nil {
+				t.Fatalf("decode hex: %v", err)
+			}
+			if got, err := Unpack(env, []byte(passphrase)); err != nil || string(got) != message {
+				t.Errorf("Unpack = %q, %v, want %q", got, err, message)
+			}
+		})
 	}
 }
 
-func TestChecksumMismatch(t *testing.T) {
-	env, err := Pack(secret, Options{})
+func TestAlteredEnvelopeDoesNotOpen(t *testing.T) {
+	const (
+		flagsOffset  = len(magic) + versionLen
+		cipherOffset = flagsOffset + flagsLen
+		saltOffset   = paramsOffset + paramsLen
+		nonceOffset  = saltOffset + saltLen
+		bodyOffset   = nonceOffset + nonceLen + lenField
+	)
+	sealed, err := Pack(secret, Options{Passphrase: []byte("right")})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Pack: %v", err)
 	}
-	env[len(env)-5] ^= 0xFF // flip a body byte on the plaintext path
-	if _, err := Unpack(env, nil); !errors.Is(err, ErrChecksumMismatch) {
-		t.Errorf("got %v want ErrChecksumMismatch", err)
+	checksumOffset := len(sealed) - crcField
+	cases := []struct {
+		name   string
+		offset int
+		bit    byte
+	}{
+		{"compressed flag", flagsOffset, flagCompressed},
+		{"unused flag", flagsOffset, 1 << 7},
+		{"cipher", cipherOffset, cipherIDAES256GCM},
+		{"time cost", paramsOffset + 3, 1},
+		{"salt", saltOffset, 1},
+		{"nonce", nonceOffset, 1},
+		{"ciphertext", bodyOffset, 1},
+		{"tag", checksumOffset - 1, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := bytes.Clone(sealed)
+			env[tc.offset] ^= tc.bit
+			binary.BigEndian.PutUint32(env[checksumOffset:], crc32.ChecksumIEEE(env[bodyOffset:checksumOffset]))
+			if got, err := Unpack(env, []byte("right")); !errors.Is(err, ErrDecrypt) || got != nil {
+				t.Errorf("Unpack = %d bytes, %v, want ErrDecrypt and no data", len(got), err)
+			}
+		})
+	}
+}
+
+func TestDamagedBodyFailsTheChecksum(t *testing.T) {
+	for name, opts := range map[string]Options{"plain": {}, "encrypted": {Passphrase: []byte("right")}} {
+		t.Run(name, func(t *testing.T) {
+			env, err := Pack(secret, opts)
+			if err != nil {
+				t.Fatalf("Pack: %v", err)
+			}
+			env[len(env)-crcField-1] ^= 1
+			if _, err := Unpack(env, opts.Passphrase); !errors.Is(err, ErrChecksumMismatch) {
+				t.Errorf("Unpack = %v, want ErrChecksumMismatch", err)
+			}
+		})
 	}
 }
 

@@ -144,6 +144,20 @@ func TestValidateRefusesWhatCannotBeArmed(t *testing.T) {
 			},
 			want: ErrBadAddress,
 		},
+		{
+			name: "chain to an address no A query can be answered with",
+			trap: Trap{Kind: CNAMEChain, Host: testHost, Address: "fd00::66"},
+			want: ErrBadAddress,
+		},
+		{
+			name: "redirect to an IPv4 address in IPv6 notation",
+			trap: Trap{
+				Kind:    WrongAddress,
+				Host:    testHost,
+				Address: "::ffff:203.0.113.9",
+			},
+			want: ErrBadAddress,
+		},
 	}
 
 	for _, test := range cases {

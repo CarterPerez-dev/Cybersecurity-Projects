@@ -69,7 +69,7 @@ const (
 
 	sumWrongSAN       = "serve a certificate for a different host, which finds a client that kept its chain check and dropped its hostname check"
 	sumCommonNameOnly = "serve a certificate naming the host only in the legacy CommonName, which finds a client that reimplemented hostname matching or re-enabled the fallback Go removed"
-	sumNoIPSAN        = "serve a certificate with no IP SANs to a client dialling by address, which finds a service reached by pod IP with verification disabled because it is internal"
+	sumNoIPSAN        = "serve a certificate with no IP SANs to a client dialling by address, which finds a service reached by pod IP with verification disabled because it is internal; --cert-host has to be that address"
 
 	sumSelfSigned  = "serve a self-signed leaf, which finds InsecureSkipVerify and a trust store carrying a development CA in production"
 	sumUntrustedCA = "serve a leaf signed by a CA the target does not trust, which is the shape a man-in-the-middle presents"
@@ -99,7 +99,7 @@ const (
 	sumNoOCSPServer    = "serve a leaf naming no responder at all, as Let's Encrypt has issued since 2025, and measure whether the target falls back to the CRL or treats nothing-to-ask as fine"
 
 	sumStapleGarbage = "staple bytes that are not an OCSP response, which Go never parses and delivers to the application verbatim"
-	sumStapleAbsent  = "omit the stapled response entirely, which finds an application that reads no staple as good instead of asking the responder itself"
+	sumStapleAbsent  = "omit the stapled response entirely and see whether the target asks the responder itself; one that takes no staple for good is reported as UNSUPPORTED, because it looks the same as one that never reads a staple"
 
 	sumCASwap = "replace the root the target trusts with one khaos controls and serve a chain that is valid under it, which NOTHING in a TLS client can detect; the only defences are pinning and certificate transparency, and this experiment exists to show that acceptance here is not a bug in the client"
 
@@ -335,7 +335,7 @@ func revocationExperiments() []Definition {
 			name:     NameNoOCSPServer,
 			summary:  sumNoOCSPServer,
 			trap:     pki.NoOCSPServer,
-			consults: ConsultsCRL,
+			consults: ConsultsOCSP,
 		}),
 
 		// Stapling.
@@ -346,10 +346,11 @@ func revocationExperiments() []Definition {
 			consults: ConsultsOCSP,
 		}),
 		tlsDefinition(tlsSpec{
-			name:     NameStapleAbsent,
-			summary:  sumStapleAbsent,
-			trap:     pki.StapleAbsent,
-			consults: ConsultsOCSP,
+			name:       NameStapleAbsent,
+			summary:    sumStapleAbsent,
+			trap:       pki.StapleAbsent,
+			consults:   ConsultsOCSP,
+			heldCaveat: caveatStapleOnly,
 		}),
 	}
 }
@@ -373,10 +374,11 @@ func mutualExperiments() []Definition {
 		// The same trap as tls.revoked_via_crl, deliberately: a target can check
 		// revocation and still never notice it on a resumed session.
 		tlsDefinition(tlsSpec{
-			name:     NameResumptionAfterRevocation,
-			summary:  sumResumption,
-			trap:     pki.RevokedViaCRL,
-			consults: ConsultsCRL,
+			name:          NameResumptionAfterRevocation,
+			summary:       sumResumption,
+			trap:          pki.RevokedViaCRL,
+			consults:      ConsultsCRL,
+			keepsSessions: true,
 		}),
 	}
 }

@@ -5,7 +5,7 @@ package kev
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,7 +48,7 @@ func NewClient(cfg ClientConfig) *Client {
 type Catalog struct {
 	Title           string          `json:"title"`
 	CatalogVersion  string          `json:"catalogVersion"`
-	DateReleased    string          `json:"dateReleased"`
+	DateReleased    time.Time       `json:"dateReleased"`
 	Count           int             `json:"count"`
 	Vulnerabilities []Vulnerability `json:"vulnerabilities"`
 }
@@ -66,15 +66,24 @@ type Vulnerability struct {
 }
 
 func (c *Client) FetchCatalog(ctx context.Context) (Catalog, error) {
-	resp, err := c.hx.Get(ctx, "", nil)
-	if err != nil {
+	var cat Catalog
+	if err := c.hx.GetJSON(ctx, "", nil, &cat); err != nil {
 		return Catalog{}, fmt.Errorf("fetch kev catalog: %w", err)
 	}
-	defer resp.Body.Close()
-
-	var cat Catalog
-	if err := json.NewDecoder(resp.Body).Decode(&cat); err != nil {
-		return Catalog{}, fmt.Errorf("decode kev: %w", err)
+	if len(cat.Vulnerabilities) == 0 {
+		return Catalog{}, errors.New("kev catalog has no entries")
 	}
+	complete, err := httpx.Complete(
+		Name, cat.Vulnerabilities, Vulnerability.isComplete)
+	if err != nil {
+		return Catalog{}, fmt.Errorf("kev catalog: %w", err)
+	}
+	cat.Vulnerabilities = complete
 	return cat, nil
+}
+
+func (v Vulnerability) isComplete() bool {
+	_, err := time.Parse(dateLayout, v.DateAdded)
+	return err == nil && v.CveID != "" && v.VendorProject != "" &&
+		v.Product != ""
 }

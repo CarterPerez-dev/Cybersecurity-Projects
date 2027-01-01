@@ -17,7 +17,12 @@ import (
 
 var ErrNotFound = errors.New("event not found")
 
-const defaultListLimit = 20
+const (
+	defaultListLimit = 20
+
+	mergeableExtraBytes = 4096
+	firstContactDivisor = 10
+)
 
 type Repository struct {
 	db *sqlx.DB
@@ -30,11 +35,11 @@ func NewRepository(db *sqlx.DB) *Repository {
 const insertSQL = `
 INSERT INTO events (
     token_id, source_ip, user_agent, referer,
-    geo_country, geo_region, geo_city, geo_asn, geo_asn_org,
+    geo_country, geo_region, geo_city, geo_asn, geo_asn_org, geo_source,
     extra, notify_status
 ) VALUES (
     :token_id, :source_ip, :user_agent, :referer,
-    :geo_country, :geo_region, :geo_city, :geo_asn, :geo_asn_org,
+    :geo_country, :geo_region, :geo_city, :geo_asn, :geo_asn_org, :geo_source,
     :extra, :notify_status
 )
 RETURNING id, triggered_at`
@@ -67,7 +72,7 @@ func (r *Repository) Insert(ctx context.Context, e *Event) error {
 const selectColumns = `
     id, token_id, triggered_at,
     source_ip, user_agent, referer,
-    geo_country, geo_region, geo_city, geo_asn, geo_asn_org,
+    geo_country, geo_region, geo_city, geo_asn, geo_asn_org, geo_source,
     extra, notify_status, notified_at`
 
 type ListOptions struct {
@@ -158,7 +163,7 @@ func (r *Repository) AttachFingerprint(
 ) error {
 	q := `
 UPDATE events
-   SET extra = extra || $3::jsonb
+   SET extra = $3::jsonb || extra
  WHERE id = (
      SELECT id FROM events
       WHERE token_id = $1
@@ -166,7 +171,9 @@ UPDATE events
         AND triggered_at >= NOW() - $4::interval
       ORDER BY id DESC
       LIMIT 1
- )`
+ )
+   AND jsonb_typeof($3::jsonb) = 'object'
+   AND octet_length(extra::text) < $5`
 	res, err := r.db.ExecContext(
 		ctx,
 		q,
@@ -174,6 +181,7 @@ UPDATE events
 		sourceIP,
 		[]byte(fingerprint),
 		fmt.Sprintf("%d milliseconds", window.Milliseconds()),
+		mergeableExtraBytes,
 	)
 	if err != nil {
 		return fmt.Errorf("attach fingerprint: %w", err)
@@ -219,12 +227,23 @@ func (r *Repository) PruneToLimit(
 	q := `
 WITH ranked AS (
     SELECT id,
-           row_number() OVER (PARTITION BY token_id ORDER BY triggered_at DESC) AS rn
+           row_number() OVER (
+               PARTITION BY token_id ORDER BY triggered_at DESC, id DESC
+           ) AS newest,
+           row_number() OVER (
+               PARTITION BY token_id ORDER BY triggered_at, id
+           ) AS oldest
       FROM events
 )
 DELETE FROM events
- WHERE id IN (SELECT id FROM ranked WHERE rn > $1)`
-	res, err := r.db.ExecContext(ctx, q, perTokenLimit)
+ WHERE id IN (SELECT id FROM ranked WHERE newest > $1 AND oldest > $2)`
+	keepOldest := perTokenLimit / firstContactDivisor
+	res, err := r.db.ExecContext(
+		ctx,
+		q,
+		perTokenLimit-keepOldest,
+		keepOldest,
+	)
 	if err != nil {
 		return 0, fmt.Errorf("prune events: %w", err)
 	}

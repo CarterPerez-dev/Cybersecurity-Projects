@@ -6,7 +6,9 @@ package experiment
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/CarterPerez-dev/khaos/internal/dnsrv"
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
 
@@ -41,9 +43,9 @@ func heldFaultWindow() probe.Window {
 // TestAnExperimentWithoutThePauseSaysNothingAboutIt is the control for the guard
 // in diagnose.
 //
-// Without it every PERMITTED verdict in the three families that do not use the
-// idleness pause reported on a resumed window khaos never collected, which reads
-// as khaos having tried the pause and learned nothing from it.
+// Without it every PERMITTED verdict in the families that do not use the
+// idleness pause would report on a resumed window khaos never collected, which
+// reads as khaos having tried the pause and learned nothing from it.
 func TestAnExperimentWithoutThePauseSaysNothingAboutIt(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -76,7 +78,7 @@ func TestAnExperimentWithoutThePauseSaysNothingAboutIt(t *testing.T) {
 }
 
 // TestAFaultTheTargetNeverMetIsAbortedNotHeld is the control for the delivery
-// guard, and the live run of this tier is what made it necessary.
+// guard.
 //
 // A DNS fault can be armed, confirmed at khaos's own resolver, and reach nothing
 // at all: Go's HTTP transport resolves a name once per kept-alive connection, so
@@ -150,70 +152,39 @@ func TestTheDeliveryGuardIsOptional(t *testing.T) {
 	}
 }
 
-// TestNoCacheIsUnsupportedNotSurvived is the control for CacheRequired. A target
-// that re-resolves on every request has no cache lifetime to honour or ignore,
-// so the two TTL faults have nothing to measure in it, and reporting that as a
-// survival claims the target withstood something it never experienced.
+// A target that re-resolves on every request has no cache lifetime to honour or
+// ignore, so the two TTL faults have nothing to measure in it, and reporting
+// that as a survival claims the target withstood something it never experienced.
 func TestNoCacheIsUnsupportedNotSurvived(t *testing.T) {
-	baseline := healthyBaseline()
+	// An answer good for two seconds is asked for three times in five, and up
+	// to twice that by a cache that counts whole seconds.
+	const mostOfACache = 6
 
-	observation := Observation{
-		Baseline:       baseline,
-		Fault:          heldFaultWindow(),
-		Recovery:       healthyRecovery(),
-		FaultConfirmed: true,
-		ConfirmMethod:  "measured",
-		ConsultedWhat:  ConsultsResolver,
-		CacheRequired:  cacheRequiredTTL,
+	for asked, cached := range map[int64]bool{
+		1: true, 3: true, mostOfACache: true,
+		mostOfACache + 1: false, 50: false,
+	} {
+		verdict := Judge(Observation{
+			Baseline:       healthyBaseline(),
+			BaselineFor:    DefaultBaselineFor,
+			Fault:          heldFaultWindow(),
+			FaultFor:       DefaultFaultFor,
+			Recovery:       healthyRecovery(),
+			FaultConfirmed: true,
+			ConfirmMethod:  "measured",
+			ConsultedWhat:  ConsultsResolver,
+			Consulted:      asked,
+			Lifetime:       &Lifetime{Before: dnsrv.ShortTTL * time.Second},
+			Delivered:      1,
+			DeliveredWhat:  deliveredResolveWhat,
+		}, dnsPolarity)
 
-		// Two whole lookups inside a baseline measured in seconds, against the
-		// ten-minute lifetime khaos serves. A target honouring that resolves
-		// once for the entire window.
-		Consulted: queriesPerLookup * cacheLookupGrace,
-
-		Delivered:     1,
-		DeliveredWhat: deliveredResolveWhat,
-	}
-
-	verdict := Judge(observation, dnsPolarity)
-
-	if verdict.Epistemic != Unsupported {
-		t.Fatalf("epistemic %s, want %s", verdict.Epistemic, Unsupported)
-	}
-
-	// A target that DID cache has to reach the ordinary reading, or the
-	// threshold is rejecting every run rather than the uncached ones.
-	observation.Consulted = 1
-
-	cached := Judge(observation, dnsPolarity)
-
-	if cached.Epistemic == Unsupported {
-		t.Errorf(
-			"a target that resolved once across the whole baseline was reported "+
-				"as having no cache: %s",
-			strings.Join(cached.Reasons, "; "),
-		)
-	}
-
-	// The BOUNDARY, both sides, because the whole defect was an off-by-four in
-	// this comparison and a threshold with no control at its edge is a number
-	// nobody checked.
-	threshold := int64(queriesPerLookup * cacheLookupGrace)
-
-	observation.Consulted = threshold - 1
-	if Judge(observation, dnsPolarity).Epistemic == Unsupported {
-		t.Errorf(
-			"one query below the threshold was reported as no cache at all (%d of %d)",
-			threshold-1,
-			threshold,
-		)
-	}
-
-	observation.Consulted = threshold
-	if Judge(observation, dnsPolarity).Epistemic != Unsupported {
-		t.Errorf(
-			"exactly at the threshold was not reported as uncached (%d)",
-			threshold,
-		)
+		if (verdict.Epistemic != Unsupported) != cached {
+			t.Errorf(
+				"%d lookups in %s of an answer that is good for %ds is %s: %s",
+				asked, DefaultBaselineFor, dnsrv.ShortTTL, verdict.Epistemic,
+				strings.Join(verdict.Reasons, "; "),
+			)
+		}
 	}
 }

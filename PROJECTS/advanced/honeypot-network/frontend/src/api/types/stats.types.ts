@@ -18,6 +18,8 @@ export const credentialEntrySchema = z.object({
   count: z.number(),
 })
 
+export type CredentialEntry = z.infer<typeof credentialEntrySchema>
+
 export const credentialPairSchema = z.object({
   username: z.string(),
   password: z.string(),

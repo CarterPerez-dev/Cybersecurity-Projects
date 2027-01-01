@@ -7,9 +7,10 @@ metrics, and deployment status
 
 ModelMetadata stores model_type, version, training_samples,
 metrics (JSON), artifact_path, is_active flag, optional
-mlflow_run_id, threshold, and notes. A partial index on
-model_type filtered by is_active=TRUE enables fast lookup
-of the currently deployed model per type
+mlflow_run_id, threshold, and notes. The ensemble has a row
+like its models, with ENSEMBLE as the type. A unique partial
+index on model_type filtered by is_active=TRUE allows one
+deployed version per type
 
 Connects to:
   models/base        - inherits TimestampedModel
@@ -24,6 +25,9 @@ from sqlmodel import Field
 from app.models.base import TimestampedModel
 
 
+ENSEMBLE = "ensemble"
+
+
 class ModelMetadata(TimestampedModel, table = True):
     """
     Tracks ML model versions, training metrics, and deployment status.
@@ -34,7 +38,9 @@ class ModelMetadata(TimestampedModel, table = True):
         Index(
             "idx_model_metadata_active",
             "model_type",
+            unique = True,
             postgresql_where = text("is_active = TRUE"),
+            sqlite_where = text("is_active = TRUE"),
         ),
     )
 

@@ -23,7 +23,7 @@ pub const Instance = struct {
     mk: ?keystore.MasterKey = null,
 
     pub fn allocator(self: *Instance) std.mem.Allocator {
-        return if (builtin.mode == .Debug) self.debug_alloc.allocator() else std.heap.smp_allocator;
+        return if (builtin.mode == .debug) self.debug_alloc.allocator() else std.heap.smp_allocator;
     }
 
     pub fn io(self: *Instance) std.Io {
@@ -97,7 +97,7 @@ pub fn finalize() ck.CK_RV {
     storage.objects.deinit(storage.allocator());
     storage.threaded.deinit();
     const leak = storage.debug_alloc.deinit();
-    if (builtin.mode == .Debug and leak == .leak) @panic("hsm: allocator leak detected at C_Finalize");
+    if (builtin.mode == .debug and leak == .leak) @panic("hsm: allocator leak detected at C_Finalize");
     return ck.CKR_OK;
 }
 

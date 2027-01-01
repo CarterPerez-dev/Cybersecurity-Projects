@@ -99,45 +99,47 @@ func TestRoundTripBMP(t *testing.T) {
 	}
 }
 
-func TestRGBASourceSafety(t *testing.T) {
-	rgba := stdimage.NewRGBA(stdimage.Rect(0, 0, coverWidth, coverHeight))
-	for i := 0; i < len(rgba.Pix); i += bytesPerPixel {
-		rgba.Pix[i] = byte(i * 5)
-		rgba.Pix[i+1] = byte(i * 11)
-		rgba.Pix[i+2] = byte(i * 13)
-		rgba.Pix[i+3] = 0xFF
+func TestOnlyTheLowColorBitsChangeInAnyPixelLayout(t *testing.T) {
+	const side, alphaChannel = 64, 3
+	area := stdimage.Rect(0, 0, side, side)
+	gray, translucent := stdimage.NewGray(area), stdimage.NewNRGBA(area)
+	copy(gray.Pix, pseudoRandom(len(gray.Pix), 1))
+	copy(translucent.Pix, pseudoRandom(len(translucent.Pix), 2))
+	covers := map[string][]byte{
+		"gray png":        encodePNG(t, gray),
+		"opaque png":      encodePNG(t, nrgbaCover(side, side)),
+		"translucent png": encodePNG(t, translucent),
+		"24-bit bmp":      encodeBMP(t, nrgbaCover(side, side)),
+		"32-bit bmp":      encodeBMP(t, translucent),
 	}
-	cover := encodePNG(t, rgba)
-	payload := []byte("premultiply safe")
-	got := hideReveal(t, cover, payload)
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("rgba-source round-trip mismatch: got %x want %x", got, payload)
-	}
-}
-
-func TestTransparentCoverAlphaUntouched(t *testing.T) {
-	cover := stdimage.NewNRGBA(stdimage.Rect(0, 0, coverWidth, coverHeight))
-	for i := 0; i < len(cover.Pix); i += bytesPerPixel {
-		cover.Pix[i] = byte(i)
-		cover.Pix[i+1] = byte(i * 2)
-		cover.Pix[i+2] = byte(i * 4)
-		cover.Pix[i+3] = byte(0x80 + i%64)
-	}
-	encoded := encodePNG(t, cover)
-
-	var stego bytes.Buffer
-	if err := (imageCarrier{}).Hide(bytes.NewReader(encoded), []byte("hi"), &stego); err != nil {
-		t.Fatalf("Hide: %v", err)
-	}
-	decoded, _, err := stdimage.Decode(bytes.NewReader(stego.Bytes()))
-	if err != nil {
-		t.Fatalf("decode stego: %v", err)
-	}
-	out := toNRGBA(decoded)
-	for i := 0; i < len(out.Pix); i += bytesPerPixel {
-		if out.Pix[i+3] != cover.Pix[i+3] {
-			t.Fatalf("alpha modified at pixel %d: got %d want %d", i/bytesPerPixel, out.Pix[i+3], cover.Pix[i+3])
+	secret := pseudoRandom((side*side*channelsPerPixel-lengthPrefixBits)/bitsPerByte, 3)
+	pixels := func(t *testing.T, file []byte) []byte {
+		img, _, err := stdimage.Decode(bytes.NewReader(file))
+		if err != nil {
+			t.Fatalf("decode: %v", err)
 		}
+		return toNRGBA(img).Pix
+	}
+	for name, cover := range covers {
+		t.Run(name, func(t *testing.T) {
+			var stego bytes.Buffer
+			if err := (imageCarrier{}).Hide(bytes.NewReader(cover), secret, &stego); err != nil {
+				t.Fatalf("Hide: %v", err)
+			}
+			if got, err := (imageCarrier{}).Reveal(bytes.NewReader(stego.Bytes())); err != nil || !bytes.Equal(got, secret) {
+				t.Errorf("Reveal = %d bytes, %v, want the %d that were hidden", len(got), err, len(secret))
+			}
+			before, after := pixels(t, cover), pixels(t, stego.Bytes())
+			for i := range before {
+				mayChange := byte(1)
+				if i%bytesPerPixel == alphaChannel {
+					mayChange = 0
+				}
+				if (before[i]^after[i])&^mayChange != 0 {
+					t.Fatalf("channel %d of pixel %d changed from %d to %d", i%bytesPerPixel, i/bytesPerPixel, before[i], after[i])
+				}
+			}
+		})
 	}
 }
 

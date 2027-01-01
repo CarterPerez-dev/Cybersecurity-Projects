@@ -6,7 +6,9 @@ package kev
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
@@ -15,6 +17,7 @@ import (
 const (
 	Name              = "kev"
 	defaultKEVCadence = time.Hour
+	maxCatalogAge     = 30 * 24 * time.Hour
 	dateLayout        = "2006-01-02"
 )
 
@@ -23,8 +26,7 @@ type Fetcher interface {
 }
 
 type Repository interface {
-	Insert(ctx context.Context, row Row) error
-	KnownIDs(ctx context.Context, ids []string) (map[string]bool, error)
+	Store(ctx context.Context, rows []Row) (added []string, err error)
 }
 
 type Emitter interface {
@@ -79,62 +81,64 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
+	emitted, err := c.poll(ctx)
+	if err != nil {
+		c.logger.Warn("kev poll", "err", err)
+		c.cfg.State.RecordError(ctx, Name, err.Error())
+		return
+	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+}
+
+func (c *Collector) poll(ctx context.Context) (int64, error) {
 	cat, err := c.cfg.Fetcher.FetchCatalog(ctx)
 	if err != nil {
-		c.logger.Warn("kev fetch", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		return 0, err
 	}
 
-	ids := make([]string, 0, len(cat.Vulnerabilities))
+	rows := make([]Row, 0, len(cat.Vulnerabilities))
 	for _, v := range cat.Vulnerabilities {
-		ids = append(ids, v.CveID)
+		rows = append(rows, toRow(v))
 	}
-
-	known, err := c.cfg.Repo.KnownIDs(ctx, ids)
+	added, err := c.cfg.Repo.Store(ctx, rows)
 	if err != nil {
-		c.logger.Warn("kev known ids", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		return 0, err
 	}
 
 	now := time.Now().UTC()
-	emitted := int64(0)
-	for _, v := range cat.Vulnerabilities {
-		if known[v.CveID] {
+	for _, row := range rows {
+		if !slices.Contains(added, row.CveID) {
 			continue
 		}
-
-		dateAdded, _ := time.Parse(dateLayout, v.DateAdded)
-		var dueDate *time.Time
-		if t, perr := time.Parse(dateLayout, v.DueDate); perr == nil {
-			dueDate = &t
-		}
-
-		raw, _ := json.Marshal(v)
-		row := Row{
-			CveID:             v.CveID,
-			Vendor:            v.VendorProject,
-			Product:           v.Product,
-			VulnerabilityName: v.VulnerabilityName,
-			DateAdded:         dateAdded,
-			DueDate:           dueDate,
-			RansomwareUse:     v.KnownRansomwareCampaignUse,
-			Payload:           raw,
-		}
-
-		if ierr := c.cfg.Repo.Insert(ctx, row); ierr != nil {
-			c.logger.Warn("kev insert", "id", v.CveID, "err", ierr)
-			continue
-		}
-
 		c.cfg.Emitter.Emit(events.Event{
 			Topic:     events.TopicKEVAdded,
 			Timestamp: now,
 			Source:    Name,
-			Payload:   json.RawMessage(raw),
+			Payload:   row.Payload,
 		})
-		emitted++
 	}
-	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+	if now.Sub(cat.DateReleased) > maxCatalogAge {
+		err = fmt.Errorf("kev catalog: no release since %s",
+			cat.DateReleased.Format(time.RFC3339))
+	}
+	return int64(len(added)), err
+}
+
+func toRow(v Vulnerability) Row {
+	dateAdded, _ := time.Parse(dateLayout, v.DateAdded)
+	var dueDate *time.Time
+	if t, err := time.Parse(dateLayout, v.DueDate); err == nil {
+		dueDate = &t
+	}
+	raw, _ := json.Marshal(v)
+	return Row{
+		CveID:             v.CveID,
+		Vendor:            v.VendorProject,
+		Product:           v.Product,
+		VulnerabilityName: v.VulnerabilityName,
+		DateAdded:         dateAdded,
+		DueDate:           dueDate,
+		RansomwareUse:     v.KnownRansomwareCampaignUse,
+		Payload:           raw,
+	}
 }

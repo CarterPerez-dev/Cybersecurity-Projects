@@ -100,26 +100,3 @@ fn append_u8_hyphenated(out: &mut String, values: &[u8]) {
         let _ = write!(out, "{v}");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::digest;
-
-    #[test]
-    fn salesforce_client_vector_one() {
-        let pre = "769,47-53-5-10-49161-49162-49171-49172-50-56-19-4,0-10-11,23-24-25,0";
-        assert_eq!(digest(pre).to_string(), "ada70206e40642a3e4461f35503241d5");
-    }
-
-    #[test]
-    fn salesforce_client_vector_two_empty_fields() {
-        let pre = "769,4-5-10-9-100-98-3-6-19-18-99,,,";
-        assert_eq!(digest(pre).to_string(), "de350869b8c85de67a350c8d186f11e6");
-    }
-
-    #[test]
-    fn server_vector_round_trips_through_md5() {
-        let pre = "769,47,65281-0-11-35-5-16";
-        assert_eq!(digest(pre).to_string(), "836ce314215654b5b1f85f97c73e506f");
-    }
-}

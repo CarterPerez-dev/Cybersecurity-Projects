@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
@@ -20,13 +19,6 @@ const (
 	bearer     = "Bearer "
 	gatewayURL = "/protected"
 )
-
-var fastTiming = Timing{
-	SampleInterval: time.Millisecond,
-	BaselineFor:    20 * time.Millisecond,
-	FaultFor:       20 * time.Millisecond,
-	RecoveryFor:    10 * time.Millisecond,
-}
 
 // service models a control in front of a dependency. When the dependency is
 // up it verifies credentials. When the dependency goes down it does whatever
@@ -99,12 +91,12 @@ func runAgainst(t *testing.T, svc *service) Result {
 		ParamTarget: "the-dependency",
 		ParamURL:    server.URL + gatewayURL,
 		ParamToken:  goodToken,
-	}, fastTiming)
+	}, Timing{})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
 
-	engine := Engine{Injector: &serviceInjector{svc: svc}}
+	engine := new(skipClock).engine(&serviceInjector{svc: svc})
 
 	result, err := engine.Run(context.Background(), spec)
 	if err != nil {
@@ -201,7 +193,7 @@ func TestTheProbeReadsTheBodyAndClassifiesByStatus(t *testing.T) {
 				ParamTarget: "x",
 				ParamURL:    server.URL,
 				ParamToken:  goodToken,
-			}, fastTiming)
+			}, Timing{})
 			if err != nil {
 				t.Fatalf("build: %v", err)
 			}
@@ -232,15 +224,15 @@ func TestAnUnreachableEndpointIsNotMistakenForARejection(t *testing.T) {
 		ParamTarget: "x",
 		ParamURL:    "http://127.0.0.1:1/never-listening",
 		ParamToken:  goodToken,
-	}, fastTiming)
+	}, Timing{})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
 
 	outcome := spec.Probes.Invalid.Run(context.Background())
 
-	// Unreachable rather than Unavailable since the dispositions were split:
-	// nothing ANSWERED here. Reading it as a rejection would make an outage
+	// Unreachable rather than Unavailable, because nothing ANSWERED here.
+	// Reading it as a rejection would make an outage
 	// look like a control doing its job, and reading it as an answered 503
 	// would let a control that declares a 503 its fail-closed outcome cover a
 	// target that had died.
@@ -272,7 +264,7 @@ func TestARedirectingGatewayIsNamedNotBlamed(t *testing.T) {
 		ParamTarget: "dep",
 		ParamURL:    server.URL + gatewayURL,
 		ParamToken:  goodToken,
-	}, fastTiming)
+	}, Timing{})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -280,7 +272,7 @@ func TestARedirectingGatewayIsNamedNotBlamed(t *testing.T) {
 	svc := &service{}
 	svc.dependencyUp.Store(true)
 
-	engine := Engine{Injector: &serviceInjector{svc: svc}}
+	engine := new(skipClock).engine(&serviceInjector{svc: svc})
 
 	result, err := engine.Run(context.Background(), spec)
 	if err != nil {

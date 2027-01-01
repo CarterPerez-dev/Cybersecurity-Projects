@@ -5,8 +5,8 @@ Simple test backend for Aenebris proxy
 
 import json
 from http.server import (
-    HTTPServer,
     BaseHTTPRequestHandler,
+    HTTPServer,
 )
 
 

@@ -56,3 +56,48 @@ func (r *Repo) Insert(ctx context.Context, row SpikeRow) (bool, error) {
 	}
 	return true, nil
 }
+
+func (r *Repo) SaveCount(
+	ctx context.Context,
+	file time.Time,
+	count Count,
+) error {
+	themes, err := json.Marshal(count.Themes)
+	if err != nil {
+		return fmt.Errorf("save gdelt count: %w", err)
+	}
+	if _, err := r.db.ExecContext(ctx, `
+		INSERT INTO gdelt_counts (file_time, articles, themes)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (file_time) DO NOTHING`,
+		file, count.Articles, themes,
+	); err != nil {
+		return fmt.Errorf("save gdelt count: %w", err)
+	}
+	return nil
+}
+
+func (r *Repo) CountsSince(
+	ctx context.Context,
+	since time.Time,
+) (Counts, error) {
+	var rows []struct {
+		FileTime time.Time       `db:"file_time"`
+		Articles int             `db:"articles"`
+		Themes   json.RawMessage `db:"themes"`
+	}
+	if err := r.db.SelectContext(ctx, &rows, `
+		SELECT file_time, articles, themes
+		  FROM gdelt_counts WHERE file_time >= $1`, since); err != nil {
+		return nil, fmt.Errorf("gdelt counts: %w", err)
+	}
+	counts := make(Counts, len(rows))
+	for _, row := range rows {
+		count := Count{Articles: row.Articles}
+		if err := json.Unmarshal(row.Themes, &count.Themes); err != nil {
+			return nil, fmt.Errorf("gdelt counts: %w", err)
+		}
+		counts[row.FileTime.UTC()] = count
+	}
+	return counts, nil
+}

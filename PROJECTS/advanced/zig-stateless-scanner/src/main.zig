@@ -6,26 +6,31 @@ const cli = @import("cli");
 const smoke = @import("smoke");
 const txcmd = @import("txcmd");
 const scancmd = @import("scancmd");
+const options = @import("options");
 
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
 
-    const cmd: []const u8 = if (args.len > 1) args[1] else "";
+    if (args.len < 2 or options.wantsHelp(args[1..])) {
+        try cli.printHelp(io, init.environ_map);
+        return 0;
+    }
+    const cmd = args[1];
 
     if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-V")) {
-        return cli.printVersion(io);
+        try cli.printVersion(io);
+        return 0;
     }
     if (std.mem.eql(u8, cmd, "smoke")) {
-        const ifname: []const u8 = if (args.len > 2) args[2] else "lo";
-        return smoke.run(io, ifname);
+        return smoke.run(io, args[2..]);
     }
     if (std.mem.eql(u8, cmd, "tx")) {
-        return txcmd.run(io, arena, args);
+        return txcmd.run(io, arena, args[2..]);
     }
     if (std.mem.eql(u8, cmd, "scan")) {
-        return scancmd.run(io, arena, args, init.environ_map);
+        return scancmd.run(io, init.gpa, arena, args[2..], init.environ_map);
     }
-    return cli.printHelp(io, init.environ_map);
+    return cli.refuseCommand(io, cmd);
 }

@@ -447,9 +447,15 @@ func (p *Provider) restoreGrants() {
 
 // HonestToken is always a correct token, whatever is armed.
 func (p *Provider) HonestToken() (string, error) {
+	return p.HonestTokenFor(p.lifetime)
+}
+
+// HonestTokenFor is for a caller that presents one token for a whole run, so it
+// has to outlive that run: once it expires, every refusal is its own `exp`.
+func (p *Provider) HonestTokenFor(lifetime time.Duration) (string, error) {
 	return p.mintToken(
 		Trap{},
-		grantRequest{subject: DefaultSubject, lifetime: p.lifetime},
+		grantRequest{subject: DefaultSubject, lifetime: lifetime},
 	)
 }
 

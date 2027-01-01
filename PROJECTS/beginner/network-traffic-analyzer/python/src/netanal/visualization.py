@@ -20,9 +20,12 @@ Key exports:
 Connects to:
   models.py - imports CaptureStatistics, Protocol
   constants.py - imports ByteUnits, ChartDefaults, ProtocolColors
+  exceptions.py - raises ExportError for charts that cannot be written
   main.py - calls individual chart functions and generate_all_charts() from the chart command
 """
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import matplotlib
@@ -33,6 +36,7 @@ import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 
 from netanal.constants import ByteUnits, ChartDefaults, ProtocolColors
+from netanal.exceptions import ExportError, describe
 from netanal.models import CaptureStatistics, Protocol
 
 
@@ -64,7 +68,7 @@ def create_protocol_pie_chart(
         autopct = "%1.1f%%",
         startangle = 90,
         pctdistance = 0.85,
-    )[2]
+    )[-1]
 
     for autotext in autotexts:
         autotext.set_fontsize(ChartDefaults.FONT_SIZE_SMALL)
@@ -186,12 +190,12 @@ def create_bandwidth_chart(
     """
     fig, ax = plt.subplots(figsize = ChartDefaults.FIGSIZE_WIDE)
 
-    if not stats.bandwidth_samples:
+    samples = stats.get_comparable_samples()
+    if not samples:
         ax.text(0.5, 0.5, "No bandwidth data available", ha = "center", va = "center")
         return fig
 
-    samples = stats.bandwidth_samples
-    base_time = samples[0].timestamp if samples else 0
+    base_time = samples[0].timestamp
 
     times = [(s.timestamp - base_time) for s in samples]
     bps = [s.bytes_per_second / ByteUnits.BYTES_PER_KB for s in samples]
@@ -242,12 +246,26 @@ def create_bandwidth_chart(
     return fig
 
 
+@contextmanager
+def _writing(path: Path) -> Generator[None]:
+    """
+    Raise ExportError for a chart in an impossible place or an unknown format
+    """
+    try:
+        yield
+    except (OSError, ValueError) as e:
+        raise ExportError(f"Cannot write {path}: {describe(e)}") from e
+
+
 def save_chart(fig: Figure, filepath: Path, dpi: int = ChartDefaults.DPI) -> None:
     """
     Save matplotlib figure to file
     """
-    fig.savefig(filepath, dpi = dpi, bbox_inches = "tight", facecolor = "white")
-    plt.close(fig)
+    try:
+        with _writing(filepath):
+            fig.savefig(filepath, dpi = dpi, bbox_inches = "tight", facecolor = "white")
+    finally:
+        plt.close(fig)
 
 
 def generate_all_charts(
@@ -258,7 +276,8 @@ def generate_all_charts(
     """
     Generate all charts and save to output directory
     """
-    output_dir.mkdir(parents = True, exist_ok = True)
+    with _writing(output_dir):
+        output_dir.mkdir(parents = True, exist_ok = True)
     generated: list[Path] = []
 
     if stats.protocol_distribution:

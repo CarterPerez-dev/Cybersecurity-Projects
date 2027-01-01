@@ -6,8 +6,18 @@ SARIF 2.1.0 reporter for GitHub Advanced Security and IDE integration
 
 Builds a SARIF run with deduplicated rule entries and individual result
 records. Severity maps to SARIF levels (error/warning/note) and numeric
-security-severity scores. Container targets use docker:// URIs; file
-targets use their path directly. Output is capped at SARIFMaxResults.
+security-severity scores. Output is capped at SARIFMaxResults. Targets
+that could not be scanned become tool execution notifications and mark
+the invocation as unsuccessful.
+
+GitHub code scanning sets some limits of its own:
+  - rules and results must be lists, even when they are empty
+  - it rates a result by the score of its rule, so each rule gets the
+    score of its worst finding
+  - a score is critical above 9.0, not at 9.0
+  - it rejects a file with a URI scheme other than the one of the
+    checkout, so every location is a relative path. Containers, images,
+    and the daemon get one under docker/
 
 Key exports:
   SARIFReporter - implements Reporter for SARIF output
@@ -26,15 +36,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/CarterPerez-dev/docksec/internal/config"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
+const (
+	sarifVersion = "2.1.0"
+	sarifSchema  = "https://json.schemastore.org/sarif-2.1.0.json"
+	projectURL   = "https://github.com/CarterPerez-dev/docksec"
+)
+
 type SARIFReporter struct {
-	w      io.Writer
-	closer func() error
+	w       io.Writer
+	version string
 }
 
 type sarifReport struct {
@@ -55,7 +74,7 @@ type sarifTool struct {
 
 type sarifDriver struct {
 	Name           string      `json:"name"`
-	Version        string      `json:"version"`
+	Version        string      `json:"version,omitempty"`
 	InformationURI string      `json:"informationUri"`
 	Rules          []sarifRule `json:"rules"`
 }
@@ -117,18 +136,21 @@ type sarifRegion struct {
 }
 
 type sarifInvocation struct {
-	ExecutionSuccessful bool   `json:"executionSuccessful"`
-	EndTimeUTC          string `json:"endTimeUtc"`
+	ExecutionSuccessful        bool                `json:"executionSuccessful"`
+	EndTimeUTC                 string              `json:"endTimeUtc"`
+	ToolExecutionNotifications []sarifNotification `json:"toolExecutionNotifications,omitempty"`
 }
 
-func (r *SARIFReporter) Report(findings finding.Collection) error {
-	defer func() {
-		if r.closer != nil {
-			_ = r.closer()
-		}
-	}()
+type sarifNotification struct {
+	Level   string       `json:"level"`
+	Message sarifMessage `json:"message"`
+}
 
-	report := r.buildReport(findings)
+func (r *SARIFReporter) Report(
+	findings finding.Collection,
+	failures []error,
+) error {
+	report := r.buildReport(findings, failures)
 
 	enc := json.NewEncoder(r.w)
 	enc.SetIndent("", "  ")
@@ -137,51 +159,73 @@ func (r *SARIFReporter) Report(findings finding.Collection) error {
 	return enc.Encode(report)
 }
 
-func (r *SARIFReporter) buildReport(findings finding.Collection) sarifReport {
+func (r *SARIFReporter) buildReport(
+	findings finding.Collection,
+	failures []error,
+) sarifReport {
+	findings = findings[:min(len(findings), config.SARIFMaxResults)]
+	worst := worstByRule(findings)
+
 	rulesMap := make(map[string]int)
-	var rules []sarifRule
-	var results []sarifResult
+	rules := []sarifRule{}
+	results := []sarifResult{}
 
 	for _, f := range findings {
-		if len(results) >= config.SARIFMaxResults {
-			break
-		}
-
 		ruleIndex, exists := rulesMap[f.RuleID]
 		if !exists {
 			ruleIndex = len(rules)
 			rulesMap[f.RuleID] = ruleIndex
-			rules = append(rules, r.buildRule(f))
+			rules = append(rules, r.buildRule(worst[f.RuleID]))
 		}
 
 		results = append(results, r.buildResult(f, ruleIndex))
 	}
 
+	var notifications []sarifNotification
+	for _, failure := range failures {
+		notifications = append(notifications, sarifNotification{
+			Level:   "error",
+			Message: sarifMessage{Text: failure.Error()},
+		})
+	}
+
 	return sarifReport{
-		Schema:  "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
-		Version: "2.1.0",
+		Schema:  sarifSchema,
+		Version: sarifVersion,
 		Runs: []sarifRun{
 			{
 				Tool: sarifTool{
 					Driver: sarifDriver{
 						Name:           "docksec",
-						Version:        "1.0.0",
-						InformationURI: "https://github.com/angelamos/docksec",
+						Version:        r.version,
+						InformationURI: projectURL,
 						Rules:          rules,
 					},
 				},
 				Results: results,
 				Invocations: []sarifInvocation{
 					{
-						ExecutionSuccessful: true,
+						ExecutionSuccessful: len(failures) == 0,
 						EndTimeUTC: time.Now().
 							UTC().
 							Format(time.RFC3339),
+						ToolExecutionNotifications: notifications,
 					},
 				},
 			},
 		},
 	}
+}
+
+func worstByRule(findings finding.Collection) map[string]*finding.Finding {
+	worst := make(map[string]*finding.Finding)
+	for _, f := range findings {
+		seen, exists := worst[f.RuleID]
+		if !exists || f.Severity > seen.Severity {
+			worst[f.RuleID] = f
+		}
+	}
+	return worst
 }
 
 func (r *SARIFReporter) buildRule(f *finding.Finding) sarifRule {
@@ -213,6 +257,8 @@ func (r *SARIFReporter) buildRule(f *finding.Finding) sarifRule {
 	}
 
 	if f.CISControl != nil {
+		rule.ShortDescription = sarifMessage{Text: f.CISControl.Title}
+		rule.FullDescription = sarifMessage{Text: f.CISControl.Description}
 		rule.Properties.Tags = append(
 			rule.Properties.Tags,
 			"CIS",
@@ -277,23 +323,38 @@ func (r *SARIFReporter) buildMessage(f *finding.Finding) string {
 
 func (r *SARIFReporter) buildURI(f *finding.Finding) string {
 	if f.Location != nil && f.Location.Path != "" {
-		return f.Location.Path
+		return artifactURI(f.Location.Path)
 	}
 
 	switch f.Target.Type {
 	case finding.TargetDockerfile, finding.TargetCompose:
-		return f.Target.Name
+		return artifactURI(f.Target.Name)
 	case finding.TargetContainer, finding.TargetImage:
-		return fmt.Sprintf("docker://%s/%s", f.Target.Type, f.Target.Name)
+		return artifactURI(
+			fmt.Sprintf("docker/%s/%s", f.Target.Type, f.Target.Name),
+		)
 	case finding.TargetDaemon:
-		return "docker://daemon"
+		return "docker/daemon"
 	}
 
 	return ""
 }
 
+func artifactURI(path string) string {
+	if root, err := os.Getwd(); err == nil && filepath.IsAbs(path) {
+		relative, err := filepath.Rel(root, path)
+		if err == nil && filepath.IsLocal(relative) {
+			path = relative
+		}
+	}
+
+	uri := url.URL{Path: filepath.ToSlash(filepath.Clean(path))}
+	return uri.String()
+}
+
 func (r *SARIFReporter) fingerprint(f *finding.Finding) string {
-	data := f.RuleID + "|" + string(f.Target.Type) + "|" + f.Target.Name
+	data := f.RuleID + "|" + f.Title + "|" + string(f.Target.Type) +
+		"|" + f.Target.Name
 	if f.Location != nil {
 		data += fmt.Sprintf("|%s:%d", f.Location.Path, f.Location.Line)
 	}
@@ -317,7 +378,7 @@ func (r *SARIFReporter) severityToLevel(sev finding.Severity) string {
 func (r *SARIFReporter) severityToScore(sev finding.Severity) string {
 	switch sev {
 	case finding.SeverityCritical:
-		return "9.0"
+		return "9.5"
 	case finding.SeverityHigh:
 		return "7.0"
 	case finding.SeverityMedium:

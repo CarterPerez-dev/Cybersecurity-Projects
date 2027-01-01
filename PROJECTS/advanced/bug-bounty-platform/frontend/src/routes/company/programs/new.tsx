@@ -110,7 +110,7 @@ export function Component(): React.ReactElement {
                 placeholder="my-company"
                 required
                 maxLength={100}
-                pattern="^[a-z0-9-]+$"
+                pattern="[a-z0-9\-]+"
               />
             </div>
             <span className={styles.hint}>
@@ -192,10 +192,10 @@ export function Component(): React.ReactElement {
                   Public - Anyone can see and submit
                 </option>
                 <option value={ProgramVisibility.PRIVATE}>
-                  Private - Hidden from listing
+                  Private - Not listed, open to anyone with the link
                 </option>
                 <option value={ProgramVisibility.INVITE_ONLY}>
-                  Invite Only - Requires invitation
+                  Invite Only - Only you and admins can see it
                 </option>
               </select>
             </div>
@@ -208,7 +208,7 @@ export function Component(): React.ReactElement {
             <button
               type="submit"
               className={styles.submitBtn}
-              disabled={createProgram.isPending || !name || !slug}
+              disabled={createProgram.isPending || !name.trim() || !slug}
             >
               {createProgram.isPending ? 'Creating...' : 'Create Program'}
             </button>

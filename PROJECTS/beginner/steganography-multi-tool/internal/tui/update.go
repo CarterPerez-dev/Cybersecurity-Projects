@@ -9,8 +9,12 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/CarterPerez-dev/crypha/internal/payload"
 	tea "github.com/charmbracelet/bubbletea"
@@ -28,12 +32,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onKey(msg)
 	case fileLoadedMsg:
 		return m.onFileLoaded(msg)
+	case measuredMsg:
+		return m.onMeasured(msg)
 	case hideDoneMsg:
 		return m.onHideDone(msg)
 	case revealDoneMsg:
 		return m.onRevealDone(msg)
 	case savedMsg:
 		return m.onSaved(msg)
+	case clipboardErrMsg:
+		m.err = fmt.Errorf("cannot read the clipboard: %w", msg.err)
+		return m, nil
 	case tickMsg:
 		return m.onTick()
 	default:
@@ -52,6 +61,15 @@ func (m Model) onResize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.err = nil
+	if m.typing() {
+		switch {
+		case msg.Type == tea.KeyCtrlV:
+			return m, pasteClipboard
+		case slices.ContainsFunc(msg.Runes, droppedByFields):
+			m.err = m.pasteRefusal()
+			return m, nil
+		}
+	}
 	switch m.stage {
 	case stageOperation:
 		return m.keyOperation(msg)
@@ -75,6 +93,31 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.keyResult(msg)
 	}
 	return m, nil
+}
+
+func (m Model) typing() bool {
+	switch m.stage {
+	case stagePayload:
+		return m.payloadMode == payloadMessage
+	case stageSecure:
+		return m.secure.focusField() == secPass
+	case stageSave, stagePassphrase:
+		return true
+	case stageResult:
+		return m.saving
+	}
+	return false
+}
+
+func droppedByFields(r rune) bool {
+	return unicode.IsControl(r) || r == utf8.RuneError
+}
+
+func (m Model) pasteRefusal() error {
+	if m.stage == stagePayload {
+		return errMessageRefused
+	}
+	return errPasteRefused
 }
 
 func (m Model) keyOperation(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -224,13 +267,21 @@ func (m Model) keyReview(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.String() == "enter" {
-		if !m.hideFits() {
-			m.err = errPayloadTooBig
-			return m, nil
-		}
-		return m.advance()
+		return m.embed()
 	}
 	return m, nil
+}
+
+func (m Model) embed() (tea.Model, tea.Cmd) {
+	if m.measuring != nil {
+		m.embedNext = true
+		return m, nil
+	}
+	if problem := m.hideProblem(); problem != nil {
+		m.err = problem
+		return m, nil
+	}
+	return m.advance()
 }
 
 func (m Model) keyPassphrase(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -285,7 +336,17 @@ func (m Model) keyResultSaving(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m Model) awaits(load fileLoadedMsg) bool {
+	if load.origin != m.stage || (m.stage == stagePayload && m.payloadMode != payloadFile) {
+		return false
+	}
+	return m.files.Path == "" || m.files.Path == load.path
+}
+
 func (m Model) onFileLoaded(msg fileLoadedMsg) (tea.Model, tea.Cmd) {
+	if !m.awaits(msg) {
+		return m, nil
+	}
 	if msg.err != nil {
 		m.err = msg.err
 		return m, nil
@@ -305,6 +366,17 @@ func (m Model) onFileLoaded(msg fileLoadedMsg) (tea.Model, tea.Cmd) {
 		m.payloadLabel = filepath.Base(msg.path)
 		m.payloadMode = payloadMessage
 		return m.advance()
+	}
+	return m, nil
+}
+
+func (m Model) onMeasured(msg measuredMsg) (tea.Model, tea.Cmd) {
+	if msg.result != m.measuring || m.stage != stageReview {
+		return m, nil
+	}
+	m.measurement, m.measuring = *msg.result, nil
+	if m.embedNext {
+		return m.embed()
 	}
 	return m, nil
 }

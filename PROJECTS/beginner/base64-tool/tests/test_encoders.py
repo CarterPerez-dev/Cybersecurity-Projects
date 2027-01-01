@@ -5,21 +5,23 @@ test_encoders.py
 Unit tests for all encoder and decoder functions in encoders.py
 
 Tests each format with known-good inputs, full roundtrips, whitespace
-tolerance in decoders, binary and unicode data, and invalid input
-rejection. Also covers the ENCODER_REGISTRY dispatch via encode() and
-decode(), and the try_decode() safe wrapper.
+tolerance in decoders, missing padding, binary and unicode data, and
+invalid input rejection. Also covers the ENCODER_REGISTRY dispatch via
+encode() and decode(), and the try_decode() safe wrapper.
 
 Tests:
   TestBase64 - encode, decode, roundtrip, whitespace, binary, unicode, invalid input
-  TestBase64Url - URL-safe character guarantees and roundtrip
-  TestBase32 - encode, decode, lowercase tolerance, padding
-  TestHex - encode, decode, colon/space/dash separator variants
-  TestUrl - percent-encoding, form-encoding (plus signs), roundtrip
+  TestBase64Url - URL-safe character guarantees, roundtrip, missing padding, whitespace,
+                  invalid input
+  TestBase32 - encode, decode, lowercase tolerance, padding, missing padding, invalid input
+  TestHex - encode, decode, colon/space/dash separator variants, invalid input
+  TestUrl - percent-encoding, form-encoding (plus signs), roundtrip, binary data
   TestRegistryDispatch - parametrized roundtrip for all formats, try_decode
 
 Connects to:
   encoders.py - all functions under test
   constants.py - imports EncodingFormat
+  samples.py - imports the JWT segments
 """
 
 import binascii
@@ -42,6 +44,7 @@ from base64_tool.encoders import (
     encode_url,
     try_decode,
 )
+from tests.samples import JWT_PAYLOAD, JWT_SIGNATURE
 
 
 class TestBase64:
@@ -109,19 +112,17 @@ class TestBase64:
 class TestBase64Url:
     def test_encode_with_url_chars(self) -> None:
         """
-        Checks that URL-safe base64 never emits + or / characters
+        Checks that URL-safe base64 writes - and _ where base64 writes + and /
         """
-        data = b"\xfb\xff\xfe"
-        encoded = encode_base64url(data)
-        assert "+" not in encoded
-        assert "/" not in encoded
+        data = b"\xfb\xef\xff"
+        assert encode_base64(data) == "++//"
+        assert encode_base64url(data) == "--__"
 
     def test_decode_url_safe(self) -> None:
         """
-        Checks that data containing / and + round-trips through URL-safe base64
+        Checks that - and _ decode to the values that + and / have in base64
         """
-        result = decode_base64url(encode_base64url(b"test/path+query"))
-        assert result == b"test/path+query"
+        assert decode_base64url("--__") == b"\xfb\xef\xff"
 
     def test_roundtrip(self) -> None:
         """
@@ -129,6 +130,35 @@ class TestBase64Url:
         """
         original = b"https://example.com?token=abc+def/ghi"
         assert decode_base64url(encode_base64url(original)) == original
+
+    def test_decode_without_padding(self) -> None:
+        """
+        Checks that JWT segments, which are written without padding, decode in full
+        """
+        claims = b'{"sub":"1234567890","name":"John Doe","iat":1516239022}'
+        assert decode_base64url(JWT_PAYLOAD) == claims
+        assert len(decode_base64url(JWT_SIGNATURE)) == 32
+
+    def test_decode_with_whitespace(self) -> None:
+        """
+        Checks that base64url split across lines still decodes correctly
+        """
+        assert decode_base64url("SGVs\nbG8g\r\nPz8_\n") == b"Hello ???"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["SGVsbG8=V29ybGQ=",
+         "SGVs*bG8=",
+         "!!!!",
+         "ab+c",
+         "ab/c"],
+    )
+    def test_decode_invalid_raises(self, text: str) -> None:
+        """
+        Checks that anything outside the URL-safe alphabet is an error, not skipped
+        """
+        with pytest.raises(ValueError):
+            decode_base64url(text)
 
 
 class TestBase32:
@@ -163,6 +193,27 @@ class TestBase32:
         """
         assert decode_base32("JBSWY3DPEBLW64TMMQ======") == b"Hello World"
 
+    def test_decode_without_padding(self) -> None:
+        """
+        Checks that base32 written without padding, as TOTP secrets are, decodes in full
+        """
+        assert decode_base32("JBSWY3DPEBLW64TMMQ") == b"Hello World"
+
+    def test_decode_impossible_length_raises(self) -> None:
+        """
+        Checks that a length no base32 encoder produces is an error
+        """
+        with pytest.raises(ValueError):
+            decode_base32("JBSWY3DPE")
+
+    @pytest.mark.parametrize("text", ["JBSWY3D1", "JBSW*3DP", "JB\u017fWY3DP"])
+    def test_decode_invalid_raises(self, text: str) -> None:
+        """
+        Checks that anything outside the alphabet is an error, even if its capital is inside
+        """
+        with pytest.raises(ValueError):
+            decode_base32(text)
+
 
 class TestHex:
     def test_encode_simple(self) -> None:
@@ -195,6 +246,26 @@ class TestHex:
         """
         assert decode_hex("ca-fe-ba-be") == b"\xca\xfe\xba\xbe"
 
+    def test_decode_with_dots(self) -> None:
+        """
+        Checks that dot-separated hex decodes correctly
+        """
+        assert decode_hex("ca.fe.ba.be") == b"\xca\xfe\xba\xbe"
+
+    def test_decode_with_line_breaks(self) -> None:
+        """
+        Checks that hex wrapped into lines decodes correctly, even in the middle of a byte
+        """
+        assert decode_hex("cafeb\r\nabe\n") == b"\xca\xfe\xba\xbe"
+
+    @pytest.mark.parametrize("text", ["caf", "cafg", "ca,fe"])
+    def test_decode_invalid_raises(self, text: str) -> None:
+        """
+        Checks that half a byte and anything that is not hex are errors
+        """
+        with pytest.raises(ValueError):
+            decode_hex(text)
+
     def test_decode_uppercase(self) -> None:
         """
         Checks that uppercase hex input decodes correctly
@@ -212,11 +283,9 @@ class TestHex:
 class TestUrl:
     def test_encode_special_chars(self) -> None:
         """
-        Checks that spaces and ampersands are percent-encoded
+        Checks that every character with a meaning in a URL is percent-encoded
         """
-        result = encode_url(b"hello world&foo=bar")
-        assert " " not in result
-        assert "&" not in result
+        assert encode_url(b"/a b?c=d&e+f#g") == "%2Fa%20b%3Fc%3Dd%26e%2Bf%23g"
 
     def test_decode_percent_encoded(self) -> None:
         """
@@ -233,17 +302,37 @@ class TestUrl:
 
     def test_form_encode_space_as_plus(self) -> None:
         """
-        Checks that form encoding turns spaces into + rather than %20
+        Checks that form encoding turns spaces into + and escapes a real plus sign
         """
-        result = encode_url(b"hello world", form = True)
-        assert "+" in result
-        assert "%20" not in result
+        assert encode_url(b"1 + 1", form = True) == "1+%2B+1"
 
     def test_form_decode_plus_as_space(self) -> None:
         """
-        Checks that form decoding turns + back into a space
+        Checks that a + is a space in form encoding and a plus sign everywhere else
         """
         assert decode_url("hello+world", form = True) == b"hello world"
+        assert decode_url("hello+world") == b"hello+world"
+
+    @pytest.mark.parametrize("form", [False, True])
+    def test_every_byte_roundtrips(self, form: bool) -> None:
+        """
+        Checks that all 256 byte values survive, including those that are not UTF-8
+        """
+        data = bytes(range(256))
+        assert decode_url(encode_url(data, form = form), form = form) == data
+
+    def test_decode_keeps_overlong_utf8(self) -> None:
+        """
+        Checks that the overlong slash of a path traversal bypass is decoded byte for byte
+        """
+        decoded = decode_url("..%c0%af..%c0%afetc/passwd")
+        assert decoded == b"..\xc0\xaf..\xc0\xafetc/passwd"
+
+    def test_form_decode_keeps_escaped_plus(self) -> None:
+        """
+        Checks that form decoding tells an escaped plus sign from an encoded space
+        """
+        assert decode_url("caf%E9+1%2B1", form = True) == b"caf\xe9 1+1"
 
 
 class TestRegistryDispatch:

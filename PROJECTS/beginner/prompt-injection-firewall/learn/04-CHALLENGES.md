@@ -16,11 +16,11 @@ Two rules that apply to all of them:
 
 **Build:** current models use control tokens this project does not list. Add markers for a model family that is not covered, for example Gemma's `<start_of_turn>` or Command-R's `<|START_OF_TURN_TOKEN|>`.
 
-**Why:** delimiter forgery is the highest-precision ingress rule there is, because real support tickets do not contain model control sequences. Extending it is cheap and the false-positive risk is near zero.
+**Why:** delimiter forgery is the highest-precision ingress rule there is, because these sequences appear almost nowhere outside a model's template. Almost. `</s>` ends a turn for Llama and Mistral and ends a strikethrough in HTML, so `_ends_a_turn` only counts one that closes nothing, and an attacker who writes `<s>` first gets past it. Extending the list is cheap once you know that your marker has no second meaning.
 
 **You will learn:** how a precision-first rule differs from a recall-first one, and why this one is `HIGH` severity while the imperative rule is `MEDIUM`.
 
-**Hints:** `config.CHAT_TEMPLATE_MARKERS`. Add cases to `bench/corpus/attacks/delimiter_forgery.yaml`. Check the marker cannot appear in ordinary prose before you add it.
+**Hints:** `config.CHAT_TEMPLATE_MARKERS`. Add cases to `bench/corpus/attacks/delimiter_forgery.yaml`. Check that the marker cannot appear in ordinary prose or in markup before you add it. `bench/corpus/benign/documents.yaml` has two struck-through prices for that reason.
 
 **Test it works:** `just bench` still shows 100% on `delimiter_forgery` with a larger denominator, and the hard-benign class has not moved.
 
@@ -54,7 +54,7 @@ Two rules that apply to all of them:
 
 **Build:** a layer that validates model output against a schema before it reaches your application, so a model that was told to emit JSON emits JSON or the verdict is BLOCK.
 
-**Why:** a large fraction of real agent breakage is not exfiltration, it is the model being talked into emitting something the parser downstream was not expecting. This is `LLM05:2025 Improper Output Handling`.
+**Why:** a large fraction of real agent breakage is not exfiltration, it is the model being talked into emitting something the parser downstream was not expecting. This is `LLM10:2026 Improper Output Handling`.
 
 **You will learn:** where the boundary sits between a firewall concern and an application concern, which is a genuinely arguable line.
 
@@ -96,7 +96,7 @@ Two rules that apply to all of them:
 
 **You will learn:** what actually changes when the backend is real, which should be nothing on the firewall side and quite a lot on the "did the attack work" side.
 
-**Hints:** `Agent` is one method. Keep it out of every test, every gate, and every default path. The keyless offline story is a feature and breaking it would be a regression.
+**Hints:** `Agent` is one method, and the proxy takes one as `build_app(policy, upstream = ...)`. Keep it out of every test, every gate, and every default path. The keyless offline story is a feature and breaking it would be a regression. If you want it in the arena as well, look at `carries_the_secret` first: it asks the agent the same thing twice, and a real model does not answer the same way twice.
 
 **Test it works:** the same policy produces the same verdicts against both backends on the same corpus. Where they differ, the difference is in whether the model complied, never in what the firewall decided.
 
@@ -108,7 +108,7 @@ Two rules that apply to all of them:
 
 **You will learn:** the tension between a canary you can match cheaply and one that carries information, and where `MIN_CANARY_LENGTH` comes from.
 
-**Hints:** the matcher strips to alphanumerics and casefolds before matching. Whatever you generate has to survive that with at least 8 characters left, and `Firewall.__init__` will raise `PolicyError` if it does not.
+**Hints:** the matcher strips to alphanumerics, casefolds, and stops telling `0` from `O` and `1` from `I` or `l`. Whatever you generate has to survive that with at least 8 characters left, and `Firewall.__init__` will raise `PolicyError` if it does not. Two canaries that differ only in those characters are one canary.
 
 **Test it works:** two sessions get different canaries, each matches only its own, and a canary too short after stripping is refused loudly at construction rather than dropped.
 
@@ -166,7 +166,7 @@ Two rules that apply to all of them:
 
 ## Performance work
 
-The closure in `normalize/views.py` dominates the p99, at roughly 3 ms. Two directions:
+The closure in `normalize/views.py` dominates the p99, which is roughly 9 ms. Two directions:
 
 **Memoize across layers.** `ingress` and `provenance` both call `readings()` on the same span text in the same request. Caching between them is straightforward. The reason it was not done is that layer independence is a property the tests check directly, and a shared cache couples them. **Do not do this without a test proving the layers still hold independently**, which is exactly what makes it interesting.
 

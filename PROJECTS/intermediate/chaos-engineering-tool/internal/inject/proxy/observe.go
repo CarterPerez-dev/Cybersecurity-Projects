@@ -25,6 +25,9 @@ const (
 	observeSlackDenominator = 10
 
 	errNoControl = "%w: %v"
+	errSilent    = "%w: %v. khaos sent it %q; --proxy-probe says what to send to a dependency that speaks another protocol"
+	errOpen      = "%w. khaos sent it %q; --proxy-probe says what to send to have it close"
+	errShort     = "%w: %d bytes came back and %d are let through. --bytes lets fewer through, and --proxy-probe says what to send for a longer answer"
 )
 
 var ErrNothingArmed = errors.New(
@@ -35,12 +38,25 @@ var ErrDependencyUnreachable = errors.New(
 	"khaos cannot reach the dependency directly, so it cannot attribute what it sees through the proxy to its own fault",
 )
 
+var ErrDependencySilent = errors.New(
+	"the dependency took khaos's own connection and answered nothing, so khaos cannot tell its fault from that silence",
+)
+
+var ErrDependencyStaysOpen = errors.New(
+	"the dependency answered khaos and kept the connection open, so there is no close for this fault to hold back",
+)
+
+var ErrAnswerTooShort = errors.New(
+	"the dependency's answer is no longer than what this fault leaves of it, so nothing would be missing",
+)
+
 var ErrFaultNotObserved = errors.New(
 	"the armed fault did not produce its own observable",
 )
 
 // reading is what khaos's confirmation probe measured on one path.
 type reading struct {
+	connected bool
 	firstByte time.Duration
 	total     int64
 	closed    time.Duration
@@ -90,16 +106,9 @@ func (p *Proxy) Observe(
 
 	budget := observeGrace + fault.Delay*observeDelayFactor
 
-	// The control first: if the dependency is unreachable without the proxy,
-	// nothing seen through it is khaos's fault. The test is the absence of
-	// BYTES, not an error, because a complete answer always ends in one.
-	direct, directErr := p.measure(ctx, p.upstream, observeGrace)
-	if direct.total == 0 {
-		return "", false, fmt.Errorf(
-			errNoControl,
-			ErrDependencyUnreachable,
-			directErr,
-		)
+	direct, err := p.control(ctx, fault)
+	if err != nil {
+		return "", false, err
 	}
 
 	through, throughErr := p.measure(ctx, p.Addr(), budget)
@@ -128,9 +137,7 @@ func (p *Proxy) Observe(
 			), true, nil
 		}
 	case Partial:
-		// Both halves: a count that merely MATCHES the budget is what
-		// pass-through delivers when the answer happens to be that long.
-		if through.total == int64(fault.Bytes) && direct.total > through.total {
+		if through.total == int64(fault.Bytes) {
 			return sprintf(
 				observedPartial,
 				through.total,
@@ -140,7 +147,8 @@ func (p *Proxy) Observe(
 	case SlowClose:
 		held := through.closed - through.firstByte
 		reference := direct.closed - direct.firstByte
-		if held-reference >= slack(fault.Delay) {
+		if errors.Is(throughErr, io.EOF) &&
+			held-reference >= slack(fault.Delay) {
 			return sprintf(
 				observedSlowClose,
 				held.Round(time.Millisecond),
@@ -152,6 +160,33 @@ func (p *Proxy) Observe(
 	}
 
 	return "", false, nil
+}
+
+// control measures the dependency without the proxy, because what khaos sees
+// through it is its own fault only where the dependency does otherwise by
+// itself. The test is the absence of BYTES, not an error: a complete answer
+// always ends in one.
+func (p *Proxy) control(ctx context.Context, fault Fault) (reading, error) {
+	direct, err := p.measure(ctx, p.upstream, observeGrace)
+
+	switch {
+	case !direct.connected:
+		return reading{}, fmt.Errorf(
+			errNoControl, ErrDependencyUnreachable, err,
+		)
+	case direct.total == 0:
+		return reading{}, fmt.Errorf(
+			errSilent, ErrDependencySilent, err, p.probe,
+		)
+	case fault.Kind == SlowClose && !errors.Is(err, io.EOF):
+		return reading{}, fmt.Errorf(errOpen, ErrDependencyStaysOpen, p.probe)
+	case fault.Kind == Partial && direct.total <= int64(fault.Bytes):
+		return reading{}, fmt.Errorf(
+			errShort, ErrAnswerTooShort, direct.total, fault.Bytes,
+		)
+	}
+
+	return direct, nil
 }
 
 func slack(delay time.Duration) time.Duration {
@@ -173,17 +208,18 @@ func (p *Proxy) measure(
 	}
 	defer func() { _ = conn.Close() }()
 
+	out := reading{connected: true}
+
 	if err := conn.SetDeadline(time.Now().Add(budget)); err != nil {
-		return reading{}, err
+		return out, err
 	}
 
 	started := time.Now()
 
 	if _, err := io.WriteString(conn, p.probe); err != nil {
-		return reading{}, err
+		return out, err
 	}
 
-	out := reading{}
 	buffer := make([]byte, observeBuffer)
 
 	for {

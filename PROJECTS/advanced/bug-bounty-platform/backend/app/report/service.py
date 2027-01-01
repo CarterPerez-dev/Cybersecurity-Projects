@@ -7,9 +7,11 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import ReportStatus
+from config import COMMENTS_PER_PAGE, ReportStatus
 from core.exceptions import (
     CannotSubmitToOwnProgram,
+    InvalidStatusTransition,
+    NotAnOriginalReport,
     NotProgramOwner,
     NotReportOwner,
     ProgramNotActive,
@@ -19,14 +21,15 @@ from core.exceptions import (
 from program.repository import ProgramRepository
 from user.User import User
 from .schemas import (
-    AttachmentResponse,
     CommentCreate,
+    CommentListResponse,
     CommentResponse,
     ReportCreate,
     ReportDetailResponse,
     ReportListResponse,
     ReportResponse,
     ReportStatsResponse,
+    ReportSummaryResponse,
     ReportTriageUpdate,
     ReportUpdate,
 )
@@ -55,7 +58,7 @@ class ReportService:
             self.session,
             report_data.program_id
         )
-        if not program:
+        if not program or not program.is_visible_to(user):
             raise ProgramNotFound(str(report_data.program_id))
 
         if not program.is_active:
@@ -96,35 +99,7 @@ class ReportService:
         if not is_researcher and not is_program_owner:
             raise ReportNotFound(str(report_id))
 
-        comments = report.comments
-        if is_researcher and not is_program_owner:
-            comments = [c for c in comments if not c.is_internal]
-
-        return ReportDetailResponse(
-            id = report.id,
-            created_at = report.created_at,
-            updated_at = report.updated_at,
-            program_id = report.program_id,
-            researcher_id = report.researcher_id,
-            title = report.title,
-            description = report.description,
-            steps_to_reproduce = report.steps_to_reproduce,
-            impact = report.impact,
-            severity_submitted = report.severity_submitted,
-            severity_final = report.severity_final,
-            status = report.status,
-            cvss_score = report.cvss_score,
-            cwe_id = report.cwe_id,
-            bounty_amount = report.bounty_amount,
-            duplicate_of_id = report.duplicate_of_id,
-            triaged_at = report.triaged_at,
-            resolved_at = report.resolved_at,
-            disclosed_at = report.disclosed_at,
-            comments = [CommentResponse.model_validate(c) for c in comments],
-            attachments = [
-                AttachmentResponse.model_validate(a) for a in report.attachments
-            ],
-        )
+        return ReportDetailResponse.model_validate(report)
 
     async def list_my_reports(
         self,
@@ -144,7 +119,7 @@ class ReportService:
         )
         total = await ReportRepository.count_by_researcher(self.session, user.id)
         return ReportListResponse(
-            items = [ReportResponse.model_validate(r) for r in reports],
+            items = [ReportSummaryResponse.model_validate(r) for r in reports],
             total = total,
             page = page,
             size = size,
@@ -182,7 +157,7 @@ class ReportService:
             status_filter
         )
         return ReportListResponse(
-            items = [ReportResponse.model_validate(r) for r in reports],
+            items = [ReportSummaryResponse.model_validate(r) for r in reports],
             total = total,
             page = page,
             size = size,
@@ -206,7 +181,7 @@ class ReportService:
         )
         total = await ReportRepository.count_inbox_for_company(self.session, user.id)
         return ReportListResponse(
-            items = [ReportResponse.model_validate(r) for r in reports],
+            items = [ReportSummaryResponse.model_validate(r) for r in reports],
             total = total,
             page = page,
             size = size,
@@ -221,7 +196,7 @@ class ReportService:
         """
         Update report (researcher only, only if still open)
         """
-        report = await ReportRepository.get_by_id(self.session, report_id)
+        report = await ReportRepository.lock(self.session, report_id)
         if not report:
             raise ReportNotFound(str(report_id))
 
@@ -247,25 +222,37 @@ class ReportService:
     ) -> ReportResponse:
         """
         Triage a report (program owner only)
+
+        The program is locked too, because a rule about duplicates concerns two of its
+        reports. Lock it first, a deletion takes the program before its reports as well
         """
         report = await ReportRepository.get_by_id(self.session, report_id)
         if not report:
             raise ReportNotFound(str(report_id))
 
-        program = await ProgramRepository.get_by_id(self.session, report.program_id)
-        if not program or program.company_id != user.id:
+        program = await ProgramRepository.lock(self.session, report.program_id)
+        report = await ReportRepository.lock(self.session, report_id)
+        if not program or not report:
+            raise ReportNotFound(str(report_id))
+
+        if program.company_id != user.id:
             raise NotProgramOwner()
 
         update_dict = triage_data.model_dump(exclude_unset = True)
 
-        if "status" in update_dict:
-            new_status = update_dict["status"]
-            if new_status == ReportStatus.TRIAGING and report.triaged_at is None:
-                report.mark_triaging()
-            elif new_status == ReportStatus.RESOLVED:
-                report.mark_resolved()
-            elif new_status == ReportStatus.DISCLOSED:
-                report.mark_disclosed()
+        new_status = update_dict.pop("status", None)
+        if new_status is not None:
+            if not report.can_move_to(new_status):
+                raise InvalidStatusTransition(report.status, new_status)
+            report.move_to(new_status)
+
+        if triage_data.duplicate_of_id is not None:
+            original = await ReportRepository.get_by_id(
+                self.session,
+                triage_data.duplicate_of_id
+            )
+            if original is None or not report.can_duplicate(original):
+                raise NotAnOriginalReport()
 
         updated = await ReportRepository.update(
             self.session,
@@ -311,9 +298,10 @@ class ReportService:
         self,
         user: User,
         report_id: UUID,
-    ) -> list[CommentResponse]:
+        page: int,
+    ) -> CommentListResponse:
         """
-        List comments for a report
+        List comments for a report, newest first
         """
         report = await ReportRepository.get_by_id(self.session, report_id)
         if not report:
@@ -327,13 +315,24 @@ class ReportService:
         if not is_researcher and not is_program_owner:
             raise ReportNotFound(str(report_id))
 
-        include_internal = is_program_owner
         comments = await CommentRepository.get_by_report(
             self.session,
             report_id,
-            include_internal = include_internal,
+            include_internal = is_program_owner,
+            skip = (page - 1) * COMMENTS_PER_PAGE,
+            limit = COMMENTS_PER_PAGE,
         )
-        return [CommentResponse.model_validate(c) for c in comments]
+        total = await CommentRepository.count_by_report(
+            self.session,
+            report_id,
+            include_internal = is_program_owner,
+        )
+        return CommentListResponse(
+            items = [CommentResponse.model_validate(c) for c in comments],
+            total = total,
+            page = page,
+            size = COMMENTS_PER_PAGE,
+        )
 
     async def get_my_stats(
         self,
@@ -343,9 +342,4 @@ class ReportService:
         Get current user's report statistics
         """
         stats = await ReportRepository.get_researcher_stats(self.session, user.id)
-        return ReportStatsResponse(
-            total_reports = stats["total_reports"],
-            accepted_reports = stats["accepted_reports"],
-            total_earned = stats["total_earned"],
-            reputation_score = user.reputation_score,
-        )
+        return ReportStatsResponse(**stats)

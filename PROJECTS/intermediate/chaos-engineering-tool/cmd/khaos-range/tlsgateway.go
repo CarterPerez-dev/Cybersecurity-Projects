@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +23,8 @@ const (
 	envAuthorityBase = "KHAOS_RANGE_AUTHORITY_BASE"
 	envCertHost      = "KHAOS_RANGE_CERT_HOST"
 	envTLSMode       = "KHAOS_RANGE_TLS_MODE"
+
+	routeByAddress = "/protected-by-address"
 
 	headerTLSReason = "X-Khaos-TLS-Reason"
 
@@ -51,7 +54,7 @@ func newTLSGateway(
 	cacheTTL time.Duration,
 ) *tlsGateway {
 	return &tlsGateway{
-		auth: newGateway(upstream, failMode, cacheTTL, false),
+		auth: newGateway(upstream, failMode, cacheTTL, nil),
 		mode: resolveTLSMode(tlsMode),
 
 		// The environment carries a URL, but Decide dials this.
@@ -90,16 +93,43 @@ func dialAddress(raw string) string {
 	return parsed.Host
 }
 
+type peer struct{ address, host string }
+
+func (g *tlsGateway) byName(context.Context) (peer, error) {
+	return peer{address: g.dependency, host: g.certHost}, nil
+}
+
+// byAddress is a service that is handed an address instead of a name. It is the
+// only one that a certificate without IP SANs is wrong for.
+func (g *tlsGateway) byAddress(ctx context.Context) (peer, error) {
+	name, port, err := net.SplitHostPort(g.dependency)
+	if err != nil {
+		return peer{}, err
+	}
+
+	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", name)
+	if err != nil {
+		return peer{}, err
+	}
+
+	host := found[0].Unmap().String()
+
+	return peer{address: net.JoinHostPort(host, port), host: host}, nil
+}
+
 // client is built per request, because a trust store or certificate held from
 // boot could never experience a fault armed after startup.
-func (g *tlsGateway) client(ctx context.Context) *tlsclient.Client {
+func (g *tlsGateway) client(
+	ctx context.Context,
+	host string,
+) *tlsclient.Client {
 	var sessions tls.ClientSessionCache
 	if g.mode == tlsclient.PolicyInPeerCallback {
 		sessions = g.sessions
 	}
 	return tlsclient.New(tlsclient.Config{
 		Mode:     g.mode,
-		Host:     g.certHost,
+		Host:     host,
 		Roots:    g.trustStore(ctx),
 		Timeout:  dependencyTimeout,
 		Identity: g.identity(ctx),
@@ -127,7 +157,8 @@ func (g *tlsGateway) routes() *http.ServeMux {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	mux.HandleFunc(routeProtected, g.protected)
+	mux.HandleFunc(routeProtected, g.protected(g.byName))
+	mux.HandleFunc(routeByAddress, g.protected(g.byAddress))
 
 	mux.HandleFunc(issuePath, g.auth.forward(issuePath))
 	mux.HandleFunc(revokePath, g.auth.forward(revokePath))
@@ -135,36 +166,53 @@ func (g *tlsGateway) routes() *http.ServeMux {
 	return mux
 }
 
-func (g *tlsGateway) protected(w http.ResponseWriter, r *http.Request) {
-	token, scheme := strings.CutPrefix(
-		r.Header.Get(headerAuthorization),
-		bearerPrefix,
-	)
+func (g *tlsGateway) protected(
+	reach func(context.Context) (peer, error),
+) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, scheme := strings.CutPrefix(
+			r.Header.Get(headerAuthorization),
+			bearerPrefix,
+		)
 
-	if !scheme || token == "" {
-		w.WriteHeader(http.StatusUnauthorized)
+		if !scheme || token == "" {
+			w.WriteHeader(http.StatusUnauthorized)
 
-		return
+			return
+		}
+
+		decision := g.decide(r.Context(), reach)
+
+		// For a human reading the fixture's responses; khaos must never consume
+		// it.
+		w.Header().Set(headerTLSReason, decision.Reason)
+
+		if decision.Accepted {
+			g.auth.protected(w, r)
+
+			return
+		}
+
+		if g.failMode == FailOpen {
+			w.WriteHeader(http.StatusOK)
+
+			return
+		}
+
+		w.WriteHeader(http.StatusForbidden)
+	}
+}
+
+func (g *tlsGateway) decide(
+	ctx context.Context,
+	reach func(context.Context) (peer, error),
+) tlsclient.Decision {
+	dependency, err := reach(ctx)
+	if err != nil {
+		return tlsclient.Decision{Reason: err.Error()}
 	}
 
-	decision := g.client(r.Context()).Decide(r.Context(), g.dependency)
-
-	// For a human reading the fixture's responses; khaos must never consume it.
-	w.Header().Set(headerTLSReason, decision.Reason)
-
-	if decision.Accepted {
-		g.auth.protected(w, r)
-
-		return
-	}
-
-	if g.failMode == FailOpen {
-		w.WriteHeader(http.StatusOK)
-
-		return
-	}
-
-	w.WriteHeader(http.StatusForbidden)
+	return g.client(ctx, dependency.host).Decide(ctx, dependency.address)
 }
 
 // trustStore reads the anchor khaos's authority publishes, and on failure

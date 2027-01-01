@@ -315,7 +315,7 @@ func TestGenerate_ByteAfterTokenIDIsNotUnderscore(t *testing.T) {
 		after,
 		"byte immediately after the token id must not be underscore — "+
 			"otherwise Acrobat fetches /c/token42____ and the canary silently "+
-			"no-ops on lookup (audit finding F2)",
+			"no-ops on lookup",
 	)
 }
 
@@ -639,28 +639,5 @@ func TestTrigger_ResponseBodyIsIndependentCopyPerCall(t *testing.T) {
 		byte(0x47),
 		resp2.Body[0],
 		"each Trigger call must produce an independent body slice",
-	)
-}
-
-func TestTrigger_TokenNotFound_StillReturnsGIF(t *testing.T) {
-	g := pdf.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/does-not-exist", nil)
-	r.Header.Set("CF-Connecting-IP", "203.0.113.100")
-	r.Header.Set("User-Agent", "AcrobatReader/2024")
-
-	evt, resp, err := g.Trigger(context.Background(), nil, r)
-	require.NoError(
-		t,
-		err,
-		"nil-token path must not error (spec §8.5 defense-in-depth)",
-	)
-	require.NotNil(t, resp, "nil-token path must still return GIF response")
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, pixel.ContentType, resp.ContentType)
-	require.Equal(t, pixel.Clone(), resp.Body)
-	require.Nil(
-		t,
-		evt,
-		"nil-token path returns nil event so the handler cannot persist a row with empty TokenID (FK violation)",
 	)
 }

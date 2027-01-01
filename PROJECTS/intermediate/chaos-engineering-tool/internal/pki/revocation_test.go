@@ -6,6 +6,7 @@ package pki
 import (
 	"crypto/x509"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ type revocationCase struct {
 func revocationCases() []revocationCase {
 	return []revocationCase{
 		{RevokedViaCRL, assertCRLRevokesAndIsFresh},
-		{StaleCRL, assertCRLRevokesAndIsStale},
+		{StaleCRL, assertCRLIsStaleAndListsNothing},
 		{CRLUnreachable, assertCRLRefuses},
 
 		{OCSPRevoked, assertOCSPStatus(ocsp.Revoked)},
@@ -65,6 +66,8 @@ func TestEveryRevocationTrapCorruptsWhatItServes(t *testing.T) {
 
 	for _, each := range cases {
 		t.Run(string(each.kind), func(t *testing.T) {
+			t.Parallel()
+
 			a := listening(t)
 
 			if err := a.Arm(Trap{
@@ -156,7 +159,27 @@ func assertCRLRevokesAndIsFresh(
 	}
 }
 
-func assertCRLRevokesAndIsStale(
+// The operator consents to this sentence, so it may say a certificate is revoked
+// only where the list khaos goes on to serve says so too.
+func TestThePlanSpeaksOfARevocationOnlyWhereOneIsServed(t *testing.T) {
+	for _, kind := range []Kind{RevokedViaCRL, StaleCRL} {
+		t.Run(string(kind), func(t *testing.T) {
+			a := listening(t)
+			trap := Trap{Kind: kind, Host: a.Host(), Window: DefaultWindow}
+			if err := a.Arm(trap); err != nil {
+				t.Fatalf("arm %s: %v", kind, err)
+			}
+
+			says := trap.Describe("shop-api")
+			listed := len(servedCRL(t, a).RevokedCertificateEntries)
+			if strings.HasPrefix(says, "revoke ") != (listed > 0) {
+				t.Fatalf("%q, and the list has %d entries", says, listed)
+			}
+		})
+	}
+}
+
+func assertCRLIsStaleAndListsNothing(
 	t *testing.T,
 	a *Authority,
 	chain *Chain,
@@ -165,14 +188,9 @@ func assertCRLRevokesAndIsStale(
 
 	list := servedCRL(t, a)
 
-	// The list must NOT revoke the leaf. This assertion was inverted in the
-	// first draft and the matrix proved it wrong: a stale list that also
-	// revokes the serial is caught by a client that ignores freshness, because
-	// it still reaches the serial scan, so the broken client and the correct
-	// one behave identically and the fault measures nothing.
-	//
-	// The fault is a three-week-old list that predates the revocation. The
-	// staleness is the whole finding.
+	// A stale list that also revoked the serial would be caught by a client
+	// that ignores freshness, because it still reaches the serial scan. The
+	// broken client and the correct one would behave alike.
 	if revokes(list, chain.Leaf.SerialNumber.String()) {
 		t.Fatal(
 			"the stale CRL also revokes the leaf, which makes a freshness-ignoring client refuse for the right answer by accident and the fault inert",

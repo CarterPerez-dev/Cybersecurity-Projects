@@ -1,0 +1,25 @@
+# ©AngelaMos | 2026
+# background_names.txt
+#
+# Countries, cities, and states that are in the news all the time, and products that are
+# named like an everyday word. They help to tell two stories apart, but one of them in common
+# does not make two headlines one story. Leave out a smaller place, because an attack on it is
+# a story of its own. Names joined by = are read as the same name.
+
+Africa=African Argentina=Argentine=Argentinian Asia=Asian Australia=Australian=Aussie Austria=Austrian
+Bangladesh=Bangladeshi Belarus=Belarusian Belgium=Belgian Berlin Brazil=Brazilian Britain=British=Brit=UK
+Brussels Bulgaria=Bulgarian California=Californian Cambodia=Cambodian Canada=Canadian Chile=Chilean
+China=Chinese=Beijing=PRC Colombia=Colombian Czech=Czechia DC Denmark=Danish Dubai Egypt=Egyptian
+Estonia=Estonian EU=Europe=European Finland=Finnish Florida France=French Georgia=Georgian Germany=German
+Greece=Greek Hong Hungary=Hungarian India=Indian Indonesia=Indonesian Iran=Iranian=Tehran Iraq=Iraqi
+Ireland=Irish Israel=Israeli Italy=Italian Japan=Japanese Kazakhstan=Kazakh Kenya=Kenyan Kong
+Korea=Korean=DPRK=Pyongyang Kuwait=Kuwaiti Latvia=Latvian Lebanon=Lebanese Lithuania=Lithuanian London
+Malaysia=Malaysian Mexico=Mexican Moldova=Moldovan Morocco=Moroccan Myanmar=Burmese Nepal=Nepali=Nepalese
+Netherlands=Dutch Nigeria=Nigerian Norway=Norwegian Pakistan=Pakistani Palestine=Palestinian Paris
+Philippines=Filipino Poland=Polish Portugal=Portuguese Qatar=Qatari Romania=Romanian
+Russia=Russian=Moscow=Kremlin Saudi=Arabia Seoul Serbia=Serbian Singapore=Singaporean Spain=Spanish
+Sweden=Swedish Switzerland=Swiss Syria=Syrian Taiwan=Taiwanese=Taipei Texas=Texan Thailand=Thai
+Tibet=Tibetan Tokyo Turkey=Turkish UAE=Emirates=Emirati Ukraine=Ukrainian=Kyiv US=USA=America=American
+Venezuela=Venezuelan Vietnam=Vietnamese Washington Yemen=Yemeni York Zealand
+
+Defender Edge Excel Exchange Office Outlook Teams Word

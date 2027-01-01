@@ -7,22 +7,31 @@
 //
 // formatBytes converts raw byte counts to human-readable
 // strings (B/KB/MB/GB) using 1024-based units with two
-// decimal places above bytes. formatHex renders numbers
-// as zero-padded uppercase hex strings (default 8 chars).
+// decimal places above bytes. formatHex renders an address
+// ("0x1050") or a file offset (a number) as a zero-padded
+// uppercase hex string (default 8 chars), through BigInt so
+// that all 64 bits of an address survive. formatAnomaly
+// writes a FormatAnomaly in one line, with its evidence as
+// key=value and addresses in hex.
 // truncateHash shortens SHA-256 digests to a display
 // length (default 16 chars) with an ellipsis. copyTo
 // Clipboard wraps the Clipboard API with a boolean
 // success/failure return
 //
 // Connects to:
-//   pages/analysis  - hex formatting, hash display
+//   api/types       - FormatAnomaly
+//   pages/analysis  - hex formatting, anomalies, hash
+//                     display
 //   pages/landing   - byte size display
 // ===================
+
+import type { FormatAnomaly } from '@/api/types'
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB'] as const
 const BYTES_PER_UNIT = 1024
 const DEFAULT_HEX_PAD = 8
 const DEFAULT_HASH_DISPLAY_LENGTH = 16
+const ADDRESS_FIELDS: readonly string[] = ['ep', 'offset']
 
 export function formatBytes(bytes: number): string {
   let unitIndex = 0
@@ -35,8 +44,33 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(decimals)} ${BYTE_UNITS[unitIndex]}`
 }
 
-export function formatHex(value: number, pad: number = DEFAULT_HEX_PAD): string {
-  return `0x${value.toString(16).toUpperCase().padStart(pad, '0')}`
+export function formatHex(
+  value: string | number,
+  pad: number = DEFAULT_HEX_PAD
+): string {
+  const digits = BigInt(value).toString(16).toUpperCase()
+  return `0x${digits.padStart(pad, '0')}`
+}
+
+function formatEvidence([name, value]: [string, unknown]): string {
+  const isAddress = ADDRESS_FIELDS.includes(name)
+  if (isAddress && (typeof value === 'string' || typeof value === 'number')) {
+    return `${name}=${formatHex(value)}`
+  }
+  if (typeof value === 'number' && !Number.isInteger(value)) {
+    return `${name}=${value.toFixed(2)}`
+  }
+  return `${name}=${value}`
+}
+
+export function formatAnomaly(anomaly: FormatAnomaly): string {
+  if (typeof anomaly === 'string') return anomaly
+  return Object.entries(anomaly)
+    .map(([kind, evidence]) => {
+      const fields = Object.entries(evidence).map(formatEvidence)
+      return `${kind}: ${fields.join(' ')}`
+    })
+    .join(', ')
 }
 
 export function truncateHash(

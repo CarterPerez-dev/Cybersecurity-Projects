@@ -17,166 +17,125 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/swpc"
 )
 
-func newFakeServer(t *testing.T, route, fixture string) *httptest.Server {
+const (
+	routePlasma = "/json/rtsw/rtsw_wind_1m.json"
+	routeMag    = "/json/rtsw/rtsw_mag_1m.json"
+	routeKp     = "/products/noaa-planetary-k-index.json"
+	routeXray   = "/json/goes/primary/xrays-1-day.json"
+)
+
+func recorded(t *testing.T, name string) string {
 	t.Helper()
-	body, err := os.ReadFile("testdata/" + fixture)
+	body, err := os.ReadFile("testdata/" + name)
 	require.NoError(t, err)
-	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.Contains(r.URL.Path, route) {
-				http.Error(w, "not found", http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(body)
-		}),
-	)
+	return string(body)
+}
+
+func answering(t *testing.T, route, answer string) *swpc.Client {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc(route, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(answer))
+	})
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv
+	return swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
 }
 
-func TestClient_FetchPlasmaDecodesObjectArray(t *testing.T) {
-	srv := newFakeServer(t, "rtsw_wind_1m", "plasma.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+func at(hour, minute int) time.Time {
+	return time.Date(2026, 12, 27, hour, minute, 0, 0, time.UTC)
+}
 
-	rows, err := c.FetchPlasma(ctx)
+func TestClient_ReadsTheSolarWindOfTheActiveSpacecraft(t *testing.T) {
+	rows, err := answering(t, routePlasma, recorded(t, "plasma.json")).
+		FetchPlasma(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []swpc.PlasmaTick{
+		{
+			TimeTag: at(5, 15), Speed: "401.1", Density: "1.82",
+			Temperature: "114009",
+		},
+		{
+			TimeTag: at(5, 16), Speed: "398.5", Density: "1.89",
+			Temperature: "99274",
+		},
+	}, rows)
+}
+
+func TestClient_ReadsTheMagneticFieldOfTheActiveSpacecraft(t *testing.T) {
+	rows, err := answering(t, routeMag, recorded(t, "mag.json")).
+		FetchMag(t.Context())
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
-	require.False(t, rows[0].TimeTag.IsZero())
-	require.NotEmpty(t, rows[0].Density)
-	require.NotEmpty(t, rows[0].Speed)
-	require.Equal(t, "391.3", rows[len(rows)-1].Speed)
-	require.Equal(t, "2.09", rows[len(rows)-1].Density)
-	require.NotEqual(
-		t,
-		"391.71",
-		rows[len(rows)-1].Speed,
-		"must not read the inactive ACE spacecraft",
-	)
+	require.Equal(t, at(5, 18), rows[0].TimeTag)
+	require.Equal(t, swpc.MagTick{
+		TimeTag: at(5, 19), BxGSM: "-3.12", ByGSM: "3.24", BzGSM: "1.19",
+		LonGSM: "133.83", LatGSM: "14.73", Bt: "4.69",
+	}, rows[1])
 }
 
-func TestClient_FetchPlasmaIgnoresInactiveSpacecraft(t *testing.T) {
-	srv := newFakeServer(t, "rtsw_wind_1m", "plasma.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchPlasma(ctx)
+func TestClient_ReadsKp(t *testing.T) {
+	rows, err := answering(t, routeKp, recorded(t, "kp.json")).
+		FetchKp(t.Context())
 	require.NoError(t, err)
-	for _, r := range rows {
-		require.NotEqual(t, "391.71", r.Speed)
-		require.NotEqual(t, "396.68", r.Speed)
+	require.Len(t, rows, 3)
+	require.Equal(t, swpc.KpTick{
+		TimeTag: at(0, 0), Kp: 1.33, ARunning: 5, StationCount: 8,
+	}, rows[2])
+}
+
+func TestClient_ReadsBothChannelsOfTheXrays(t *testing.T) {
+	rows, err := answering(t, routeXray, recorded(t, "xray.json")).
+		FetchXray(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 4)
+	require.Equal(t, swpc.XrayTick{
+		TimeTag: at(5, 19), Satellite: 18, Energy: flareChannel,
+		Flux: 6.001864676363766e-07, ObservedFlux: 6.189910095599771e-07,
+	}, rows[2])
+	require.Equal(t, otherChannel, rows[3].Energy)
+}
+
+func TestClient_ReportsThatNoSpacecraftIsActive(t *testing.T) {
+	_, err := answering(t, routePlasma, strings.ReplaceAll(
+		recorded(t, "plasma.json"), `"active": true`, `"active": false`)).
+		FetchPlasma(t.Context())
+	require.ErrorContains(t, err, "active spacecraft")
+}
+
+func count[T any](
+	fetch func(*swpc.Client, context.Context) ([]T, error),
+) func(*testing.T, *swpc.Client) int {
+	return func(t *testing.T, client *swpc.Client) int {
+		t.Helper()
+		rows, err := fetch(client, t.Context())
+		require.NoError(t, err)
+		return len(rows)
 	}
 }
 
-func TestClient_FetchPlasmaErrorsWhenNoActiveSpacecraft(t *testing.T) {
-	srv := newFakeServer(t, "rtsw_wind_1m", "plasma_inactive.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_, err := c.FetchPlasma(ctx)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "active spacecraft")
-}
-
-func TestClient_FetchPlasmaReturnsAscendingSoLastRowIsNewest(t *testing.T) {
-	srv := newFakeServer(t, "rtsw_wind_1m", "plasma.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchPlasma(ctx)
-	require.NoError(t, err)
-	require.Greater(t, len(rows), 1)
-	for i := 1; i < len(rows); i++ {
-		require.True(
-			t,
-			rows[i].TimeTag.After(rows[i-1].TimeTag),
-			"rows must be ascending: index %d is not after %d", i, i-1,
-		)
+func TestClient_ARowWithoutAReadingIsNotAReadingOfZero(t *testing.T) {
+	solarWind := count((*swpc.Client).FetchPlasma)
+	magneticField := count((*swpc.Client).FetchMag)
+	kp := count((*swpc.Client).FetchKp)
+	for _, tc := range []struct {
+		route, file, field, newest string
+		count                      func(*testing.T, *swpc.Client) int
+	}{
+		{routePlasma, "plasma.json", "proton_speed", "398.5", solarWind},
+		{routePlasma, "plasma.json", "proton_density", "1.89", solarWind},
+		{routeMag, "mag.json", "bz_gsm", "1.19", magneticField},
+		{routeKp, "kp.json", "Kp", "1.33", kp},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			usual, name := recorded(t, tc.file), `"`+tc.field+`": `
+			all := tc.count(t, answering(t, tc.route, usual))
+			require.Equal(t, all-1, tc.count(t, answering(t, tc.route,
+				strings.ReplaceAll(usual, name+tc.newest, name+"null"))))
+			require.Zero(t, tc.count(t, answering(t, tc.route,
+				strings.ReplaceAll(usual, name, `"renamed": `))))
+		})
 	}
-}
-
-func TestClient_FetchMagDecodesObjectArray(t *testing.T) {
-	srv := newFakeServer(t, "rtsw_mag_1m", "mag.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchMag(ctx)
-	require.NoError(t, err)
-	require.Len(t, rows, 2)
-	require.Equal(t, "1.32", rows[len(rows)-1].BzGSM)
-	require.Equal(t, "5.56", rows[len(rows)-1].Bt)
-	require.Equal(t, "316.47", rows[len(rows)-1].LonGSM)
-	require.Equal(t, "13.64", rows[len(rows)-1].LatGSM)
-	require.NotEqual(
-		t,
-		"-1.07",
-		rows[len(rows)-1].BzGSM,
-		"must not read the inactive ACE spacecraft",
-	)
-}
-
-func TestClient_FetchMagReturnsAscendingSoLastRowIsNewest(t *testing.T) {
-	srv := newFakeServer(t, "rtsw_mag_1m", "mag.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchMag(ctx)
-	require.NoError(t, err)
-	require.Greater(t, len(rows), 1)
-	for i := 1; i < len(rows); i++ {
-		require.True(
-			t,
-			rows[i].TimeTag.After(rows[i-1].TimeTag),
-			"rows must be ascending: index %d is not after %d", i, i-1,
-		)
-	}
-}
-
-func TestClient_FetchKpDecodesObjectArray(t *testing.T) {
-	srv := newFakeServer(t, "noaa-planetary-k-index", "kp.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchKp(ctx)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(rows), 1)
-	require.False(t, rows[0].TimeTag.IsZero())
-	require.GreaterOrEqual(t, rows[0].Kp, 0.0)
-}
-
-func TestClient_FetchXrayDecodesObjectArray(t *testing.T) {
-	srv := newFakeServer(t, "xrays-1-day", "xray.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchXray(ctx)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(rows), 1)
-	require.False(t, rows[0].TimeTag.IsZero())
-	require.Greater(t, rows[0].Flux, 0.0)
-}
-
-func TestClient_FetchAlertsDecodes(t *testing.T) {
-	srv := newFakeServer(t, "alerts.json", "alerts.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchAlerts(ctx)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(rows), 1)
-	require.False(t, rows[0].IssueDatetime.IsZero())
-	require.NotEmpty(t, rows[0].ProductID)
-	require.NotEmpty(t, rows[0].Message)
 }
 
 func TestParseSWPCTime_AcceptsAllKnownFormats(t *testing.T) {

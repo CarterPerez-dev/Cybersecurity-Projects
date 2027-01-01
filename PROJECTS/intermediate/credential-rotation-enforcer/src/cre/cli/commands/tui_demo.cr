@@ -13,7 +13,7 @@ module CRE::Cli::Commands
       OptionParser.parse(argv) do |parser|
         parser.banner = "Usage: cre tui-demo [--seconds=N]"
         parser.on("--seconds=N", "duration in seconds (default 8)") { |s| seconds = s.to_i }
-        parser.on("-h", "--help") { _help_requested = true; io.puts parser }
+        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
       return 0 if _help_requested
 

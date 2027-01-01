@@ -1,0 +1,74 @@
+{
+  "Id": "c3d5ab66966d7e69fedeab50c151cef59bfe746e346c7af582b23e2b70f8d9db",
+  "Created": "2026-12-22T21:38:08.589066995Z",
+  "Name": "/default-app",
+  "Config": {
+    "Image": "alpine:3.22",
+    "User": "",
+    "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    ],
+    "Cmd": [
+      "sleep",
+      "25"
+    ],
+    "Volumes": {
+      "/data": {}
+    }
+  },
+  "AppArmorProfile": "docker-default",
+  "HostConfig": {
+    "Privileged": false,
+    "PidMode": "",
+    "IpcMode": "private",
+    "UTSMode": "",
+    "NetworkMode": "none",
+    "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "CapAdd": null,
+    "CapDrop": null,
+    "SecurityOpt": null,
+    "ReadonlyRootfs": false,
+    "Binds": null,
+    "Mounts": [
+      {
+        "Type": "tmpfs",
+        "Target": "/scratch"
+      }
+    ],
+    "Memory": 2147483648,
+    "MemorySwap": 4294967296,
+    "NanoCpus": 2000000000,
+    "CpuShares": 0,
+    "CpuQuota": 0,
+    "CpuPeriod": 0,
+    "PidsLimit": null
+  },
+  "Mounts": [
+    {
+      "Type": "tmpfs",
+      "Source": "",
+      "Destination": "/scratch",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+    },
+    {
+      "Type": "volume",
+      "Name": "405e13b53cb1bcf348882242c95d7aefc0c864a0577b592dbb3eba217014fb3f",
+      "Source": "/var/lib/docker/volumes/405e13b53cb1bcf348882242c95d7aefc0c864a0577b592dbb3eba217014fb3f/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+    }
+  ],
+  "State": {
+    "Status": "running",
+    "Running": true,
+    "Pid": 1531384
+  }
+}

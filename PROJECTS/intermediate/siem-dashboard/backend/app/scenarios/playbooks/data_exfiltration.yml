@@ -6,8 +6,8 @@ description: >
   Simulates a compromised internal host that performs network
   reconnaissance via port scanning, accesses sensitive file shares,
   and exfiltrates data using DNS tunneling with high-entropy TXT
-  queries to an attacker-controlled domain. Based on APT34/OilRig
-  DNSpionage campaign techniques.
+  queries to an attacker-controlled domain. Modeled on the DNS
+  tunneling documented for the group OilRig (APT34).
 
 mitre_tactics:
   - TA0007
@@ -15,7 +15,7 @@ mitre_tactics:
   - TA0010
 mitre_techniques:
   - T1046
-  - T1005
+  - T1039
   - T1048.003
   - T1071.004
 
@@ -136,7 +136,7 @@ events:
     command_line: smbclient //10.0.2.10/Finance -U jdoe -c "recurse ON; prompt OFF; mget *"
     file_path: //10.0.2.10/Finance/
     mitre_tactic: TA0009
-    mitre_technique: T1005
+    mitre_technique: T1039
 
   - delay_seconds: 3.0
     source_type: endpoint
@@ -151,7 +151,7 @@ events:
     command_line: smbclient //10.0.2.10/Databases -U jdoe -c "get customer_export_2026.sql"
     file_path: //10.0.2.10/Databases/customer_export_2026.sql
     mitre_tactic: TA0009
-    mitre_technique: T1005
+    mitre_technique: T1039
 
   - delay_seconds: 3.0
     source_type: endpoint

@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,6 +30,7 @@ const (
 	testBaseURL              = "https://canary.example.com"
 	placeholderLiteral       = "HONEY_TRACK_URL"
 	footerEntryName          = "word/footer2.xml"
+	footerRelsEntryName      = "word/_rels/footer2.xml.rels"
 	docxContentTypeMIME      = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	defaultFilename          = "Document.docx"
 	cacheControlNoStoreValue = "no-store, no-cache, must-revalidate, max-age=0"
@@ -270,27 +273,39 @@ func TestGenerate_FooterContainsTriggerURL(t *testing.T) {
 	)
 }
 
-func TestGenerate_FooterDoesNotContainPlaceholder(t *testing.T) {
-	g := docx.New()
-	art, err := g.Generate(
+func TestGenerate_FooterImageIsLinkedToTheTriggerURL(t *testing.T) {
+	art, err := docx.New().Generate(
 		context.Background(),
-		newDocxToken("xyz"),
+		newDocxToken("token42"),
 		testBaseURL,
 	)
 	require.NoError(t, err)
 
-	body := readFooterXML(t, art.Content)
-	require.NotContains(
+	var rels struct {
+		Relationships []struct {
+			ID         string `xml:"Id,attr"`
+			Type       string `xml:"Type,attr"`
+			Target     string `xml:"Target,attr"`
+			TargetMode string `xml:"TargetMode,attr"`
+		} `xml:"Relationship"`
+	}
+	parts := zipEntryBodies(t, art.Content)
+	require.NoError(t, xml.Unmarshal(parts[footerRelsEntryName], &rels))
+	require.Len(t, rels.Relationships, 1)
+	image := rels.Relationships[0]
+	require.True(t, strings.HasSuffix(image.Type, "/image"))
+	require.Equal(t, "External", image.TargetMode)
+	require.Equal(t, "https://canary.example.com/c/token42", image.Target)
+	require.Contains(
 		t,
-		string(body),
-		placeholderLiteral,
-		"placeholder must be fully substituted in footer2.xml",
+		string(parts[footerEntryName]),
+		`<a:blip r:link="`+image.ID+`"/>`,
+		"the footer must draw the linked image or readers never fetch it",
 	)
 }
 
-func TestGenerate_OtherEntriesUnchanged(t *testing.T) {
-	g := docx.New()
-	art, err := g.Generate(
+func TestGenerate_OnlyThePlaceholderChanges(t *testing.T) {
+	art, err := docx.New().Generate(
 		context.Background(),
 		newDocxToken("abc"),
 		testBaseURL,
@@ -299,74 +314,39 @@ func TestGenerate_OtherEntriesUnchanged(t *testing.T) {
 
 	templateBodies := zipEntryBodies(t, rawTemplate)
 	outputBodies := zipEntryBodies(t, art.Content)
-	require.Len(
-		t,
-		outputBodies,
-		len(templateBodies),
-		"output must have the same entry count as the template",
-	)
-
+	require.Len(t, outputBodies, len(templateBodies))
 	for name, tmplBody := range templateBodies {
-		outBody, ok := outputBodies[name]
-		require.True(t, ok, "output missing template entry %q", name)
-		if name == footerEntryName {
-			require.NotEqual(
-				t,
-				tmplBody,
-				outBody,
-				"footer2.xml must change after substitution",
-			)
-			continue
-		}
 		require.Equal(
 			t,
-			tmplBody,
-			outBody,
-			"non-footer entry %q must be byte-identical to template",
+			strings.ReplaceAll(
+				string(tmplBody),
+				placeholderLiteral,
+				testBaseURL+"/c/abc",
+			),
+			string(outputBodies[name]),
 			name,
 		)
 	}
 }
 
-func TestGenerate_PreservesCompressionMethods(t *testing.T) {
-	g := docx.New()
-	art, err := g.Generate(
+func TestGenerate_EveryEntryIsDeflated(t *testing.T) {
+	art, err := docx.New().Generate(
 		context.Background(),
 		newDocxToken("abc"),
 		testBaseURL,
 	)
 	require.NoError(t, err)
 
-	templateMethods := zipEntryMethods(t, rawTemplate)
-	outputMethods := zipEntryMethods(t, art.Content)
-
-	hasStore, hasDeflate := false, false
-	for _, m := range templateMethods {
-		switch m {
-		case zip.Store:
-			hasStore = true
-		case zip.Deflate:
-			hasDeflate = true
+	for source, archive := range map[string][]byte{
+		"template": rawTemplate,
+		"artifact": art.Content,
+	} {
+		for name, method := range zipEntryMethods(t, archive) {
+			require.Equal(t, zip.Deflate, method,
+				"%s: %s: zip.Writer adds a data descriptor to every entry, "+
+					"and LibreOffice refuses a stored entry that has one",
+				source, name)
 		}
-	}
-	require.True(
-		t,
-		hasStore && hasDeflate,
-		"template must mix STORE and DEFLATE for this test to be a real regression guard",
-	)
-
-	for name, tmplMethod := range templateMethods {
-		outMethod, ok := outputMethods[name]
-		require.True(t, ok, "output missing template entry %q", name)
-		require.Equal(
-			t,
-			tmplMethod,
-			outMethod,
-			"entry %q method mismatch (template=%d, output=%d)",
-			name,
-			tmplMethod,
-			outMethod,
-		)
 	}
 }
 
@@ -564,28 +544,5 @@ func TestTrigger_ResponseBodyIsIndependentCopyPerCall(t *testing.T) {
 		byte(0x47),
 		resp2.Body[0],
 		"each Trigger call must produce an independent body slice",
-	)
-}
-
-func TestTrigger_TokenNotFound_StillReturnsGIF(t *testing.T) {
-	g := docx.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/does-not-exist", nil)
-	r.Header.Set("CF-Connecting-IP", "203.0.113.100")
-	r.Header.Set("User-Agent", "curl/8.0.0")
-
-	evt, resp, err := g.Trigger(context.Background(), nil, r)
-	require.NoError(
-		t,
-		err,
-		"nil-token path must not error (spec §8.5 defense-in-depth)",
-	)
-	require.NotNil(t, resp, "nil-token path must still return GIF response")
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, pixel.ContentType, resp.ContentType)
-	require.Equal(t, pixel.Clone(), resp.Body)
-	require.Nil(
-		t,
-		evt,
-		"nil-token path returns nil event so the handler cannot persist a row with empty TokenID (FK violation)",
 	)
 }

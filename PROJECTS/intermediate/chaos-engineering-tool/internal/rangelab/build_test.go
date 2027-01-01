@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -62,7 +63,7 @@ esac
 				t.Fatal("fixture health listener is not TCP")
 			}
 			lab := Lab{Dir: dir, Port: address.Port}
-			err := lab.Up(t.Context(), io.Discard, "closed", "2s",
+			err := lab.Up(t.Context(), io.Discard, "closed", time.Second,
 				"", "", "", "", "", false)
 			if fail {
 				if err == nil ||

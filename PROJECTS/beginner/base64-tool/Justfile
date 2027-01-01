@@ -4,10 +4,11 @@
 
 set dotenv-load
 set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -19,30 +20,34 @@ default:
 # =============================================================================
 # Run
 # =============================================================================
+# DATA is often hostile. Never write {{DATA}} in a recipe: just pastes it into the
+# command line, and bash runs any $(command) inside. "$@" and "$1" pass it as is.
+# Keep the -- in front of "$1": without it, b64tool reads data that starts with a
+# dash as an option, and -i/etc/passwd opens that file.
 
 [group('run')]
 run *ARGS:
-    uv run b64tool {{ARGS}}
+    uv run b64tool "$@"
 
 [group('run')]
 encode DATA *ARGS:
-    uv run b64tool encode "{{DATA}}" {{ARGS}}
+    uv run b64tool encode "${@:2}" -- "$1"
 
 [group('run')]
 decode DATA *ARGS:
-    uv run b64tool decode "{{DATA}}" {{ARGS}}
+    uv run b64tool decode "${@:2}" -- "$1"
 
 [group('run')]
 detect DATA:
-    uv run b64tool detect "{{DATA}}"
+    uv run b64tool detect -- "$1"
 
 [group('run')]
 peel DATA:
-    uv run b64tool peel "{{DATA}}"
+    uv run b64tool peel -- "$1"
 
 [group('run')]
 chain DATA STEPS:
-    uv run b64tool chain "{{DATA}}" --steps {{STEPS}}
+    uv run b64tool chain --steps "$2" -- "$1"
 
 # =============================================================================
 # Linting and Formatting
@@ -50,19 +55,22 @@ chain DATA STEPS:
 
 [group('lint')]
 ruff *ARGS:
-    uv run ruff check src/ tests/ {{ARGS}}
+    uv run ruff check src/ tests/ "$@"
 
 [group('lint')]
-ruff-fix:
+ruff-fix: && format
     uv run ruff check src/ tests/ --fix
-    uv run ruff format src/ tests/
 
 [group('lint')]
-ruff-format:
-    uv run ruff format src/ tests/
+format:
+    uv run yang -r -i src/ tests/
 
 [group('lint')]
-lint: ruff
+format-check:
+    uv run yang -r -d src/ tests/
+
+[group('lint')]
+lint: ruff format-check
 
 # =============================================================================
 # Type Checking
@@ -70,7 +78,7 @@ lint: ruff
 
 [group('types')]
 mypy *ARGS:
-    uv run mypy src/ {{ARGS}}
+    uv run mypy src/ "$@"
 
 [group('types')]
 typecheck: mypy
@@ -81,7 +89,7 @@ typecheck: mypy
 
 [group('test')]
 test *ARGS:
-    uv run pytest {{ARGS}}
+    uv run pytest "$@"
 
 [group('test')]
 test-cov:

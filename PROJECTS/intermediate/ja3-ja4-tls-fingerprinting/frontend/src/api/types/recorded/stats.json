@@ -1,0 +1,12 @@
+{
+  "intel": {
+    "sources": [
+      { "name": "a", "kind": "bundled", "license": "CC0-1.0", "records": 1 },
+      { "name": "b", "kind": "bundled", "license": null, "records": 1 }
+    ],
+    "by_category": [{ "category": "malware", "records": 2 }],
+    "total": 2
+  },
+  "alerts_by_rule": [{ "rule": "known_bad", "count": 1 }],
+  "alert_total": 1
+}

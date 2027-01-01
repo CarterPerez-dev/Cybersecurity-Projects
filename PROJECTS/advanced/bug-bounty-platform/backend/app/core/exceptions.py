@@ -160,6 +160,17 @@ class EmailAlreadyExists(ConflictError):
         self.email = email
 
 
+class LastAdmin(ConflictError):
+    """
+    Raised when a change would leave nobody who can administer the platform
+    """
+    def __init__(self, extra: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message = "The platform needs at least one active admin",
+            extra = extra
+        )
+
+
 class InvalidCredentials(AuthenticationError):
     """
     Raised when login credentials are invalid
@@ -212,6 +223,17 @@ class AssetNotFound(ResourceNotFound):
                     Any] | None = None,
     ) -> None:
         super().__init__(resource = "Asset", identifier = identifier, extra = extra)
+
+
+class TooManyAssets(ValidationError):
+    """
+    Raised when a program already has as many assets as it can have
+    """
+    def __init__(self, limit: int, extra: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message = f"A program can have at most {limit} assets",
+            extra = extra
+        )
 
 
 class NotProgramOwner(PermissionDenied):
@@ -267,6 +289,18 @@ class CannotSubmitToOwnProgram(ValidationError):
     def __init__(self, extra: dict[str, Any] | None = None) -> None:
         super().__init__(
             message = "You cannot submit reports to your own program",
+            extra = extra
+        )
+
+
+class NotAnOriginalReport(ValidationError):
+    """
+    Raised when a report is linked to one that it cannot be a duplicate of
+    """
+    def __init__(self, extra: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message = "A duplicate must point to another report in the same program "
+            "that is not a duplicate itself",
             extra = extra
         )
 

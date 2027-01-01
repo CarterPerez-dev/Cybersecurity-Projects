@@ -3,17 +3,23 @@
 
 //! Throughput benchmarks for the fingerprinting hot path.
 //!
-//! Two questions matter for a passive sensor: how fast it parses one handshake,
-//! and how fast it carries a whole capture through the pipeline. The first
-//! benchmark isolates parsing and hashing a single ClientHello; the second
-//! replays a vendored capture frame by frame, reporting fingerprints per second
-//! against the project target of ten thousand. The capture is read into memory
-//! once at setup so the file system never enters the measured loop.
+//! Three questions matter for a passive sensor: how fast it parses one
+//! handshake, how fast it carries a whole capture through the pipeline, and
+//! what a new flow costs once the flow table is full. The first benchmark
+//! isolates parsing and hashing a single ClientHello; the second replays a
+//! vendored capture frame by frame, reporting fingerprints per second against
+//! the project target of ten thousand; the third keeps a full table under a
+//! stream of new flows, which is what a port scan does to it. The capture is
+//! read into memory once at setup so the file system never enters the measured
+//! loop, and neither does the intelligence database.
 
 use std::hint::black_box;
+use std::net::Ipv4Addr;
+use std::ops::Range;
 use std::path::Path;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use etherparse::PacketBuilder;
 
 use tlsfp_core::ja3::ja3;
 use tlsfp_core::ja4::{Transport, ja4};
@@ -38,6 +44,14 @@ const PCAPS: [(&str, &str); 2] = [
         ),
     ),
 ];
+
+const ETHERNET: i32 = 1;
+
+/// Where an Ethernet frame holds the IPv4 source address.
+const IPV4_SOURCE: Range<usize> = 26..30;
+
+/// A query for example.com, the shape of the traffic a resolver port carries.
+const DNS_QUERY: &[u8] = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
 
 /// One captured frame copied into an owned buffer for replay.
 struct OwnedFrame {
@@ -87,6 +101,45 @@ fn bench_pipeline(c: &mut Criterion) {
         group.bench_function(name, |b| {
             b.iter(|| black_box(replay(black_box(&frames))));
         });
+    }
+    group.finish();
+}
+
+fn bench_full_table(c: &mut Criterion) {
+    let client = Ipv4Addr::new(10, 0, 0, 0);
+    let ip =
+        || PacketBuilder::ethernet2([1; 6], [2; 6]).ipv4(client.octets(), [203, 0, 113, 9], 64);
+    let mut syn = Vec::new();
+    ip().tcp(40_000, 443, 1, 64_240)
+        .syn()
+        .write(&mut syn, &[])
+        .expect("write the SYN");
+    let mut dns = Vec::new();
+    ip().udp(40_000, 53)
+        .write(&mut dns, DNS_QUERY)
+        .expect("write the query");
+
+    let mut group = c.benchmark_group("full_table");
+    group.throughput(Throughput::Elements(1));
+    for (name, mut frame) in [("tcp_syn", syn), ("udp_dns", dns)] {
+        let mut pipeline = Pipeline::new(PipelineConfig::default());
+        let mut address = u32::from(client);
+        let mut feed_new_flow = || {
+            address += 1;
+            frame[IPV4_SOURCE].copy_from_slice(&address.to_be_bytes());
+            let raw = RawFrame {
+                ts_nanos: 0,
+                link_type: ETHERNET,
+                data: &frame,
+            };
+            pipeline.feed(&raw, &mut |event| {
+                black_box(&event);
+            });
+        };
+        for _ in 0..PipelineConfig::DEFAULT_MAX_FLOWS {
+            feed_new_flow();
+        }
+        group.bench_function(name, |b| b.iter(&mut feed_new_flow));
     }
     group.finish();
 }
@@ -211,5 +264,5 @@ fn u8_list(values: &[u8]) -> Vec<u8> {
     data
 }
 
-criterion_group!(benches, bench_pipeline, bench_fingerprint);
+criterion_group!(benches, bench_pipeline, bench_full_table, bench_fingerprint);
 criterion_main!(benches);

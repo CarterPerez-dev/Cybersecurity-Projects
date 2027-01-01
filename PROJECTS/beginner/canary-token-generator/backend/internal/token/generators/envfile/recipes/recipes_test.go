@@ -31,15 +31,16 @@ func TestAvailableKeys_ReturnsSortedSnapshot(t *testing.T) {
 	require.Equal(t, []string{"aws", "db", "github", "stripe"}, keys)
 }
 
-func TestRandomAlnumUpper_LengthAndAlphabet(t *testing.T) {
-	got := recipes.RandomAlnumUpper(20)
-	require.Len(t, got, 20)
-	require.Regexp(t, `^[A-Z0-9]{20}$`, got)
+func TestRandomBase32_LengthAndAlphabet(t *testing.T) {
+	const length = 500
+	got := recipes.RandomBase32(length)
+	require.Len(t, got, length)
+	require.Regexp(t, `^[A-Z2-7]+$`, got)
 }
 
-func TestRandomAlnumUpper_ZeroAndNegativeReturnEmpty(t *testing.T) {
-	require.Empty(t, recipes.RandomAlnumUpper(0))
-	require.Empty(t, recipes.RandomAlnumUpper(-1))
+func TestRandomBase32_ZeroAndNegativeReturnEmpty(t *testing.T) {
+	require.Empty(t, recipes.RandomBase32(0))
+	require.Empty(t, recipes.RandomBase32(-1))
 }
 
 func TestRandomAlnumMixed_LengthAndAlphabet(t *testing.T) {

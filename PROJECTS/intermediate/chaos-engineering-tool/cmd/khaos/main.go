@@ -10,35 +10,21 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"strconv"
-	"strings"
 	"syscall"
 
 	"golang.org/x/term"
 
 	"github.com/CarterPerez-dev/khaos/internal/cli"
 	"github.com/CarterPerez-dev/khaos/internal/dockerx"
-	"github.com/CarterPerez-dev/khaos/internal/run"
 	"github.com/CarterPerez-dev/khaos/internal/shell"
 	"github.com/CarterPerez-dev/khaos/internal/theme"
 	"github.com/CarterPerez-dev/khaos/internal/version"
 )
 
 const (
-	exitOK = cli.CodeOK
-
-	// The catch-all. A bad flag, an unreadable config and an error khaos has
-	// no taxonomy entry for are all the operator's to fix before measuring.
-	exitError = cli.CodeUsage
-
-	exitInterrupted  = cli.CodeInterrupted
-	exitRevertFailed = cli.CodeRollback
-
-	noColorFlag     = "--" + cli.FlagNoColor
-	noColorFlagTrue = noColorFlag + "="
-	errorFormat     = "%s: %v\n"
-	fixFormat       = "       fix: %s\n"
-	panicFormat     = "       cause: %v\n"
+	errorFormat = "%s: %v\n"
+	fixFormat   = "       fix: %s\n"
+	panicFormat = "       cause: %v\n"
 )
 
 var internalFailure = errors.New(
@@ -50,6 +36,11 @@ var errInterrupted = errors.New(
 )
 
 func main() {
+	// A Go program is ended by a write to a pipe that nobody reads any more, and
+	// khaos says that it is reverting before it does. Caught and not ignored,
+	// because a child process inherits a signal that is ignored.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+
 	os.Exit(guarded(execute))
 }
 
@@ -77,22 +68,23 @@ func guarded(run func() int) (code int) {
 }
 
 func execute() int {
-	ctx, stop := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-	)
-	defer stop()
-
 	args := os.Args[1:]
-	out := theme.NewWriter(os.Stdout, os.Environ(), noColorRequested(args))
+	out := theme.NewWriter(os.Stdout, os.Environ())
 
+	// The console traps signals for one command at a time. A context that a
+	// signal cancels would stay cancelled for every command after that one.
 	if interactive(args, os.Stdin, os.Stdout) {
-		if err := shell.Run(ctx, out); err != nil {
+		if err := shell.Run(context.Background(), out); err != nil {
 			return fail(err)
 		}
-		return exitOK
+		return cli.CodeOK
 	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		append(shell.Ending(), os.Interrupt)...,
+	)
+	defer stop()
 
 	root := cli.NewRoot()
 	root.SetOut(out)
@@ -103,7 +95,7 @@ func execute() int {
 		return fail(err)
 	}
 
-	return exitOK
+	return cli.CodeOK
 }
 
 func interactive(args []string, stdin, stdout *os.File) bool {
@@ -117,19 +109,6 @@ func interactive(args []string, stdin, stdout *os.File) bool {
 // RLIMIT_NOFILE bounds it far below MaxInt, so it cannot overflow.
 func fd(file *os.File) int {
 	return int(file.Fd()) //nolint:gosec // bounded by RLIMIT_NOFILE
-}
-
-func noColorRequested(args []string) bool {
-	for _, arg := range args {
-		if arg == noColorFlag {
-			return true
-		}
-		if value, ok := strings.CutPrefix(arg, noColorFlagTrue); ok {
-			parsed, err := strconv.ParseBool(value)
-			return err == nil && parsed
-		}
-	}
-	return false
 }
 
 // fail maps an error to an exit code, and the ORDER is the contract: the state
@@ -155,16 +134,13 @@ func fail(err error) int {
 	}
 
 	fmt.Fprintf(os.Stderr, errorFormat, version.Name, err)
-
-	// The fix line is for a refusal that names one, which is every refusal
-	// predicate and every unrevertable fault.
-	if errors.Is(err, run.ErrRevertFailed) || code == exitError {
-		printFix(err)
-	}
+	printFix(err)
 
 	return code
 }
 
+// printFix is for a refusal that names a way out, which is every refusal
+// predicate and every unrevertable fault.
 func printFix(err error) {
 	var refusal *dockerx.Refusal
 	if errors.As(err, &refusal) && refusal.Fix != "" {

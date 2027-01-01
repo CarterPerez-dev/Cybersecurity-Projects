@@ -7,13 +7,17 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import PROGRAM_ASSETS_MAX
 from core.exceptions import (
     AssetNotFound,
+    AuthenticationError,
     NotProgramOwner,
     ProgramNotFound,
     SlugAlreadyExists,
+    TooManyAssets,
 )
 from user.User import User
+from .Program import Program
 from .schemas import (
     AssetCreate,
     AssetResponse,
@@ -22,6 +26,7 @@ from .schemas import (
     ProgramDetailResponse,
     ProgramListResponse,
     ProgramResponse,
+    ProgramSummaryResponse,
     ProgramUpdate,
     RewardTierCreate,
     RewardTierResponse,
@@ -31,6 +36,24 @@ from .repository import (
     ProgramRepository,
     RewardTierRepository,
 )
+
+
+def require_visible(
+    program: Program | None,
+    viewer: User | None,
+    identifier: str,
+) -> Program:
+    """
+    Return the program if the viewer may see it
+
+    Hidden and missing programs look the same. Anonymous visitors get a 401 for both,
+    because the frontend signs a returning owner in again on a 401 and not on a 404
+    """
+    if program is not None and program.is_visible_to(viewer):
+        return program
+    if viewer is None:
+        raise AuthenticationError("Sign in to view this program")
+    raise ProgramNotFound(identifier)
 
 
 class ProgramService:
@@ -65,14 +88,18 @@ class ProgramService:
 
     async def get_program_by_slug(
         self,
+        viewer: User | None,
         slug: str,
     ) -> ProgramDetailResponse:
         """
         Get program by slug with full details
         """
-        program = await ProgramRepository.get_by_slug_with_details(self.session, slug)
-        if not program:
-            raise ProgramNotFound(slug)
+        program = require_visible(
+            await ProgramRepository.get_by_slug_with_details(self.session,
+                                                             slug),
+            viewer,
+            slug,
+        )
 
         return ProgramDetailResponse(
             id = program.id,
@@ -120,7 +147,7 @@ class ProgramService:
         )
         total = await ProgramRepository.count_public_programs(self.session)
         return ProgramListResponse(
-            items = [ProgramResponse.model_validate(p) for p in programs],
+            items = [ProgramSummaryResponse.model_validate(p) for p in programs],
             total = total,
             page = page,
             size = size,
@@ -144,7 +171,7 @@ class ProgramService:
         )
         total = await ProgramRepository.count_by_company(self.session, user.id)
         return ProgramListResponse(
-            items = [ProgramResponse.model_validate(p) for p in programs],
+            items = [ProgramSummaryResponse.model_validate(p) for p in programs],
             total = total,
             page = page,
             size = size,
@@ -206,6 +233,10 @@ class ProgramService:
 
         if program.company_id != user.id:
             raise NotProgramOwner()
+
+        count = await AssetRepository.count_by_program(self.session, program_id)
+        if count >= PROGRAM_ASSETS_MAX:
+            raise TooManyAssets(PROGRAM_ASSETS_MAX)
 
         asset = await AssetRepository.create(
             self.session,
@@ -270,14 +301,18 @@ class ProgramService:
 
     async def list_assets(
         self,
+        viewer: User | None,
         program_id: UUID,
     ) -> list[AssetResponse]:
         """
         List all assets for a program
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
+        require_visible(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            viewer,
+            str(program_id),
+        )
 
         assets = await AssetRepository.get_by_program(self.session, program_id)
         return [AssetResponse.model_validate(a) for a in assets]
@@ -290,8 +325,10 @@ class ProgramService:
     ) -> list[RewardTierResponse]:
         """
         Set reward tiers for a program (replaces existing)
+
+        The program is locked, so that of two simultaneous saves one replaces the other
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
+        program = await ProgramRepository.lock(self.session, program_id)
         if not program:
             raise ProgramNotFound(str(program_id))
 
@@ -316,14 +353,18 @@ class ProgramService:
 
     async def list_reward_tiers(
         self,
+        viewer: User | None,
         program_id: UUID,
     ) -> list[RewardTierResponse]:
         """
         List reward tiers for a program
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
+        require_visible(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            viewer,
+            str(program_id),
+        )
 
         tiers = await RewardTierRepository.get_by_program(self.session, program_id)
         return [RewardTierResponse.model_validate(t) for t in tiers]

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/moby/moby/api/types/container"
@@ -230,6 +231,10 @@ func targetFrom(raw container.InspectResponse) (Target, error) {
 		Privileged:  raw.HostConfig.Privileged,
 		SecurityOpt: raw.HostConfig.SecurityOpt,
 		Inspected:   true,
+
+		AutoRemove:          raw.HostConfig.AutoRemove,
+		FloatingPorts:       floatingPorts(raw),
+		DroppedCapabilities: raw.HostConfig.CapDrop,
 	}
 
 	target.Capabilities = append(target.Capabilities, raw.HostConfig.CapAdd...)
@@ -240,6 +245,9 @@ func targetFrom(raw container.InspectResponse) (Target, error) {
 
 	if raw.Config != nil {
 		target.Image = raw.Config.Image
+		target.User = raw.Config.User
+		target.UnlimitedStop = raw.Config.StopTimeout != nil &&
+			*raw.Config.StopTimeout < 0
 		for key, value := range raw.Config.Labels {
 			target.Labels[key] = value
 		}
@@ -279,6 +287,35 @@ func targetFrom(raw container.InspectResponse) (Target, error) {
 	}
 
 	return target, nil
+}
+
+// floatingPorts are the container ports whose HOST port the daemon picks each
+// time the container starts: every binding that does not name exactly one, and
+// under --publish-all every exposed port that has no binding.
+func floatingPorts(raw container.InspectResponse) []string {
+	bound := raw.HostConfig.PortBindings
+	floating := []string{}
+
+	for port, bindings := range bound {
+		for _, binding := range bindings {
+			number, err := strconv.ParseUint(binding.HostPort, 10, 16)
+			if err != nil || number == 0 {
+				floating = append(floating, port.String())
+			}
+		}
+	}
+
+	if raw.HostConfig.PublishAllPorts && raw.Config != nil {
+		for port := range raw.Config.ExposedPorts {
+			if len(bound[port]) == 0 {
+				floating = append(floating, port.String())
+			}
+		}
+	}
+
+	slices.Sort(floating)
+
+	return slices.Compact(floating)
 }
 
 func displayName(summary container.Summary) string {

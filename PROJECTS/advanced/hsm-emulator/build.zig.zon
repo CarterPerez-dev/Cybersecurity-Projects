@@ -4,7 +4,7 @@
     .name = .hsm_emulator,
     .version = "0.1.0",
     .fingerprint = 0x42f25b5af31e3d64,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
         "build.zig",

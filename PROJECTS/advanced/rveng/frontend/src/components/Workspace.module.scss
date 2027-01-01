@@ -54,6 +54,7 @@
 .tabs {
   display: flex;
   gap: $space-1;
+  overflow-x: auto;
   border-bottom: 1px solid $color-border;
 }
 

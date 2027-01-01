@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 4px 0;
 }
 
 .table {
@@ -19,15 +19,23 @@
   text-transform: uppercase;
   color: var(--fg-3);
   text-align: left;
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) var(--col-px);
   border-bottom: 1px solid var(--fg-4);
   font-weight: 400;
 }
 
 .table tbody td {
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) var(--col-px);
   font-size: var(--type-body);
   color: var(--fg-1);
+}
+
+.table tr > :first-child {
+  padding-left: var(--row-px);
+}
+
+.table tr > :last-child {
+  padding-right: var(--row-px);
 }
 
 .table tbody tr:hover {
@@ -40,7 +48,7 @@
 }
 
 .summary {
-  margin: 8px;
+  margin: 8px var(--row-px);
   font-size: var(--type-body);
   color: var(--fg-3);
   font-family: var(--font-mono);
@@ -48,7 +56,6 @@
 }
 
 .tag {
-  padding: var(--row-py) var(--row-px);
   font-family: var(--font-mono);
   font-size: var(--type-col);
   letter-spacing: var(--letter-spacing-label);

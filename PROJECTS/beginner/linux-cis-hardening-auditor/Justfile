@@ -1,6 +1,7 @@
 # ©AngelaMos | 2026
 # Justfile
 
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 project := "cisaudit"
@@ -12,7 +13,7 @@ default:
 
 [group('run')]
 audit *ARGS:
-    sudo ./{{src}}/cisaudit.sh {{ARGS}}
+    sudo ./{{src}}/cisaudit.sh "$@"
 
 [group('run')]
 audit-json:
@@ -20,15 +21,15 @@ audit-json:
 
 [group('run')]
 audit-html file="/tmp/cis-report.html":
-    sudo ./{{src}}/cisaudit.sh -f html -o {{file}} && echo "Report: {{file}}"
+    sudo ./{{src}}/cisaudit.sh -f html -o "$1" && echo "Report: $1"
 
 [group('run')]
 audit-level level:
-    sudo ./{{src}}/cisaudit.sh -l {{level}}
+    sudo ./{{src}}/cisaudit.sh -l "$1"
 
 [group('run')]
 audit-category cats:
-    sudo ./{{src}}/cisaudit.sh -c {{cats}}
+    sudo ./{{src}}/cisaudit.sh -c "$1"
 
 [group('run')]
 list-controls:
@@ -44,7 +45,7 @@ test-verbose:
 
 [group('test')]
 test-file file:
-    bash {{tests}}/test_runner.sh {{file}}
+    bash {{tests}}/test_runner.sh "$1"
 
 [group('lint')]
 shellcheck:
@@ -77,8 +78,8 @@ smoke:
 [group('baseline')]
 save-baseline file="baselines/latest.json":
     mkdir -p baselines
-    sudo ./{{src}}/cisaudit.sh -f json -s {{file}} > /dev/null
+    sudo ./{{src}}/cisaudit.sh -f json -s "$1" > /dev/null
 
 [group('baseline')]
 diff-baseline file:
-    sudo ./{{src}}/cisaudit.sh -f terminal -b {{file}}
+    sudo ./{{src}}/cisaudit.sh -f terminal -b "$1"

@@ -17,41 +17,49 @@ Pick one of: Microsoft Security Response Center (MSRC), Cisco PSIRT, Red Hat Sec
 
 **Hint**: copy the `kev` collector layout. You need a `Fetcher` that does HTTP+parse, a `Repository` for upsert, a new topic constant, and a frontend store. The MSRC CVRF feed is a good first pick because it ships JSON, not custom XML.
 
-**Why it matters**: NVD is consistently 1-7 days behind vendor disclosure. A direct vendor advisory feed is the single highest-leverage upgrade you can make for a defensive dashboard.
+**Why it matters**: NVD often comes after the vendor. In a [study from 2017](https://www.recordedfuture.com/blog/vulnerability-disclosure-delay), three out of four CVEs were public before NVD listed them, half of those by at least a week. And since April 2026, [NIST](https://www.nist.gov/news-events/news/2026/04/nist-updates-nvd-operations-address-record-cve-growth) only adds details such as severity scores to the CVEs it gives priority. A direct vendor advisory feed is the single highest-leverage upgrade you can make for a defensive dashboard.
 
 ### Add a Tor exit node feed
 
-The `tornull/exit-list` (or `dan.me.uk/torlist`) publishes the current Tor exit node list. Wire it up as a feed; on the frontend, paint Tor exits with a different color when they appear in the DShield top-IPs panel.
+The Tor Project publishes the addresses of the current exit nodes at `check.torproject.org/torbulkexitlist`. Wire it up as a feed; on the frontend, paint Tor exits with a different color when they appear in the DShield top-IPs panel.
 
 **Hint**: the simplest implementation is a 30-minute poller into a Redis set. The DShield enricher then does an `SISMEMBER` per IP at enrichment time and stamps `is_tor: true` on the payload.
 
 **Why it matters**: Tor exit IPs scanning your edge are categorically different from compromised home routers scanning your edge. Visual differentiation is faster than a tooltip.
 
-### Persist alert fire history with a UI page
+### Show the alert history in the settings
 
-The schema and `RecordFire` already exist (see `internal/alerts/repository.go`). What is missing is a `/v1/alerts/history` endpoint and a settings-page table.
+The backend records every alert that was due, and `GET /v1/me/alerts/history` returns the newest ones: the rule, the time, the payload, the channels that got it, and the error of each channel that did not. No page shows them yet.
 
-**Hint**: model the endpoint after `/v1/intel/cve/search` for pagination, sort, and filter shape. Frontend route is already in the settings page tree (`pages/settings/Alerts.tsx` or similar).
+**Hint**: the hook `useAlertHistory` in `api/hooks/useAlerts.ts` already loads the list, so this is a new section in `pages/settings/index.tsx`. The rows contain IDs. Take the names from `useAlertRules` and `useNotificationChannels`, and decide what to show for a channel that was removed since. The endpoint accepts a `limit` of up to 500. For more than that, add a cursor on `fired_at`.
 
-**Why it matters**: when an alert fires and the user did not see it, the first question is "did it actually go to Slack?" The history page answers that without a database round trip.
+**Why it matters**: when an alert fires and the user did not see it, the first question is "did it actually go to Slack?" Without the page, the answer takes access to the database.
 
-### Add a "test alert" button
+### Try a rule before you need it
 
-For each configured channel, render a button that posts to `/v1/notifications/channels/:id/test`. The endpoint sends a fixed `"This is a test alert from monitor-the-situation"` message via the channel's notifier.
+"Send test" shows that a channel works. It says nothing about the rules. Add a button that checks a rule against the last event of its topic and shows whether it would have matched, together with the event.
 
-**Hint**: this is a one-route endpoint plus a one-button frontend change. The work is the wiring, not the logic. Reuse `notifSender.Send(...)` directly.
+**Hint**: `snapshot.Store` keeps the last event of every topic, except that prices are stored per symbol. `compilePredicate` and `evalPredicate` in the `alerts` package do the rest, including the cost limit. Do not send anything and do not touch the cooldown. A rule can also fail to evaluate, for example because the event has no such field. Show that as a third result next to "matches" and "does not match".
 
-**Why it matters**: the most common "alerts don't work" support question is actually "I configured the webhook wrong". A test button shifts that left.
+**Why it matters**: a rule with a typo in a field name is stored without complaint and stays silent forever. The owner finds out on the day of the event that it was written for.
 
 ## Medium
 
 These are weekend projects. They require touching the bus, the storage layer, or both.
 
+### Predict the next ISS pass
+
+The `iss` collector stores the orbital elements of the station once a day, and `propagator.go` can tell where it will be. Use them to show when the ISS next passes over a place that the user picks.
+
+**Hint**: `TLEStore.Load` returns the two element lines, `LoadTLE` parses them, and `LookAngles` gives the elevation above the horizon for an observer at a given time. Step through the next 24 hours in steps of 30 seconds. A pass starts when the elevation rises above 10 degrees and ends when it drops below. For a city like Berlin or New York, expect about five passes a day of four to seven minutes each. Serve them from a new endpoint and add a row to `ISSPanel`.
+
+**Why it matters**: a polled position can only tell you about now. A model of the orbit turns the feed into a forecast, which is the projection level from the concepts chapter.
+
 ### Add MITRE ATT&CK technique tagging to ransomware victims
 
 ransomware.live posts include the threat actor name. Map actor names to known ATT&CK technique sets (CISA publishes mappings; so does MITRE's ATT&CK Navigator). Store the technique IDs on the ransomware row and surface them as small badges on the panel.
 
-**Hint**: the mapping itself is data, not code. Build a `actor_tactics.yaml` and load it at startup. The collector enriches the payload before persistence and emit. Bonus: when a previously-unmapped actor appears, log a warning so you remember to extend the mapping.
+**Hint**: the mapping itself is data, not code. Build a `actor_tactics.yaml` and load it at startup. The collector enriches the payload before persistence and emit, so `Victim` in `ransomware/client.go` needs a field for the IDs, and `Recent` in `ransomware/repo.go` has to read it. Bonus: when a previously-unmapped actor appears, log a warning so you remember to extend the mapping.
 
 **Why it matters**: knowing that REvil uses T1486 (Data Encrypted for Impact) and T1078 (Valid Accounts) tells a defender what to check when REvil shows up in the wild. Names are not actionable; techniques are.
 
@@ -59,7 +67,7 @@ ransomware.live posts include the threat actor name. Map actor names to known AT
 
 When a ransomware victim post includes a wallet address (some leak posts do), look it up against Chainalysis-style public sources or use blockchair's API for transaction history. Render the wallet's recent inbound transfers as a sparkline.
 
-**Hint**: this is the only feed in the project that has an unbounded fan-out (one wallet → many tx history calls), so put it behind a per-wallet cache with a long TTL. Do not re-fetch on every page render.
+**Hint**: this is the only feed in the project that has an unbounded fan-out (one wallet → many tx history calls), so put it behind a per-wallet cache with a long TTL. Do not re-fetch on every page render. The text of a post is in the `description` of its feed entry, which `feedEntry` in `ransomware/client.go` does not read yet. Only take the address from it, because the terms of ransomware.live forbid passing on the text.
 
 **Why it matters**: ransomware payment flows are public information on the blockchain. Surfacing them next to the victim post is unique to the dashboard's "fuse signals" thesis.
 
@@ -79,11 +87,11 @@ Keep the same `Bus` interface (`Emit`, `Subscribe`, `Run`). Swap the implementat
 
 **Why it matters**: when one panel is "stale" and another is fresh, distributed tracing tells you which collector is slow. Without traces, you read logs and guess.
 
-### Migrate from polling to NVD's CVE 2.0 event stream when it lands
+### Migrate from polling NVD to a CVE event stream
 
-NVD has been promising an event-driven feed for years. When it ships (or if it has by the time you read this), replacing the 2-hour CVE poll with a streaming subscription cuts dashboard latency on new CVEs from "up to two hours" to "seconds". The collector layout is already prepared for this — `coinbase` is the streaming reference implementation.
+NVD can only be polled. Vulnerability-Lookup, the open source software behind CIRCL's vulnerability database, can [push new and changed CVEs](https://vulnerability.circl.lu/documentation/streaming.html) as server-sent events. CIRCL does not offer that stream to the public, so run an instance of your own. With a streaming subscription in place of the 5-minute CVE poll, a new CVE is on the dashboard within seconds after your instance has it. The collector layout is already prepared for this — `coinbase` is the streaming reference implementation.
 
-**Hint**: model on `internal/collectors/coinbase/`. The hardest part is gap recovery on reconnect, which `sequencer.go` shows.
+**Hint**: model on `internal/collectors/coinbase/`. The hardest part is what you miss while the connection is down. `sequencer.go` only notices a gap, because the next price replaces a lost one anyway. A lost CVE stays lost, so after a gap the collector has to ask the REST API for the changes since the newest one it has stored.
 
 **Why it matters**: if you build dashboards for a SOC, latency is a feature. The team using your tool will notice.
 
@@ -103,13 +111,13 @@ Malshare publishes a daily feed of new malware hashes. VirusTotal Hunting has li
 
 Right now every panel shows current state. Add a time-machine slider: drag back, the dashboard reconstructs every panel as of that moment.
 
-**Hint**: this is what BRIN was built for. Every panel store needs an `at(t time.Time)` query against the historical Postgres tables. The frontend needs to disconnect the WebSocket, render from the historical query, and reconnect when the user releases the slider. Watch out for the Coinbase panel — minute bars are sparse compared to ticks; you have to choose which to show.
+**Hint**: this is what BRIN was built for. Every panel store needs an `at(t time.Time)` query against the historical Postgres tables. The frontend needs to disconnect the WebSocket, render from the historical query, and reconnect when the user releases the slider. Watch out for the Coinbase panel — it ticks up to four times a second, but only one bar per minute is stored, and for 90 days. Decide what the panel shows while the slider is between two bars.
 
 **Why it matters**: post-incident review on "what was the dashboard showing 30 minutes before the incident page" is the scariest question to leave unanswered.
 
 ### Add MOAS hijack detection from a public BGP collector (not Cloudflare)
 
-CF Radar's hijack detection is closed-source. RIPE's RIS Live (`ris-live.ripe.net`) is a free public BGP feed at firehose volume. Implement your own MOAS detector from the raw stream: maintain a sliding window of `(prefix, origin_as)` observations, alert when a prefix has two distinct origin ASNs simultaneously.
+CF Radar's hijack detection is closed-source and needs a token. RIPE's RIS Live (`ris-live.ripe.net`) is a free public BGP feed at firehose volume. Implement your own MOAS detector from the raw stream: maintain a sliding window of `(prefix, origin_as)` observations, alert when a prefix has two distinct origin ASNs simultaneously. If it emits `bgp_hijack` events with the fields of `HijackEvent` in `cfradar/client.go`, the globe and the default alert rule for hijacks work without any key. So does the panel, once `BGPHijackPanel` asks for the state of your collector and not for that of `cfradar`.
 
 **Hint**: this is at least a week of work. Start by writing a `client.go` that subscribes to RIS Live's WebSocket. Keep observations in a bounded LRU. Tune confidence by AS-relationships (sibling ASNs are not hijacks, peers might be).
 
@@ -125,9 +133,9 @@ Right now there is one user (the operator). Turn it into a hosted SaaS where eac
 
 ### Add a WebGL flow visualization on top of the globe
 
-Today the globe shows discrete events: dots, hijack arcs, ISS pin. Add a WebGL particle system that flows along the BGP arcs continuously, with intensity proportional to detected hijack confidence. Then, when an outage is active, render the country in pulsing red with rate proportional to the affected ASN count.
+Today the globe only shows points: earthquakes, the ISS, and one per affected country. Draw an arc from the hijacker to each victim of a BGP hijack, and add a WebGL particle system that flows along the arcs, with intensity proportional to the hijack confidence. Then, when an outage is active, render the country in pulsing red with rate proportional to the share of its networks that are down (`networksDownPct`).
 
-**Hint**: MapLibre's custom layers API supports raw WebGL passes. Look at deck.gl's TripsLayer and ArcLayer for reference. Particle counts get expensive fast — cap at ~5000 active particles per frame.
+**Hint**: `react-globe.gl` has an arc layer (`arcsData`), and `scene()` on its ref returns the three.js scene, where you can add your own particles. A hijack event has the country of the hijacker but only the ASNs of the victims, so look up their countries first. The country shapes are already on the globe with a transparent fill (`polygonCapColor`). Particle counts get expensive fast — cap at ~5000 active particles per frame.
 
 **Why it matters**: this is what makes a screenshot of the dashboard go viral. Pretty matters when a tool's audience is operators who stare at it for 8 hours a day.
 
@@ -139,17 +147,17 @@ Real production deployments need these. The current Justfile gets you 80% there.
 
 `cloudflared.compose.yml` covers Cloudflare Tunnel. Add an alternate `compose.traefik.yml` and `compose.nginx-direct.yml` for self-hosted edge. The configs differ in TLS termination, header forwarding, and WebSocket upgrade rules.
 
-**Hint**: the `TrustedProxyHops` config is the key knob. Cloudflare adds known CF-Connecting-IP headers; Traefik adds `X-Forwarded-For`. Get the trusted hop count right per setup or your rate limits and WS-per-IP caps run on the proxy IP, not the client IP.
+**Hint**: the rate limits and the WebSocket cap need the address of the visitor, and each proxy hides it from the next one. nginx takes it from the header that `real_ip_header` names in `nginx.prod.conf`, and only believes the address in `set_real_ip_from`, which `cloudflared.compose.yml` gives to the tunnel. Both are written for Cloudflare Tunnel: Traefik sends `X-Forwarded-For` and needs a fixed address of its own. nginx then passes on exactly one address, which is why `TRUSTED_PROXY_HOPS` is 1. If you put Traefik in the place of nginx, count the proxies that append to `X-Forwarded-For`. Check the result with two devices: one that floods the API must not lock out the other.
 
 ### Add a Postgres read replica for `/v1/intel/*`
 
-The historical query endpoints are read-heavy and tolerant of seconds-of-lag. Point a `pgx` read pool at a streaming replica; route `intel.Handler` reads to it.
+The historical query endpoints are read-heavy and tolerant of seconds-of-lag. Open a second connection pool on a streaming replica, and let `intel.Handler` read from it.
 
-**Hint**: this is one new pool in `core` and one config knob. The collectors keep writing to the primary. Only `intel/handler.go` reads need re-pointing.
+**Hint**: `core.NewDatabase` opens a pool for any URL, so this takes a second call and one config knob. `intel.NewHandler` gets its repositories in `cmd/api/main.go`. Build them on the replica. The collectors keep writing to the primary, so the two repositories that they share with the handler today (`cfradarRepo` and `outageRepo`) have to be separate ones.
 
 ### Add Prometheus metrics for the bus and hub
 
-`Bus.DroppedCount`, `Bus.SubscriberDroppedCount`, `Hub.SubscriberCount` are already exposed in code but only logged. Wire them to a `prometheus.GaugeFunc`. Add latency histograms on collector ticks via `core.Telemetry`.
+`Bus.DroppedCount`, `Bus.SubscriberDroppedCount`, `Hub.SubscriberCount` already exist, but nothing outside the tests reads them. Wire them to a `prometheus.GaugeFunc`. Add latency histograms on collector ticks via `core.Telemetry`.
 
 **Hint**: Otel already exports to Prometheus if you set the exporter to `prometheus`. The work is naming the metrics consistently and writing the alerting rules (e.g., page on `bus_dropped_total` rate > 0 for 5m).
 
@@ -169,7 +177,7 @@ The Go module file already pins by checksum. Add `.github/dependabot.yml` for Go
 
 A few extension ideas that pull in code from sibling projects:
 
-- **Honeypot-network** publishes attacker IPs. Pipe them in as a 13th feed and color the DShield panel rows that overlap.
+- **Honeypot-network** publishes attacker IPs. Pipe them in as another feed and color the DShield panel rows that overlap.
 - **API rate limiter** — its sliding-window store would be a drop-in upgrade for the per-IP WebSocket connection cap.
 - **Bug bounty platform** — when a CVE on the dashboard maps to an in-scope program, surface the program link on the CVE row.
 - **AI threat detection** — wire its anomaly score on attacker IPs into the DShield enricher so high-anomaly IPs render with a different glyph.

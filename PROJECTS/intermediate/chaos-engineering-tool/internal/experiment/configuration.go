@@ -10,9 +10,13 @@ import (
 	"time"
 )
 
+// ParameterValue is where a replay takes one parameter from: the value itself,
+// the environment variable that holds it, or the running range, which is asked
+// again. For the range, Value only says what it answered this time.
 type ParameterValue struct {
 	Value string `json:"value,omitempty" yaml:"value,omitempty"`
 	Env   string `json:"env,omitempty"   yaml:"env,omitempty"`
+	Range bool   `json:"range,omitempty" yaml:"range,omitempty"`
 }
 
 type Configuration struct {
@@ -40,33 +44,48 @@ type Schedule struct {
 	Recovery string `json:"recover_for"  yaml:"recover_for"`
 }
 
-func configuration(name string, p *Params, timing Timing) Configuration {
+func configuration(
+	definition Definition,
+	p *Params,
+	timing Timing,
+) Configuration {
 	t := timing.withDefaults()
 	config := Configuration{
-		Schema: 1, Experiment: name,
-		Parameters: make(map[string]ParameterValue, len(p.values)),
+		Schema: 1, Experiment: definition.Name,
+		Parameters: make(map[string]ParameterValue, len(definition.Params)),
 		Timing: Schedule{
 			Sample: t.SampleInterval.String(), Baseline: t.BaselineFor.String(),
 			Fault: t.FaultFor.String(), Recovery: t.RecoveryFor.String(),
 		},
 	}
-	for name, value := range p.values {
-		param := ParameterValue{Value: value}
-		if sensitiveParameter(name, value) {
-			param = ParameterValue{Env: "KHAOS_" + strings.ToUpper(
-				strings.ReplaceAll(name, "-", "_"),
+	for _, param := range definition.Params {
+		source := ParameterValue{Value: p.values[param.Name]}
+		// A declared default is printed in the command's help, so there is
+		// nothing in it to keep out of a record.
+		if source.Value != param.Default &&
+			sensitiveParameter(param.Name, source.Value) {
+			source = ParameterValue{Env: "KHAOS_" + strings.ToUpper(
+				strings.ReplaceAll(param.Name, "-", "_"),
 			)}
 		}
-		config.Parameters[name] = param
+		config.Parameters[param.Name] = source
 	}
 	return config
+}
+
+// FromRange records that khaos's range answered a parameter, not the operator.
+// Its credentials last for one run, so a record has no use for them.
+func (c Configuration) FromRange(name string) {
+	c.Parameters[name] = ParameterValue{
+		Value: c.Parameters[name].Value, Range: true,
+	}
 }
 
 func sensitiveParameter(name, value string) bool {
 	if value == "" {
 		return false
 	}
-	if strings.Contains(name, "token") {
+	if strings.Contains(name, "token") || name == ParamClientSecret {
 		return true
 	}
 	parsed, err := url.Parse(value)
@@ -85,23 +104,24 @@ func (c Configuration) Resolve(
 	}
 	params := make(map[string]string, len(c.Parameters))
 	for name, source := range c.Parameters {
-		value := source.Value
-		if source.Env != "" {
-			if value != "" {
-				return nil, Timing{}, fmt.Errorf(
-					"parameter %s must choose value or env", name,
-				)
-			}
-			var found bool
-			value, found = lookup(source.Env)
+		switch {
+		case source.Env != "" && (source.Value != "" || source.Range):
+			return nil, Timing{}, fmt.Errorf(
+				"parameter %s has env, so it cannot have value or range too",
+				name,
+			)
+		case source.Env != "":
+			value, found := lookup(source.Env)
 			if !found {
 				return nil, Timing{}, fmt.Errorf(
 					"parameter %s needs environment variable %s",
 					name, source.Env,
 				)
 			}
+			params[name] = value
+		case !source.Range:
+			params[name] = source.Value
 		}
-		params[name] = value
 	}
 	timing, err := c.Timing.Resolve()
 	return params, timing, err

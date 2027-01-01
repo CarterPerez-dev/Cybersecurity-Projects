@@ -30,7 +30,7 @@ def diff(original: bytes, modified: bytes) -> list[ByteDiff]:
     if len(original) != len(modified):
         raise PatchError("buffers differ in length")
     out = []
-    for offset, (a, b) in enumerate(zip(original, modified)):
+    for offset, (a, b) in enumerate(zip(original, modified, strict = True)):
         if a != b:
             out.append(ByteDiff(offset = offset, before = a, after = b))
     return out

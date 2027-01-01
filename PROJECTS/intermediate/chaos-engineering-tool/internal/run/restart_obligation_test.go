@@ -39,10 +39,9 @@ func dockerOrSkip(t *testing.T) *dockerx.Client {
 	return client
 }
 
-// A stop whose start cannot follow leaves the operator's target DOWN, and
-// nothing records that it owes a restart: Restart journalled nothing at all,
-// on the reasoning that a stop followed by a start leaves the container where
-// it was -- which holds only when both halves complete.
+// A stop whose start cannot follow leaves the operator's target DOWN. A stop
+// followed by a start leaves the container where it was only when both halves
+// complete, so until then the journal has to say that khaos owes a start.
 //
 // The start is made to fail for real rather than simulated: the container
 // publishes a host port, the test holds that port, and the daemon refuses to

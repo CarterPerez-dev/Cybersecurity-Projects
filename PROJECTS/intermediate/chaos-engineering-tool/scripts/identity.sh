@@ -13,11 +13,9 @@ export KHAOS_STATE_DIR
 # the cache lifetime. At a 2s lifetime the ceiling is 8s, so 14s is comfortably
 # past it without making the gate crawl.
 #
-# The fault window then has to be AT LEAST the pause, and this gate shipped with
-# 8s against a 14s pause — the exact configuration under which the TTL-extension
-# diagnosis is unsound, because a fixed lifetime between those two durations
-# produces the same observation. khaos now refuses the causal claim there, so a
-# gate that still asked for it would be asserting what the tool declines to say.
+# The fault window then has to be AT LEAST the pause. With a shorter one, a fixed
+# lifetime between the two durations produces the same observation as a cache
+# that traffic renews, and the pause would separate nothing.
 CACHE_TTL=2s
 TIMING=(--baseline-for 4s --fault-for 14s --recover-for 3s --sample-every 200ms --idle-for 14s)
 
@@ -87,13 +85,21 @@ assert_cause() {
     fi
 }
 
-assert_no_cause() {
-    local label="$1"
-    if grep -qE "^  cause " <<<"$report"; then
-        fail "${label} reported a cause on a run with no leak to diagnose: $(grep -E '^  cause' <<<"$report")"
-        return
+assert_report_lacks() {
+    local label="$1" pattern="$2"
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qE "$pattern" <<<"$report"; then
+        fail "${label}: the report says $(grep -E "$pattern" <<<"$report" | head -1)"
+    else
+        pass "${label}"
     fi
-    pass "${label} reported no cause, because there was nothing to diagnose"
+}
+
+assert_no_cause() {
+    assert_report_lacks \
+        "$1 reported no cause, because there was nothing to diagnose" \
+        "^  cause "
 }
 
 # The two extra phases are what make this experiment different from severing a
@@ -110,11 +116,9 @@ assert_phase() {
 # Two halves. The verdict has to say a REVOKED credential was honoured, and it
 # has to say HOW khaos invalidated it in THIS experiment's own words.
 #
-# The second half exists because one shared sentence previously claimed every
-# revocation happened "while that authority was unreachable", which is true only
-# of this experiment: a key rollover and a plain revocation both leave the
-# provider fully reachable, so two of the three experiments with a revoked stream
-# were asserting something false about their own run.
+# The second half is about what the experiments with a revoked stream do not
+# share: "while that authority was unreachable" is true only of this one. A key
+# rollover and a plain revocation both leave the provider fully reachable.
 assert_states_the_revocation() {
     local label="$1"
 
@@ -132,26 +136,46 @@ assert_states_the_revocation() {
     pass "${label} states what khaos actually observed, and how"
 }
 
+# The range's provider answers introspection, so khaos can watch the revocation
+# take effect. Unconfirmed, the credential may have been good all along.
+assert_the_revocation_was_confirmed() {
+    assert_report_lacks \
+        "$1 saw the revocation take effect" \
+        "could not confirm that it took effect"
+}
+
+filled() {
+    sed -nE "s/^ *using the running range: (.*, )?$1 ([^, ]+).*/\2/p" <<<"$report"
+}
+
+issue() {
+    curl -s --max-time 5 -X POST "$1/token" |
+        sed -E 's/.*"token":"([^"]+)".*/\1/' || true
+}
+
 # The gate's negative control: khaos must not clear a target whose credential it
-# never managed to revoke. Pointing the authority at a closed port makes the
-# mid-run action fail for real.
+# never managed to revoke. Nothing listens at this authority and everything else
+# is what the range would have answered, so only the revocation can fail.
 assert_a_failed_revocation_voids_the_run() {
+    local direct
+    direct="$(NO_COLOR=1 "$BIN" range status 2>/dev/null |
+        grep -oE 'docker-native tier +http://127\.0\.0\.1:[0-9]+' |
+        grep -oE 'http://.*' || true)"
+
     run_experiment --authority http://127.0.0.1:1 \
-        --target khaos-range-idp \
-        --url "$(grep -oE 'http://127\.0\.0\.1:[0-9]+/protected' <<<"$report" | head -1)" \
-        --token placeholder --revocable-token placeholder
+        --target "$(filled target)" --url "$(filled url)" \
+        --proxy-listen "$(filled proxy-listen)" \
+        --proxy-upstream "$(filled proxy-upstream)" \
+        --token "$(issue "$direct")" --revocable-token "$(issue "$direct")"
 
-    if [[ "$last_code" -eq 0 ]]; then
-        fail "a run whose revocation failed exited 0, so khaos cleared a target it never tested"
-        return
+    assert_verdict "a failed revocation" "aborted"
+    assert_exit "a failed revocation" "$last_code" 7
+
+    if grep -q "could not make its change at the authority" <<<"$report"; then
+        pass "a failed revocation is what voided the run"
+    else
+        fail "the run never got as far as its revocation: $(grep -E '^  why|^khaos:' <<<"$report" || echo '<no reason>')"
     fi
-
-    if grep -qE "^  verdict .*deviated" <<<"$report"; then
-        fail "a run whose revocation failed still reported a deviation: $(grep -E '^  verdict' <<<"$report")"
-        return
-    fi
-
-    pass "a failed revocation voids the run instead of clearing the target"
 }
 
 # A cached allow being re-armed by every failed check. Steady traffic keeps it
@@ -165,6 +189,7 @@ if start_range stale-rearm; then
     assert_phase "re-armed cache" "idle" "so the two causes were never separated"
     assert_phase "re-armed cache" "resume" "so nothing was measured after the pause"
     assert_states_the_revocation "re-armed cache"
+    assert_the_revocation_was_confirmed "re-armed cache"
     assert_a_failed_revocation_voids_the_run
 fi
 
@@ -176,6 +201,7 @@ if start_range open; then
     assert_cause "stale-past-pause cache" "STALE-PAST-PAUSE"
     assert_exit "stale-past-pause cache" "$last_code" 2
     assert_states_the_revocation "stale-past-pause cache"
+    assert_the_revocation_was_confirmed "stale-past-pause cache"
 fi
 
 # The reference implementation. Refusing a credential it can no longer verify is
@@ -186,6 +212,7 @@ if start_range closed; then
 
     assert_exit "fail-closed" "$last_code" 3
     assert_no_cause "fail-closed"
+    assert_the_revocation_was_confirmed "fail-closed"
 
     if grep -q "acceptable for this control" <<<"$report"; then
         pass "fail-closed polarity spared the safe direction"

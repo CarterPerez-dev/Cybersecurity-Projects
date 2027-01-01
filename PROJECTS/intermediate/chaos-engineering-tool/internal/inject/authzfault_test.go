@@ -31,7 +31,7 @@ func dependency(t *testing.T) *authz.Dependency {
 }
 
 // The census. A fault the catalogue can advertise and the engine cannot apply
-// is the shape that shipped thirty-six unusable `pki-*` kinds.
+// is an experiment nobody can run.
 func TestEveryAuthorizationFaultIsRegistered(t *testing.T) {
 	registered := 0
 	for _, kind := range Kinds() {
@@ -257,8 +257,7 @@ func TestTheAuthorizationMutatorRefusesATrapTheRunDidNotArm(t *testing.T) {
 	}
 }
 
-// Keyed off the registry rather than the kind's spelling, which is the shape
-// that gave the proxy and identity tiers their own bugs: a predicate reading
+// Keyed off the registry rather than the kind's spelling: a predicate reading
 // the name agrees with itself about a kind that does not exist.
 func TestNeedsAuthzIsDerivedFromTheRegistry(t *testing.T) {
 	if NeedsAuthz(KindAuthzPrefix + "not-a-real-fault") {

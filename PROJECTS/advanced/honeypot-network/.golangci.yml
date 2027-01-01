@@ -29,7 +29,7 @@ linters:
     paths:
       - vendor
       - testdata
-      - data
+      - ^data/
     rules:
       - path: _test\.go
         linters:
@@ -40,6 +40,11 @@ linters:
         linters:
           - gosec
         text: "G408"
+      # Malware databases are still searched by MD5.
+      - path: internal/ftpd/upload\.go
+        linters:
+          - gosec
+        text: "G401|G501"
 
   settings:
     errcheck:

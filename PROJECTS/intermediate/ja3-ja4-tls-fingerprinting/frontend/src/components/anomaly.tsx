@@ -5,6 +5,7 @@
 
 import { useRecentAlerts } from '@/api/hooks'
 import { type Alert, formatClock, type Rule } from '@/api/types'
+import { LIVE, NO_ANSWER } from '@/config'
 import styles from './anomaly.module.scss'
 import { SeverityTag } from './atoms'
 import { cx } from './cx'
@@ -28,10 +29,8 @@ export function AnomalyHighlights({
 }: {
   className?: string
 }): React.ReactElement {
-  const { data } = useRecentAlerts()
-  const loud = (data ?? [])
-    .filter((alert) => LOUD.includes(alert.rule))
-    .slice(0, 4)
+  const { data, isSuccess } = useRecentAlerts(LIVE.ANOMALY_PAGE, LOUD)
+  const loud = data ?? []
 
   return (
     <CropFrame
@@ -43,9 +42,13 @@ export function AnomalyHighlights({
         {loud.length === 0 ? (
           <div className={styles.clean}>
             <Reticle className={styles.reticle} />
-            <div className={styles.cleanLine}>no contradiction on the wire</div>
+            <div className={styles.cleanLine}>
+              {isSuccess ? 'no contradiction on the wire' : NO_ANSWER}
+            </div>
             <div className={styles.cleanSub}>
-              every handshake agrees with what it claims to be
+              {isSuccess
+                ? 'every handshake agrees with what it claims to be'
+                : 'until then nothing is known about the wire'}
             </div>
           </div>
         ) : (

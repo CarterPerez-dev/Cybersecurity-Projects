@@ -5,49 +5,37 @@ log.py
 
 import logging
 import sys
-from typing import Any
 
-import orjson
 import structlog
 
+from dlp_scanner.constants import LogLevel
 
-def _orjson_serializer(
-    data: Any,
-    **_kwargs: Any,
-) -> str:
-    """
-    Serialize log data using orjson for performance
-    """
-    return orjson.dumps(data).decode("utf-8")
+
+SHARED_PROCESSORS: list[structlog.types.Processor] = [
+    structlog.contextvars.merge_contextvars,
+    structlog.stdlib.add_log_level,
+    structlog.stdlib.add_logger_name,
+    structlog.processors.TimeStamper(fmt = "iso"),
+    structlog.stdlib.PositionalArgumentsFormatter(),
+    structlog.processors.StackInfoRenderer(),
+]
 
 
 def configure_logging(
-    level: str = "INFO",
+    level: LogLevel = "INFO",
     json_output: bool = False,
     log_file: str = "",
+    colors: bool = True,
 ) -> None:
     """
     Set up structlog with stdlib integration
+
+    Libraries are limited to warnings. A database driver would otherwise log
+    every document it receives while this program is being debugged.
     """
-    shared_processors: list[structlog.types.Processor] = [
-        structlog.contextvars.merge_contextvars,
-        structlog.stdlib.add_log_level,
-        structlog.stdlib.add_logger_name,
-        structlog.processors.TimeStamper(fmt = "iso"),
-        structlog.stdlib.PositionalArgumentsFormatter(),
-        structlog.processors.StackInfoRenderer(),
-    ]
-
-    if json_output:
-        renderer: structlog.types.Processor = (
-            structlog.processors.JSONRenderer(serializer = _orjson_serializer)
-        )
-    else:
-        renderer = structlog.dev.ConsoleRenderer(colors = True)
-
     structlog.configure(
         processors = [
-            *shared_processors,
+            *SHARED_PROCESSORS,
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
         logger_factory = structlog.stdlib.LoggerFactory(),
@@ -55,23 +43,59 @@ def configure_logging(
         cache_logger_on_first_use = True,
     )
 
-    formatter = structlog.stdlib.ProcessorFormatter(
-        foreign_pre_chain = shared_processors,
+    handler: logging.Handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_build_formatter(json_output, colors))
+
+    root_logger = logging.getLogger()
+    root_logger.handlers.clear()
+    root_logger.addHandler(handler)
+    root_logger.setLevel(max(logging.WARNING, logging.getLevelNamesMapping()[level]))
+    logging.getLogger(__package__).setLevel(level)
+
+    if log_file:
+        file_handler = logging.FileHandler(
+            log_file,
+            encoding = "utf-8",
+            errors = "backslashreplace",
+        )
+        file_handler.setFormatter(_build_formatter(json_output, colors = False))
+        root_logger.addHandler(file_handler)
+
+
+def _build_formatter(
+    json_output: bool,
+    colors: bool,
+) -> structlog.stdlib.ProcessorFormatter:
+    """
+    Render log events as JSON lines or as readable text
+
+    Values are written in quotes, because a file name can contain escape
+    sequences for the terminal.
+    """
+    renderer: structlog.types.Processor = (
+        structlog.processors.JSONRenderer() if json_output else
+        structlog.dev.ConsoleRenderer(colors = colors,
+                                      repr_native_str = True)
+    )
+    return structlog.stdlib.ProcessorFormatter(
+        foreign_pre_chain = [_drop_traceback,
+                             *SHARED_PROCESSORS],
         processors = [
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             renderer,
         ],
     )
 
-    handler: logging.Handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(formatter)
 
-    root_logger = logging.getLogger()
-    root_logger.handlers.clear()
-    root_logger.addHandler(handler)
-    root_logger.setLevel(getattr(logging, level.upper()))
+def _drop_traceback(
+    _logger: structlog.types.WrappedLogger,
+    _method: str,
+    event: structlog.types.EventDict,
+) -> structlog.types.EventDict:
+    """
+    Leave the tracebacks out that libraries log
 
-    if log_file:
-        file_handler = logging.FileHandler(log_file)
-        file_handler.setFormatter(formatter)
-        root_logger.addHandler(file_handler)
+    They show the values of local variables, which is the data being scanned.
+    """
+    event.pop("exc_info", None)
+    return event

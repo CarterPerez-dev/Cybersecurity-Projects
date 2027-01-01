@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.31)
+cmake_minimum_required(VERSION 3.20...3.31)
 project(network-traffic-analyzer)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -35,7 +35,6 @@ FetchContent_Declare(ftxui
         GIT_TAG        v5.0.0
         GIT_PROGRESS   TRUE
         GIT_SHALLOW    TRUE
-        EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(ftxui)
 
@@ -46,3 +45,13 @@ target_link_libraries(network-traffic-analyzer
         ftxui::dom
         ftxui::component
 )
+
+enable_testing()
+add_executable(analyzer-tests
+        tests/test_analyzer.cpp
+        tests/frames.hpp
+        tests/session.hpp
+)
+target_link_libraries(analyzer-tests Boost::headers)
+add_test(NAME analyzer COMMAND analyzer-tests -- $<TARGET_FILE:network-traffic-analyzer>)
+set_tests_properties(analyzer PROPERTIES TIMEOUT 120)

@@ -40,7 +40,7 @@ export class ApiError extends Error {
   getUserMessage(): string {
     const messages: Record<ApiErrorCode, string> = {
       [ApiErrorCode.NETWORK_ERROR]:
-        'Unable to connect. Please check your internet connection.',
+        'Unable to reach the server. Please check that it is running.',
       [ApiErrorCode.VALIDATION_ERROR]: 'Please check your input and try again.',
       [ApiErrorCode.AUTHENTICATION_ERROR]:
         'Your session has expired. Please log in again.',

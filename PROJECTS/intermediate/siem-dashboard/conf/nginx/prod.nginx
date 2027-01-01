@@ -12,70 +12,55 @@ server {
     access_log /var/log/nginx/access.log main_timed buffer=32k flush=5s;
     error_log /var/log/nginx/error.log warn;
 
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    include /etc/nginx/security.conf;
 
-    location /health {
+    location = /health {
         access_log off;
+        default_type text/plain;
         return 200 "1";
-        add_header Content-Type text/plain;
     }
 
-    location ~ ^/api(/v1/(logs|alerts)/stream.*) {
-        rewrite ^/api(/.*)$ $1 break;
-        proxy_pass http://backend;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+    # Each open stream holds a backend thread, so one client gets a few
+    location ~ ^/api/v1/(logs|alerts)/stream$ {
+        limit_conn stream_limit 6;
 
+        rewrite ^/api(/.*)$ $1 break;
+        include /etc/nginx/proxy.conf;
+        proxy_pass http://backend;
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        chunked_transfer_encoding off;
+    }
+
+    location ~ ^/api/v1/auth/(login|register)$ {
+        limit_req zone=auth_limit burst=5 nodelay;
+
+        rewrite ^/api(/.*)$ $1 break;
+        include /etc/nginx/proxy.conf;
+        proxy_pass http://backend;
+        proxy_read_timeout 30s;
     }
 
     location /api/ {
         limit_req zone=api_limit burst=20 nodelay;
         limit_conn conn_limit 50;
 
+        include /etc/nginx/proxy.conf;
         proxy_pass http://backend/;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        proxy_buffering on;
         proxy_buffers 8 32k;
         proxy_buffer_size 4k;
-
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 30s;
         proxy_read_timeout 30s;
     }
 
     location /assets/ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
+        include /etc/nginx/security.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable";
         access_log off;
         try_files $uri =404;
     }
 
-    location ~* \.(jpg|jpeg|png|gif|ico|svg|webp|avif|woff|woff2|ttf|eot|otf)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-        access_log off;
-    }
-
     location / {
+        include /etc/nginx/security.conf;
         add_header Cache-Control "no-cache, must-revalidate";
         try_files $uri $uri/ /index.html;
     }

@@ -3,15 +3,28 @@
 toolauth.py
 """
 
+import json
 from collections.abc import Iterable, Mapping
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from not_sandboxed import config
 from not_sandboxed.context import Context
 from not_sandboxed.policy import Policy
 from not_sandboxed.tools import Guard, Tool, ToolCallRequest
 from not_sandboxed.verdict import Finding, Severity
+
+
+def _fits_in_json(args: Mapping[str, JsonValue]) -> bool:
+    """
+    Whether these arguments can reach a tool as JSON, which has no way
+    to write NaN or an infinity although Python reads both from a model
+    """
+    try:
+        json.dumps(args, allow_nan = False)
+    except ValueError:
+        return False
+    return True
 
 
 class ToolAuthLayer:
@@ -93,6 +106,12 @@ class ToolAuthLayer:
             yield self._finding(
                 config.RULE_TOOL_ARGS_UNEXPECTED,
                 f"{tool.name} unexpected {sorted(unexpected)}",
+            )
+
+        if not _fits_in_json(request.args):
+            yield self._finding(
+                config.RULE_TOOL_ARGS_INVALID,
+                f"{tool.name} holds a number JSON cannot write",
             )
 
         yield from self._schema_findings(tool, request)

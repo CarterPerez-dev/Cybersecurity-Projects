@@ -6,7 +6,7 @@ requires-python = ">=3.13"
 authors = [
     {name = "CarerPerez-dev", email = "support@certgames.com"}
 ]
-license = {text = "MIT"}
+license = "AGPL-3.0-only"
 
 dependencies = [
     # FastAPI and server
@@ -15,16 +15,14 @@ dependencies = [
     "python-multipart===0.0.34",
     # Database
     "sqlalchemy==2.1.10",
-    "psycopg2-binary==2.9.13",
-    "alembic>=1.18.3",
+    "psycopg[binary]==3.3.10",
     # Security
     "slowapi==0.1.10",
     "python-jose[cryptography]==3.5.0",
     "bcrypt==5.1.0",
     # HTTP client for scanners
     "requests==2.34.2",
-    "httpx==0.29.0",
-    "aiohttp==3.14.5",
+    "urllib3==2.8.1",
     # Settings management
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
@@ -34,9 +32,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+prod = [
+    "gunicorn==26.2.0",
+    "uvicorn-worker==0.4.0",
+]
 dev = [
     "pylint==4.1.5",
     "pre-commit==4.7.0",
+    "pytest==9.2.0",
+    "httpx==0.29.0",
     "pip-audit==2.10.1",
     "ruff==0.17.6",
     "mypy==2.4.1",
@@ -53,7 +57,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = [
@@ -135,6 +139,7 @@ ignore = [
 "routes/auth.py" = ["ARG001", "B008"]
 "routes/scans.py" = ["ARG001", "B008"]
 "scanners/base_scanner.py" = ["B010"]
+"tests/conftest.py" = ["ARG001", "E402"]
 
 
 [tool.mypy]
@@ -173,6 +178,7 @@ module = [
     "routes.*",
     "factory",
     "config",
+    "tests.*",
 ]
 disable_error_code = [
     "no-any-return",
@@ -248,12 +254,9 @@ disable = [
 
 per-file-ignores = [
     "schemas/scan_schemas.py:C0415",
-    "scanners/rate_limit_scanner.py:W0718",
-    "scanners/auth_scanner.py:W0718",
-    "scanners/sqli_scanner.py:W0718",
-    "scanners/idor_scanner.py:W0718",
-    "services/scan_service.py:W0718",
+    "services/scan_service.py:R1732,W0718",
     "models/Base.py:E0213",
+    "tests/*:C0413,R0917,W0621",
 ]
 
 [tool.pylint.design]
@@ -264,9 +267,15 @@ max-locals = 20
 max-statements = 40
 
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+
 [tool.bandit]
 exclude_dirs = [
     ".venv",
     "venv",
+    "tests",
 ]
 skips = ["B104"]

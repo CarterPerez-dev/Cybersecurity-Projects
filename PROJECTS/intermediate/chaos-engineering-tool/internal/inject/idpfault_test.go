@@ -14,7 +14,9 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/journal"
 )
 
-const idpTestDelay = 300 * time.Millisecond
+// A tenth of a delay may go missing before khaos stops believing it, and that
+// tenth has to outlast whatever holds up a slow machine meanwhile.
+const testDelay = 2 * time.Second
 
 func traps(p *idp.Provider) []idp.Trap {
 	return []idp.Trap{
@@ -33,7 +35,7 @@ func traps(p *idp.Provider) []idp.Trap {
 		{Kind: idp.KeyRotation},
 		{Kind: idp.IntrospectionError},
 		{Kind: idp.IntrospectionMalformed},
-		{Kind: idp.IntrospectionSlow, Delay: idpTestDelay},
+		{Kind: idp.IntrospectionSlow, Delay: testDelay},
 		{Kind: idp.Revoke, Credential: p.Revocable()},
 	}
 }

@@ -7,8 +7,8 @@ payloads
 
 WebSocketAlert carries event type (Literal "threat"),
 timestamp, source_ip, request_method, request_path,
-threat_score, severity, and component_scores. Serialized
-via model_dump_json for Redis pub/sub broadcast
+query_string, threat_score, severity, and component_scores.
+Serialized via model_dump_json for Redis pub/sub broadcast
 
 Connects to:
   core/alerts/dispatcher - constructs and publishes alerts
@@ -31,6 +31,7 @@ class WebSocketAlert(BaseModel):
     source_ip: str
     request_method: str
     request_path: str
+    query_string: str
     threat_score: float
     severity: str
     component_scores: dict[str, float]

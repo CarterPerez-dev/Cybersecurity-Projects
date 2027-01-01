@@ -5,8 +5,8 @@
 
 import { useEffect, useState } from 'react'
 import { useSearch } from '@/api/hooks'
-import type { CatalogEntry, FpKind } from '@/api/types'
-import { LIVE } from '@/config'
+import { type CatalogEntry, type FpKind, formatCount } from '@/api/types'
+import { LIVE, NO_ANSWER } from '@/config'
 import { CategoryTag, KindTag } from './atoms'
 import { cx } from './cx'
 import { CropFrame } from './marks'
@@ -56,13 +56,21 @@ export function SearchPanel({
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<FpKind | ''>('')
   const debounced = useDebounced(query, 220)
-  const { data, isFetching } = useSearch(debounced, kind)
+  const { data, isFetching, isSuccess, isPlaceholderData } = useSearch(
+    debounced,
+    kind
+  )
   const results = data ?? []
   const capped = results.length >= LIVE.SEARCH_PAGE
+  const answered = isSuccess && !isPlaceholderData
+  const nothing =
+    debounced || kind
+      ? 'no fingerprint in the corpus matches that query'
+      : 'the corpus is open; type a label or a hash to filter it'
 
   const aside = (
     <span className={styles.count}>
-      {results.length}
+      {formatCount(data?.length)}
       {capped ? '+' : ''} hits
     </span>
   )
@@ -110,11 +118,7 @@ export function SearchPanel({
 
         <div className={styles.results}>
           {results.length === 0 ? (
-            <div className={styles.empty}>
-              {debounced || kind
-                ? 'no fingerprint in the corpus matches that query'
-                : 'the corpus is open; type a label or a hash to filter it'}
-            </div>
+            <div className={styles.empty}>{answered ? nothing : NO_ANSWER}</div>
           ) : (
             results.map((entry, index) => (
               <ResultRow

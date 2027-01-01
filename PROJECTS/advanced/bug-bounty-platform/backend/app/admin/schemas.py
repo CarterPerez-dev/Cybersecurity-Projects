@@ -7,9 +7,10 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, field_validator
 
 from config import (
+    PROGRAM_NAME_MAX_LENGTH,
     ProgramStatus,
     ProgramVisibility,
     ReportStatus,
@@ -17,16 +18,24 @@ from config import (
     UserRole,
 )
 from core.base_schema import BaseSchema, BaseResponseSchema
+from core.field_types import Cents, require_value
 
 
 class AdminProgramUpdate(BaseSchema):
     """
     Schema for admin updating a program
     """
-    name: str | None = None
+    model_config = ConfigDict(extra = "forbid")
+
+    name: str | None = Field(
+        default = None,
+        min_length = 1,
+        max_length = PROGRAM_NAME_MAX_LENGTH
+    )
     status: ProgramStatus | None = None
     visibility: ProgramVisibility | None = None
-    is_featured: bool | None = None
+
+    refuse_null = field_validator("name", "status", "visibility")(require_value)
 
 
 class AdminProgramResponse(BaseResponseSchema):
@@ -38,7 +47,6 @@ class AdminProgramResponse(BaseResponseSchema):
     company_name: str | None
     name: str
     slug: str
-    description: str | None
     status: ProgramStatus
     visibility: ProgramVisibility
     response_sla_hours: int
@@ -59,11 +67,14 @@ class AdminReportUpdate(BaseSchema):
     """
     Schema for admin overriding a report
     """
+    model_config = ConfigDict(extra = "forbid")
+
     status: ReportStatus | None = None
     severity_final: Severity | None = None
     cvss_score: Decimal | None = Field(default = None, ge = 0, le = 10)
-    bounty_amount: int | None = Field(default = None, ge = 0)
-    admin_notes: str | None = None
+    bounty_amount: Cents | None = None
+
+    refuse_null = field_validator("status")(require_value)
 
 
 class AdminReportResponse(BaseResponseSchema):

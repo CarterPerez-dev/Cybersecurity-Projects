@@ -47,6 +47,7 @@ frontend/coverage/
 # ----------------------------------------------------------------------------
 data/
 *.mmdb
+!backend/internal/geoip/testdata/*.mmdb
 *.db
 *.sqlite
 *.sqlite3

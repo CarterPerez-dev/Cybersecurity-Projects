@@ -1,9 +1,10 @@
 [project]
 name = "fastapi-420"
-version = "1.0.1"
+version = "2.0.0"
 description = "Enhance Your Calm - Advanced Rate Limiting & DDoS Protection for FastAPI"
 readme = "README.md"
-license = {text = "MIT"}
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 keywords = ["fastapi", "rate-limiting", "ddos", "security", "api", "420"]
 classifiers = [
@@ -11,11 +12,8 @@ classifiers = [
     "Environment :: Web Environment",
     "Framework :: FastAPI",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Security",
@@ -23,7 +21,8 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastapi[standard]>=0.129.0",
+    # 0.137.0 and 0.137.1 do not reveal the paths of included routers
+    "fastapi[standard]>=0.129.0,!=0.137.0,!=0.137.1",
     "pydantic>=2.12.5,<3.0.0",
     "pydantic-settings>=2.13.0",
     "redis>=7.2.0",
@@ -36,7 +35,7 @@ dev = [
     "pytest-asyncio>=1.3.0",
     "pytest-cov>=7.0.0",
     "httpx>=0.28.1",
-    "fakeredis>=2.34.0",
+    "fakeredis[lua]>=2.35.0",
     "time-machine>=3.2.0",
     "asgi-lifespan>=2.1.0",
     "mypy>=1.19.1",
@@ -59,8 +58,14 @@ Issues = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/issues"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.uv.sources]
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastapi_420"]
+
+[dependency-groups]
+dev = ["yang-fmt>=1.0.0"]
 
 [tool.ruff]
 target-version = "py314"
@@ -222,21 +227,3 @@ exclude_lines = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
 ]
-
-
-[tool.ty.src]
-include = ["src", "tests"]
-exclude = ["alembic/versions/**", ".venv/**"]
-respect-ignore-files = true
-
-[tool.ty.environment]
-python-version = "3.14"
-root = ["./src"]
-python = "./.venv"
-
-[tool.ty.rules]
-possibly-missing-attribute = "error"
-possibly-missing-import = "error"
-unused-ignore-comment = "warn"
-redundant-cast = "warn"
-undefined-reveal = "warn"

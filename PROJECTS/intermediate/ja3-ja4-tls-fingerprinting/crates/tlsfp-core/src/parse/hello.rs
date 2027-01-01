@@ -1,6 +1,8 @@
 // ©AngelaMos | 2026
 // hello.rs
 
+use std::borrow::Cow;
+
 use smallvec::SmallVec;
 
 use crate::error::Result;
@@ -148,16 +150,17 @@ impl<'pkt> ClientHello<'pkt> {
     }
 
     /// Returns the server name from the SNI extension, if a host name entry is
-    /// present.
+    /// present. Bytes that are not UTF-8 have no place in a host name, but one
+    /// that has them is still a name, so they are read as U+FFFD.
     #[must_use]
-    pub fn server_name(&self) -> Option<&'pkt str> {
+    pub fn server_name(&self) -> Option<Cow<'pkt, str>> {
         let ext = self.extension(extension::SERVER_NAME)?;
         let mut list = Reader::new(ext.data).sub_u16_vec().ok()?;
         while !list.is_empty() {
             let name_type = list.u8().ok()?;
             let name = list.take_u16_vec().ok()?;
             if name_type == 0 {
-                return core::str::from_utf8(name).ok();
+                return Some(String::from_utf8_lossy(name));
             }
         }
         None

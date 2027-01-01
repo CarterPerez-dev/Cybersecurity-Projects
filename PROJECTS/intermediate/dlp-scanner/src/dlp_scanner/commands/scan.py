@@ -4,19 +4,18 @@ scan.py
 """
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn, cast
 
 import typer
 
+from dlp_scanner.constants import VALID_FORMATS, OutputFormat
 
-FORMAT_HELP: str = ("Output format (console, json, sarif, csv)")
+
+FORMAT_HELP: str = (
+    "Output format (console, json, sarif, csv). "
+    "Default: console, or the one in the config file"
+)
 OUTPUT_HELP: str = "Write report to file"
-VALID_FORMATS: frozenset[str] = frozenset({
-    "console",
-    "json",
-    "sarif",
-    "csv",
-})
 
 
 def scan_file(
@@ -32,7 +31,7 @@ def scan_file(
             "-f",
             help = FORMAT_HELP,
         ),
-    ] = "console",
+    ] = "",
     output_file: Annotated[
         str,
         typer.Option(
@@ -61,7 +60,7 @@ def scan_db(
             "-f",
             help = FORMAT_HELP,
         ),
-    ] = "console",
+    ] = "",
     output_file: Annotated[
         str,
         typer.Option(
@@ -90,7 +89,7 @@ def scan_network(
             "-f",
             help = FORMAT_HELP,
         ),
-    ] = "console",
+    ] = "",
     output_file: Annotated[
         str,
         typer.Option(
@@ -131,39 +130,49 @@ def _run_scan(
     """
     Shared scan execution logic
     """
-    from dlp_scanner.config import (
-        ScanConfig,
-        load_config,
-    )
+    import structlog
+
+    from dlp_scanner.config import find_config, load_config
     from dlp_scanner.engine import ScanEngine
     from dlp_scanner.log import configure_logging
 
-    if output_format not in VALID_FORMATS:
-        typer.echo(
+    if output_format and output_format not in VALID_FORMATS:
+        fail(
             f"Invalid format: {output_format}. "
             f"Choose from: "
-            f"{', '.join(sorted(VALID_FORMATS))}",
-            err = True,
+            f"{', '.join(sorted(VALID_FORMATS))}"
         )
-        raise typer.Exit(code = 1)
 
     obj: dict[str, Any] = ctx.ensure_object(dict)
-    config_path: str = obj.get("config_path", "")
-    verbose: bool = obj.get("verbose", False)
+    config_option: str = obj.get("config_path", "")
+    config_path = Path(config_option) if config_option else find_config()
+    if config_path is not None and not config_path.exists():
+        fail(f"Config file not found: {config_path}")
 
-    if verbose:
-        configure_logging(level = "DEBUG")
-    elif output_format == "console":
-        configure_logging(level = "INFO")
-    else:
-        configure_logging(level = "WARNING")
+    try:
+        config = load_config(config_path)
+    except (OSError, TypeError, ValueError) as exc:
+        fail(f"Invalid config file {config_path}: {exc}")
 
-    cfg_path = Path(config_path) if config_path else None
-    config = load_config(cfg_path) if cfg_path and cfg_path.exists() else ScanConfig()
-
-    config.output.format = output_format
+    if output_format:
+        config.output.format = cast(OutputFormat, output_format)
     if output_file:
         config.output.output_file = output_file
+    if obj.get("verbose", False):
+        config.output.verbose = True
+
+    try:
+        configure_logging(
+            level = config.log_level,
+            json_output = config.logging.json_output,
+            log_file = config.logging.log_file,
+            colors = config.output.color,
+        )
+    except OSError as exc:
+        fail(f"Cannot write log file: {exc}")
+
+    if config_path is not None:
+        structlog.get_logger().info("config_loaded", path = str(config_path))
 
     engine = ScanEngine(config)
 
@@ -175,10 +184,10 @@ def _run_scan(
 
     result = scan_methods[scan_type](target)
 
-    if output_file:
-        engine.write_report(result, output_file)
-        typer.echo(f"Report written to {output_file}")
-    elif output_format == "console":
+    if config.output.output_file:
+        engine.write_report(result, config.output.output_file)
+        typer.echo(f"Report written to {config.output.output_file}")
+    elif config.output.format == "console":
         engine.display_console(result)
     else:
         output = engine.generate_report(result)
@@ -186,3 +195,11 @@ def _run_scan(
 
     if result.errors:
         raise typer.Exit(code = 1)
+
+
+def fail(message: str) -> NoReturn:
+    """
+    Print an error and exit with status 1
+    """
+    typer.echo(message, err = True)
+    raise typer.Exit(code = 1)

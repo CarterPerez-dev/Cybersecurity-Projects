@@ -14,9 +14,15 @@ from .config import (
     EBPF_DIR,
     MIN_KERNEL_MAJOR,
     MIN_KERNEL_MINOR,
+    POLL_TIMEOUT_MS,
+    RING_BUFFER_BYTES,
+    RING_CONTINUE,
+    RING_STOP,
     TracerType,
 )
 
+
+COMMON_FILE = "common.c"
 
 TRACER_FILES: dict[str,
                    str] = {
@@ -35,7 +41,7 @@ def check_privileges() -> None:
     if os.geteuid() != 0:
         sys.stderr.write(
             "Error: eBPF tracing requires root privileges.\n"
-            "Run with: sudo uv run ebpf-tracer\n"
+            "Run with: sudo .venv/bin/ebpf-tracer\n"
         )
         sys.exit(1)
 
@@ -70,6 +76,28 @@ def _resolve_tracers(
     return [tracer_type]
 
 
+def build_program(tracer_type: TracerType) -> str:
+    """
+    Join the shared code and the selected tracers into one C program
+    """
+    filenames = [COMMON_FILE]
+    filenames += [TRACER_FILES[name] for name in _resolve_tracers(tracer_type)]
+    return "\n".join((EBPF_DIR / name).read_text() for name in filenames)
+
+
+def compiler_flags() -> list[str]:
+    """
+    Give the C program its ring size and the identity of the tracer
+    """
+    pid_namespace = os.stat("/proc/self/ns/pid")
+    return [
+        f"-DRING_PAGES={RING_BUFFER_BYTES // os.sysconf('SC_PAGE_SIZE')}",
+        f"-DTRACER_TGID={os.getpid()}",
+        f"-DTRACER_PIDNS_DEV={pid_namespace.st_dev}",
+        f"-DTRACER_PIDNS_INO={pid_namespace.st_ino}",
+    ]
+
+
 class TracerLoader:
     """
     Loads and manages eBPF programs via BCC
@@ -83,31 +111,45 @@ class TracerLoader:
         """
         Initialize the loader with tracer selection
         """
-        self._bpf_objects: list[Any] = []
+        self._bpf: Any = None
         self._tracer_type = tracer_type
         self._callback = callback
         self._running = False
+        self._output_failure: BaseException | None = None
 
     def load(self) -> None:
         """
         Compile and load all selected eBPF programs
         """
-        from bcc import BPF  # type: ignore[import-untyped]
+        try:
+            from bcc import BPF  # type: ignore[import-untyped]
+        except ModuleNotFoundError:
+            sys.stderr.write(
+                "Error: The BCC Python bindings are not available here.\n"
+                "Install them with: ./install.sh\n"
+            )
+            sys.exit(1)
 
-        tracers = _resolve_tracers(self._tracer_type)
+        self._bpf = BPF(
+            text = build_program(self._tracer_type),
+            cflags = compiler_flags(),
+        )
+        self._bpf["events"].open_ring_buffer(self._deliver)
 
-        for name in tracers:
-            filename = TRACER_FILES[name]
-            src_path = EBPF_DIR / filename
-            c_text = src_path.read_text()
-
-            bpf = BPF(text = c_text)
-            bpf["events"].open_ring_buffer(self._callback)
-            self._bpf_objects.append(bpf)
+    def _deliver(self, ctx: Any, data: Any, size: int) -> int:
+        """
+        Pass on one record and tell libbpf whether to send the next
+        """
+        try:
+            self._callback(ctx, data, size)
+        except (OSError, SystemExit) as failure:
+            self._output_failure = failure
+            self._running = False
+        return RING_CONTINUE if self._running else RING_STOP
 
     def poll(self) -> None:
         """
-        Start polling all ring buffers for events
+        Start polling the ring buffer for events
         """
         self._running = True
         original_sigint = signal.getsignal(signal.SIGINT)
@@ -121,17 +163,19 @@ class TracerLoader:
 
         try:
             while self._running:
-                for bpf in self._bpf_objects:
-                    bpf.ring_buffer_poll(timeout = 100)
+                self._bpf.ring_buffer_poll(timeout = POLL_TIMEOUT_MS)
         finally:
             signal.signal(signal.SIGINT, original_sigint)
             signal.signal(signal.SIGTERM, original_sigterm)
             self.cleanup()
 
+        if self._output_failure is not None:
+            raise self._output_failure
+
     def cleanup(self) -> None:
         """
         Detach all eBPF programs and free resources
         """
-        for bpf in self._bpf_objects:
-            bpf.cleanup()
-        self._bpf_objects.clear()
+        if self._bpf is not None:
+            self._bpf.cleanup()
+            self._bpf = None

@@ -1,5 +1,5 @@
 # Ᾰenebris Load Balancing Test Configuration
-# This config tests all 3 load balancing algorithms
+# One upstream for each of the three strategies
 
 version: 1
 
@@ -10,6 +10,7 @@ listen:
 # Multiple backends for testing load balancing
 upstreams:
   - name: round-robin-backend
+    strategy: round_robin
     servers:
       - host: "127.0.0.1:8000"
         weight: 1
@@ -22,9 +23,23 @@ upstreams:
       interval: 10s
 
   - name: weighted-backend
+    strategy: weighted_round_robin
     servers:
       - host: "127.0.0.1:8000"
         weight: 5  # 5x more traffic
+      - host: "127.0.0.1:8001"
+        weight: 1
+      - host: "127.0.0.1:8002"
+        weight: 1
+    health_check:
+      path: /health
+      interval: 10s
+
+  - name: least-connections-backend
+    strategy: least_connections  # ignores the weights
+    servers:
+      - host: "127.0.0.1:8000"
+        weight: 1
       - host: "127.0.0.1:8001"
         weight: 1
       - host: "127.0.0.1:8002"
@@ -42,3 +57,6 @@ routes:
 
       - path: /weighted
         upstream: weighted-backend
+
+      - path: /least
+        upstream: least-connections-backend

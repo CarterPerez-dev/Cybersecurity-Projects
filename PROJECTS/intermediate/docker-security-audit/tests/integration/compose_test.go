@@ -22,8 +22,7 @@ detected
   TestComposeAnalyzer_BadSecrets - AWS, database, and API keys in
 environment
   TestComposeAnalyzer_BadNoLimits - missing memory, CPU, and PIDs limits
-  TestComposeAnalyzer_GoodProduction - clean file produces no CRITICAL
-findings
+  TestComposeAnalyzer_GoodProduction - clean file produces no findings
   TestComposeAnalyzer_AllFiles - table-driven coverage across all fixtures
 
 Connects to:
@@ -61,7 +60,7 @@ func TestComposeAnalyzer_BadDockerSocket(t *testing.T) {
 	t.Run("detects privileged mode", func(t *testing.T) {
 		hasPrivileged := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.4" {
+			if f.RuleID == "CIS-5.5" {
 				hasPrivileged = true
 				assert.Equal(t, finding.SeverityCritical, f.Severity)
 				break
@@ -73,7 +72,7 @@ func TestComposeAnalyzer_BadDockerSocket(t *testing.T) {
 	t.Run("detects docker socket mount", func(t *testing.T) {
 		hasDockerSocket := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.31" {
+			if f.RuleID == "CIS-5.32" {
 				hasDockerSocket = true
 				assert.Equal(t, finding.SeverityCritical, f.Severity)
 				break
@@ -101,7 +100,7 @@ func TestComposeAnalyzer_BadDockerSocket(t *testing.T) {
 	t.Run("detects host network mode", func(t *testing.T) {
 		hasHostNet := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.9" {
+			if f.RuleID == "CIS-5.10" {
 				hasHostNet = true
 				assert.Equal(t, finding.SeverityHigh, f.Severity)
 				break
@@ -166,7 +165,7 @@ func TestComposeAnalyzer_BadPrivileged(t *testing.T) {
 	t.Run("detects privileged container", func(t *testing.T) {
 		hasPrivileged := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.4" {
+			if f.RuleID == "CIS-5.5" {
 				hasPrivileged = true
 				break
 			}
@@ -177,7 +176,7 @@ func TestComposeAnalyzer_BadPrivileged(t *testing.T) {
 	t.Run("detects pid host mode", func(t *testing.T) {
 		hasPidHost := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.15" {
+			if f.RuleID == "CIS-5.16" {
 				hasPidHost = true
 				assert.Equal(t, finding.SeverityHigh, f.Severity)
 				break
@@ -189,7 +188,7 @@ func TestComposeAnalyzer_BadPrivileged(t *testing.T) {
 	t.Run("detects ipc host mode", func(t *testing.T) {
 		hasIpcHost := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.16" {
+			if f.RuleID == "CIS-5.17" {
 				hasIpcHost = true
 				assert.Equal(t, finding.SeverityHigh, f.Severity)
 				break
@@ -201,7 +200,7 @@ func TestComposeAnalyzer_BadPrivileged(t *testing.T) {
 	t.Run("detects sensitive filesystem mounts", func(t *testing.T) {
 		hasSensitiveMounts := 0
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.5" {
+			if f.RuleID == "CIS-5.6" {
 				hasSensitiveMounts++
 			}
 		}
@@ -292,7 +291,7 @@ func TestComposeAnalyzer_BadMounts(t *testing.T) {
 		hasDockerSocket := false
 		hasContainerdSocket := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.31" {
+			if f.RuleID == "CIS-5.32" {
 				if containsIgnoreCase(f.Title, "docker.sock") ||
 					containsIgnoreCase(f.Description, "docker.sock") {
 					hasDockerSocket = true
@@ -304,8 +303,12 @@ func TestComposeAnalyzer_BadMounts(t *testing.T) {
 				hasContainerdSocket = true
 			}
 		}
-		assert.True(t, hasDockerSocket || hasContainerdSocket,
-			"Should detect at least one container runtime socket mount")
+		assert.True(t, hasDockerSocket, "Should detect the Docker socket")
+		assert.True(
+			t,
+			hasContainerdSocket,
+			"Should detect the containerd socket",
+		)
 	})
 
 	t.Run("detects system config directories", func(t *testing.T) {
@@ -463,7 +466,7 @@ func TestComposeAnalyzer_BadNoLimits(t *testing.T) {
 	t.Run("detects missing memory limit", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.10" {
+			if f.RuleID == "CIS-5.11" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -475,7 +478,7 @@ func TestComposeAnalyzer_BadNoLimits(t *testing.T) {
 	t.Run("detects missing CPU limit", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.11" {
+			if f.RuleID == "CIS-5.12" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -487,7 +490,7 @@ func TestComposeAnalyzer_BadNoLimits(t *testing.T) {
 	t.Run("detects missing PIDs limit", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.28" {
+			if f.RuleID == "CIS-5.29" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -510,7 +513,7 @@ func TestComposeAnalyzer_BadNoLimits(t *testing.T) {
 	t.Run("detects no read-only filesystem", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.12" {
+			if f.RuleID == "CIS-5.13" {
 				found = true
 				break
 			}
@@ -532,55 +535,7 @@ func TestComposeAnalyzer_GoodProduction(t *testing.T) {
 	findings, err := a.Analyze(ctx)
 	require.NoError(t, err)
 
-	t.Run("has no critical findings", func(t *testing.T) {
-		assert.False(
-			t,
-			findings.HasSeverityAtOrAbove(finding.SeverityCritical),
-			"Production compose should have no CRITICAL findings",
-		)
-	})
-
-	t.Run("has minimal high findings", func(t *testing.T) {
-		highCount := 0
-		for _, f := range findings {
-			if f.Severity >= finding.SeverityHigh {
-				highCount++
-			}
-		}
-		assert.LessOrEqual(t, highCount, 2,
-			"Production compose should have minimal HIGH findings")
-	})
-
-	t.Run("no privileged containers", func(t *testing.T) {
-		hasPrivileged := false
-		for _, f := range findings {
-			if f.RuleID == "CIS-5.4" {
-				hasPrivileged = true
-			}
-		}
-		assert.False(t, hasPrivileged, "Should NOT have privileged finding")
-	})
-
-	t.Run("no docker socket mounts", func(t *testing.T) {
-		hasSocket := false
-		for _, f := range findings {
-			if f.RuleID == "CIS-5.31" {
-				hasSocket = true
-			}
-		}
-		assert.False(t, hasSocket, "Should NOT have docker socket mount")
-	})
-
-	t.Run("no hardcoded secrets", func(t *testing.T) {
-		secretsCount := 0
-		for _, f := range findings {
-			if containsIgnoreCase(f.Title, "secret") &&
-				f.Severity >= finding.SeverityHigh {
-				secretsCount++
-			}
-		}
-		assert.Equal(t, 0, secretsCount, "Should have no hardcoded secrets")
-	})
+	assertNoFindings(t, findings)
 }
 
 func TestComposeAnalyzer_AllFiles(t *testing.T) {
@@ -599,9 +554,9 @@ func TestComposeAnalyzer_AllFiles(t *testing.T) {
 			wantHigh:     true,
 			minFindings:  8,
 			specificFindings: []string{
-				"CIS-5.4",
-				"CIS-5.31",
-				"CIS-5.9",
+				"CIS-5.5",
+				"CIS-5.32",
+				"CIS-5.10",
 			},
 		},
 		{
@@ -611,9 +566,9 @@ func TestComposeAnalyzer_AllFiles(t *testing.T) {
 			wantHigh:     true,
 			minFindings:  5,
 			specificFindings: []string{
-				"CIS-5.4",
-				"CIS-5.15",
+				"CIS-5.5",
 				"CIS-5.16",
+				"CIS-5.17",
 			},
 		},
 		{
@@ -623,7 +578,7 @@ func TestComposeAnalyzer_AllFiles(t *testing.T) {
 			wantHigh:     true,
 			minFindings:  6,
 			specificFindings: []string{
-				"CIS-5.3",
+				"CIS-5.4",
 			},
 		},
 		{
@@ -654,28 +609,22 @@ func TestComposeAnalyzer_AllFiles(t *testing.T) {
 			findings, err := a.Analyze(ctx)
 			require.NoError(t, err, "Analyze should not return error")
 
-			if tc.wantCritical {
-				assert.True(
-					t,
-					findings.HasSeverityAtOrAbove(finding.SeverityCritical),
-					"Should have CRITICAL findings",
-				)
-			} else {
-				assert.False(
-					t,
-					findings.HasSeverityAtOrAbove(finding.SeverityCritical),
-					"Should NOT have CRITICAL findings",
-				)
-			}
+			assert.Equal(
+				t,
+				tc.wantCritical,
+				findings.HasSeverityAtOrAbove(finding.SeverityCritical),
+				"CRITICAL findings",
+			)
+			assert.Equal(
+				t,
+				tc.wantHigh,
+				findings.HasSeverityAtOrAbove(finding.SeverityHigh),
+				"HIGH or CRITICAL findings",
+			)
 
-			if tc.wantHigh {
-				assert.True(
-					t,
-					findings.HasSeverityAtOrAbove(finding.SeverityHigh),
-					"Should have HIGH findings",
-				)
+			if tc.minFindings == 0 {
+				assertNoFindings(t, findings)
 			}
-
 			assert.GreaterOrEqual(t, len(findings), tc.minFindings,
 				"Should have at least %d findings", tc.minFindings)
 

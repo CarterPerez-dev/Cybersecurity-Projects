@@ -37,7 +37,7 @@ mkdir build && cd build && cmake .. && make
 
 ### SSH Discovery
 
-Async TCP scan against scanme.nmap.org with verbose service mapping showing OPEN/CLOSED/FILTERED states across the SSH well-known port range
+Async TCP scan of a Debian server: SSH is open and sends its banner, a firewall drops port 25, and the rest is closed
 
 ![SSH Discovery](assets/scan-low.png)
 

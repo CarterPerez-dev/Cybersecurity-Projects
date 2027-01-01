@@ -20,34 +20,45 @@ var (
 var rootCmd = &cobra.Command{
 	Use:          "nadezhda",
 	Short:        "Security news and CVE aggregation engine",
-	Long:         "Nadezhda aggregates cybersecurity news, enriches CVEs with NVD, CISA KEV, and EPSS intelligence, clusters stories across outlets, and ranks what matters.",
+	Long:         "Nadezhda aggregates cybersecurity news, enriches CVEs with CVE Program, CISA KEV, and EPSS intelligence, clusters stories across outlets, and ranks what matters.",
 	SilenceUsage: true,
 }
 
 func init() {
 	rootCmd.PersistentFlags().StringVar(&flagConfig, "config", "", "path to config.yaml (optional)")
-	rootCmd.PersistentFlags().StringVar(&flagDB, "db", "", "override database path")
+	rootCmd.PersistentFlags().StringVar(&flagDB, "db", "", "database path (default nadezhda/nadezhda.db in $XDG_DATA_HOME or ~/.local/share)")
 }
 
 func loadConfig() (config.Config, error) {
-	if err := setup.Load(); err != nil {
-		return config.Config{}, err
-	}
-	cfg, err := config.Load(flagConfig)
+	saved, err := setup.Load()
 	if err != nil {
 		return config.Config{}, err
 	}
+	base := config.Default()
+	chooseAI(&base.AI, saved.Provider, saved.QwenURL)
+
+	cfg, err := config.Load(flagConfig, base)
+	if err != nil {
+		return config.Config{}, err
+	}
+	chooseAI(&cfg.AI, os.Getenv(setup.EnvProvider), os.Getenv(setup.EnvQwenURL))
 	if flagDB != "" {
 		cfg.DBPath = flagDB
 	}
-	if p := os.Getenv(setup.EnvProvider); p != "" {
-		cfg.AI.Enabled = true
-		cfg.AI.Provider = p
+	if cfg.DBPath == "" {
+		cfg.DBPath, err = setup.DatabasePath()
 	}
-	if u := os.Getenv(setup.EnvQwenURL); u != "" {
-		cfg.AI.Qwen.BaseURL = u
+	return cfg, err
+}
+
+func chooseAI(cfg *config.AI, provider, qwenURL string) {
+	if provider != "" {
+		cfg.Enabled = true
+		cfg.Provider = provider
 	}
-	return cfg, nil
+	if qwenURL != "" {
+		cfg.Qwen.BaseURL = qwenURL
+	}
 }
 
 func isInteractive(cmd *cobra.Command) bool {

@@ -4,6 +4,8 @@
 package recipes_test
 
 import (
+	"hash/crc32"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -35,10 +37,56 @@ func TestGitHubRecipe_TokenMatchesGhpFormat(t *testing.T) {
 	byKey := linesByKey(t, lines)
 	require.Regexp(
 		t,
-		`^ghp_[A-Za-z0-9]{42}$`,
+		`^ghp_[A-Za-z0-9]{36}$`,
 		byKey["GITHUB_TOKEN"].Value,
-		"GITHUB_TOKEN must match ghp_ + 36 base62 body + 6 base62 checksum = 42 trailing chars",
 	)
+}
+
+func fromBase62(t *testing.T, digits string) int64 {
+	t.Helper()
+	const order = "0123456789" +
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZ" +
+		"abcdefghijklmnopqrstuvwxyz"
+	var n int64
+	for _, d := range digits {
+		value := strings.IndexRune(order, d)
+		require.GreaterOrEqual(t, value, 0)
+		n = n*int64(len(order)) + int64(value)
+	}
+	return n
+}
+
+func crc32Of(body string) int64 {
+	return int64(crc32.ChecksumIEEE([]byte(body)))
+}
+
+func TestGitHubRecipe_TokenEndsInItsOwnChecksum(t *testing.T) {
+	const (
+		publishedBody     = "zQWBuTSOoRi4A9spHcVY5ncnsDkxkJ"
+		publishedChecksum = "0mLq17"
+
+		bodyStart = len("ghp_")
+		bodyEnd   = bodyStart + len(publishedBody)
+		samples   = 50
+	)
+	require.Equal(
+		t,
+		crc32Of(publishedBody),
+		fromBase62(t, publishedChecksum),
+		"the check has to agree with a token GitHub issued",
+	)
+
+	for range samples {
+		byKey := linesByKey(t, recipes.GitHub{}.Generate())
+		token := byKey["GITHUB_TOKEN"].Value
+		require.Equal(
+			t,
+			crc32Of(token[bodyStart:bodyEnd]),
+			fromBase62(t, token[bodyEnd:]),
+			"anyone can check this offline: %s",
+			token,
+		)
+	}
 }
 
 func TestGitHubRecipe_DeployKeyIsBase64Like(t *testing.T) {

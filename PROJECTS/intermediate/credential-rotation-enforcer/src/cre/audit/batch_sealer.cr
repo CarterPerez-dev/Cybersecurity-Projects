@@ -3,6 +3,7 @@
 # batch_sealer.cr
 # ===================
 
+require "log"
 require "uuid"
 require "./merkle"
 require "./signing"
@@ -11,6 +12,13 @@ require "../persistence/repos"
 
 module CRE::Audit
   class BatchSealer
+    Log = ::Log.for("cre.batch_sealer")
+
+    FIRST_KEY_VERSION = 1
+
+    # Has to be the event type under which AuditSubscriber records a seal.
+    SEAL_RECORD = "audit.batch.sealed"
+
     def initialize(
       @persistence : Persistence::Persistence,
       @signer : Signing::Ed25519Signer,
@@ -18,32 +26,28 @@ module CRE::Audit
     end
 
     def seal_pending : Persistence::AuditBatch?
-      latest = @persistence.audit.latest_seq
-      last_end = @persistence.audit.last_sealed_seq
-      return nil if latest <= last_end
+      @persistence.audit.exclusively do |audit|
+        previous = audit.last_batch
+        start_seq = previous ? previous.end_seq + 1 : 1_i64
+        end_seq = audit.latest_seq
+        entries = audit.range(start_seq, end_seq)
+        # Every seal is recorded in the log as well. Sealing that record alone would write another
+        # one, and an idle daemon would go on like that for ever.
+        next if entries.all?(&.event_type.==(SEAL_RECORD))
 
-      start_seq = last_end + 1
-      end_seq = latest
-      entries = @persistence.audit.range(start_seq, end_seq)
-      return nil if entries.empty?
-
-      leaves = entries.map(&.content_hash)
-      root = Merkle.root(leaves)
-
-      msg = pack_message(start_seq, end_seq, root)
-      sig = @signer.sign(msg)
-
-      batch = Persistence::AuditBatch.new(
-        id: UUID.random,
-        start_seq: start_seq,
-        end_seq: end_seq,
-        merkle_root: root,
-        signature: sig,
-        signing_key_version: @signer.version,
-        sealed_at: Time.utc,
-      )
-      @persistence.audit.insert_batch(batch)
-      batch
+        root = Merkle.root(entries.map(&.content_hash))
+        batch = Persistence::AuditBatch.new(
+          id: UUID.random,
+          start_seq: start_seq,
+          end_seq: end_seq,
+          merkle_root: root,
+          signature: @signer.sign(BatchSealer.pack_message(start_seq, end_seq, root)),
+          signing_key_version: key_version_after(previous),
+          sealed_at: Time.utc,
+        )
+        audit.insert_batch(batch)
+        batch
+      end
     end
 
     def self.pack_message(start_seq : Int64, end_seq : Int64, root : Bytes) : Bytes
@@ -54,8 +58,15 @@ module CRE::Audit
       io.to_slice
     end
 
-    private def pack_message(start_seq : Int64, end_seq : Int64, root : Bytes) : Bytes
-      BatchSealer.pack_message(start_seq, end_seq, root)
+    private def key_version_after(previous : Persistence::AuditBatch?) : Int32
+      return FIRST_KEY_VERSION if previous.nil?
+
+      message = BatchSealer.pack_message(previous.start_seq, previous.end_seq, previous.merkle_root)
+      same_key = Signing::Ed25519Verifier.new(@signer.public_key).verify(message, previous.signature)
+      return previous.signing_key_version if same_key
+
+      Log.warn { "the last batch does not verify under the current signing key, so this one counts as signed with key #{previous.signing_key_version + 1}; checking the log takes the public key of each" }
+      previous.signing_key_version + 1
     end
   end
 end

@@ -135,7 +135,7 @@ test "findPrimitiveRoot returns a generator that walks the whole group" {
     const primes = [_]u64{ 7, 257, 65537, 1009 };
     for (primes) |p| {
         const g = findPrimitiveRoot(p, rand);
-        var seen = [_]bool{false} ** 65537;
+        var seen: [65537]bool = @splat(false);
         var cur: u64 = 1;
         var k: u64 = 0;
         while (k < p - 1) : (k += 1) {

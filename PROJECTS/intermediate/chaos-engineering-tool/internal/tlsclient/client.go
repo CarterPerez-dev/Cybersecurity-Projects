@@ -116,7 +116,8 @@ type Decision struct {
 	Reason string
 
 	// Accepting WITHOUT asking is a different finding from asking and being
-	// satisfied, and only these two fields separate them.
+	// satisfied, and only these two fields separate them. A policy in the peer
+	// callback can report an error and nothing else, so it leaves both unset.
 	AskedCRL  bool
 	AskedOCSP bool
 
@@ -135,6 +136,18 @@ func (c *Client) Decide(
 		return Decision{Reason: reasonHandshake + err.Error()}
 	}
 
+	// This one's checks are inside the handshake, or were left out of it.
+	if c.mode == PolicyInPeerCallback {
+		return Decision{Accepted: true, Resumed: state.DidResume}
+	}
+
+	return c.judge(ctx, state)
+}
+
+func (c *Client) judge(
+	ctx context.Context,
+	state tls.ConnectionState,
+) Decision {
 	if len(state.PeerCertificates) == 0 {
 		return Decision{Reason: reasonNoChain}
 	}
@@ -147,6 +160,24 @@ func (c *Client) Decide(
 	}
 
 	return c.revocation(ctx, leaf, issuer, state)
+}
+
+// judgeInCallback has the signature crypto/tls gives this hook: certificates
+// in and an error out. There is no staple to read, so the responder is asked,
+// and no context, so the client's own timeout is what bounds that.
+func (c *Client) judgeInCallback(
+	_ [][]byte,
+	chains [][]*x509.Certificate,
+) error {
+	decision := c.judge(context.Background(), tls.ConnectionState{
+		PeerCertificates: chains[0],
+		VerifiedChains:   chains,
+	})
+	if !decision.Accepted {
+		return errors.New(decision.Reason)
+	}
+
+	return nil
 }
 
 func (c *Client) handshake(
@@ -238,6 +269,10 @@ func (c *Client) tlsConfig() *tls.Config {
 		cfg.VerifyPeerCertificate = c.verifyAgainstPresented
 
 		return cfg
+	}
+
+	if c.mode == PolicyInPeerCallback {
+		cfg.VerifyPeerCertificate = c.judgeInCallback
 	}
 
 	return cfg

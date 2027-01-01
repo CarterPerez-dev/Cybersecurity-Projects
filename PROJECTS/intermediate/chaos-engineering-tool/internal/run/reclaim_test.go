@@ -17,10 +17,9 @@ import (
 
 // A fault on another daemon is left alone AND left outstanding.
 //
-// Without this, reclaiming against a second daemon found no such container,
-// read that as "the target is gone so the fault went with it", and wrote
-// REVERTED. The container on the first daemon stayed paused, and no later sweep
-// would ever look at it again because the journal said it was settled — an
+// From the second daemon it looks like a target that is gone and took its fault
+// along. Settling the record as REVERTED on that would leave the container on
+// the first one paused, and no later sweep would look at it again — an
 // irreversible loss of the only record that the fault exists.
 func TestASweepWillNotSettleAFaultFromAnotherDaemon(t *testing.T) {
 	cases := []struct {

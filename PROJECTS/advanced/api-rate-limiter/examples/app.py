@@ -2,33 +2,51 @@
 ⒸAngelaMos | 2025
 app.py
 
-Example FastAPI app demonstrating all three rate limiting patterns
+Example FastAPI app that limits routes by middleware, by decorator and
+by dependency
 
-Shows how to wire up fastapi-420 in a real application. Uses
+Shows how to wire up fastapi-420 in a real application.
+RateLimitMiddleware gives every route a blanket limit, so a route that
+nobody thought about has one as well. On top of that come
 ScopedRateLimiter for auth endpoints with strict brute-force
 protection, the @limiter.limit() decorator for public endpoints,
 and RateLimitDep dependency injection for one-off limits. Includes
 lifespan setup with init()/close() and Redis storage configuration.
-Defines 12 routes across auth, public, and user endpoint groups.
+Defines 12 routes across auth, public, user, and admin endpoint
+groups, plus a health check.
+
+No proxy runs in front of this app, so uvicorn must not read proxy
+headers. By default it takes the client address from X-Forwarded-For
+for requests from the same machine, and then anyone who tries the app
+locally gets a new limit with every made-up header.
+
+A mistake in a limit of the middleware shows when the server starts
+the app. By default uvicorn takes that error for an app without a
+lifespan and starts anyway, so the lifespan is set to "on".
 
 Connects to:
-  __init__.py - imports RateLimiter, settings, ScopedRateLimiter
+  __init__.py - imports RateLimiter, settings, ScopedRateLimiter,
+    RateLimitMiddleware
   types.py - imports Algorithm, FingerprintLevel
 """
 
 from __future__ import annotations
 
+import os
 import uvicorn
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import (
     Depends,
     FastAPI,
+    Form,
     Request,
 )
 from fastapi_420 import (
     RateLimiter,
     RateLimiterSettings,
+    RateLimitMiddleware,
     ScopedRateLimiter,
     FingerprintSettings,
     StorageSettings,
@@ -38,14 +56,16 @@ from fastapi_420 import (
 from fastapi_420.types import Algorithm, FingerprintLevel
 
 
+APP_PORT = int(os.environ.get("APP_PORT", "42042"))
+REDIS_PORT = os.environ.get("REDIS_PORT", "6767")
+
 storage_settings = StorageSettings(
-    REDIS_URL = "redis://localhost:6767/0",
+    REDIS_URL = f"redis://localhost:{REDIS_PORT}/0",
     MEMORY_MAX_KEYS = 50_000,
 )
 
 fingerprint_settings = FingerprintSettings(
     LEVEL = FingerprintLevel.NORMAL,
-    TRUST_X_FORWARDED_FOR = True,
 )
 
 settings = RateLimiterSettings(
@@ -63,6 +83,9 @@ limiter = RateLimiter(settings = settings)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """
+    Start the limiter with the app and close it at shutdown
+    """
     await limiter.init()
     set_global_limiter(limiter)
     yield
@@ -73,6 +96,13 @@ app = FastAPI(
     title = "Rate Limited API",
     description = "Example API demonstrating fastapi_420 rate limiting",
     lifespan = lifespan,
+)
+
+app.add_middleware(
+    RateLimitMiddleware,
+    limiter = limiter,
+    default_limit = "200/minute",
+    path_limits = {"/admin": "30/minute"},
 )
 
 auth_limiter = ScopedRateLimiter(
@@ -89,12 +119,6 @@ auth_limiter = ScopedRateLimiter(
     },
 )
 
-public_limiter = ScopedRateLimiter(
-    prefix = "/public",
-    default_rules = ["100/minute",
-                     "1000/hour"],
-)
-
 user_limiter = ScopedRateLimiter(
     prefix = "/api",
     default_rules = ["60/minute",
@@ -107,7 +131,12 @@ user_limiter = ScopedRateLimiter(
 
 
 @app.post("/auth/login", dependencies = [Depends(auth_limiter)])
-async def login(username: str, password: str):
+async def login(
+    username: Annotated[str,
+                        Form()],
+    password: Annotated[str,
+                        Form()],
+):
     """
     Strict rate limit: 3/minute, 10/hour
     Prevents brute force attacks
@@ -116,7 +145,14 @@ async def login(username: str, password: str):
 
 
 @app.post("/auth/register", dependencies = [Depends(auth_limiter)])
-async def register(username: str, email: str, password: str):
+async def register(
+    username: Annotated[str,
+                        Form()],
+    email: Annotated[str,
+                     Form()],
+    password: Annotated[str,
+                        Form()],
+):
     """
     Very strict: 2/minute, 5/hour
     Prevents mass account creation
@@ -125,7 +161,7 @@ async def register(username: str, email: str, password: str):
 
 
 @app.post("/auth/forgot-password", dependencies = [Depends(auth_limiter)])
-async def forgot_password(email: str):
+async def forgot_password(email: Annotated[str, Form()]):
     """
     Very strict: 2/minute, 5/hour
     Prevents email bombing
@@ -155,7 +191,7 @@ async def search(request: Request, q: str):
 @app.get("/api/me", dependencies = [Depends(user_limiter)])
 async def get_current_user():
     """
-    Standard user endpoint: 60/minute
+    Standard user endpoint: 60/minute, shared with /api/dashboard
     """
     return {"user_id": 123, "username": "johndoe"}
 
@@ -166,7 +202,7 @@ async def get_current_user():
 )
 async def dashboard():
     """
-    Standard user endpoint: 60/minute
+    Standard user endpoint: 60/minute, shared with /api/me
     """
     return {"stats": {"visits": 1000, "conversions": 50}}
 
@@ -202,8 +238,8 @@ async def get_settings():
 @app.get("/admin/users")
 async def admin_list_users():
     """
-    No rate limit for admin endpoints
-    In production you would add auth middleware
+    No limit of its own, so the middleware applies its 30/minute for /admin
+    In production you would add authentication
     """
     return {"users": [{"id": 1, "username": "admin"}]}
 
@@ -211,7 +247,7 @@ async def admin_list_users():
 @app.get("/admin/stats")
 async def admin_stats():
     """
-    No rate limit
+    Limited by the middleware as well, with a budget of its own
     """
     return {"total_users": 10000, "active_today": 500}
 
@@ -219,7 +255,7 @@ async def admin_stats():
 @app.get("/health")
 async def health():
     """
-    Health check, excluded from rate limiting by default
+    Health check, which the middleware leaves alone by default
     """
     storage_healthy = await limiter._storage.health_check(
     ) if limiter._storage else False
@@ -231,4 +267,10 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host = "0.0.0.0", port = 8000)
+    uvicorn.run(
+        app,
+        host = "127.0.0.1",
+        port = APP_PORT,
+        lifespan = "on",
+        proxy_headers = False,
+    )

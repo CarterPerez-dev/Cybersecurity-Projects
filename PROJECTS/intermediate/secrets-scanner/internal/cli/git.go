@@ -7,22 +7,24 @@ git.go
 Implements "portia git [repo-path]" which scans commit history (or only staged
 changes with --staged) for leaked secrets. Accepts --branch, --since, --depth,
 and --staged flags, merging them with values from the loaded config. Delegates
-to executeScan in scan.go once the Git source is constructed.
+to executeScan in scan.go once the Git source is constructed. The path may be
+any directory inside of the repository.
 
 Connects to:
-  cli/root.go - registered as gitCmd via rootCmd.AddCommand
-  cli/scan.go - calls executeScan() and applyRuleConfig()
+  cli/root.go - registered as gitCmd via rootCmd.AddCommand, calls unlessSet()
+  cli/scan.go - calls executeScan() and newRegistry()
   source/git.go - constructs NewGit() source
-  rules/registry.go - calls NewRegistry() and RegisterBuiltins()
   ui/banner.go - calls PrintBanner() at scan start
 */
 
 package cli
 
 import (
+	"fmt"
+	"os"
+
 	"github.com/spf13/cobra"
 
-	"github.com/CarterPerez-dev/portia/internal/rules"
 	"github.com/CarterPerez-dev/portia/internal/source"
 	"github.com/CarterPerez-dev/portia/internal/ui"
 )
@@ -35,10 +37,11 @@ var (
 )
 
 var gitCmd = &cobra.Command{
-	Use:   "git [repo-path]",
-	Short: "Scan git repository history for secrets",
-	Args:  cobra.MaximumNArgs(1),
-	RunE:  runGit,
+	Use:     "git [repo-path]",
+	Short:   "Scan git repository history for secrets",
+	Args:    cobra.MaximumNArgs(1),
+	PreRunE: initConfig,
+	RunE:    runGit,
 }
 
 func init() {
@@ -66,17 +69,17 @@ func runGit(cmd *cobra.Command, args []string) error {
 		path = args[0]
 	}
 
-	ui.PrintBanner()
+	ui.PrintBanner(os.Stderr)
 
-	reg := rules.NewRegistry()
-	rules.RegisterBuiltins(reg)
-	applyRuleConfig(reg)
-
-	if gitSince == "" && cfg != nil && cfg.Scan.Since != "" {
-		gitSince = cfg.Scan.Since
+	reg, err := newRegistry()
+	if err != nil {
+		return err
 	}
-	if gitDepth == 0 && cfg != nil && cfg.Scan.Depth > 0 {
-		gitDepth = cfg.Scan.Depth
+
+	unlessSet(cmd, "since", &gitSince, cfg.Scan.Since)
+	unlessSet(cmd, "depth", &gitDepth, cfg.Scan.Depth)
+	if gitDepth < 0 {
+		return fmt.Errorf("depth: %d is negative", gitDepth)
 	}
 
 	src := source.NewGit(

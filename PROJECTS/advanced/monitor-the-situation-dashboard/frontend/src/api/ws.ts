@@ -24,6 +24,7 @@ export interface CreateDashboardWSOpts {
   driver: () => WSDriver
   topics: string[]
   onEvent?: (ev: WSEvent) => void
+  onReconnect?: () => void
   backoff?: BackoffConfig
 }
 
@@ -34,19 +35,28 @@ const DEFAULT_BACKOFF: BackoffConfig = {
 
 interface DashboardWS {
   connect: () => void
+  hold: () => void
   setReady: () => void
   disconnect: () => void
 }
 
 const INIT_OP = '{"op":"init"}'
 
+// A restarted backend loses every client at the same moment. Random delays
+// keep them from coming back, and loading everything again, all at once.
+function withJitter(delayMs: number): number {
+  return (delayMs * (1 + Math.random())) / 2
+}
+
 export function createDashboardWS(opts: CreateDashboardWSOpts): DashboardWS {
   const backoff = opts.backoff ?? DEFAULT_BACKOFF
   const onEvent = opts.onEvent ?? (() => undefined)
+  const onReconnect = opts.onReconnect ?? (() => undefined)
 
   let driver: WSDriver | null = null
   let ready = false
   let opened = false
+  let interrupted = false
   let closed = false
   let buffer: WSEvent[] = []
   let nextDelay = backoff.initialMs
@@ -67,6 +77,8 @@ export function createDashboardWS(opts: CreateDashboardWSOpts): DashboardWS {
       nextDelay = backoff.initialMs
       opened = true
       sendInitIfReady()
+      if (interrupted) onReconnect()
+      interrupted = false
     }
     d.onMessage = (data) => {
       let parsed: WSEvent
@@ -85,15 +97,18 @@ export function createDashboardWS(opts: CreateDashboardWSOpts): DashboardWS {
       driver = null
       opened = false
       if (closed) return
-      const delay = nextDelay
+      interrupted = true
+      reconnectTimer = setTimeout(attach, withJitter(nextDelay))
       nextDelay = Math.min(nextDelay * 2, backoff.maxMs)
-      reconnectTimer = setTimeout(attach, delay)
     }
   }
 
   return {
     connect() {
       attach()
+    },
+    hold() {
+      ready = false
     },
     setReady() {
       ready = true

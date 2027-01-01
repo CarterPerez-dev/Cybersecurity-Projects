@@ -8,7 +8,9 @@ Systemd generators run very early in boot, before logging starts,
 and produce unit files dynamically. Any executable placed in a
 generator directory runs as root with minimal audit trail. Flags
 all executables found, with elevated severity for world-writable
-files or recent modifications.
+files or recent modifications. Matches the lines of generators that are
+scripts. ELF files are left out, because the patterns describe text and
+turn up by chance in machine code.
 
 MITRE ATT&CK:
   T1543.002 - Create or Modify System Process: Systemd Service
@@ -29,14 +31,14 @@ const (
 
 var generatorDirs = []string{
 	"/etc/systemd/system-generators",
-	"/usr/local/lib/systemd/system-generators",
-	"/lib/systemd/system-generators",
-	"/usr/lib/systemd/system-generators",
 	"/run/systemd/system-generators",
+	"/usr/local/lib/systemd/system-generators",
+	"/usr/lib/systemd/system-generators",
+	"/lib/systemd/system-generators",
 	"/etc/systemd/user-generators",
+	"/run/systemd/user-generators",
 	"/usr/local/lib/systemd/user-generators",
 	"/usr/lib/systemd/user-generators",
-	"/run/systemd/user-generators",
 }
 
 func init() {
@@ -50,30 +52,35 @@ func (g *GeneratorScanner) Name() string {
 }
 
 func (g *GeneratorScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	for _, dir := range generatorDirs {
-		resolved := ResolveRoot(root, dir)
-		for _, path := range ListFiles(resolved) {
+	for _, dir := range root.Distinct(generatorDirs) {
+		for _, path := range root.ListFiles(dir) {
 			findings = append(findings, types.Finding{
 				Scanner:  generatorScannerName,
 				Severity: types.SeverityMedium,
 				Title:    "Systemd generator executable found",
 				Path:     path,
-				Evidence: "Generators run as root early in boot before logging",
-				MITRE:    mitreGenerator,
+				Evidence: withChecksum(
+					root, path,
+					"Generators run as root early in boot before logging",
+				),
+				MITRE: mitreGenerator,
 			})
 
-			findings = append(
-				findings,
-				ScanFileForPatterns(
-					path, generatorScannerName, mitreGenerator,
-				)...,
-			)
+			if !root.IsELF(path) {
+				findings = append(
+					findings,
+					ScanFileForPatterns(
+						root, path,
+						generatorScannerName, mitreGenerator,
+					)...,
+				)
+			}
 
-			if IsWorldWritable(path) {
+			if root.IsWorldWritable(path) {
 				findings = append(findings, types.Finding{
 					Scanner:  generatorScannerName,
 					Severity: types.SeverityHigh,
@@ -84,14 +91,17 @@ func (g *GeneratorScanner) Scan(
 				})
 			}
 
-			if ModifiedWithin(path, 24*time.Hour) {
+			if root.ModifiedWithin(path, 24*time.Hour) {
 				findings = append(findings, types.Finding{
 					Scanner:  generatorScannerName,
 					Severity: types.SeverityHigh,
 					Title:    "Recently modified systemd generator",
 					Path:     path,
-					Evidence: "Modified within the last 24 hours",
-					MITRE:    mitreGenerator,
+					Evidence: withChecksum(
+						root, path,
+						"Modified within the last 24 hours",
+					),
+					MITRE: mitreGenerator,
 				})
 			}
 		}

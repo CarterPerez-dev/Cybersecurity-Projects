@@ -37,18 +37,6 @@
   }
 }
 
-.threat {
-  color: var(--critical);
-  font-weight: 700;
-}
-
-.loading {
-  padding: var(--space-64);
-  text-align: center;
-  @include label;
-  letter-spacing: 3px;
-}
-
 .back {
   @include mono(12px);
   color: var(--text-secondary);
@@ -74,8 +62,12 @@
 
 .dossierRow {
   display: grid;
-  grid-template-columns: 160px 1fr;
+  grid-template-columns: 160px minmax(0, 1fr);
   border-bottom: 1px solid var(--border-soft);
+
+  @include narrow {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
 
   &:last-child {
     border-bottom: none;
@@ -95,11 +87,6 @@
   padding: var(--space-12) var(--space-16);
   display: flex;
   align-items: center;
-}
-
-.threatValue {
-  color: var(--critical);
-  font-weight: 700;
 }
 
 .tags {

@@ -1,8 +1,6 @@
-version: '3.8'
-
 services:
   web:
-    image: nginx:1.25.3-alpine
+    image: nginx:1.30.6-alpine
     container_name: web-secure
 
     # Run as non-root user
@@ -11,24 +9,20 @@ services:
     # Read-only root filesystem
     read_only: true
 
-    # Temporary filesystem for cache
+    # Temporary filesystems for cache and PID file, owned by the user
     tmpfs:
-      - /var/cache/nginx
-      - /var/run
+      - /var/cache/nginx:uid=1000,gid=1000
+      - /var/run:uid=1000,gid=1000
 
     # Security options
     security_opt:
       - no-new-privileges:true
       - apparmor=docker-default
+      - seccomp=builtin
 
-    # Drop all capabilities, add only required ones
+    # Drop all capabilities. In a network of its own, port 80 needs none
     cap_drop:
       - ALL
-    cap_add:
-      - NET_BIND_SERVICE
-      - CHOWN
-      - SETGID
-      - SETUID
 
     # Resource limits
     deploy:
@@ -36,6 +30,7 @@ services:
         limits:
           cpus: '0.5'
           memory: 512M
+          pids: 100
         reservations:
           cpus: '0.25'
           memory: 256M
@@ -57,7 +52,7 @@ services:
 
     # Only necessary ports
     ports:
-      - "80:80"
+      - "8080:80"
 
     # Safe volume mounts
     volumes:
@@ -65,7 +60,7 @@ services:
       - ./html:/usr/share/nginx/html:ro
 
   app:
-    image: node:18.19.0-alpine
+    image: node:24.11.1-alpine3.22
 
     user: "node:node"
     read_only: true
@@ -78,6 +73,7 @@ services:
 
     security_opt:
       - no-new-privileges:true
+      - seccomp=builtin
 
     cap_drop:
       - ALL
@@ -87,6 +83,7 @@ services:
         limits:
           cpus: '1.0'
           memory: 1G
+          pids: 200
         reservations:
           cpus: '0.5'
           memory: 512M
@@ -124,6 +121,6 @@ networks:
 
 secrets:
   db_password:
-    external: true
+    file: ./secrets/db_password.txt
   api_key:
-    external: true
+    file: ./secrets/api_key.txt

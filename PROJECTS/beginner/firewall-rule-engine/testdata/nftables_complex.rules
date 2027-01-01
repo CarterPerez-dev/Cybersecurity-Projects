@@ -49,6 +49,6 @@ table inet nat {
     chain prerouting {
         type nat hook prerouting priority -100;
 
-        iifname "eth0" tcp dport 8443 dnat to 10.0.1.5:443
+        iifname "eth0" tcp dport 8443 dnat ip to 10.0.1.5:443
     }
 }

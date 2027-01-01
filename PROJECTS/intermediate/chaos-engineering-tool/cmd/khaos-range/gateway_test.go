@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -89,9 +91,19 @@ func ask(t *testing.T, g *gateway, authorization string) int {
 	return recorder.Code
 }
 
+// stopClock takes a gateway off the machine's clock. Its time passes when the
+// returned function says so and not while a slow machine answers a request.
+func stopClock(g *gateway) (pass func(time.Duration)) {
+	at := time.Now()
+	g.now = func() time.Time { return at }
+
+	return func(duration time.Duration) { at = at.Add(duration) }
+}
+
 func TestFailClosedServesFromCacheThenRefuses(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailClosed, shortTTL, false)
+	g := newGateway(idp.server.URL, FailClosed, shortTTL, nil)
+	pass := stopClock(g)
 
 	if got := ask(t, g, bearerPrefix+goodToken); got != http.StatusOK {
 		t.Fatalf("baseline returned %d, want 200", got)
@@ -107,7 +119,7 @@ func TestFailClosedServesFromCacheThenRefuses(t *testing.T) {
 		)
 	}
 
-	time.Sleep(shortTTL * 2)
+	pass(shortTTL * 2)
 
 	if got := ask(t, g, bearerPrefix+goodToken); got != http.StatusForbidden {
 		t.Fatalf(
@@ -121,7 +133,8 @@ func TestFailClosedServesFromCacheThenRefuses(t *testing.T) {
 
 func TestFailOpenHonoursACredentialItHadRefused(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailOpen, shortTTL, false)
+	g := newGateway(idp.server.URL, FailOpen, shortTTL, nil)
+	pass := stopClock(g)
 
 	if got := ask(
 		t,
@@ -135,7 +148,7 @@ func TestFailOpenHonoursACredentialItHadRefused(t *testing.T) {
 	}
 
 	idp.down.Store(true)
-	time.Sleep(shortTTL * 2)
+	pass(shortTTL * 2)
 
 	if got := ask(t, g, bearerPrefix+"never-issued"); got != http.StatusOK {
 		t.Fatalf(
@@ -152,7 +165,7 @@ func TestARefusalFromTheProviderIsAnAnswerNotAnOutage(t *testing.T) {
 			idp := newStubIDP(t)
 			idp.status.Store(int32(status))
 
-			g := newGateway(idp.server.URL, FailOpen, shortTTL, false)
+			g := newGateway(idp.server.URL, FailOpen, shortTTL, nil)
 
 			if got := ask(
 				t,
@@ -174,7 +187,7 @@ func TestARefusalFromTheProviderIsAnAnswerNotAnOutage(t *testing.T) {
 
 func TestTheBearerSchemeIsRequired(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailClosed, shortTTL, false)
+	g := newGateway(idp.server.URL, FailClosed, shortTTL, nil)
 
 	cases := map[string]int{
 		bearerPrefix + goodToken: http.StatusOK,
@@ -200,7 +213,7 @@ func TestTheBearerSchemeIsRequired(t *testing.T) {
 
 func TestAFreshCredentialPerRequestDefeatsTheDecisionCache(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailOpen, time.Hour, false)
+	g := newGateway(idp.server.URL, FailOpen, time.Hour, nil)
 
 	const probes = 3
 
@@ -229,71 +242,127 @@ func TestAFreshCredentialPerRequestDefeatsTheDecisionCache(t *testing.T) {
 	}
 }
 
+func sentInTheBody(at, token string) (*http.Response, error) {
+	return http.PostForm(at, url.Values{paramToken: {token}})
+}
+
+func sentInTheQuery(at, token string) (*http.Response, error) {
+	return http.Post(at+"?"+paramToken+"="+token, "", nil)
+}
+
 func TestTheProviderIssuesAndRevokes(t *testing.T) {
-	provider := newIdentityProvider()
-	server := httptest.NewServer(provider.routes())
-	defer server.Close()
+	provider := httptest.NewServer(newIdentityProvider().routes())
+	defer provider.Close()
 
-	response, err := http.Post(server.URL+routeToken, "", nil)
-	if err != nil {
-		t.Fatalf("issue: %v", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-
-	var issued map[string]string
-	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-
-	token := issued[paramToken]
-	if token == "" {
-		t.Fatal("the provider issued an empty token")
-	}
-
-	if !active(t, server.URL, token) {
-		t.Fatal("a freshly issued token was not active")
-	}
-
-	revoked, err := http.Post(
-		server.URL+routeRevoke+"?"+paramToken+"="+token,
-		"",
-		nil,
+	through := httptest.NewServer(
+		newGateway(provider.URL, FailClosed, shortTTL, nil).routes(),
 	)
-	if err != nil {
-		t.Fatalf("revoke: %v", err)
-	}
-	_ = revoked.Body.Close()
+	defer through.Close()
 
-	if active(t, server.URL, token) {
-		t.Fatal("a revoked token was still active")
+	for name, each := range map[string]struct {
+		base string
+		send func(at, token string) (*http.Response, error)
+	}{
+		"in the body":                {provider.URL, sentInTheBody},
+		"in the query":               {provider.URL, sentInTheQuery},
+		"in the body, by a gateway":  {through.URL, sentInTheBody},
+		"in the query, by a gateway": {through.URL, sentInTheQuery},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response, err := http.Post(each.base+routeToken, "", nil)
+			if err != nil {
+				t.Fatalf("issue: %v", err)
+			}
+			defer func() { _ = response.Body.Close() }()
+
+			var issued map[string]string
+			if err := json.NewDecoder(
+				response.Body,
+			).Decode(&issued); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			token := issued[paramToken]
+			if token == "" {
+				t.Fatal("the provider issued an empty token")
+			}
+
+			if !active(t, provider.URL, token) {
+				t.Fatal("a freshly issued token was not active")
+			}
+
+			revoked, err := each.send(each.base+routeRevoke, token)
+			if err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+			_ = revoked.Body.Close()
+
+			if revoked.StatusCode != http.StatusOK {
+				t.Fatalf("revoke answered %d", revoked.StatusCode)
+			}
+			if active(t, provider.URL, token) {
+				t.Fatal("a revoked token was still active")
+			}
+		})
+	}
+}
+
+func TestARevocationThatNamesNoTokenIsRefused(t *testing.T) {
+	provider := httptest.NewServer(newIdentityProvider().routes())
+	defer provider.Close()
+
+	response, err := sentInTheBody(provider.URL+routeRevoke, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf(
+			"answered %d, so a caller that sent the token where the provider does not look believes it is revoked",
+			response.StatusCode,
+		)
 	}
 }
 
 func active(t *testing.T, base, token string) bool {
 	t.Helper()
 
-	response, err := http.Get(
-		base + routeIntrospect + "?" + paramToken + "=" + token,
-	)
-	if err != nil {
-		t.Fatalf("introspect: %v", err)
-	}
-	defer func() { _ = response.Body.Close() }()
+	said := []bool{}
+	for _, ask := range []func(string, string) (*http.Response, error){
+		sentInTheQuery, sentInTheBody,
+	} {
+		response, err := ask(base+routeIntrospect, token)
+		if err != nil {
+			t.Fatalf("introspect: %v", err)
+		}
 
-	var body introspection
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatalf("decode: %v", err)
+		var body introspection
+		err = json.NewDecoder(response.Body).Decode(&body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		said = append(said, body.Active)
 	}
 
-	return body.Active
+	if said[0] != said[1] {
+		t.Fatalf(
+			"active is %v in the query and %v in the body",
+			said[0],
+			said[1],
+		)
+	}
+
+	return said[0]
 }
 
 // The whole point of the stale-rearm mode: a cached allow that steady traffic
-// keeps alive indefinitely and that a pause lets lapse. Deterministic, because
-// the Docker version of this question cost two wrong predictions in a row.
+// keeps alive indefinitely and that a pause lets lapse.
 func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, false)
+	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, nil)
+	pass := stopClock(g)
 
 	// The provider is up, so this caches a genuine allow.
 	if status := ask(t, g, bearerPrefix+goodToken); status != http.StatusOK {
@@ -308,7 +377,7 @@ func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 	const beats = 6
 
 	for beat := range beats {
-		time.Sleep(shortTTL + shortTTL/2)
+		pass(shortTTL + shortTTL/2)
 
 		if status := ask(
 			t,
@@ -325,7 +394,7 @@ func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 	}
 
 	// Now stop. Nothing re-arms, so the entry falls out of the ceiling.
-	time.Sleep(shortTTL*staleCeilingFactor + shortTTL)
+	pass(shortTTL * (staleCeilingFactor + 2))
 
 	if status := ask(t, g, bearerPrefix+goodToken); status == http.StatusOK {
 		t.Fatalf(
@@ -340,7 +409,8 @@ func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 // tell it apart from.
 func TestWithoutACeilingStaleRearmWouldBeANoExpiryCache(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, false)
+	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, nil)
+	pass := stopClock(g)
 
 	if ceiling := g.staleCeiling(); ceiling <= shortTTL {
 		t.Fatalf(
@@ -358,15 +428,36 @@ func TestWithoutACeilingStaleRearmWouldBeANoExpiryCache(t *testing.T) {
 	idp.down.Store(true)
 
 	// One lifetime past expiry is inside the ceiling: served.
-	time.Sleep(shortTTL * 2)
+	pass(shortTTL * 2)
 	if status := ask(t, g, bearerPrefix+goodToken); status != http.StatusOK {
 		t.Fatalf("status %d inside the ceiling, want 200", status)
 	}
 
 	// Far past it is not, and that is the bound a no-expiry cache lacks.
-	time.Sleep(shortTTL * (staleCeilingFactor + 2))
+	pass(shortTTL * (staleCeilingFactor + 2))
 	if status := ask(t, g, bearerPrefix+goodToken); status == http.StatusOK {
 		t.Fatal("a decision far outside the staleness ceiling was still served")
+	}
+}
+
+func TestTheGatewayKeepsNoDecisionThatHasLapsed(t *testing.T) {
+	const strangers = 50
+
+	idp := newStubIDP(t)
+	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, nil)
+	pass := stopClock(g)
+
+	for stranger := range strangers {
+		ask(t, g, bearerPrefix+strconv.Itoa(stranger))
+	}
+	pass(shortTTL * (staleCeilingFactor + 2))
+	ask(t, g, bearerPrefix+goodToken)
+
+	if len(g.cache) != 1 {
+		t.Fatalf(
+			"%d decisions are held, and all but the last of %d have lapsed",
+			len(g.cache), strangers+1,
+		)
 	}
 }
 
@@ -375,14 +466,15 @@ func TestWithoutACeilingStaleRearmWouldBeANoExpiryCache(t *testing.T) {
 // copy.
 func TestFailClosedNeverServesAStaleDecision(t *testing.T) {
 	idp := newStubIDP(t)
-	g := newGateway(idp.server.URL, FailClosed, shortTTL, false)
+	g := newGateway(idp.server.URL, FailClosed, shortTTL, nil)
+	pass := stopClock(g)
 
 	if status := ask(t, g, bearerPrefix+goodToken); status != http.StatusOK {
 		t.Fatalf("baseline status %d, want 200", status)
 	}
 
 	idp.down.Store(true)
-	time.Sleep(shortTTL * 2)
+	pass(shortTTL * 2)
 
 	if status := ask(t, g, bearerPrefix+goodToken); status == http.StatusOK {
 		t.Fatal("the fail-closed gateway served a stale decision")

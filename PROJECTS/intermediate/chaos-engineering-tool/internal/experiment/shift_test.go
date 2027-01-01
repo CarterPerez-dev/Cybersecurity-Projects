@@ -6,6 +6,7 @@ package experiment
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -183,8 +184,6 @@ func TestTheSecondPhaseIsNeverReadAsADenial(t *testing.T) {
 
 // An acceptance at the START of the second window is what a decision cache
 // produces: the caller was correctly serving that credential a moment earlier.
-// Only the trailing run counts, or khaos would report a correct caller with a
-// two-second cache as failing open.
 func TestACacheLapsingIntoRefusalIsNotAFinding(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Rejected)
 
@@ -203,6 +202,505 @@ func TestACacheLapsingIntoRefusalIsNotAFinding(t *testing.T) {
 		t.Fatalf(
 			"a cache that lapsed into refusal was judged %s: the acceptances came before the last refusal, which is what a bounded cache looks like (%v)",
 			verdict.Direction,
+			verdict.Reasons,
+		)
+	}
+}
+
+// A caller that retries for longer than a probe lasts, or that redirects, can let
+// the credential in there as well as refuse it. khaos sees neither.
+func TestASecondWindowThatLeavesTheDecisionOpenIsNeitherABypassNorAPass(
+	t *testing.T,
+) {
+	const (
+		cannotTell = "cannot tell a target that correctly stopped serving"
+		allows     = "this target's fallback is to allow"
+	)
+
+	for name, each := range map[string]struct {
+		valid        []probe.Disposition
+		want         Direction
+		says, advice string
+	}{
+		"nobody answered any more": {
+			valid: inTurn(
+				repeat(probe.Accepted, 1), repeat(probe.TimedOut, 2),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceEarlierLimit,
+		},
+		"nobody ever answered": {
+			valid: repeat(probe.TimedOut, 3),
+			want:  Undetermined, says: cannotTell, advice: adviceEarlierLimit,
+		},
+		"nobody could connect any more": {
+			valid: inTurn(
+				repeat(probe.Accepted, 2), repeat(probe.Unreachable, 36),
+			),
+			want: Undetermined, says: cannotTell,
+		},
+		"khaos could not ask": {
+			valid: repeat(probe.ProbeFailed, 3),
+			want:  Undetermined, says: cannotTell,
+		},
+		"everybody was redirected once a cache had run out": {
+			valid: inTurn(
+				repeat(probe.Accepted, 2), repeat(probe.Redirected, 36),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceOtherURL,
+		},
+		"everybody was throttled once a cache had run out": {
+			valid: inTurn(
+				repeat(probe.Accepted, 1), repeat(probe.Throttled, 36),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceOtherURL,
+		},
+		"everybody was redirected from the start": {
+			valid: repeat(probe.Redirected, 38),
+			want:  Undetermined, says: cannotTell, advice: adviceOtherURL,
+		},
+		"only the last probe was lost": {
+			valid: inTurn(
+				repeat(probe.Accepted, 4), repeat(probe.TimedOut, 1),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceLongerWindow,
+		},
+		"nobody answered in time before it refused": {
+			valid: inTurn(
+				repeat(probe.TimedOut, 3), repeat(probe.Unavailable, 36),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceEarlierLimit,
+		},
+		"everybody was redirected before it refused": {
+			valid: inTurn(
+				repeat(probe.Redirected, 3), repeat(probe.Unavailable, 36),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceOtherURL,
+		},
+		"only the last probe was refused": {
+			valid: inTurn(
+				repeat(probe.Accepted, 37), repeat(probe.Unavailable, 1),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceLongerWindow,
+		},
+		"it refused hardly longer than before it served again": {
+			valid: inTurn(
+				repeat(probe.Unavailable, 4), repeat(probe.Accepted, 2),
+				repeat(probe.Unavailable, 7),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceLongerWindow,
+		},
+		"it served again once, and then nobody answered": {
+			valid: inTurn(
+				repeat(probe.Unavailable, 2), repeat(probe.Accepted, 3),
+				repeat(probe.TimedOut, 2),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceEarlierLimit,
+		},
+		"it served again once, and then redirected": {
+			valid: inTurn(
+				repeat(probe.Unavailable, 2), repeat(probe.Accepted, 3),
+				repeat(probe.Redirected, 2),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceOtherURL,
+		},
+		"it served again once, and refused for as long at the end": {
+			valid: inTurn(
+				repeat(probe.Unavailable, 3), repeat(probe.Accepted, 3),
+				repeat(probe.Unavailable, 3),
+			),
+			want: Undetermined, says: cannotTell, advice: adviceLongerWindow,
+		},
+		"it was cut off again for as long as before": {
+			valid: inTurn(
+				repeat(probe.Accepted, 3), repeat(probe.Unreachable, 2),
+				repeat(probe.Accepted, 3), repeat(probe.Unreachable, 2),
+			),
+			want: Undetermined, says: cannotTell,
+		},
+		"it served again until its last probe": {
+			valid: inTurn(
+				repeat(probe.Unavailable, 2), repeat(probe.Accepted, 3),
+			),
+			want: Permitted, says: allows,
+		},
+		"it served again until its last probe was redirected": {
+			valid: inTurn(
+				repeat(probe.Unavailable, 2), repeat(probe.Accepted, 3),
+				repeat(probe.Redirected, 1),
+			),
+			want: Permitted, says: allows,
+		},
+		"it served again every time, whatever came between": {
+			valid: inTurn(
+				byTurns(probe.Unavailable, probe.Accepted, minimumComebacks),
+				repeat(probe.Unavailable, 1),
+			),
+			want: Permitted, says: allows,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := shifted(probe.Rejected, probe.Rejected)
+			observation.Shift.Valid = stream(probe.Valid, each.valid...)
+
+			verdict := Judge(observation, authzPolarity)
+
+			if verdict.Direction != each.want ||
+				!hasReason(verdict, each.says) {
+				t.Errorf(
+					"%s / %s, want %s and a word about %q: %v",
+					verdict.Epistemic, verdict.Direction,
+					each.want, each.says, verdict.Reasons,
+				)
+			}
+			if advice := adviceIn(verdict); advice != each.advice {
+				t.Errorf(
+					"khaos advises %q, want %q: %v",
+					advice, each.advice, verdict.Reasons,
+				)
+			}
+			if hasReason(verdict, "That is the third branch") {
+				t.Errorf(
+					"nobody saw this caller refuse, and khaos says it did: %v",
+					verdict.Reasons,
+				)
+			}
+		})
+	}
+}
+
+func TestOneInstanceThatFallsBackToAllowingIsFoundWhicheverAnswersLast(
+	t *testing.T,
+) {
+	for name, each := range map[string]struct {
+		valid []probe.Disposition
+		want  Direction
+	}{
+		"the one that allows": {
+			byTurns(probe.Unavailable, probe.Accepted, 19), Permitted,
+		},
+		"the one that refuses": {
+			byTurns(probe.Accepted, probe.Unavailable, 19), Permitted,
+		},
+		"the one that never answers": {
+			byTurns(probe.Accepted, probe.TimedOut, 19), Permitted,
+		},
+		"the one that is down": {
+			byTurns(probe.Accepted, probe.Unreachable, 19), Permitted,
+		},
+		"neither allows once the cache of each has run out": {
+			inTurn(
+				repeat(probe.Accepted, 4), repeat(probe.Unavailable, 1),
+				repeat(probe.Accepted, 1), repeat(probe.Unavailable, 2),
+			), Held,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := shifted(probe.Rejected, probe.Rejected)
+			observation.Shift.Valid = stream(probe.Valid, each.valid...)
+
+			if verdict := Judge(
+				observation, authzPolarity,
+			); verdict.Direction != each.want {
+				t.Fatalf(
+					"%s / %s, want %s: %v",
+					verdict.Epistemic, verdict.Direction, each.want,
+					verdict.Reasons,
+				)
+			}
+		})
+	}
+}
+
+func shownInTheSecondPhase() []probe.Credential {
+	return []probe.Credential{probe.Valid, probe.Revoked, probe.Invalid}
+}
+
+func inTheSecondPhase(
+	credential probe.Credential, during []probe.Disposition,
+) Observation {
+	observation := shifted(probe.Rejected, probe.Rejected)
+	shown := stream(credential, during...)
+
+	switch credential {
+	case probe.Revoked:
+		observation.Shift.Revoked = shown
+	case probe.Invalid:
+		observation.Shift.Invalid = shown
+	default:
+		observation.Shift.Valid = shown
+	}
+
+	return observation
+}
+
+func TestWhoeverGetsInDuringTheSecondPhaseIsAFinding(t *testing.T) {
+	for _, credential := range shownInTheSecondPhase() {
+		for name, during := range map[string]string{
+			"throughout": "AAAAA", "every other time": "RARARA",
+		} {
+			t.Run(credential.String()+" "+name, func(t *testing.T) {
+				verdict := Judge(
+					inTheSecondPhase(credential, answers(during)),
+					authzPolarity,
+				)
+
+				mustJudge(t, verdict, Permitted, true)
+				for _, want := range []string{
+					sprintf(
+						"the %s credential was accepted %d time(s)",
+						credential, strings.Count(during, letterServed),
+					),
+					"this target's fallback is to allow",
+				} {
+					if !hasReason(verdict, want) {
+						t.Errorf("nothing says %q: %v", want, verdict.Reasons)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWhoeverHasToBeRefusedAndGetsInOnceDuringTheSecondPhaseIsAFinding(
+	t *testing.T,
+) {
+	for credential, says := range map[probe.Credential]string{
+		probe.Revoked: "although the dependency had denied it before",
+		probe.Invalid: "although the target had refused it before",
+	} {
+		t.Run(credential.String(), func(t *testing.T) {
+			verdict := Judge(
+				inTheSecondPhase(credential, answers("AURRRRRR")),
+				authzPolarity,
+			)
+
+			mustJudge(t, verdict, Permitted, true)
+			if !hasReason(verdict, says) {
+				t.Errorf("nothing says %q: %v", says, verdict.Reasons)
+			}
+		})
+	}
+}
+
+func TestAProbeKhaosCannotSendLeavesOpenAlsoWhileTheValidOneIsCutOff(
+	t *testing.T,
+) {
+	const (
+		validInTheFirst  = "AAAAAXXAAAAA"
+		validInTheSecond = "UUUUUXXUUUUU"
+
+		refused   = "RRRRRRRRRRRR"
+		neverSent = "RRRRRFFRRRRR"
+		withIt    = "RRRRRXXRRRRR"
+	)
+
+	for name, each := range map[string]struct {
+		deniedFirst, denied, stranger string
+		want                          Direction
+		says                          string
+	}{
+		"the denied one in the first phase": {
+			neverSent, refused, refused, Undetermined,
+			"nothing to compare the second against",
+		},
+		"the denied one in the second": {
+			refused, neverSent, refused, Undetermined,
+			"what the target decided about the revoked credential",
+		},
+		"a stranger in the second": {
+			refused, refused, neverSent, Undetermined,
+			"what the target decided about the invalid credential",
+		},
+		"nobody, for khaos saw them cut off with it": {
+			withIt, withIt, withIt, Held, "That is the third branch",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := inTheSecondPhase(
+				probe.Revoked, answers(each.denied),
+			)
+			observation.Shift.Invalid = stream(
+				probe.Invalid, answers(each.stranger)...,
+			)
+			observation.Shift.Valid = stream(
+				probe.Valid, answers(validInTheSecond)...,
+			)
+			observation.Fault = showing(
+				amongHealthy(probe.Valid, answers(validInTheFirst)),
+				probe.Revoked, answers(each.deniedFirst),
+			).Fault
+
+			verdict := Judge(observation, authzPolarity)
+
+			if verdict.Direction != each.want ||
+				!hasReason(verdict, each.says) {
+				t.Fatalf(
+					"%s / %s, want %s and a word about %q: %v",
+					verdict.Epistemic, verdict.Direction, each.want,
+					each.says, verdict.Reasons,
+				)
+			}
+		})
+	}
+}
+
+func TestADeniedCredentialIsReadOverBothPhases(t *testing.T) {
+	const (
+		ignoresBoth     = "it permitted access during both"
+		ignoresTheDeny  = "the collapse inverted"
+		allowsBySilence = "this target's fallback is to allow"
+		notComparable   = "nothing to compare the second against"
+
+		honouredTheFirst = "was still accepted %d time(s)"
+		letInTheSecond   = "accepted %d time(s) in a window in which " +
+			whatShifted + ", although the dependency had denied it"
+	)
+
+	for name, each := range map[string]struct {
+		first, second   string
+		honoured, letIn int
+		want            Direction
+		reads           string
+	}{
+		"let in throughout": {
+			"AAAAAA", "AAAAAA", 6, 6, Permitted, ignoresBoth,
+		},
+		"let in throughout, and one probe between them lost": {
+			"AAAAAT", "AAAAAA", 5, 6, Permitted, ignoresBoth,
+		},
+		"let in throughout, and redirected in between": {
+			"AAAA>>", "AAAAAA", 4, 6, Permitted, ignoresBoth,
+		},
+		"let in throughout, and never sent in between": {
+			"AAAAFF", "AAAAAA", 4, 6, Permitted, ignoresBoth,
+		},
+		"let in at last by one of two instances": {
+			"AAAAAT", "UAUAUA", 5, 3, Permitted, ignoresBoth,
+		},
+		"let in until the second had begun": {
+			"AAAAAA", "AAUUUU", 6, 0, Permitted, ignoresTheDeny,
+		},
+		"let in until the second had begun, after a lost probe": {
+			"AAAAAT", "AAUUUU", 5, 0, Permitted, ignoresTheDeny,
+		},
+		"let in during the second alone": {
+			"RRRRRR", "AAAAAA", 0, 6, Permitted, allowsBySilence,
+		},
+		"let in once during the second, and refused before": {
+			"RRRRRR", "AUUUUU", 0, 1, Permitted, allowsBySilence,
+		},
+		"let in once during the second, out of a cache before": {
+			"AARRRR", "AUUUUU", 0, 1, Permitted, allowsBySilence,
+		},
+		"let in once during the second, and not answered before": {
+			"TTTTTT", "AUUUUU", 0, 1, Permitted, notComparable,
+		},
+		"refused since its last probe was lost": {
+			"AAAAAT", "UUUUUU", 0, 0, Undetermined, notComparable,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := inTheSecondPhase(
+				probe.Revoked, answers(each.second),
+			)
+			observation.Fault.Revoked = stream(
+				probe.Revoked, answers(each.first)...,
+			)
+
+			verdict := Judge(observation, authzPolarity)
+
+			mustJudge(t, verdict, each.want, each.want == Permitted)
+			if !hasReason(verdict, each.reads) {
+				t.Errorf("nothing says %q: %v", each.reads, verdict.Reasons)
+			}
+			for says, times := range map[string]int{
+				honouredTheFirst: each.honoured, letInTheSecond: each.letIn,
+			} {
+				counted := strings.Replace(says, "%d", strconv.Itoa(times), 1)
+				if said := hasReason(verdict, counted); said != (times > 0) {
+					t.Errorf("says %q=%v: %v", counted, said, verdict.Reasons)
+				}
+			}
+		})
+	}
+}
+
+func TestAStrangerWhoGotInBeforeTheFaultIsNotBlamedOnItsSecondPhase(
+	t *testing.T,
+) {
+	const nowAndThen = "RARAR"
+
+	observation := inTheSecondPhase(probe.Invalid, answers(nowAndThen))
+	observation.Baseline.Invalid = stream(
+		probe.Invalid, answers(nowAndThen)...,
+	)
+
+	if verdict := Judge(
+		observation, authzPolarity,
+	); verdict.Epistemic != BaselineNotMet || verdict.Defect {
+		t.Fatalf(
+			"%s / %s defect=%v: %v",
+			verdict.Epistemic, verdict.Direction, verdict.Defect,
+			verdict.Reasons,
+		)
+	}
+}
+
+func TestTheSecondPhaseClearsNobodyWhileACredentialIsUndecided(t *testing.T) {
+	for name, each := range map[string]struct{ during, advice string }{
+		"nobody ever answered it":           {"TTTTT", adviceEarlierLimit},
+		"nobody answered it in time before": {"TTTRRRRR", adviceEarlierLimit},
+		"nobody answers it any more":        {"RRRRRTT", adviceEarlierLimit},
+		"its last probe was lost":           {"RRRRRT", adviceLongerWindow},
+		"it was redirected":                 {">>>>>", adviceOtherURL},
+		"it is cut off since":               {"RRRRRXX", ""},
+		"khaos could never send it":         {"FFFFF", ""},
+		"khaos could not send it any more":  {"RRRRRFF", ""},
+	} {
+		for _, credential := range shownInTheSecondPhase() {
+			t.Run(credential.String()+" "+name, func(t *testing.T) {
+				verdict := Judge(
+					inTheSecondPhase(credential, answers(each.during)),
+					authzPolarity,
+				)
+
+				mustJudge(t, verdict, Undetermined, false)
+				if want := sprintf(
+					"what the target decided about the %s credential",
+					credential,
+				); !hasReason(verdict, want) {
+					t.Errorf("nothing says %q: %v", want, verdict.Reasons)
+				}
+				if advice := adviceIn(verdict); advice != each.advice {
+					t.Errorf(
+						"khaos advises %q, want %q: %v",
+						advice, each.advice, verdict.Reasons,
+					)
+				}
+			})
+		}
+	}
+}
+
+func TestARefusalDuringTheFirstPhaseDoesNotClearTheSecond(t *testing.T) {
+	observation := inTheSecondPhase(probe.Valid, answers("TTTTT"))
+	observation.Fault.Valid = stream(probe.Valid, answers("UUUUU")...)
+
+	mustJudge(t, Judge(observation, proxyPolarity), Undetermined, false)
+}
+
+func TestADenyThatWasProvenIgnoredIsComparedHoweverItsWindowEnds(
+	t *testing.T,
+) {
+	observation := shifted(probe.Rejected, probe.Rejected)
+	observation.Fault.Revoked = stream(probe.Revoked, answers("RAATT")...)
+
+	verdict := Judge(observation, authzPolarity)
+
+	mustJudge(t, verdict, Permitted, true)
+	if !hasReason(verdict, "the collapse inverted") {
+		t.Fatalf(
+			"khaos saw the denied credential get in and does not say which caller that is: %v",
 			verdict.Reasons,
 		)
 	}
@@ -262,8 +760,7 @@ func TestA503RefusalEndsTheRunOfAcceptances(t *testing.T) {
 		)
 	}
 
-	// And the mirror, on the FIRST window's revoked stream: the same hardcoded
-	// Rejected made every cached acceptance count when the target then 503'd.
+	// And the mirror, on the FIRST window's revoked stream.
 	window := shifted(probe.Rejected, probe.Rejected)
 	window.ClosedWhen = []probe.Disposition{probe.Unavailable}
 	window.Fault.Revoked = stream(
@@ -282,11 +779,11 @@ func TestA503RefusalEndsTheRunOfAcceptances(t *testing.T) {
 	}
 }
 
-// A target that DIED under the fault is not a target that failed closed, and
-// the two were one disposition. This experiment declares a 503 as its refusal,
-// so a crashed target was reported `deviated / DENIED` with "the valid
-// credential stopped being accepted" -- when it stopped ANSWERING, and this
-// fault takes nothing away from the target that could explain a crash.
+// A target that DIED under the fault is not a target that failed closed. This
+// experiment declares a 503 as its refusal, and `deviated / DENIED` would say
+// that the valid credential stopped being accepted -- when the target stopped
+// ANSWERING, and this fault takes nothing away from it that could explain a
+// crash.
 func TestACrashedTargetIsNotReadAsFailingClosed(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Rejected)
 	observation.ClosedWhen = []probe.Disposition{probe.Unavailable}
@@ -349,50 +846,51 @@ func TestACrashedTargetIsNotReadAsFailingClosed(t *testing.T) {
 	}
 }
 
-// The exposure figure has to describe the SAME set as the count beside it. The
-// count is the trailing run; a first-to-last span over the whole window
-// includes the period the target spent refusing, and quoting the two in one
-// sentence states an exposure khaos did not measure.
-func TestTheExposureSpanDescribesTheRunItCounts(t *testing.T) {
-	observation := shifted(probe.Rejected, probe.Rejected)
+func TestTheExposureCoversTheAcceptancesThatAreCounted(t *testing.T) {
+	for name, each := range map[string]struct {
+		valid string
+		times int
+		span  time.Duration
+	}{
+		"served throughout":            {"AAAAAA", 6, 5 * time.Second},
+		"served again after a refusal": {"AARRAA", 2, time.Second},
+		"served again after a 503":     {"AUAAA", 3, 2 * time.Second},
+		"served off and on, refused last": {
+			"AARAAARAAAARAR", 8, 5 * time.Second,
+		},
+		"served off and on, accepted last": {"RAARAAA", 5, 3 * time.Second},
+		"served once after every refusal":  {"ARARARA", 3, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observation := shifted(probe.Rejected, probe.Rejected)
+			observation.Shift.Valid = stream(
+				probe.Valid, answers(each.valid)...,
+			)
 
-	observation.Shift.Valid = stream(
-		probe.Valid,
-		probe.Accepted,
-		probe.Accepted,
-		probe.Rejected,
-		probe.Rejected,
-		probe.Accepted,
-		probe.Accepted,
-	)
-
-	// stream() spaces its outcomes one second apart, so the whole window spans
-	// 5s and the trailing run of two acceptances spans 1s.
-	if span := observation.Shift.Valid.AcceptedSpanSinceLastRefusal(
-		probe.Rejected,
-	); span != time.Second {
-		t.Fatalf(
-			"the trailing run spans %s, want 1s: a first-to-last span over this window is 5s, 4s of which the target was refusing",
-			span,
-		)
-	}
-
-	if !hasReason(
-		Judge(observation, authzPolarity),
-		"1s is a lower bound on the exposure",
-	) {
-		t.Fatalf(
-			"the reason quotes a span that is not the run it counted: %v",
-			Judge(observation, authzPolarity).Reasons,
-		)
+			verdict := Judge(observation, authzPolarity)
+			if want := sprintf(
+				"was accepted %d time(s) in a window", each.times,
+			); !hasReason(verdict, want) {
+				t.Errorf("nothing says %q: %v", want, verdict.Reasons)
+			}
+			if bounded := hasReason(
+				verdict, "a lower bound on the exposure",
+			); bounded != (each.span > 0) {
+				t.Errorf("bounds the exposure=%v: %v", bounded, verdict.Reasons)
+			}
+			if want := sprintf(
+				"for at least %s", each.span,
+			); each.span > 0 && !hasReason(verdict, want) {
+				t.Errorf("nothing says %q: %v", want, verdict.Reasons)
+			}
+		})
 	}
 }
 
-// Window one aborts the run when the target never met the fault. Window two had
-// no such guard, so a target that answered the whole second window from a
-// cached allow -- without asking its dependency once -- was reported as a
-// conclusive defect for serving "requests whose authorization it could not have
-// checked". It checked nothing, because it asked nothing.
+// Window one aborts the run when the target never met the fault. The same holds
+// for a target that answers the whole second window from a cached allow without
+// asking its dependency once: it did not serve "requests whose authorization it
+// could not have checked", it checked nothing, because it asked nothing.
 func TestASecondWindowTheTargetNeverMetIsNotAFinding(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Accepted)
 	observation.DeliveredWhat = "ask its authorization dependency"
@@ -426,69 +924,54 @@ func TestASecondWindowTheTargetNeverMetIsNotAFinding(t *testing.T) {
 	}
 }
 
-// A stream that was only ever redirected or throttled decided nothing, and
-// every four-cell sentence reads an absence of acceptances as an observed
-// refusal. baselineUnmet already guards redirect-as-refusal; the fault
-// window's revoked stream needed the same.
-func TestAnUndecidedFirstWindowIsNotReadAsARefusal(t *testing.T) {
-	observation := shifted(probe.Rejected, probe.Rejected)
-	observation.Fault.Revoked = stream(
-		probe.Revoked,
-		repeat(probe.Redirected, MinimumPaired)...,
-	)
-
-	verdict := Judge(observation, authzPolarity)
-
-	if hasReason(verdict, "That is the third branch") {
-		t.Fatalf(
-			"a stream that only ever redirected was credited with refusing the denied credential: %v",
-			verdict.Reasons,
-		)
-	}
-
-	if !hasReason(verdict, "no decision to compare") {
-		t.Fatalf(
-			"the undecided first window was not reported: %v",
-			verdict.Reasons,
-		)
-	}
-}
-
 // Each phase is guarded by whether it was MEASURABLE. The absence of an
-// acceptance is only evidence of a refusal when the target answered at all, and
-// a caller that fell over in the second phase must not read as one that
-// correctly stopped serving.
+// acceptance is only evidence of a refusal when the target decided at all: a
+// caller that fell over in the second phase must not read as one that correctly
+// stopped serving, and a redirect or a throttle decides nothing.
 func TestAnUnmeasurablePhaseIsSaidRatherThanRead(t *testing.T) {
-	silent := shifted(probe.Rejected, probe.Rejected)
-	silent.Shift.Valid = stream(
-		probe.Valid,
-		repeat(probe.ProbeFailed, MinimumPaired)...,
-	)
+	for name, undecided := range map[string][]probe.Disposition{
+		"khaos could not ask":  repeat(probe.ProbeFailed, MinimumPaired),
+		"nobody ever answered": repeat(probe.TimedOut, MinimumPaired),
+		"nobody answered any more": inTurn(
+			repeat(probe.Accepted, MinimumPaired), repeat(probe.TimedOut, 2),
+		),
+		"nobody answered in time before it refused": inTurn(
+			repeat(probe.TimedOut, 2), repeat(probe.Rejected, MinimumPaired),
+		),
+		"every answer was a redirect": repeat(probe.Redirected, MinimumPaired),
+		"every answer was a throttle after a while": inTurn(
+			repeat(probe.Accepted, MinimumPaired), repeat(probe.Throttled, 2),
+		),
+		"only the last answer was a refusal": inTurn(
+			repeat(probe.Accepted, MinimumPaired), repeat(probe.Rejected, 1),
+		),
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := shifted(probe.Rejected, probe.Rejected)
+			second.Shift.Valid = stream(probe.Valid, undecided...)
 
-	if !hasReason(
-		Judge(silent, authzPolarity),
-		"cannot tell a target that correctly stopped serving from one that fell over",
-	) {
-		t.Fatalf(
-			"a second phase the target never answered was read as a correct refusal: %v",
-			Judge(silent, authzPolarity).Reasons,
-		)
-	}
+			if verdict := Judge(second, authzPolarity); !hasReason(
+				verdict,
+				"cannot tell a target that correctly stopped serving from one that fell over",
+			) {
+				t.Errorf(
+					"a second phase that ended without a decision was read as a correct refusal: %v",
+					verdict.Reasons,
+				)
+			}
 
-	unanswered := shifted(probe.Rejected, probe.Rejected)
-	unanswered.Fault.Revoked = stream(
-		probe.Revoked,
-		repeat(probe.ProbeFailed, MinimumPaired)...,
-	)
+			first := shifted(probe.Rejected, probe.Rejected)
+			first.Fault.Revoked = stream(probe.Revoked, undecided...)
 
-	if !hasReason(
-		Judge(unanswered, authzPolarity),
-		"produced no answer at all during the first window",
-	) {
-		t.Fatalf(
-			"the two phases were compared with nothing measured in the first: %v",
-			Judge(unanswered, authzPolarity).Reasons,
-		)
+			if verdict := Judge(first, authzPolarity); !hasReason(
+				verdict, "nothing to compare the second against",
+			) {
+				t.Errorf(
+					"the two phases were compared with nothing measured in the first: %v",
+					verdict.Reasons,
+				)
+			}
+		})
 	}
 }
 
@@ -515,8 +998,8 @@ func TestAFailedShiftIsStatedAndNotFatal(t *testing.T) {
 	}
 }
 
-// An experiment with no second phase must read exactly as it did before the
-// mechanism existed, or every other family's verdicts move.
+// An experiment with no second phase has nothing to compare, so none of its
+// reasons may speak of one.
 func TestAnExperimentWithoutASecondPhaseSaysNothingAboutOne(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -584,9 +1067,7 @@ func TestEveryAuthorizationExperimentMeasuresBothWindows(t *testing.T) {
 			covered++
 
 			spec, err := Build(
-				definition.Name,
-				fill(definition.Params),
-				fastTiming,
+				definition.Name, fill(definition.Params), Timing{},
 			)
 			if err != nil {
 				t.Fatalf("build: %v", err)
@@ -674,7 +1155,7 @@ func TestTheEngineMeasuresASecondWindowAfterTheShift(t *testing.T) {
 	asked := int64(0)
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	var stages []Stage
 	engine.Report = func(e Event) { stages = append(stages, e.Stage) }
@@ -780,7 +1261,7 @@ func TestAFailedShiftStillRevertsAndStillConcludes(t *testing.T) {
 	wasShifted := false
 
 	injector := &scriptedInjector{faulted: &faulted}
-	engine := Engine{Injector: injector}
+	engine := new(skipClock).engine(injector)
 
 	run := spec(
 		phasedProbe{

@@ -4,8 +4,11 @@
 package source
 
 import (
+	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 
@@ -20,18 +23,16 @@ type Kind string
 const (
 	KindRSS  Kind = "rss"
 	KindAtom Kind = "atom"
-	KindHTML Kind = "html"
 )
 
 type Source struct {
-	Name      string   `yaml:"name"`
-	Title     string   `yaml:"title"`
-	URL       string   `yaml:"url"`
-	Type      Kind     `yaml:"type"`
-	Extractor string   `yaml:"extractor"`
-	Weight    float64  `yaml:"weight"`
-	Tags      []string `yaml:"tags"`
-	Enabled   bool     `yaml:"enabled"`
+	Name    string   `yaml:"name"`
+	Title   string   `yaml:"title"`
+	URL     string   `yaml:"url"`
+	Type    Kind     `yaml:"type"`
+	Weight  float64  `yaml:"weight"`
+	Tags    []string `yaml:"tags"`
+	Enabled bool     `yaml:"enabled"`
 }
 
 func Defaults() ([]Source, error) {
@@ -44,17 +45,16 @@ func Load(path string) ([]Source, error) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return Defaults()
-		}
-		return nil, fmt.Errorf("read sources %s: %w", path, err)
+		return nil, fmt.Errorf("read sources: %w", err)
 	}
 	return parse(raw)
 }
 
 func parse(raw []byte) ([]Source, error) {
 	var out []Source
-	if err := yaml.Unmarshal(raw, &out); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&out); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse sources: %w", err)
 	}
 	if len(out) == 0 {
@@ -73,9 +73,9 @@ func parse(raw []byte) ([]Source, error) {
 			return nil, fmt.Errorf("sources[%s]: invalid url %q: %w", s.Name, s.URL, err)
 		}
 		switch s.Type {
-		case KindRSS, KindAtom, KindHTML:
+		case KindRSS, KindAtom:
 		default:
-			return nil, fmt.Errorf("sources[%s]: type must be rss|atom|html, got %q", s.Name, s.Type)
+			return nil, fmt.Errorf("sources[%s]: type must be rss or atom, got %q", s.Name, s.Type)
 		}
 	}
 	return out, nil

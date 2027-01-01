@@ -13,10 +13,13 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 
 	"github.com/CarterPerez-dev/crypha/internal/carrier/pdf"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
+	"github.com/pdfcpu/pdfcpu/pkg/api"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
 
 const (
@@ -223,11 +226,36 @@ func TestCapacityAll(t *testing.T) {
 }
 
 func TestCapacitySingleFormat(t *testing.T) {
-	n, err := Capacity("image", bytes.NewReader(pngCover(t, 32, 32)))
+	n, err := Capacity("image", "", bytes.NewReader(pngCover(t, 32, 32)))
 	if err != nil {
 		t.Fatalf("Capacity: %v", err)
 	}
 	if n <= 0 {
 		t.Fatalf("capacity = %d, want positive", n)
+	}
+}
+
+func TestCapacityFollowsTheTechnique(t *testing.T) {
+	const pageJSON, aesKeyBits = `{"pages": {"1": {"content": {}}}}`, 256
+	var plain, locked bytes.Buffer
+	if err := api.Create(t.Context(), nil, strings.NewReader(pageJSON), &plain, model.NewDefaultConfiguration()); err != nil {
+		t.Fatalf("create pdf: %v", err)
+	}
+	conf := model.NewAESConfiguration("user password", "owner password", aesKeyBits)
+	if err := api.Encrypt(t.Context(), bytes.NewReader(plain.Bytes()), &locked, conf); err != nil {
+		t.Fatalf("encrypt pdf: %v", err)
+	}
+	for technique, want := range map[string]error{
+		"":           pdf.ErrLocked,
+		"attachment": pdf.ErrLocked,
+		"metadata":   pdf.ErrLocked,
+		"append":     nil,
+	} {
+		if n, err := Capacity("pdf", technique, bytes.NewReader(locked.Bytes())); err != want {
+			t.Errorf("Capacity of a locked pdf with technique %q = %d, %v, want %v", technique, n, err, want)
+		}
+	}
+	if n, err := Capacity("image", "append", bytes.NewReader(plain.Bytes())); !errors.Is(err, ErrTechniqueOnNonPDF) {
+		t.Errorf("Capacity of an image with a technique = %d, %v, want ErrTechniqueOnNonPDF", n, err)
 	}
 }

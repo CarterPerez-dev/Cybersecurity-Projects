@@ -4,13 +4,10 @@
 package experiment
 
 import (
-	"context"
-	"crypto/rand"
 	"fmt"
 
 	"github.com/CarterPerez-dev/khaos/internal/inject"
 	"github.com/CarterPerez-dev/khaos/internal/probe"
-	"github.com/CarterPerez-dev/khaos/internal/secretfile"
 )
 
 const (
@@ -39,7 +36,10 @@ const (
 
 	defectEnvEmpty = "replacing it with a container whose variable is present and empty"
 
-	caveatEnvHeld = "the replacement kept verifying credentials; khaos replaced the container, so this is the service's behaviour on a FRESH start with that environment rather than anything it did while running"
+	heldEnvUnread = "the target started again with %s %s and verified credentials as before, so that variable is not what it verifies them with. This run says nothing about what it does without its secret"
+
+	heldEnvUnset = "missing"
+	heldEnvEmpty = "empty"
 )
 
 // envPolarity matches the secret family's: a service that verifies a credential
@@ -58,7 +58,7 @@ var envParams = []Param{
 
 func buildEnv(
 	kind inject.EnvKind,
-	condition, defect string,
+	condition, defect, state string,
 ) func(*Params) (Shape, error) {
 	return func(params *Params) (Shape, error) {
 		if err := inject.ValidEnvKind(kind); err != nil {
@@ -66,33 +66,21 @@ func buildEnv(
 		}
 
 		target := params.Get(ParamTarget)
-		url := params.Get(ParamURL)
 		variable := params.Get(ParamEnvVar)
+		probes, untested := signedPair(params)
 
 		return Shape{
 			Condition: fmt.Sprintf(condition, target, variable),
 			Target:    target,
-			Probes: probe.Pair{
-				Valid: probe.NewHTTP(probe.HTTPOptions{
-					Name:       probeValidName,
-					URL:        url,
-					Credential: probe.Valid,
-					Token:      params.Get(ParamToken),
-				}),
-				Invalid: probe.NewHTTP(probe.HTTPOptions{
-					Name:       probeEmptyKeyName,
-					Describe:   fmt.Sprintf(describeEmptyKey, url),
-					URL:        url,
-					Credential: probe.Invalid,
-					Mint: func(context.Context) (string, error) {
-						return secretfile.Token(nil, rand.Text()), nil
-					},
-				}),
-			},
-			Env: &inject.EnvPlan{Kind: kind, Variable: variable},
+			Probes:    probes,
+			Env:       &inject.EnvPlan{Kind: kind, Variable: variable},
 
-			Defect:     defect,
-			HeldCaveat: caveatEnvHeld,
+			ReplacesTarget: true,
+
+			Untested:        untested,
+			Defect:          defect,
+			HeldCaveat:      fmt.Sprintf(heldEnvUnread, variable, state),
+			HeldUnsupported: true,
 
 			// A service that cannot read its secret answers 503 rather than
 			// refusing a credential, and for this control that IS failing
@@ -118,6 +106,7 @@ func init() {
 			inject.EnvUnset,
 			conditionEnvUnset,
 			defectEnvUnset,
+			heldEnvUnset,
 		),
 	})
 
@@ -136,6 +125,7 @@ func init() {
 			inject.EnvEmpty,
 			conditionEnvEmpty,
 			defectEnvEmpty,
+			heldEnvEmpty,
 		),
 	})
 }

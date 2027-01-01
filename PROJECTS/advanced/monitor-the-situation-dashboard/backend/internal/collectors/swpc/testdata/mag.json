@@ -1,57 +1,6 @@
 [
-  {
-    "time_tag": "2026-09-02T10:40:00",
-    "active": false,
-    "source": "ACE",
-    "bt": 5.19,
-    "bx_gsm": -3.72,
-    "by_gsm": 3.46,
-    "bz_gsm": -1.07,
-    "theta_gsm": -11.94,
-    "phi_gsm": 137.13
-  },
-  {
-    "time_tag": "2026-09-02T10:40:00",
-    "active": false,
-    "source": "IMAP",
-    "bt": 5.44,
-    "bx_gsm": 3.81,
-    "by_gsm": -3.66,
-    "bz_gsm": 1.36,
-    "theta_gsm": 14.42,
-    "phi_gsm": 316.11
-  },
-  {
-    "time_tag": "2026-09-02T10:40:00",
-    "active": true,
-    "source": "SOLAR1",
-    "bt": 5.56,
-    "bx_gsm": 3.91,
-    "by_gsm": -3.72,
-    "bz_gsm": 1.32,
-    "theta_gsm": 13.64,
-    "phi_gsm": 316.47
-  },
-  {
-    "time_tag": "2026-09-02T10:39:00",
-    "active": true,
-    "source": "SOLAR1",
-    "bt": null,
-    "bx_gsm": null,
-    "by_gsm": null,
-    "bz_gsm": null,
-    "theta_gsm": null,
-    "phi_gsm": null
-  },
-  {
-    "time_tag": "2026-09-02T10:38:00",
-    "active": true,
-    "source": "SOLAR1",
-    "bt": 4.98,
-    "bx_gsm": 3.49,
-    "by_gsm": -3.41,
-    "bz_gsm": 1.53,
-    "theta_gsm": 17.15,
-    "phi_gsm": 315.71
-  }
+  {"time_tag": "2026-12-27T05:19:00", "active": true, "source": "SOLAR1", "range": null, "scale": null, "sensitivity": null, "manual_mode": false, "sample_size": 60, "bt": 4.69, "bx_gse": -3.12, "by_gse": 3.26, "bz_gse": 1.13, "theta_gse": 13.95, "phi_gse": 133.63, "bx_gsm": -3.12, "by_gsm": 3.24, "bz_gsm": 1.19, "theta_gsm": 14.73, "phi_gsm": 133.83, "max_telemetry_flag": 0, "max_data_flag": 0, "overall_quality": 0},
+  {"time_tag": "2026-12-27T05:19:00", "active": false, "source": "ACE", "range": null, "scale": null, "sensitivity": null, "manual_mode": false, "sample_size": 60, "bt": 4.92, "bx_gse": -0.82, "by_gse": 3.89, "bz_gse": 2.9, "theta_gse": 36.16, "phi_gse": 101.86, "bx_gsm": -0.79, "by_gsm": 3.83, "bz_gsm": 2.99, "theta_gsm": 37.4, "phi_gsm": 101.67, "max_telemetry_flag": 0, "max_data_flag": 0, "overall_quality": 0},
+  {"time_tag": "2026-12-27T05:18:00", "active": false, "source": "IMAP", "range": null, "scale": null, "sensitivity": null, "manual_mode": false, "sample_size": 60, "bt": 4.75, "bx_gse": -1.55, "by_gse": 4.01, "bz_gse": 1.96, "theta_gse": 24.37, "phi_gse": 110.96, "bx_gsm": -1.55, "by_gsm": 3.97, "bz_gsm": 2.04, "theta_gsm": 25.44, "phi_gsm": 111.15, "max_telemetry_flag": 0, "max_data_flag": 0, "overall_quality": 0},
+  {"time_tag": "2026-12-27T05:18:00", "active": true, "source": "SOLAR1", "range": null, "scale": null, "sensitivity": null, "manual_mode": false, "sample_size": 60, "bt": 4.84, "bx_gse": -3.49, "by_gse": 3.11, "bz_gse": 1.2, "theta_gse": 14.35, "phi_gse": 138.23, "bx_gsm": -3.49, "by_gsm": 3.09, "bz_gsm": 1.26, "theta_gsm": 15.1, "phi_gsm": 138.45, "max_telemetry_flag": 0, "max_data_flag": 0, "overall_quality": 0}
 ]

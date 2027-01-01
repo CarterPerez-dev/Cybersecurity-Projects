@@ -5,54 +5,126 @@ logrotate_test.go
 
 package scanner
 
-import (
-	"path/filepath"
-	"testing"
-
-	"github.com/CarterPerez-dev/sentinel/pkg/types"
-)
+import "testing"
 
 func TestLogrotateScanner_CleanConfig(t *testing.T) {
-	l := &LogrotateScanner{}
-	path := filepath.Join(
-		testdataDir(), "logrotate", "clean-syslog",
+	assertFixture(
+		t, &LogrotateScanner{}, "/etc/logrotate.d/syslog",
+		"logrotate/clean-syslog",
 	)
-
-	findings := l.scanConfig(path)
-	if len(findings) > 0 {
-		t.Errorf(
-			"clean logrotate config produced %d findings, want 0",
-			len(findings),
-		)
-		for _, f := range findings {
-			t.Logf("  finding: %s (%s)", f.Title, f.Evidence)
-		}
-	}
 }
 
 func TestLogrotateScanner_MaliciousConfig(t *testing.T) {
-	l := &LogrotateScanner{}
-	path := filepath.Join(
-		testdataDir(), "logrotate", "malicious-app",
+	for _, path := range []string{
+		"/etc/logrotate.conf", "/etc/logrotate.d/app",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertFixture(
+				t, &LogrotateScanner{}, path,
+				"logrotate/malicious-app",
+				"HIGH Suspicious logrotate postrotate: "+
+					"download-and-execute chain",
+			)
+		})
+	}
+}
+
+func TestLogrotateScanner_EveryHook(t *testing.T) {
+	for _, hook := range []string{
+		"firstaction",
+		"prerotate",
+		"postrotate",
+		"lastaction",
+		"preremove",
+	} {
+		t.Run(hook, func(t *testing.T) {
+			tree := t.TempDir()
+			plantFile(
+				t, tree, "/etc/logrotate.d/app",
+				"/var/log/app.log {\n    "+hook+"\n        "+
+					downloadExec+"\n    endscript\n}\n",
+			)
+
+			assertTitles(
+				t, scanTree(t, &LogrotateScanner{}, tree),
+				"HIGH Suspicious logrotate "+hook+
+					": download-and-execute chain",
+			)
+		})
+	}
+}
+
+func TestLogrotateScanner_ScriptBoundaries(t *testing.T) {
+	const (
+		download = "HIGH Suspicious logrotate postrotate: " +
+			"download-and-execute chain"
+		shell = "MEDIUM Logrotate postrotate runs shell command"
 	)
 
-	findings := l.scanConfig(path)
-	if len(findings) == 0 {
-		t.Fatal(
-			"malicious logrotate config produced no findings",
-		)
+	tests := []struct {
+		name   string
+		config string
+		want   []string
+	}{
+		{
+			name: "comment behind the keyword",
+			config: "/var/log/a.log {\n postrotate # reload\n " +
+				downloadExec + "\n endscript\n}\n",
+			want: []string{download},
+		},
+		{
+			name: "command behind the keyword",
+			config: "/var/log/a.log {\n postrotate " +
+				downloadExec + "\n endscript\n}\n",
+			want: []string{download},
+		},
+		{
+			name: "keyword behind the opening brace",
+			config: "/var/log/a.log { postrotate\n " +
+				downloadExec + "\n endscript\n}\n",
+			want: []string{download},
+		},
+		{
+			name: "keyword behind another option",
+			config: "/var/log/a.log {\n missingok postrotate\n " +
+				downloadExec + "\n endscript\n}\n",
+			want: []string{download},
+		},
+		{
+			name: "backslash in front of the end",
+			config: "/tmp/before.log {\n postrotate\n" +
+				" /bin/sh /usr/lib/app/reload \\\n endscript\n}\n" +
+				"/tmp/after.log {\n}\n",
+			want: []string{shell},
+		},
+		{
+			name: "closing brace behind the end",
+			config: "/tmp/before.log {\n postrotate\n # " +
+				downloadExec + "\n /bin/sh /usr/lib/app/reload\n" +
+				" endscript }\n/tmp/after.log {\n}\n",
+			want: []string{shell},
+		},
+		{
+			name: "keyword of another block inside a script",
+			config: "/var/log/a.log {\n postrotate\n prerotate\n " +
+				downloadExec + "\n endscript\n}\n",
+			want: []string{download},
+		},
+		{
+			name: "keyword in a file name and in a comment",
+			config: "/tmp/postrotate {\n # postrotate\n" +
+				" olddir /tmp/old\n}\n",
+		},
 	}
 
-	hasHigh := false
-	for _, f := range findings {
-		if f.Severity >= types.SeverityHigh {
-			hasHigh = true
-		}
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := t.TempDir()
+			plantFile(t, tree, "/etc/logrotate.d/app", tt.config)
 
-	if !hasHigh {
-		t.Error(
-			"expected high+ severity for curl|bash in postrotate",
-		)
+			assertTitles(
+				t, scanTree(t, &LogrotateScanner{}, tree), tt.want...,
+			)
+		})
 	}
 }

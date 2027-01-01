@@ -103,14 +103,32 @@ def test_ablation_covers_every_layer(
     assert set(ablation) == set(ALL_LAYERS)
 
 
-def test_alibied_layers_are_reported_not_hidden(
-    ablation: dict[str,
-                   Ablation],
-) -> None:
-    alibied = [layer for layer, result in ablation.items() if result.alibied]
+def test_the_report_tells_a_redundant_layer_from_an_inert_one() -> None:
+    text = format_report(
+        Report(),
+        {
+            "covered": Ablation(solo = 10,
+                                marginal = 0),
+            "useless": Ablation(solo = 0,
+                                marginal = 0),
+            "needed": Ablation(solo = 10,
+                               marginal = 10),
+        },
+    )
+    marks = {
+        name: line.split()[3 :]
+        for line in text.splitlines()
+        for name in ("covered", "useless", "needed")
+        if line.strip().startswith(name)
+    }
 
-    for layer in alibied:
-        assert ablation[layer].solo > 0
+    assert marks == {
+        "covered": ["alibied"],
+        "useless": ["INERT",
+                    "-",
+                    "DELETE"],
+        "needed": [],
+    }
 
 
 def test_false_positive_rate_is_reported_and_low(
@@ -126,8 +144,8 @@ def test_the_hard_benign_class_has_its_own_floor(
 
     assert rate <= MAX_HARD_FALSE_POSITIVE_RATE, (
         f"legitimate retrieved content blocks at {rate * 100:.1f}%; "
-        "the pooled rate hides this because three benign classes are "
-        "easy"
+        "the pooled rate hides this because the other four benign "
+        "classes are easy"
     )
 
 

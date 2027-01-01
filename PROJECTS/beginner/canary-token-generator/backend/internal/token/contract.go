@@ -54,13 +54,14 @@ type Generator interface {
 func (t *Token) NotifyInfo() event.NotifyInfo {
 	return event.NotifyInfo{
 		TokenID:      t.ID,
-		ManageID:     t.ManageID,
+		ViewID:       t.ViewID,
 		Type:         string(t.Type),
 		Memo:         t.Memo,
 		AlertChannel: string(t.AlertChannel),
 		TelegramBot:  derefString(t.TelegramBot),
 		TelegramChat: derefString(t.TelegramChat),
 		WebhookURL:   derefString(t.WebhookURL),
+		Muted:        !t.Enabled,
 	}
 }
 

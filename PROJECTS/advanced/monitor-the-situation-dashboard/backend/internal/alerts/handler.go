@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/middleware"
 )
 
@@ -37,6 +39,7 @@ func (h *Handler) RegisterRoutes(
 
 		r.Get("/", h.list)
 		r.Post("/", h.create)
+		r.Post("/defaults", h.restoreDefaults)
 		r.Patch("/{id}", h.update)
 		r.Delete("/{id}", h.delete)
 
@@ -101,6 +104,14 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		core.BadRequest(w, core.FormatValidationError(err))
 		return
 	}
+	if !events.Topic(req.Topic).IsValid() {
+		core.BadRequest(w, "topic is unknown")
+		return
+	}
+	if _, err := compilePredicate(req.Predicate); err != nil {
+		core.BadRequest(w, "predicate is invalid: "+err.Error())
+		return
+	}
 	rule := &Rule{
 		UserID:      userID,
 		Name:        req.Name,
@@ -110,10 +121,51 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		Enabled:     req.Enabled,
 	}
 	if err := h.repo.Create(r.Context(), rule); err != nil {
-		core.InternalServerError(w, err)
+		writeCreateError(w, err)
 		return
 	}
 	core.Created(w, toRuleDTO(*rule))
+}
+
+func (h *Handler) restoreDefaults(w http.ResponseWriter, r *http.Request) {
+	userID := middleware.GetUserID(r.Context())
+	rules, err := h.repo.ListByUser(r.Context(), userID)
+	if err != nil {
+		core.InternalServerError(w, err)
+		return
+	}
+	for _, def := range Defaults() {
+		if slices.ContainsFunc(rules, func(rule Rule) bool {
+			return rule.Name == def.Name
+		}) {
+			continue
+		}
+		if err := h.repo.Create(r.Context(), &Rule{
+			UserID:      userID,
+			Name:        def.Name,
+			Topic:       def.Topic,
+			Predicate:   def.Predicate,
+			CooldownSec: def.CooldownSec,
+			Enabled:     true,
+		}); err != nil {
+			writeCreateError(w, err)
+			return
+		}
+	}
+	h.list(w, r)
+}
+
+func writeCreateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrRuleLimit) {
+		core.JSONError(w, core.NewAppError(
+			err,
+			ErrRuleLimit.Error(),
+			http.StatusConflict,
+			"RULE_LIMIT_REACHED",
+		))
+		return
+	}
+	core.InternalServerError(w, err)
 }
 
 type updateRuleRequest struct {
@@ -135,6 +187,12 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	if err := h.validator.Struct(req); err != nil {
 		core.BadRequest(w, core.FormatValidationError(err))
 		return
+	}
+	if req.Predicate != nil {
+		if _, err := compilePredicate(*req.Predicate); err != nil {
+			core.BadRequest(w, "predicate is invalid: "+err.Error())
+			return
+		}
 	}
 
 	rule, err := h.repo.Get(r.Context(), id, userID)

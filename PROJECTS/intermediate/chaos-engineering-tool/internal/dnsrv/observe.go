@@ -237,7 +237,8 @@ func (c *Client) honest(host string) string {
 }
 
 // chainObservation requires hops that do NOT cycle. A loop answers the same
-// number of hops, and the chain's claim is indirection that ENDS somewhere.
+// number of hops, and the chain's claim is indirection that ENDS somewhere: at
+// an address the target can connect to.
 func chainObservation(trap Trap, faulted answer) (string, bool, error) {
 	hops := faulted.cnames()
 	if len(hops) < chainMinimum {
@@ -246,6 +247,13 @@ func chainObservation(trap Trap, faulted answer) (string, bool, error) {
 
 	if hasCycle(hops) {
 		return refutation(refuteChainCycle, trap.Host, hops)
+	}
+
+	if addresses, want := faulted.addresses(), trap.address(); !slices.Contains(
+		addresses,
+		want,
+	) {
+		return refutation(refuteWrong, trap.Host, addresses, want)
 	}
 
 	return fmt.Sprintf(

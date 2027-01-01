@@ -109,6 +109,11 @@
   color: white;
 }
 
+.scan-results__vuln-count--unknown {
+  background: var(--color-unknown);
+  color: white;
+}
+
 .scan-results__tests {
   display: flex;
   flex-direction: column;

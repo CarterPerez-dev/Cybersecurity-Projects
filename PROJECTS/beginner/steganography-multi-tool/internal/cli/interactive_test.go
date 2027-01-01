@@ -14,23 +14,25 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
 )
 
-func stubTerminal(t *testing.T, inter bool, secrets ...string) {
+func stubTerminal(t *testing.T, inter bool, secrets ...string) (prompts *int) {
 	t.Helper()
 	origInter, origRead := interactive, readSecret
 	t.Cleanup(func() { interactive, readSecret = origInter, origRead })
 	interactive = func() bool { return inter }
-	idx := 0
+	prompts = new(int)
 	readSecret = func() ([]byte, error) {
-		if idx >= len(secrets) {
+		if *prompts >= len(secrets) {
 			return nil, io.EOF
 		}
-		s := secrets[idx]
-		idx++
-		return []byte(s), nil
+		s := secrets[*prompts]
+		*prompts++
+		return append([]byte(nil), s...), nil
 	}
+	return prompts
 }
 
 func TestPromptForError(t *testing.T) {
@@ -43,7 +45,7 @@ func TestPromptForError(t *testing.T) {
 }
 
 func TestInteractiveHidePromptRoundTrip(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	stubTerminal(t, true, "prompted-secret", "prompted-secret")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
@@ -59,7 +61,7 @@ func TestInteractiveHidePromptRoundTrip(t *testing.T) {
 }
 
 func TestInteractiveHidePromptMismatch(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	stubTerminal(t, true, "one", "two")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
@@ -72,7 +74,7 @@ func TestInteractiveHidePromptMismatch(t *testing.T) {
 }
 
 func TestHideEncryptNonInteractiveNoKey(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	stubTerminal(t, false)
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
@@ -85,7 +87,7 @@ func TestHideEncryptNonInteractiveNoKey(t *testing.T) {
 }
 
 func TestRevealReprompt(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
 	stego := filepath.Join(dir, "reprompt.png")
@@ -102,7 +104,7 @@ func TestRevealReprompt(t *testing.T) {
 }
 
 func TestRevealRepromptExhausted(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
 	stego := filepath.Join(dir, "exhausted.png")
@@ -179,7 +181,7 @@ func TestMissingFileErrors(t *testing.T) {
 }
 
 func TestRevealPromptReadError(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
 	stego := filepath.Join(dir, "readerr.png")

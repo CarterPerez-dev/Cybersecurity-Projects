@@ -3,7 +3,13 @@
 
 package store
 
-import "testing"
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+)
 
 func TestDigestClustersAggregates(t *testing.T) {
 	s := openTemp(t)
@@ -14,13 +20,8 @@ func TestDigestClustersAggregates(t *testing.T) {
 	a1, _ := s.InsertArticle(Article{SourceID: src1, CanonicalURL: "https://a/1", ContentHash: "c1", TitleHash: "t1", Title: "Story one", PublishedAt: 1000})
 	a2, _ := s.InsertArticle(Article{SourceID: src2, CanonicalURL: "https://b/1", ContentHash: "c2", TitleHash: "t2", Title: "Story two", PublishedAt: 2000})
 
-	if err := s.UpsertCVEStub("CVE-2026-1"); err != nil {
-		t.Fatal(err)
-	}
-	score := 9.8
-	if err := s.UpdateCVEEnrichment(CVE{ID: "CVE-2026-1", CVSSScore: &score, IsKEV: true, EnrichedAt: 1, EnrichStatus: EnrichStatusOK}); err != nil {
-		t.Fatal(err)
-	}
+	addCVEs(t, s, "CVE-2026-1")
+	enrich(t, s, "CVE-2026-1", 9.8, true, 1)
 	if err := s.LinkArticleCVE(a1, "CVE-2026-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +43,8 @@ func TestDigestClustersAggregates(t *testing.T) {
 		t.Fatalf("clusters = %d, want 1", len(clusters))
 	}
 	c := clusters[0]
-	if len(c.Articles) != 2 {
-		t.Errorf("articles = %d, want 2", len(c.Articles))
+	if len(c.Articles) != 2 || c.OutletCount() != 2 {
+		t.Errorf("articles = %d from %d outlets, want 2 from 2", len(c.Articles), c.OutletCount())
 	}
 	if len(c.CVEs) != 1 {
 		t.Fatalf("cves = %d, want 1 (deduped across both articles)", len(c.CVEs))
@@ -91,6 +92,60 @@ func TestDigestClustersAttachToCorrectCluster(t *testing.T) {
 	}
 	if byArticle[a1].CVEs[0].ID != "CVE-2026-1" || byArticle[a2].CVEs[0].ID != "CVE-2026-2" {
 		t.Error("CVEs attached to the wrong cluster")
+	}
+}
+
+func TestDigestIsOneSnapshotWhileClustersAreRebuilt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.db")
+	daemon, reader := openAt(t, path), openAt(t, path)
+	daemon.DB().SetMaxOpenConns(1)
+	if _, err := daemon.DB().Exec(`PRAGMA synchronous = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	ids := addArticles(t, daemon, 2)
+	first := ClusterRow{Key: fmt.Sprint(ids[0]), Members: ids[:1]}
+	second := ClusterRow{Key: fmt.Sprint(ids[1]), Members: ids[1:]}
+	generations := [][]ClusterRow{{first, second}, {second, first}}
+
+	stop := make(chan struct{})
+	var rebuilds sync.WaitGroup
+	defer rebuilds.Wait()
+	defer close(stop)
+	rebuilds.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := daemon.ReplaceClusters(generations[i%2]); err != nil {
+				t.Errorf("rebuild: %v", err)
+				return
+			}
+		}
+	})
+	for range 1000 {
+		clusters, err := reader.DigestClusters(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range clusters {
+			if len(c.Articles) != 1 || fmt.Sprint(c.Articles[0].ID) != c.Key {
+				t.Fatalf("the story of article %s came with the articles %+v", c.Key, c.Articles)
+			}
+		}
+	}
+}
+
+func TestDigestDoesNotWaitForAWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.db")
+	daemon, reader := openAt(t, path), openAt(t, path)
+	err := daemon.inTx(t.Context(), func(*sql.Tx) error {
+		_, err := reader.DigestClusters(0)
+		return err
+	})
+	if err != nil {
+		t.Errorf("reading during a write transaction: %v", err)
 	}
 }
 

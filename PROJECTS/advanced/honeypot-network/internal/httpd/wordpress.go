@@ -15,7 +15,11 @@ package httpd
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/CarterPerez-dev/hive/internal/config"
 )
+
+const pageType = "text/html; charset=UTF-8"
 
 const wpLoginHTML = `<!DOCTYPE html>
 <html lang="en-US">
@@ -48,27 +52,30 @@ input[type=text],input[type=password]{font-size:24px;width:100%;padding:3px;marg
 </body>
 </html>`
 
+func startPHP(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", pageType)
+	w.Header().Set("X-Powered-By", config.PHPVersion)
+}
+
+func redirect(w http.ResponseWriter, target string) {
+	startPHP(w)
+	w.Header().Set("X-Redirect-By", "WordPress")
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusFound)
+}
+
 func handleWPLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
-		http.Redirect(
-			w, r,
-			"/wp-admin/",
-			http.StatusFound,
-		)
+		redirect(w, "/wp-admin/")
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-	w.Header().Set("X-Powered-By", "PHP/8.1.2-1ubuntu2.19")
+	startPHP(w)
 	fmt.Fprint(w, wpLoginHTML)
 }
 
-func handleWPAdmin(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(
-		w, r,
-		"/wp-login.php?redirect_to=%2Fwp-admin%2F&reauth=1",
-		http.StatusFound,
-	)
+func handleWPAdmin(w http.ResponseWriter, _ *http.Request) {
+	redirect(w, "/wp-login.php?redirect_to=%2Fwp-admin%2F&reauth=1")
 }
 
 const xmlRPCResponse = `<?xml version="1.0" encoding="UTF-8"?>

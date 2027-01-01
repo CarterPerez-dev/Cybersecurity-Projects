@@ -6,7 +6,9 @@ package usgs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
@@ -16,6 +18,9 @@ const (
 	Name                 = "usgs"
 	defaultUSGSInterval  = time.Minute
 	defaultLogPlaceLimit = 64
+
+	// USGS updates the feed every minute, also when there is no new quake.
+	maxFeedAge = 15 * time.Minute
 )
 
 type Fetcher interface {
@@ -23,8 +28,9 @@ type Fetcher interface {
 }
 
 type Repository interface {
-	Upsert(ctx context.Context, row Row) error
 	KnownIDs(ctx context.Context, ids []string) (map[string]bool, error)
+	DeleteAllBut(ctx context.Context, kept string, ids []string) error
+	Upsert(ctx context.Context, row Row) (changed bool, err error)
 }
 
 type Emitter interface {
@@ -77,59 +83,92 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
-	feed, err := c.cfg.Fetcher.Fetch(ctx)
+	emitted, err := c.poll(ctx)
 	if err != nil {
-		c.logger.Warn("usgs fetch", "err", err)
+		c.logger.Warn("usgs poll", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
 		return
 	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+}
 
+func (c *Collector) poll(ctx context.Context) (int64, error) {
+	feed, err := c.cfg.Fetcher.Fetch(ctx)
+	if err != nil {
+		return 0, err
+	}
 	ids := make([]string, 0, len(feed.Features))
 	for _, f := range feed.Features {
-		ids = append(ids, f.ID)
+		ids = append(ids, f.AllIDs()...)
 	}
 	known, err := c.cfg.Repo.KnownIDs(ctx, ids)
 	if err != nil {
-		c.logger.Warn("usgs known ids", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		return 0, err
 	}
 
+	var failed error
 	emitted := int64(0)
 	now := time.Now().UTC()
 	for _, f := range feed.Features {
-		raw, _ := json.Marshal(f)
-		row := Row{
-			ID:         f.ID,
-			OccurredAt: f.Properties.OccurredAt(),
-			Mag:        f.Properties.Mag,
-			Place:      f.Properties.Place,
-			GeomLat:    coord(f.Geometry.Coordinates, 1),
-			GeomLon:    coord(f.Geometry.Coordinates, 0),
-			DepthKm:    coord(f.Geometry.Coordinates, 2),
-			Payload:    raw,
-		}
-		if err := c.cfg.Repo.Upsert(ctx, row); err != nil {
-			c.logger.Warn("usgs upsert", "id", row.ID, "err", err)
+		payload, changed, err := c.store(ctx, f, known)
+		if err != nil {
+			c.logger.Warn("usgs store", "id", f.ID, "err", err)
+			failed = err
 			continue
 		}
-		if known[f.ID] {
+		if !changed {
 			continue
 		}
 		c.cfg.Emitter.Emit(events.Event{
 			Topic:     events.TopicEarthquake,
 			Timestamp: now,
 			Source:    Name,
-			Payload:   json.RawMessage(raw),
+			Payload:   payload,
 		})
 		emitted++
 	}
-	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+	updated := feed.Metadata.GeneratedAt()
+	if failed == nil && now.Sub(updated) > maxFeedAge {
+		failed = fmt.Errorf("usgs feed: no update since %s",
+			updated.Format(time.RFC3339))
+	}
+	return emitted, failed
 }
 
-func coord(c []float64, i int) float64 {
-	if i < len(c) {
-		return c[i]
+// store lets a quake keep the id under which it is stored, because the page and
+// the alerts tell quakes apart by it. If USGS finds that two of them are one,
+// the other row goes.
+func (c *Collector) store(
+	ctx context.Context,
+	f Feature,
+	known map[string]bool,
+) (payload json.RawMessage, changed bool, err error) {
+	stored := slices.DeleteFunc(f.AllIDs(), func(id string) bool {
+		return !known[id]
+	})
+	if len(stored) > 0 && !known[f.ID] {
+		f.ID = stored[0]
 	}
-	return 0
+	if len(stored) > 1 {
+		err = c.cfg.Repo.DeleteAllBut(ctx, f.ID, stored)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+
+	payload, err = json.Marshal(f)
+	if err != nil {
+		return nil, false, err
+	}
+	changed, err = c.cfg.Repo.Upsert(ctx, Row{
+		ID:         f.ID,
+		OccurredAt: f.Properties.OccurredAt(),
+		Mag:        *f.Properties.Mag,
+		Place:      f.Properties.Place,
+		GeomLon:    f.Geometry.Coordinates[0],
+		GeomLat:    f.Geometry.Coordinates[1],
+		DepthKm:    f.Geometry.Coordinates[2],
+		Payload:    payload,
+	})
+	return payload, changed, err
 }

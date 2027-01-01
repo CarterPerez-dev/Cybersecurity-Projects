@@ -13,12 +13,12 @@ The point of the project is to understand, by building it, how network defenders
 
 Encryption hid the contents of network traffic, and the industry largely treats that as solved. What encryption did not hide is the *negotiation* of encryption. Before a TLS client and server agree on a key, they exchange a handshake in plaintext, and that handshake is shaped by the client's software in a way the client cannot easily disguise. A defender who cannot read the traffic can still recognize the talker.
 
-This matters because attackers reuse tooling. A command-and-control framework, a credential stealer, a botnet implant: each is built on a specific TLS library, configured a specific way, and that configuration produces the same fingerprint on every victim. Block the fingerprint and you block the family, regardless of which IP or domain it hides behind this week.
+This matters because attackers reuse tooling. A command-and-control framework, a credential stealer, a botnet implant: many bring a TLS library of their own, configured a specific way, and that configuration produces the same fingerprint on every victim. Block the fingerprint and you block the family, regardless of which IP or domain it hides behind this week.
 
 The cost of *not* having this visibility is not hypothetical.
 
-- **SolarWinds / SUNBURST, 2020.** A nation-state actor distributed a backdoor through a trusted software update, and the implant beaconed out over HTTPS that looked, at the network layer, like ordinary traffic. Defenders who only watched IPs and domains had nothing; the malicious infrastructure was new and clean. The traffic that *carried* the beacon, though, had a consistent TLS shape. Fingerprinting is one of the few passive signals that survives an attacker who controls their own certificates and rotates their own infrastructure.
-- **Cobalt Strike, everywhere.** The single most common post-exploitation framework in real intrusions ships with default TLS profiles whose JA3 hashes are public knowledge. Its default fingerprint, `72a589da586844d7f0818ce684948eea`, is so well known that mature teams alert on it directly. The same hash also appears for some Emotet samples, because they share an underlying TLS library, which is itself a useful lesson: a fingerprint identifies a *toolchain*, not a *threat actor*.
+- **A red team that moved twice.** In 2019 John Althouse, one of the authors of JA3, [described a test](https://engineering.salesforce.com/tls-fingerprinting-with-ja3-and-ja3s-247362855967/) in which the attackers used the Python version of the Empire framework. Their JA3 was only that of Python, but together with the JA3S of their server it was unique. After they were caught, they moved the server to a new IP address and domain, and later to another provider with a new domain and a new certificate. The same search found them at once, both times. Defenders who only watched IPs and domains would have had to start over. Fingerprinting is one of the few passive signals that survives an attacker who controls their own certificates and rotates their own infrastructure.
+- **Cobalt Strike, everywhere.** One of the most common post-exploitation frameworks in real intrusions leaves the client side of TLS to Windows. On Windows 10 its Beacon therefore has the JA3 `72a589da586844d7f0818ce684948eea`, and so does every other program that uses the socket Windows provides, so an alert on that hash accuses ordinary software. What does stand out is the answer: Salesforce published `b742b407517bac9536a77a7b0fee28e9` as the JA3S a Cobalt Strike server gives that hello. This is itself a useful lesson: a fingerprint identifies a *toolchain*, not a *threat actor*, and it is only worth an alert when the toolchain belongs to the attacker alone.
 - **The browser-impersonation arms race.** Tools like `curl-impersonate` and `utls` exist specifically to make a script's ClientHello identical to a real Chrome's, so that a fingerprint-based filter waves it through. This is why a single fingerprint is never enough, and why this tool computes several and cross-checks them against each other and against the User-Agent.
 
 **Real world scenarios where this applies:**
@@ -40,7 +40,7 @@ This project teaches how passive identification on an encrypted network actually
 **Technical skills:**
 - **Parsing adversarial binary input safely.** Walking TLS records and X.509 DER in a language that forbids `unsafe`, so a malformed length is a typed error and never a buffer overrun.
 - **TCP stream reassembly.** Rebuilding a byte stream from out-of-order, retransmitted, and overlapping segments, the way every real capture arrives.
-- **Bounding untrusted work.** Putting hard caps on the flow table and per-stream buffers so an attacker cannot make the sensor exhaust memory.
+- **Bounding untrusted work.** Putting hard caps on the flow table, on each stream's buffers, and on all buffers together, so an attacker cannot make the sensor exhaust memory.
 - **Designing a workspace.** Splitting an engine that forbids I/O from a store that owns a database from a binary that wires them together, so the engine can be fuzzed and benchmarked in isolation.
 
 **Tools and techniques:**
@@ -58,8 +58,8 @@ You do not need prior fingerprinting experience. You do need some comfort with t
 - **Basic Rust or a willingness to read it.** The code uses enums, pattern matching, iterators, and `Result`. If you know Go, C++, or Python with type hints, you can follow it.
 
 **Tools you'll need:**
-- **A Rust toolchain**, edition 2024 (rustc 1.85 or newer). The `install.sh` script checks for it.
-- **`libpcap` development headers** for live capture (`libpcap-dev` on Debian or Ubuntu). File-only use does not need them.
+- **A Rust toolchain**, edition 2024 (rustc 1.85 or newer). The `install.sh` script does without yours if it is older or missing: it downloads one for its own build and deletes it afterwards. To work on the code you need one of your own, for example from [rustup](https://rustup.rs).
+- **The development files of `libpcap`** (`libpcap-dev` on Debian or Ubuntu). The binary links against the library even if you only ever read capture files, so without them every build ends with a linker error about `-lpcap`. The `install.sh` script installs them.
 - **A capture to feed it.** The repository vendors several under `testdata/pcap/`, or capture your own with `tcpdump -w out.pcap`.
 
 **Helpful but not required:**
@@ -84,14 +84,16 @@ cargo build --release
 
 Expected output: the plain `pcap` command prints one line per handshake, each with a JA4 and a JA3 and, for a ClientHello, the SNI and ALPN. You will see both `t`-transport fingerprints (TLS over TCP) and `q`-transport fingerprints (TLS inside QUIC) in the same capture, because the vendored file contains both. The `--report` command instead prints a single summary: the busiest endpoints, the most common fingerprints, any intelligence hits, and any alerts.
 
-To watch a live interface, grant the binary the two capabilities it needs and point it at an interface:
+To watch a live interface, grant the binary the one capability it needs and point it at an interface:
 
 ```bash
-sudo setcap cap_net_raw,cap_net_admin=eip "$(command -v ./target/release/tlsfp)"
+sudo setcap cap_net_raw=eip ./target/release/tlsfp
 ./target/release/tlsfp live eth0 --intel --detect
 ```
 
-Stop it with ctrl-c: the first one drains the capture and prints trustworthy final counters, a second exits immediately.
+`sudo ./target/release/tlsfp live eth0` works as well, but then the program that parses whatever strangers send runs as root until it ends, because it drops no privileges by itself.
+
+Stop it with ctrl-c, or with the SIGTERM that `kill`, systemd, and `docker stop` send: the first one drains the capture and prints trustworthy final counters, a second exits immediately.
 
 ## Project Structure
 
@@ -101,7 +103,7 @@ ja3-ja4-tls-fingerprinting/
 │   ├── tlsfp-core/    # the engine: parses TLS, reassembles TCP, computes the fingerprints
 │   ├── tlsfp-intel/   # the store: a bundled SQLite database, matching, and the detection rules
 │   └── tlsfp/         # the binary: the CLI and the web dashboard
-├── testdata/pcap/     # vendored captures used as integration fixtures
+├── testdata/          # vendored captures and recorded handshakes, used as integration fixtures
 ├── frontend/          # the dashboard (Vite + React 19)
 └── install.sh         # the one-shot installer
 ```
@@ -121,9 +123,9 @@ The single most important file to understand first is `crates/tlsfp-core/src/ja4
 
 **`tlsfp live` fails with a permission error**
 ```
-Error: opening interface eth0: you don't have permission to capture
+Error: cannot open capture on eth0: libpcap error: socket: Operation not permitted
 ```
-Solution: live capture opens a raw socket, which an unprivileged user cannot do. Grant the binary the capabilities once with `sudo setcap cap_net_raw,cap_net_admin=eip "$(command -v tlsfp)"`. File capabilities live on the binary, so repeat the grant after every rebuild.
+Solution: live capture opens a raw socket, which an unprivileged user cannot do. Grant the binary the capability once with `sudo setcap cap_net_raw=eip "$(command -v tlsfp)"`. File capabilities live on the binary, so repeat the grant after every rebuild.
 
 **`intel lookup` says no database exists**
 ```
@@ -131,11 +133,28 @@ no intelligence database at ...; run 'tlsfp intel seed' first
 ```
 Solution: the lookup, stats, and alerts commands read an existing database but never create one. Run `tlsfp intel seed` to build it from the three bundled feeds, which needs no network.
 
+**A command says that the database is write-protected**
+```
+the file, the -wal or -shm next to it, its folder, or the file system is write-protected
+```
+Solution: usually this is the database of somebody else, for example of a sensor that runs as root. You can look things up in it, but `--detect`, `intel seed`, and `intel import` have to write to it. Give them a database of your own with `--db`.
+
 **A capture shows fewer handshakes than I expected**
-Solution: a handshake split across many out-of-order segments, or one whose ClientHello arrives after the per-stream byte cap, may not fingerprint. Run with `-v` to see the counters, including `tls_miss_rate` and `segments_dropped`. On a live interface, kernel drops under load do the same; the tool warns when the kernel reports any.
+Solution: the capture itself is usually the reason, and the counters say so. `tlsfp pcap` and `tlsfp live` log them when they finish, and `--report` lists them under `coverage`:
+
+- `segments_clipped` counts TCP segments the capture kept only the start of, which is what a small snap length does (`tcpdump -s 128`). `unfinished_tls_streams` counts the handshakes that stayed incomplete, and `tls_miss_rate` is their share.
+- `frames_skipped` counts frames with nothing in them to read, and there is one more counter for each reason. A QUIC packet that was cut short ends up here as `skipped_malformed`, because an encrypted packet can only be opened whole.
+- `streams_headless` counts streams whose first bytes are missing, so nothing says what they were. A connection has two streams, one for each direction, and one that is older than the capture is the usual case. The tool still reads every request that starts later on such a stream.
+- `http_gaps` counts the places in HTTP connections where bytes are missing, so any request that was there is missing too. If the tool was still waiting for those bytes when the capture ended, the requests behind them were not read either.
+- `http_heads_unread` counts HTTP requests the capture does show but nobody could read, because their head makes no sense, is longer than 64 KiB, or never ends.
+- `segments_dropped` counts segments the tool itself let go, because they lay too far ahead of a gap or their stream had reached its byte ceiling.
+- `streams_capped` counts connections given up because a handshake message in them says it is longer than the 256 KiB the tool keeps.
+- `quic_initials` minus `quic_decrypted` is the number of QUIC packets that stayed sealed. The keys for both directions come from the client's first packet, so these belong to connections that began before the capture did.
+
+On a live interface the kernel can drop packets under load; the tool warns when it reports any.
 
 **The fingerprint disagrees with Wireshark**
-Solution: check that you are comparing the same handshake and the same fingerprint version. JA4 has a raw form and a hashed form; this tool prints the hashed form by default. The raw form is available in the JSON output (`--json`) for exactly this kind of debugging.
+Solution: check that you are comparing the same handshake and the same fingerprint version. JA4 has a raw form and a hashed form; this tool prints the hashed form by default. The raw form is available in the JSON output (`--json`) for exactly this kind of debugging. [CONFORMANCE.md](./CONFORMANCE.md) lists the disagreements that are known. The one you are most likely to meet is the JA4 of a recent Chrome, which Wireshark 4.4 gives a new last section on every connection.
 
 ## Related Projects
 

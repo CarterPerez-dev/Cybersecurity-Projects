@@ -23,6 +23,9 @@ const BENIGN_THRESHOLD: f64 = 0.2;
 /// malicious vote.
 const SUSPICIOUS_VOTE: f64 = 0.5;
 
+const LOWEST_DISPUTED_SCORE: f64 = 0.25;
+const HIGHEST_DISPUTED_SCORE: f64 = 0.75;
+
 /// The share of confidence the best match earns before corroboration, so a lone
 /// exact hit is already fairly trusted and agreeing hits raise it the rest of
 /// the way without ever exceeding the best match weight.
@@ -32,7 +35,7 @@ const CONFIDENCE_FLOOR: f64 = 0.6;
 const CONFIDENCE_CORROBORATION: f64 = 0.4;
 
 /// Which fingerprint algorithm a stored value belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FpKind {
     Ja3,
@@ -94,7 +97,7 @@ impl fmt::Display for FpKind {
 }
 
 /// The classification carried by a stored label, as read from a seed feed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     Malware,
@@ -133,11 +136,11 @@ impl Category {
 
     /// How a hit in this category weighs on the final verdict.
     ///
-    /// Command and control and malware are malicious. Dual use tooling, such as
-    /// Metasploit or a Tor client, is suspicious rather than malicious because
-    /// its presence is noteworthy but not proof of compromise. Benign and
-    /// operating system baselines are benign. An unlabelled entry is treated as
-    /// suspicious, since it was put in the store for some reason.
+    /// Command and control and malware are malicious. Dual use tooling, such as a
+    /// Tor client, is suspicious rather than malicious because its presence is
+    /// noteworthy but not proof of compromise. Benign and operating system
+    /// baselines are benign. An unlabelled entry is treated as suspicious, since
+    /// it was put in the store for some reason.
     pub const fn severity(self) -> Severity {
         match self {
             Category::Malware | Category::C2 => Severity::Malicious,
@@ -159,15 +162,15 @@ pub enum Severity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchStrength {
-    /// Every byte of the fingerprint is identical.
+    /// Everything the stored fingerprint holds is identical.
     Exact,
     /// JA4 only: the capability prefix and the cipher hash both match but the
-    /// extension hash differs, so the same client stack presented a different
-    /// extension set, often just a different server name.
+    /// extension hash differs, the way one client differs between two of its
+    /// versions.
     CipherAndPrefix,
-    /// JA4 only: the cipher hash matches but the capability prefix differs, so a
-    /// different protocol or version profile is carrying the same cipher list.
-    /// This is the tell of a tool that copies a browser cipher order.
+    /// JA4 only: the cipher hash matches but the capability prefix differs. The
+    /// two clients share a TLS library or copied its cipher list, which says
+    /// nothing about whether they are the same program.
     CipherOnly,
 }
 
@@ -203,6 +206,18 @@ pub struct IntelHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     pub strength: MatchStrength,
+}
+
+/// Names the label and the feed that said it, and how close the match was
+/// unless it was exact, so a resemblance never reads like an identification.
+impl fmt::Display for IntelHit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({}", self.label, self.source)?;
+        if self.strength != MatchStrength::Exact {
+            write!(f, ", {}", self.strength.as_str())?;
+        }
+        f.write_str(")")
+    }
 }
 
 /// One stored fingerprint as returned by a catalogue search.
@@ -265,20 +280,30 @@ impl MatchReport {
         !self.hits.is_empty()
     }
 
+    /// The hits the verdict rests on, leaving out those kept as context.
+    pub fn deciding_hits(&self) -> impl Iterator<Item = &IntelHit> {
+        let strength = voting_strength(&self.hits);
+        self.hits
+            .iter()
+            .filter(move |hit| Some(hit.strength) == strength)
+    }
+
     /// Scores a set of hits into a verdict.
+    ///
+    /// Only the strongest kind of match has a vote, and a near match alone never
+    /// makes a fingerprint malicious. Hits without a vote stay in the report as
+    /// context.
     ///
     /// The threat score follows the prevalence idea from public sandboxes: a
     /// fingerprint seen mostly in malicious sources scores high, one seen mostly
     /// in benign sources scores low, and one claimed by both lands in the
-    /// middle. Each hit contributes its match strength as weight, so an exact
-    /// hash hit counts for more than a partial cipher hit. Suspicious, dual use
-    /// hits count as half a malicious vote.
+    /// middle.
     ///
     /// Confidence is separate from the score: it says how sure the verdict is,
-    /// rising with the strength of the best match and with the number of
-    /// corroborating hits that agree with the verdict.
+    /// rising with the strength of the match and with the number of votes that
+    /// agree with the verdict.
     pub fn from_hits(kind: FpKind, observed: String, hits: Vec<IntelHit>) -> Self {
-        if hits.is_empty() {
+        let Some(strength) = voting_strength(&hits) else {
             return Self {
                 kind,
                 observed,
@@ -287,38 +312,40 @@ impl MatchReport {
                 confidence: 0.0,
                 hits,
             };
-        }
-
-        let mut malicious = 0.0;
-        let mut suspicious = 0.0;
-        let mut benign = 0.0;
-        let mut best = 0.0_f64;
-        for hit in &hits {
-            let weight = hit.strength.weight();
-            best = best.max(weight);
-            match hit.category.severity() {
-                Severity::Malicious => malicious += weight,
-                Severity::Suspicious => suspicious += weight,
-                Severity::Benign => benign += weight,
-            }
-        }
-        let total = malicious + suspicious + benign;
-        let threat_score = (malicious + SUSPICIOUS_VOTE * suspicious) / total;
-
-        let verdict = if threat_score >= MALICIOUS_THRESHOLD {
-            Verdict::Malicious
-        } else if threat_score <= BENIGN_THRESHOLD {
-            Verdict::Benign
-        } else {
-            Verdict::Suspicious
         };
 
-        let aligned = hits
-            .iter()
-            .filter(|hit| verdict_aligns(verdict, hit.category.severity()))
-            .count();
-        let corroboration = 1.0 - 1.0 / (1.0 + count_to_f64(aligned));
-        let confidence = best * (CONFIDENCE_FLOOR + CONFIDENCE_CORROBORATION * corroboration);
+        let votes = |severity| {
+            count_to_f64(
+                hits.iter()
+                    .filter(|hit| hit.strength == strength && hit.category.severity() == severity)
+                    .count(),
+            )
+        };
+        let malicious = votes(Severity::Malicious);
+        let suspicious = votes(Severity::Suspicious);
+        let benign = votes(Severity::Benign);
+        let total = malicious + suspicious + benign;
+        let share_with =
+            |doubts: f64| (malicious + SUSPICIOUS_VOTE * doubts) / (malicious + doubts + benign);
+        let share = share_with(suspicious).max(share_with(0.0));
+        let is_disputed = strength == MatchStrength::Exact && benign > 0.0 && benign < total;
+        let threat_score = if is_disputed {
+            share.clamp(LOWEST_DISPUTED_SCORE, HIGHEST_DISPUTED_SCORE)
+        } else {
+            share
+        };
+
+        let (verdict, agreeing) = if threat_score <= BENIGN_THRESHOLD {
+            (Verdict::Benign, benign)
+        } else if threat_score >= MALICIOUS_THRESHOLD && strength == MatchStrength::Exact {
+            (Verdict::Malicious, malicious)
+        } else {
+            (Verdict::Suspicious, total)
+        };
+
+        let corroboration = 1.0 - 1.0 / (1.0 + agreeing);
+        let confidence =
+            strength.weight() * (CONFIDENCE_FLOOR + CONFIDENCE_CORROBORATION * corroboration);
 
         Self {
             kind,
@@ -331,15 +358,16 @@ impl MatchReport {
     }
 }
 
-/// Whether a hit of a given severity supports the chosen verdict, used to count
-/// how many hits corroborate the result when scoring confidence.
-fn verdict_aligns(verdict: Verdict, severity: Severity) -> bool {
-    match verdict {
-        Verdict::Malicious => severity == Severity::Malicious,
-        Verdict::Benign => severity == Severity::Benign,
-        Verdict::Suspicious => true,
-        Verdict::Unknown => false,
-    }
+/// Which hits get to decide a verdict, or `None` when none of them can.
+///
+/// An exact hit says what a fingerprint is, and rows that merely resemble it add
+/// nothing to that, however many of them a large feed holds. A shared cipher
+/// list never decides anything: it names a TLS library, and browsers, scripts,
+/// and malware are built on the same ones.
+fn voting_strength(hits: &[IntelHit]) -> Option<MatchStrength> {
+    [MatchStrength::Exact, MatchStrength::CipherAndPrefix]
+        .into_iter()
+        .find(|strength| hits.iter().any(|hit| hit.strength == *strength))
 }
 
 /// Converts a small count to a float without tripping the precision loss lint.
@@ -458,20 +486,116 @@ mod tests {
         assert!((report.threat_score - 0.5).abs() < 1e-9);
     }
 
+    fn score(hits: Vec<IntelHit>) -> MatchReport {
+        MatchReport::from_hits(FpKind::Ja4, "x".into(), hits)
+    }
+
     #[test]
-    fn partial_cipher_hit_lowers_confidence() {
-        let exact = MatchReport::from_hits(
-            FpKind::Ja4,
-            "x".into(),
-            vec![hit(Category::Malware, MatchStrength::Exact)],
-        );
-        let partial = MatchReport::from_hits(
-            FpKind::Ja4,
-            "x".into(),
-            vec![hit(Category::Malware, MatchStrength::CipherOnly)],
-        );
-        assert!(partial.confidence < exact.confidence);
-        assert_eq!(partial.verdict, Verdict::Malicious);
+    fn a_near_match_leans_like_the_exact_one_but_never_accuses() {
+        for (category, exact, near) in [
+            (Category::Malware, Verdict::Malicious, Verdict::Suspicious),
+            (Category::Tool, Verdict::Suspicious, Verdict::Suspicious),
+            (Category::Benign, Verdict::Benign, Verdict::Benign),
+        ] {
+            let exact_report = score(vec![hit(category, MatchStrength::Exact)]);
+            let near_report = score(vec![hit(category, MatchStrength::CipherAndPrefix)]);
+            assert_eq!(exact_report.verdict, exact, "{category:?}");
+            assert_eq!(near_report.verdict, near, "{category:?}");
+            assert!(near_report.confidence < exact_report.confidence);
+        }
+    }
+
+    fn voted([malware, doubts, harmless]: [usize; 3], strength: MatchStrength) -> MatchReport {
+        let hits = [
+            vec![hit(Category::Malware, strength); malware],
+            vec![hit(Category::Unknown, strength); doubts],
+            vec![hit(Category::Benign, strength); harmless],
+        ];
+        score(hits.concat())
+    }
+
+    #[test]
+    fn an_exact_match_that_malware_and_somebody_harmless_have_is_suspicious() {
+        for (counts, threat_score) in [
+            ([0, 1, 1], 0.25),
+            ([0, 1, 9], 0.25),
+            ([0, 9, 1], 0.45),
+            ([1, 0, 1], 0.5),
+            ([1, 0, 9], 0.25),
+            ([4, 0, 1], 0.75),
+            ([9, 9, 1], 0.75),
+        ] {
+            let report = voted(counts, MatchStrength::Exact);
+            assert_eq!(report.verdict, Verdict::Suspicious, "{counts:?}");
+            let difference = report.threat_score - threat_score;
+            assert!(difference.abs() < 1e-9, "{counts:?}: {difference}");
+        }
+    }
+
+    #[test]
+    fn harmless_entries_can_outvote_an_accusation_in_a_near_match() {
+        for (counts, verdict) in [
+            ([0, 1, 1], Verdict::Suspicious),
+            ([0, 1, 2], Verdict::Benign),
+            ([1, 0, 3], Verdict::Suspicious),
+            ([1, 0, 4], Verdict::Benign),
+            ([1, 1, 4], Verdict::Suspicious),
+        ] {
+            let report = voted(counts, MatchStrength::CipherAndPrefix);
+            assert_eq!(report.verdict, verdict, "{counts:?}");
+        }
+    }
+
+    #[test]
+    fn a_doubt_takes_nothing_from_a_plain_accusation() {
+        let alone = voted([1, 0, 0], MatchStrength::Exact);
+        for doubts in [1, 2, 9] {
+            let doubted = voted([1, doubts, 0], MatchStrength::Exact);
+            assert_eq!(doubted.verdict, Verdict::Malicious, "{doubts}");
+            assert!((doubted.threat_score - alone.threat_score).abs() < 1e-9);
+            assert!((doubted.confidence - alone.confidence).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_doubt_never_lowers_the_threat_score() {
+        for strength in [MatchStrength::Exact, MatchStrength::CipherAndPrefix] {
+            for [malware, harmless] in [[1, 0], [0, 1], [1, 1], [2, 1], [1, 4], [4, 1]] {
+                let scores = [0, 1, 2, 9]
+                    .map(|doubts| voted([malware, doubts, harmless], strength).threat_score);
+                let is_no_lower = |score: &f64| *score >= scores[0];
+                assert!(scores.iter().all(is_no_lower), "{strength:?}: {scores:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_cipher_list_alone_decides_nothing() {
+        for category in [Category::Malware, Category::Tool, Category::Benign] {
+            let report = score(vec![hit(category, MatchStrength::CipherOnly); 3]);
+            assert_eq!(report.verdict, Verdict::Unknown, "{category:?}");
+            assert_eq!(report.hits.len(), 3, "the rows stay as context");
+        }
+    }
+
+    #[test]
+    fn weaker_hits_do_not_vote_beside_a_stronger_one() {
+        for (strongest, verdict) in [
+            (MatchStrength::Exact, Verdict::Malicious),
+            (MatchStrength::CipherAndPrefix, Verdict::Suspicious),
+        ] {
+            let alone = score(vec![hit(Category::Malware, strongest)]);
+            let mut hits = vec![hit(Category::Malware, strongest)];
+            for weaker in [MatchStrength::CipherAndPrefix, MatchStrength::CipherOnly] {
+                if weaker != strongest {
+                    hits.extend(vec![hit(Category::Benign, weaker); 8]);
+                }
+            }
+            let crowded = score(hits);
+            assert_eq!(crowded.verdict, verdict);
+            assert!((crowded.threat_score - alone.threat_score).abs() < 1e-9);
+            assert!((crowded.confidence - alone.confidence).abs() < 1e-9);
+        }
     }
 
     #[test]

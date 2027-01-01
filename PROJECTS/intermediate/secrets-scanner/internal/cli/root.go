@@ -5,10 +5,20 @@ root.go
 Root cobra command, global flags, and config initialization
 
 Defines the portia root command and all persistent flags (--config, --format,
---verbose, --no-color, --exclude, --max-size, --hibp). initConfig() runs
-before every command: it loads the TOML config, applies CLI flag overrides,
-and sets format defaults. Registers scan, git, init, config, and pyproject
-subcommands. Execute() is the entry point called by main.
+--verbose, --no-color, --exclude, --max-size, --hibp). Registers scan, git,
+init, config, and pyproject subcommands. Execute() is the entry point called by
+main.
+
+initConfig() loads the TOML config and gives each flag that is not on the
+command line the value from there. It is the PreRunE of scan, git, and config
+show. The other commands do without a config, because they have to work next to
+one that does not load: "portia init" writes the file that takes precedence
+over a pyproject.toml with a mistake in it.
+
+A flag on the command line wins whatever its value is. unlessSet() asks cobra
+whether the flag was given, because "--depth 0" and "--hibp=false" look like
+unset variables. A setting that cannot be used is an error, because a scan
+without it would look like a scan with it.
 
 Key exports:
   Execute - called by main to run the CLI
@@ -25,6 +35,7 @@ Connects to:
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -52,8 +63,9 @@ var rootCmd = &cobra.Command{
 	Short: "Secrets scanner for codebases and git repositories",
 	Long: `Portia scans codebases and git history for leaked secrets,
 API keys, passwords, tokens, and private keys.`,
-	SilenceUsage:  true,
-	SilenceErrors: true,
+	SilenceUsage:     true,
+	SilenceErrors:    true,
+	PersistentPreRun: func(*cobra.Command, []string) { applyNoColor() },
 }
 
 func Execute() {
@@ -66,17 +78,14 @@ func Execute() {
 
 func run() error {
 	ctx, cancel := signal.NotifyContext(
-		rootCmd.Context(), os.Interrupt, syscall.SIGTERM,
+		context.Background(), os.Interrupt, syscall.SIGTERM,
 	)
 	defer cancel()
 
-	rootCmd.SetContext(ctx)
 	return rootCmd.ExecuteContext(ctx)
 }
 
 func init() {
-	cobra.OnInitialize(initConfig)
-
 	rootCmd.PersistentFlags().StringVar(
 		&cfgFile, "config", "",
 		"config file (default .portia.toml)",
@@ -116,9 +125,9 @@ func init() {
 	rootCmd.SetHelpFunc(
 		func(cmd *cobra.Command, args []string) {
 			if cmd.Root() == cmd {
-				ui.PrintBannerWithArt()
+				ui.PrintBannerWithArt(cmd.OutOrStdout())
 			} else {
-				ui.PrintBanner()
+				ui.PrintBanner(cmd.OutOrStdout())
 			}
 			defaultHelp(cmd, args)
 		},
@@ -127,43 +136,35 @@ func init() {
 
 var cfg *config.Config
 
-func initConfig() {
-	if noColor {
-		color.NoColor = true
-	}
+func applyNoColor() {
+	color.NoColor = color.NoColor || noColor
+}
 
+func initConfig(cmd *cobra.Command, _ []string) error {
 	loaded, err := config.Load(cfgFile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s config error: %s\n",
-			ui.Warning, err)
+		return fmt.Errorf("load config: %s", ui.Printable(err.Error()))
 	}
-	if loaded != nil {
-		cfg = loaded
-	} else {
-		cfg = &config.Config{}
-	}
+	cfg = loaded
 
-	if format == "" && cfg.Output.Format != "" {
-		format = cfg.Output.Format
-	}
-	if format == "" {
-		format = "terminal"
-	}
+	unlessSet(cmd, "no-color", &noColor, cfg.Output.NoColor)
+	applyNoColor()
+	unlessSet(cmd, "format", &format, cfg.Output.Format)
+	unlessSet(cmd, "verbose", &verbose, cfg.Output.Verbose)
+	unlessSet(cmd, "hibp", &enableHIBP, cfg.HIBP.Enabled)
+	unlessSet(cmd, "max-size", &maxSize, cfg.Scan.MaxFileSize)
+	unlessSet(cmd, "exclude", &excludes, cfg.Scan.Excludes)
 
-	if !verbose && cfg.Output.Verbose {
-		verbose = true
+	if maxSize < 0 {
+		return fmt.Errorf("max file size: %d is negative", maxSize)
 	}
-	if !noColor && cfg.Output.NoColor {
-		noColor = true
-		color.NoColor = true
-	}
-	if !enableHIBP && cfg.HIBP.Enabled {
-		enableHIBP = true
-	}
-	if maxSize == 0 && cfg.Scan.MaxFileSize > 0 {
-		maxSize = cfg.Scan.MaxFileSize
-	}
-	if len(excludes) == 0 && len(cfg.Scan.Excludes) > 0 {
-		excludes = cfg.Scan.Excludes
+	return nil
+}
+
+func unlessSet[T any](
+	cmd *cobra.Command, flag string, value *T, configured T,
+) {
+	if !cmd.Flag(flag).Changed {
+		*value = configured
 	}
 }

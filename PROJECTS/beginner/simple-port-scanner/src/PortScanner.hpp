@@ -1,58 +1,75 @@
 #ifndef PORTSCANNER_HPP
 #define PORTSCANNER_HPP
 #include <array>
-#include <boost/asio.hpp>
+#include <cstddef>
 #include <cstdint>
-#include <iostream>
 #include <memory>
 #include <queue>
-#include <stdio.h>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
-#define RED "\033[31m"
-#define GREEN "\033[32m"
-#define RESET "\033[0m"
+// Boost 1.74 uses std::exchange without including <utility>, so this has to stay below that block.
+#include <boost/asio.hpp>
+
 using boost::asio::ip::tcp;
 class PortScanner {
 private:
     static const std::unordered_map<uint16_t, std::string> basicPorts;
     static const uint16_t MAX_PORT = 65535;
+    static const int MAX_TIMEOUT = 255;
+    static const std::size_t BANNER_SIZE = 128;
+    static constexpr const char* RED = "\033[31m";
+    static constexpr const char* GREEN = "\033[32m";
+    static constexpr const char* RESET = "\033[0m";
+    static constexpr const char* NO_VALUE = "---";
+
+    struct State {
+        const char* name;
+        const char* color;
+        int count = 0;
+    };
+
+    struct Probe {
+        explicit Probe(boost::asio::io_context& io)
+            : socket(io)
+            , timer(io) {
+        }
+
+        std::uint16_t port = 0;
+        tcp::socket socket;
+        boost::asio::steady_timer timer;
+        std::array<char, BANNER_SIZE> banner{};
+    };
+
     boost::asio::io_context io;
     boost::asio::ip::tcp::resolver resolver{io};
     boost::asio::ip::tcp::endpoint endpoint;
     boost::asio::strand<boost::asio::io_context::executor_type> strand{io.get_executor()};
     std::queue<std::uint16_t> q;
     int cnt = 0;
-    int MAX_THREADS = 0;
-    int open_ports = 0;
-    int closed_ports = 0;
-    int filtered_ports = 0;
+    int max_connections = 0;
+    State open_ports{"OPEN", GREEN};
+    State closed_ports{"CLOSED", RED};
+    State filtered_ports{"FILTERED", ""};
 
     std::string domainName;
-    std::uint16_t startPort = 1;
-    std::uint16_t endPort = MAX_PORT;
+    std::set<std::uint16_t> ports;
 
-    std::uint8_t expiry_time;
+    int expiry_time = 0;
 
-    void scan();
+    static std::uint16_t parse_port(const std::string& text);
+    static std::set<std::uint16_t> parse_ports(const std::string& list);
+
     void setup_queue();
-    void parse_port(std::string& port);
+    void scan();
+    void grab_banner(const std::shared_ptr<Probe>& probe);
+    void finish(Probe& probe, State& state, const std::string& detail = "");
 
 public:
-    PortScanner(std::string& ip_address, std::string& port, int max_threads,
-                std::uint8_t expiry_time);
-    PortScanner() {
-    }
-    ~PortScanner() {
-    }
-
-    void set_options(std::string& domainName, std::string& port, int max_threads,
-                     std::uint8_t expiry_time);
-    void set_max_port(std::uint16_t port);
-    void set_max_threads(int value);
-    void set_ip_address(std::string ip);
-    void set_expiry_time(std::uint8_t value);
+    void set_options(const std::string& domainName, const std::string& port_list,
+                     int max_connections, int expiry_time);
 
     void start();
     void run();

@@ -1,40 +1,58 @@
+#include "include/TUI/view.hpp"
 #include "include/capture/pcapCapture.hpp"
+#include "include/cli/argsParse.hpp"
 #include "include/cli/filter.hpp"
-#include <boost/program_options.hpp>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <exception>
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <iostream>
-#include <pcap/pcap.h>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
 
-#include "include/TUI/view.hpp"
-#include "include/cli/argsParse.hpp"
+namespace {
+constexpr std::chrono::milliseconds REFRESH_INTERVAL{200};
 
-int main(int argc, char **argv) {
+void update_tables(Stats &stats) {
+	stats.update_packets();
+	stats.update_application_stats();
+	stats.update_transport_stats();
+	stats.update_ip_stats(10);
+	stats.update_pairs();
+}
+
+int run(int argc, char **argv) {
+	/* initializing the command line parser */
+	const argsParser parser(argc, argv);
+
 	/* initialize stats */
 	Stats stats;
 	/* initialize capture */
 	PcapCapture capture;
-	capture.initialize();
-
-	/* initializing the command line parser */
-	argsParser parser(argc, argv);
 
 	/* check helper flags */
 	if (parser.vm.contains("help")) {
 		parser.print_help();
-		return 0;
+		return EXIT_SUCCESS;
 	}
 	if (parser.vm.contains("interfaces")) {
+		capture.initialize();
 		capture.print_interfaces();
-		return 0;
+		return EXIT_SUCCESS;
 	}
 	/* take the arguments of the flags into variables */
-	std::string interface = parser.vm["interface"].as<std::string>();
-	int count = parser.vm["count"].as<int>();
-	int limit = parser.vm["limit"].as<int>();
-	int time = parser.vm["time"].as<int>();
-	std::string filterString = "";
+	const int count = parser.vm["count"].as<int>();
+	const int limit = parser.vm["limit"].as<int>();
+	const int time = parser.vm["time"].as<int>();
+	std::string filterString;
 
 	/* get a filter, use vector for multiple  */
 	std::vector<filter> filters;
@@ -46,57 +64,68 @@ int main(int argc, char **argv) {
 		}
 	}
 	/* converting the filter to a pcap readable string */
-	std::string expression = get_bpf_filter(filters);
+	const std::string expression = get_bpf_filter(filters);
 
-	bool isOffline = parser.vm.contains("offline");
+	const bool isOffline = parser.vm.contains("offline");
+	std::string source;
+	if (isOffline) {
+		source = parser.vm["offline"].as<std::string>();
+	} else if (parser.vm.contains("interface")) {
+		source = parser.vm["interface"].as<std::string>();
+	} else {
+		capture.initialize();
+		source = capture.default_interface();
+	}
 
 	/* set the flags to capture engine */
-	capture.set_capabilities(interface, count, expression, limit, &stats);
+	capture.set_capabilities(source, count, expression, limit, &stats);
+	stats.set_ip_order(parser.vm["sort"].as<SortField>(), parser.vm["order"].as<SortOrder>());
 
-	std::atomic<bool> capture_finished = false;
+	std::atomic<bool> capture_finished = isOffline;
 	std::atomic<bool> ui_running = true;
 	/* if we capture packets offline, we read the file in full, then print the result */
 	if (isOffline) {
-
-		capture.start_offline(parser.vm["offline"].as<std::string>());
-
-		/* full recalculation of statistics after file processing */
-		stats.update_packets();
-		stats.update_application_stats();
-		stats.update_transport_stats();
-		stats.update_ip_stats(10);
-		stats.update_pairs();
-		stats.update_bandwidth();
+		capture.start_offline(source);
+		update_tables(stats);
 	}
 	/* otherwise start live capture */
 	else {
 		capture.start();
 	}
 
+	/* a live capture cannot be repeated, so a wrong path has to come up now and not when it is over */
+	for (const char *option : {"csv", "json"}) {
+		if (parser.vm.contains(option)) {
+			check_export_path(parser.vm[option].as<std::string>());
+		}
+	}
+
 	/* UI */
 	// Timer
-	std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-	std::atomic<std::chrono::seconds> timer;
+	const auto begin = std::chrono::steady_clock::now();
+	const auto deadline = begin + std::chrono::seconds(time);
 	auto screen = ftxui::ScreenInteractive::Fullscreen();
 
-	/* our class for UI */
-	View view;
+	ScrollPosition position;
 	std::mutex render_mtx;
-	ftxui::Element current_render = isOffline
-										? view.render(stats.get_snapshot(), interface, filterString, true, timer.load())
-										: ftxui::text("Starting capture...");
+	ftxui::Element current_render =
+		isOffline
+			? View::render(stats.get_snapshot(), source, filterString,
+						   {.timer = std::chrono::seconds(0), .finished = true, .error = capture.get_error()}, position)
+			: ftxui::text("Starting capture...");
 
 	auto component = ftxui::Renderer([&] {
 		std::lock_guard<std::mutex> lock(render_mtx);
 		return current_render;
 	});
 
-	component |= ftxui::CatchEvent([&](ftxui::Event e) {
+	component |= ftxui::CatchEvent([&](const ftxui::Event &e) {
 		if (e == ftxui::Event::Character('q') || e == ftxui::Event::Escape) {
 			ui_running = false;
 			screen.Exit();
 			return true;
 		}
+		position.move(e);
 		return true;
 	});
 	std::thread application_thread;
@@ -104,22 +133,21 @@ int main(int argc, char **argv) {
 		application_thread = std::thread([&] {
 			while (!capture_finished && ui_running) {
 
-				auto now = std::chrono::steady_clock::now();
-				timer.store(std::chrono::duration_cast<std::chrono::seconds>(now - begin));
+				const auto now = std::chrono::steady_clock::now();
+				CaptureState state;
+				state.timer = std::chrono::duration_cast<std::chrono::seconds>(now - begin);
 
-				if (timer.load() >= std::chrono::seconds(time) || !capture.isRunning()) {
+				if (now >= deadline || !capture.isRunning()) {
+					capture.stop();
+					state.finished = true;
+					state.error = capture.get_error();
 					capture_finished = true;
 				}
 
-				stats.update_packets();
-				stats.update_application_stats();
-				stats.update_transport_stats();
-				stats.update_ip_stats(10);
-				stats.update_pairs();
+				update_tables(stats);
 				stats.update_bandwidth();
 
-				ftxui::Element new_frame =
-					view.render(stats.get_snapshot(), interface, filterString, capture_finished, timer.load());
+				ftxui::Element new_frame = View::render(stats.get_snapshot(), source, filterString, state, position);
 				{
 					std::lock_guard<std::mutex> lock(render_mtx);
 					current_render = new_frame;
@@ -128,24 +156,45 @@ int main(int argc, char **argv) {
 					screen.PostEvent(ftxui::Event::Custom);
 				}
 
-				// std::this_thread::sleep_for(std::chrono::milliseconds(500));
+				if (!capture_finished) {
+					std::this_thread::sleep_until(std::min(now + REFRESH_INTERVAL, deadline));
+				}
 			}
 		});
 	}
 
+	/* while the screen is open, FTXUI has its own handlers for these two and closes the screen. It puts back what
+	   was there before, and a second Ctrl+C must not end the program until the exports are written */
+	std::signal(SIGINT, SIG_IGN);
+	std::signal(SIGTERM, SIG_IGN);
 	screen.Loop(component);
 
 	ui_running = false;
-	capture_finished = true;
-
-	if (application_thread.joinable())
+	if (application_thread.joinable()) {
 		application_thread.join();
+	}
+	capture.stop();
 
 	// Export stats if needed
-	if (parser.vm.contains("csv"))
+	if (parser.vm.contains("csv")) {
 		stats.export_csv(parser.vm["csv"].as<std::string>());
-	if (parser.vm.contains("json"))
+	}
+	if (parser.vm.contains("json")) {
 		stats.export_json(parser.vm["json"].as<std::string>());
+	}
 
-	return 0;
+	if (!capture.get_error().empty()) {
+		throw std::runtime_error(source + ": " + capture.get_error());
+	}
+	return EXIT_SUCCESS;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+	try {
+		return run(argc, argv);
+	} catch (const std::exception &e) {
+		std::cerr << "Error: " << e.what() << '\n';
+		return EXIT_FAILURE;
+	}
 }

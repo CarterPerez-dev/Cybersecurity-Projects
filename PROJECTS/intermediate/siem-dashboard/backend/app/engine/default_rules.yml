@@ -1,0 +1,89 @@
+# ©AngelaMos | 2026
+# default_rules.yml
+
+- name: Brute force login
+  description: Ten failed logins from one address within five minutes
+  rule_type: threshold
+  severity: high
+  mitre_tactic: credential-access
+  mitre_technique: T1110.001
+  conditions:
+    event_filter:
+      event_type: login_failure
+    threshold: 10
+    window_seconds: 300
+    group_by: source_ip
+
+- name: Successful login after brute force
+  description: Five failed logins followed by a successful one from the same address
+  rule_type: sequence
+  severity: critical
+  mitre_tactic: credential-access
+  mitre_technique: T1110
+  conditions:
+    steps:
+      - event_filter:
+          event_type: login_failure
+        count: 5
+      - event_filter:
+          event_type: login_success
+        count: 1
+    window_seconds: 600
+    group_by: source_ip
+
+- name: DNS tunneling
+  description: One host asks for five different TXT records within five minutes
+  rule_type: aggregation
+  severity: high
+  mitre_tactic: exfiltration
+  mitre_technique: T1048.003
+  conditions:
+    event_filter:
+      event_type: dns_query
+      query_type: TXT
+    aggregation: count_distinct
+    aggregation_field: query
+    threshold: 5
+    window_seconds: 300
+    group_by: source_ip
+
+- name: Internal port scan
+  description: One address probes three different hosts within a minute
+  rule_type: aggregation
+  severity: medium
+  mitre_tactic: discovery
+  mitre_technique: T1046
+  conditions:
+    event_filter:
+      event_type: port_scan
+    aggregation: count_distinct
+    aggregation_field: dest_ip
+    threshold: 3
+    window_seconds: 60
+    group_by: source_ip
+
+- name: Repeated command and control traffic
+  description: Three check-ins from one host within ten minutes
+  rule_type: threshold
+  severity: critical
+  mitre_tactic: command-and-control
+  mitre_technique: T1071.001
+  conditions:
+    event_filter:
+      event_type: c2_communication
+    threshold: 3
+    window_seconds: 600
+    group_by: source_ip
+
+- name: Privilege escalation
+  description: Any event that reports an account gaining higher privileges
+  rule_type: threshold
+  severity: critical
+  mitre_tactic: privilege-escalation
+  mitre_technique: T1068
+  conditions:
+    event_filter:
+      event_type: privilege_escalation
+    threshold: 1
+    window_seconds: 60
+    group_by: hostname

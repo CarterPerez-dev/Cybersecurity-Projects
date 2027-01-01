@@ -34,20 +34,19 @@ func (m *MOTDScanner) Name() string {
 }
 
 func (m *MOTDScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	motdDir := ResolveRoot(root, "/etc/update-motd.d")
-	for _, path := range ListFiles(motdDir) {
+	for _, path := range root.ListFiles("/etc/update-motd.d") {
 		findings = append(
 			findings,
 			ScanFileForPatterns(
-				path, motdScannerName, mitreMOTD,
+				root, path, motdScannerName, mitreMOTD,
 			)...,
 		)
 
-		if IsWorldWritable(path) {
+		if root.IsWorldWritable(path) {
 			findings = append(findings, types.Finding{
 				Scanner:  motdScannerName,
 				Severity: types.SeverityMedium,

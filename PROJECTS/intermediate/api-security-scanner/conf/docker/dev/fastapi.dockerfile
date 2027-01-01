@@ -13,8 +13,9 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-COPY backend/pyproject.toml ./
-RUN uv pip install -r pyproject.toml
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv export --frozen --no-emit-project --no-dev -o /tmp/requirements.txt \
+    && uv pip install -r /tmp/requirements.txt
 
 COPY backend/ .
 

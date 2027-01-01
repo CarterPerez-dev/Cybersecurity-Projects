@@ -12,18 +12,26 @@ empty file handling using inline CSIC-format fixtures.
 TestCSICToParsedEntry verifies synthesized defaults (IP,
 timestamp, status) and POST body query string merging.
 TestLoadCSICDataset confirms 35-column X shape, dual-label
-y arrays, correct per-file label counts, and finite feature
-values
+y arrays, correct per-file label counts, finite feature
+values, and that a request has the URL features nginx would
+have given it. The fixtures have full addresses in their
+request lines, like the dataset
 
 Connects to:
-  ml/data_loader - parse_csic_file, csic_to_parsed_entry,
-                   load_csic_dataset
+  ml/data_loader          - parse_csic_file,
+                            csic_to_parsed_entry,
+                            load_csic_dataset
+  core/ingestion/parsers  - parse_combined
+  core/features/extractor - extract_request_features
 """
 
 from pathlib import Path
 
 import numpy as np
+import pytest
 
+from app.core.features.extractor import extract_request_features
+from app.core.ingestion.parsers import parse_combined
 from ml.data_loader import (
     CSICRequest,
     csic_to_parsed_entry,
@@ -32,8 +40,20 @@ from ml.data_loader import (
 )
 
 
+URL_FEATURES = [
+    "path_depth",
+    "path_entropy",
+    "path_length",
+    "query_string_length",
+    "query_param_count",
+    "has_encoded_chars",
+    "has_attack_pattern",
+    "special_char_ratio",
+    "file_extension",
+]
+
 NORMAL_GET_FIXTURE = """\
-GET /tienda1/publico/anadir.jsp?id=2&nombre=Jam%F3n HTTP/1.1
+GET http://localhost:8080/tienda1/publico/anadir.jsp?id=2&nombre=Jam%F3n HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml,application/xml,application/xhtml+xml,text/html;q=0.9,text/plain;q=0.8,image/png,*/*;q=0.5
@@ -42,20 +62,20 @@ Accept-Charset: iso-8859-1,*,utf-8
 Accept-Encoding: x-gzip, x-deflate, gzip, deflate
 Connection: close
 
-GET /tienda1/publico/pagar.jsp HTTP/1.1
+GET http://localhost:8080/tienda1/publico/pagar.jsp HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml,application/xml
 Accept-Language: en
 Connection: close
 
-GET /tienda1/publico/entrar.jsp HTTP/1.1
+GET http://localhost:8080/tienda1/publico/entrar.jsp HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml
 Connection: close
 
-POST /tienda1/publico/registro.jsp HTTP/1.1
+POST http://localhost:8080/tienda1/publico/registro.jsp HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml,application/xml
@@ -65,7 +85,7 @@ Connection: close
 
 nombre=Juan&apellidos=Garcia&email=juan@example.com&submit=Enviar
 
-GET /tienda1/publico/vac498.jsp?manufacturer=Dell HTTP/1.1
+GET http://localhost:8080/tienda1/publico/vac498.jsp?manufacturer=Dell HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml
@@ -73,13 +93,13 @@ Connection: close
 """
 
 ATTACK_FIXTURE = """\
-GET /tienda1/publico/anadir.jsp?id=2&nombre=Jam%F3n'+OR+1=1-- HTTP/1.1
+GET http://localhost:8080/tienda1/publico/anadir.jsp?id=2&nombre=Jam%F3n'+OR+1=1-- HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml
 Connection: close
 
-POST /tienda1/publico/autenticar.jsp HTTP/1.1
+POST http://localhost:8080/tienda1/publico/autenticar.jsp HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Content-Type: application/x-www-form-urlencoded
@@ -88,13 +108,13 @@ Connection: close
 
 usuario=admin'+OR+1=1--&contrasenya=pass&B1=Enviar
 
-GET /tienda1/publico/../../../etc/passwd HTTP/1.1
+GET http://localhost:8080/tienda1/publico/../../../etc/passwd HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml
 Connection: close
 
-GET /tienda1/publico/anadir.jsp?id=<script>alert(1)</script> HTTP/1.1
+GET http://localhost:8080/tienda1/publico/anadir.jsp?id=<script>alert(1)</script> HTTP/1.1
 Host: localhost:8080
 User-Agent: Mozilla/5.0 (compatible; Konqueror/3.5; Linux) KHTML/3.5.8 (like Gecko)
 Accept: text/xml
@@ -145,6 +165,48 @@ class TestParseCSICFile:
         assert first.path == "/tienda1/publico/anadir.jsp"
         assert first.query_string == "id=2&nombre=Jam%F3n"
         assert first.protocol == "HTTP/1.1"
+
+    @pytest.mark.parametrize(
+        ("target",
+         "path",
+         "query"),
+        [
+            ("http://localhost:8080/tienda1/index.jsp",
+             "/tienda1/index.jsp",
+             ""),
+            ("http://localhost:8080//admin#x",
+             "//admin#x",
+             ""),
+            (
+                "http://localhost:8080/go?to=http://localhost:8080/a?b",
+                "/go",
+                "to=http://localhost:8080/a?b"
+            ),
+            ("https://localhost?next=/a",
+             "",
+             "next=/a"),
+            ("/tienda1/index.jsp",
+             "/tienda1/index.jsp",
+             ""),
+        ],
+    )
+    def test_scheme_and_host_are_not_part_of_the_path(
+        self,
+        tmp_path: Path,
+        target: str,
+        path: str,
+        query: str,
+    ) -> None:
+        """
+        The dataset gives full addresses, and everything after the host stays
+        as it is
+        """
+        f = tmp_path / "requests.txt"
+        f.write_text(f"GET {target} HTTP/1.1\nHost: localhost:8080\n")
+
+        [request] = parse_csic_file(f, label = 1)
+
+        assert (request.path, request.query_string) == (path, query)
 
     def test_parses_headers(self, tmp_path: Path) -> None:
         """
@@ -349,6 +411,26 @@ class TestLoadCSICDataset:
 
         assert np.sum(y == 0) == 5
         assert np.sum(y == 1) == 4
+
+    def test_request_has_the_features_of_its_log_line(self, tmp_path: Path) -> None:
+        """
+        What describes the URL comes out the same as in live traffic
+        """
+        f = tmp_path / "normal.txt"
+        f.write_text(NORMAL_GET_FIXTURE, encoding = "utf-8")
+        live = parse_combined(
+            "203.0.113.7 - - [22/Dec/2026:15:00:00 +0000] "
+            '"GET /tienda1/publico/anadir.jsp?id=2&nombre=Jam%F3n HTTP/1.1" '
+            '200 512 "-" "Mozilla/5.0"'
+        )
+        assert live is not None
+
+        sample = csic_to_parsed_entry(parse_csic_file(f, label = 0)[0])
+
+        expected = extract_request_features(live)
+        features = extract_request_features(sample)
+        for name in URL_FEATURES:
+            assert features[name] == expected[name], name
 
     def test_feature_values_are_finite(self, tmp_path: Path) -> None:
         """

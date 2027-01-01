@@ -7,16 +7,29 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
 
-var pattern = regexp.MustCompile(`(?i)CVE-\d{4}-\d{4,7}`)
+const (
+	longestID = len("CVE-2026-1234567")
+
+	edge        = normalize.MarkupEdge
+	threeDigits = `(?:\d` + edge + `?){3}`
+)
+
+var pattern = regexp.MustCompile(`(?i)(CVE-` + threeDigits + `\d-` + threeDigits + `\d+)(` + edge + `\d)?`)
 
 func Extract(texts ...string) []string {
 	seen := make(map[string]struct{})
 	var out []string
 	for _, text := range texts {
-		for _, match := range pattern.FindAllString(text, -1) {
-			id := strings.ToUpper(match)
+		for _, match := range pattern.FindAllStringSubmatch(text, -1) {
+			id := strings.ToUpper(normalize.WithoutEdges(match[1]))
+			ambiguous := match[2] != ""
+			if ambiguous || len(id) > longestID {
+				continue
+			}
 			if _, ok := seen[id]; ok {
 				continue
 			}

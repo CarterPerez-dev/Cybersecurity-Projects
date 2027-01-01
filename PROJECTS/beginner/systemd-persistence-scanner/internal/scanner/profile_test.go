@@ -5,62 +5,154 @@ profile_test.go
 
 package scanner
 
-import (
-	"path/filepath"
-	"testing"
-
-	"github.com/CarterPerez-dev/sentinel/pkg/types"
-)
+import "testing"
 
 func TestProfileScanner_CleanBashrc(t *testing.T) {
-	path := filepath.Join(
-		testdataDir(), "profiles", "clean-bashrc",
+	assertFixture(
+		t, &ProfileScanner{}, "/home/a/.bashrc",
+		"profiles/clean-bashrc",
 	)
-	findings := ScanFileForPatterns(
-		path, profileScannerName, mitreProfile,
-	)
+}
 
-	if len(findings) > 0 {
-		t.Errorf(
-			"clean bashrc produced %d findings, want 0",
-			len(findings),
-		)
-		for _, f := range findings {
-			t.Logf("  finding: %s (%s)", f.Title, f.Evidence)
-		}
+func TestProfileScanner_EveryStartupFile(t *testing.T) {
+	for _, path := range []string{
+		"/etc/profile",
+		"/etc/profile.local",
+		"/etc/profile.d/x.sh",
+		"/etc/bashrc",
+		"/etc/bash.bashrc",
+		"/etc/bash.bashrc.local",
+		"/etc/bash.bash_logout",
+		"/etc/zshenv",
+		"/etc/zprofile",
+		"/etc/zshrc",
+		"/etc/zlogin",
+		"/etc/zlogout",
+		"/etc/zsh/zshenv",
+		"/etc/zsh/zprofile",
+		"/etc/zsh/zshrc",
+		"/etc/zsh/zlogin",
+		"/etc/zsh/zlogout",
+		"/etc/zsh.zshrc.local",
+		"/home/a/.profile",
+		"/home/a/.alias",
+		"/home/a/.bash_aliases",
+		"/home/a/.bash_login",
+		"/home/a/.bash_logout",
+		"/home/a/.bash_profile",
+		"/home/a/.bashrc",
+		"/home/a/.bashrc.d/x",
+		"/home/a/.zshenv",
+		"/home/a/.zprofile",
+		"/home/a/.zshrc",
+		"/home/a/.zlogin",
+		"/home/a/.zlogout",
+	} {
+		t.Run(path, func(t *testing.T) {
+			tree := t.TempDir()
+			plantFile(t, tree, path, downloadExec+"\n")
+
+			assertTitles(
+				t, scanTree(t, &ProfileScanner{}, tree),
+				"HIGH download-and-execute chain",
+			)
+		})
+	}
+}
+
+func TestProfileScanner_EveryHomeDirectory(t *testing.T) {
+	const account = "svc:x:104:110::/var/lib/svc:/bin/bash\n"
+
+	tests := []struct {
+		name  string
+		plant func(t *testing.T, tree string)
+	}{
+		{
+			name: "directory in /home",
+			plant: func(t *testing.T, tree string) {
+				plantFile(t, tree, "/home/a/.bashrc", downloadExec)
+			},
+		},
+		{
+			name: "root",
+			plant: func(t *testing.T, tree string) {
+				plantFile(t, tree, "/root/.bashrc", downloadExec)
+			},
+		},
+		{
+			name: "service account from passwd",
+			plant: func(t *testing.T, tree string) {
+				plantFile(t, tree, "/etc/passwd", account)
+				plantFile(
+					t, tree, "/var/lib/svc/.bashrc", downloadExec,
+				)
+			},
+		},
+		{
+			name: "home behind an absolute link",
+			plant: func(t *testing.T, tree string) {
+				plantLink(t, tree, "/home/a", "/data/a")
+				plantFile(t, tree, "/data/a/.bashrc", downloadExec)
+			},
+		},
+		{
+			name: "home behind a relative link",
+			plant: func(t *testing.T, tree string) {
+				plantLink(t, tree, "/home/a", "../data/a")
+				plantFile(t, tree, "/data/a/.bashrc", downloadExec)
+			},
+		},
+		{
+			name: "domain home below a directory per domain",
+			plant: func(t *testing.T, tree string) {
+				plantFile(
+					t, tree, "/home/CORP/a/.bashrc", downloadExec,
+				)
+			},
+		},
+		{
+			name: "home listed in passwd and in /home",
+			plant: func(t *testing.T, tree string) {
+				plantFile(
+					t, tree, "/etc/passwd",
+					"a:x:1000:1000::/home/a/:/bin/bash\n"+
+						"b:x:1001:1001::/data/a:/bin/bash\n"+account,
+				)
+				plantLink(t, tree, "/home/a", "/data/a")
+				plantFile(t, tree, "/data/a/.bashrc", downloadExec)
+			},
+		},
+		{
+			name: "copy of a profile inside an ordinary home",
+			plant: func(t *testing.T, tree string) {
+				plantFile(t, tree, "/home/a/.bashrc", downloadExec)
+				plantFile(
+					t, tree, "/home/a/dotfiles/.bashrc", downloadExec,
+				)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := t.TempDir()
+			tt.plant(t, tree)
+
+			assertTitles(
+				t, scanTree(t, &ProfileScanner{}, tree),
+				"HIGH download-and-execute chain",
+			)
+		})
 	}
 }
 
 func TestProfileScanner_InjectedBashrc(t *testing.T) {
-	path := filepath.Join(
-		testdataDir(), "profiles", "injected-bashrc",
+	assertFixture(
+		t, &ProfileScanner{}, "/home/a/.bashrc",
+		"profiles/injected-bashrc",
+		"MEDIUM temporary directory reference",
+		"HIGH alias hijacking",
+		"CRITICAL LD_PRELOAD manipulation",
+		"HIGH download-and-execute chain",
 	)
-	findings := ScanFileForPatterns(
-		path, profileScannerName, mitreProfile,
-	)
-
-	if len(findings) < 3 {
-		t.Fatalf(
-			"injected bashrc: got %d findings, want >= 3",
-			len(findings),
-		)
-	}
-
-	hasCritical := false
-	hasHigh := false
-	for _, f := range findings {
-		if f.Severity == types.SeverityCritical {
-			hasCritical = true
-		}
-		if f.Severity == types.SeverityHigh {
-			hasHigh = true
-		}
-	}
-
-	if !hasCritical {
-		t.Error("expected critical for LD_PRELOAD")
-	}
-	if !hasHigh {
-		t.Error("expected high for alias hijack or curl|bash")
-	}
 }

@@ -5,6 +5,9 @@ package probe
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +16,8 @@ import (
 )
 
 // A target ANSWERING that it cannot serve and a target not answering at all are
-// different observations, and they were one disposition. Four experiments
-// declare the first as their fail-closed outcome, so the conflation made a
-// crashed target read as one that had correctly refused.
+// different observations. Some experiments declare the first as their fail-closed
+// outcome, and a crashed target must not read as one that correctly refused.
 func TestA503AndADeadTargetAreDifferentDispositions(t *testing.T) {
 	serving := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -43,8 +45,6 @@ func TestA503AndADeadTargetAreDifferentDispositions(t *testing.T) {
 		t.Fatalf("the status was not recorded: %d", answered.Status)
 	}
 
-	// A listener that is closed: the connection is refused, and nothing
-	// answers. This is the case a declared fail-closed set must NOT cover.
 	dead := deadAddress(t)
 
 	refused := NewHTTP(HTTPOptions{
@@ -91,8 +91,130 @@ func TestNeitherCountsAsAnAnswerAndBothAreCountable(t *testing.T) {
 	}
 }
 
-// deadAddress is a port nothing is listening on, obtained by binding and
-// releasing it, so the dial is REFUSED rather than timing out.
+func TestOnlyARequestWithoutAConnectionWasNeverSeenByTheTarget(
+	t *testing.T,
+) {
+	serving := func(answer http.HandlerFunc) string {
+		service := httptest.NewServer(answer)
+		t.Cleanup(service.Close)
+
+		return service.URL
+	}
+	distrusted := httptest.NewTLSServer(http.NotFoundHandler())
+	distrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(distrusted.Close)
+
+	for name, each := range map[string]struct {
+		url            string
+		want           Disposition
+		neverConnected bool
+	}{
+		"it has a 503": {serving(
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+		), Unavailable, false},
+		"it closes the connection": {serving(
+			func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			},
+		), Unreachable, false},
+		"it does not answer in time": {serving(
+			func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+			},
+		), TimedOut, false},
+		"nobody listens": {
+			"http://" + deadAddress(t), Unreachable, true,
+		},
+		"its certificate is not trusted": {
+			distrusted.URL, Unreachable, true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome := NewHTTP(HTTPOptions{
+				URL: each.url, Credential: Invalid, Timeout: time.Second,
+			}).Run(t.Context())
+
+			if outcome.Disposition != each.want ||
+				outcome.NeverConnected != each.neverConnected {
+				t.Fatalf(
+					"%s, never connected=%v, want %s and %v: %s",
+					outcome.Disposition, outcome.NeverConnected,
+					each.want, each.neverConnected, outcome.Detail,
+				)
+			}
+		})
+	}
+}
+
+func TestTheStatusIsWhatTheTargetDecidedHoweverItsBodyEnds(t *testing.T) {
+	endings := map[string]struct {
+		end      http.HandlerFunc
+		patience time.Duration
+	}{
+		"cut off": {
+			func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			}, DefaultTimeout,
+		},
+		"never finished": {
+			func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+			}, time.Second,
+		},
+	}
+
+	for _, each := range []struct {
+		credential Credential
+		status     int
+		ending     string
+		want       Disposition
+	}{
+		{Invalid, http.StatusOK, "cut off", Accepted},
+		{Invalid, http.StatusOK, "never finished", Accepted},
+		{Forged, http.StatusOK, "cut off", Accepted},
+		{Revoked, http.StatusOK, "cut off", Accepted},
+		{Invalid, http.StatusUnauthorized, "cut off", Rejected},
+		{Invalid, http.StatusBadGateway, "cut off", Unavailable},
+		{Valid, http.StatusOK, "cut off", Unreachable},
+		{Valid, http.StatusOK, "never finished", TimedOut},
+		{Valid, http.StatusUnauthorized, "cut off", Rejected},
+	} {
+		t.Run(fmt.Sprintf(
+			"%s gets a %d, %s", each.credential, each.status, each.ending,
+		), func(t *testing.T) {
+			service := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(each.status)
+					_, _ = w.Write([]byte("the first half"))
+					if err := http.NewResponseController(
+						w,
+					).Flush(); err != nil {
+						t.Error(err)
+					}
+					endings[each.ending].end(w, r)
+				},
+			))
+			defer service.Close()
+
+			outcome := NewHTTP(HTTPOptions{
+				URL: service.URL, Credential: each.credential,
+				Timeout: endings[each.ending].patience,
+			}).Run(t.Context())
+
+			if outcome.Disposition != each.want ||
+				outcome.Status != each.status {
+				t.Fatalf(
+					"%s with status %d, want %s with status %d: %s",
+					outcome.Disposition, outcome.Status,
+					each.want, each.status, outcome.Detail,
+				)
+			}
+		})
+	}
+}
+
 func deadAddress(t *testing.T) string {
 	t.Helper()
 
@@ -100,12 +222,13 @@ func deadAddress(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	t.Cleanup(func() { _ = listener.Close() })
 
-	addr := listener.Addr().String()
-
-	if err := listener.Close(); err != nil {
-		t.Fatalf("close: %v", err)
+	holdsThePort, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
 	}
+	t.Cleanup(func() { _ = holdsThePort.Close() })
 
-	return addr
+	return holdsThePort.LocalAddr().String()
 }
