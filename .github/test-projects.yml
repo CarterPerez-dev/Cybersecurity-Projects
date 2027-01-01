@@ -195,10 +195,10 @@
 - name: zero-day-vulnerability-scanner
   root: PROJECTS/advanced/zero-day-vulnerability-scanner
   tool: rust
-  apt: clang llvm
+  apt: clang llvm cmake ninja-build
   run: |
     python3 -B -m unittest discover -s scripts/tests
-    cargo test --locked --workspace
+    cargo test --locked --workspace --no-fail-fast
 
 # Zig
 - name: hsm-emulator
