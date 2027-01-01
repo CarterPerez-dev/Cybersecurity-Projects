@@ -1,7 +1,7 @@
 # ©AngelaMos | 2026
 # fastapi.dockerfile
 
-FROM python:3.13-slim AS builder
+FROM python:3.15-slim AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/
 
@@ -14,7 +14,7 @@ WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl && \

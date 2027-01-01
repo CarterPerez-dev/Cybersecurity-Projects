@@ -15,7 +15,7 @@
 # which fails when Redis or the database cannot be used.
 # Connects to compose.yml, entrypoint.sh
 
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 
@@ -32,7 +32,7 @@ RUN apt-get update && \
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-cache --extra ml --no-install-project
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 WORKDIR /app
 
