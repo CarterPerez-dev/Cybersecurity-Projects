@@ -509,6 +509,11 @@ configSpec = describe "Config" $ do
         cfg <- yamlListening listener (routesWith "")
         validateConfig cfg `shouldSatisfy` isLeftWith "Invalid port"
 
+  it "rejects two listeners on the same port before starting either one" $ do
+    cfg <- yamlListening "{port: 8080}, {port: 8080, redirect_https: true}"
+                         (routesWith "")
+    validateConfig cfg `shouldSatisfy` isLeftWith "Listen ports must be unique"
+
   it "rejects a redirect_port on a listener that does not redirect" $
     forM_ ["", ", redirect_https: false"] $ \redirect -> do
       cfg <- yamlListening ("{port: 80, redirect_port: 443" <> redirect <> "}")

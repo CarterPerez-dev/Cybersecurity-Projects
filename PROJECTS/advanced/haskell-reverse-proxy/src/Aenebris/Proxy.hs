@@ -133,6 +133,7 @@ import Network.Wai.Handler.Warp
   , defaultSettings
   , getPort
   , runSettings
+  , setBeforeMainLoop
   , setHTTP2Disabled
   , setMaxTotalHeaderLength
   , setOnClose
@@ -350,11 +351,12 @@ launchServer state listenConfig =
 
     case listenTLS listenConfig of
       Nothing -> do
-        putStrLn $ "* HTTP server listening on :" ++ show (getPort warpSettings)
-        when (redirectsToHTTPS listenConfig) $
-          putStrLn $ "  Redirecting all traffic to HTTPS on :"
-            ++ show (redirectPortFor (psConfig state) listenConfig)
-        runSettings warpSettings app
+        let announce = do
+              putStrLn $ "* HTTP server listening on :" ++ show (getPort warpSettings)
+              when (redirectsToHTTPS listenConfig) $
+                putStrLn $ "  Redirecting all traffic to HTTPS on :"
+                  ++ show (redirectPortFor (psConfig state) listenConfig)
+        runSettings (setBeforeMainLoop announce warpSettings) app
 
       Just tlsConfig -> do
         let isSNI = case tlsSNI tlsConfig of
@@ -454,11 +456,12 @@ launchHTTPS warpSettings tlsConfig app =
           hPutStrLn stderr $ "  " ++ show err
           exitFailure
         Right tlsSettings -> do
-          putStrLn $ "* HTTPS server listening on :" ++ show (getPort warpSettings)
-          putStrLn $ "  Certificate: " ++ certFile
-          putStrLn   "  TLS 1.2 + TLS 1.3 enabled"
-          putStrLn   "  Strong cipher suites enforced"
-          runTLS tlsSettings warpSettings app
+          let announce = do
+                putStrLn $ "* HTTPS server listening on :" ++ show (getPort warpSettings)
+                putStrLn $ "  Certificate: " ++ certFile
+                putStrLn   "  TLS 1.2 + TLS 1.3 enabled"
+                putStrLn   "  Strong cipher suites enforced"
+          runTLS tlsSettings (setBeforeMainLoop announce warpSettings) app
     _ -> do
       hPutStrLn stderr "ERROR: TLS configuration requires both cert and key"
       exitFailure
@@ -475,17 +478,18 @@ launchHTTPSWithSNI warpSettings tlsConfig app =
           hPutStrLn stderr $ "  " ++ show err
           exitFailure
         Right tlsSettings -> do
-          putStrLn $ "* HTTPS server with SNI listening on :"
-            ++ show (getPort warpSettings)
-          putStrLn $ "  SNI domains: " ++ show (length sniDomains) ++ " configured"
-          mapM_
-            (\d -> putStrLn $
-              "    " ++ T.unpack (sniDomain d) ++ " -> " ++ sniCert d)
-            sniDomains
-          putStrLn $ "  Default certificate: " ++ defaultCert
-          putStrLn   "  TLS 1.2 + TLS 1.3 enabled"
-          putStrLn   "  Strong cipher suites enforced"
-          runTLS tlsSettings warpSettings app
+          let announce = do
+                putStrLn $ "* HTTPS server with SNI listening on :"
+                  ++ show (getPort warpSettings)
+                putStrLn $ "  SNI domains: " ++ show (length sniDomains) ++ " configured"
+                mapM_
+                  (\d -> putStrLn $
+                    "    " ++ T.unpack (sniDomain d) ++ " -> " ++ sniCert d)
+                  sniDomains
+                putStrLn $ "  Default certificate: " ++ defaultCert
+                putStrLn   "  TLS 1.2 + TLS 1.3 enabled"
+                putStrLn   "  Strong cipher suites enforced"
+          runTLS tlsSettings (setBeforeMainLoop announce warpSettings) app
     _ -> do
       hPutStrLn stderr "ERROR: SNI requires sni, default_cert, and default_key"
       exitFailure

@@ -10,6 +10,7 @@ the PATH, where stack test puts the fresh build in front of an installed one.
 
 Tests:
   Its lines reach a redirected log while it is still running
+  A listener that cannot bind never announces itself
   With its heap over the budget it answers 503, and the log says why
   A config that it cannot use ends it with the reason and exit code 1
 
@@ -53,6 +54,13 @@ commandSpec = describe "the aenebris command" $ do
           mentions ["Memory shedding enabled", "HTTP server listening on :"]
         getProcessExitCode process `shouldReturn` Nothing
 
+  it "does not announce a listener when its port is already in use" $
+    bracket openFreePort (close . snd) $ \(port, _) ->
+      configuredOn port [] $ \_ _ command -> do
+        ended <- within 6 (readCreateProcessWithExitCode command "")
+        fmap (\(code, out, _) -> (code, "listening on :" `isInfixOf` out)) ended
+          `shouldBe` Just (ExitFailure 1, False)
+
   it "refuses requests while its heap is over the budget, and says so" $
     runningWith ["ddos: {memory_shed_bytes: 1}"] $ \port written _ -> do
       awaitListener port
@@ -80,8 +88,13 @@ runningWith extra action = configuredWith extra $ \directory port command -> do
 
 configuredWith
   :: [ByteString] -> (FilePath -> Port -> CreateProcess -> IO a) -> IO a
-configuredWith extra action = withTemporaryDirectory $ \directory -> do
+configuredWith extra action = do
   port <- bracket openFreePort (close . snd) (pure . fst)
+  configuredOn port extra action
+
+configuredOn
+  :: Port -> [ByteString] -> (FilePath -> Port -> CreateProcess -> IO a) -> IO a
+configuredOn port extra action = withTemporaryDirectory $ \directory -> do
   BS.writeFile (directory <> "/config.yaml") $ BC.unlines $
     [ "version: 1"
     , "listen: [{port: " <> BC.pack (show port) <> "}]"

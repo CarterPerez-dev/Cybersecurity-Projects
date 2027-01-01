@@ -5,9 +5,9 @@ Config.hs
 Schema of the YAML config file: a record and a parser for every section
 
 loadConfig refuses unknown keys, keys that stand twice and values of the wrong kind.
-validateConfig has to follow, because only that step refuses port 0, a rate_limit that
-is no rate, an unknown honeypot or geo action, or a route to an upstream that does not
-exist. The honeypot section is parsed in Honeypot.hs, but its keys are listed here as
+validateConfig has to follow. It refuses invalid or repeated listen ports, a rate_limit
+that is no rate, an unknown honeypot or geo action, or a route to an upstream that does
+not exist. The honeypot section is parsed in Honeypot.hs, but its keys are listed here as
 well. A new one has to go into honeypotSection too, or the proxy refuses it as unknown.
 
 Key exports:
@@ -339,6 +339,8 @@ validateConfig config = do
     case listenTLS listen of
       Nothing       -> pure ()
       Just tlsConf  -> validateTLS tlsConf
+
+  requireUnique "Listen ports" (map (T.pack . show . listenPort) (configListen config))
 
   when (null (configUpstreams config)) $
     Left "At least one upstream must be specified"
