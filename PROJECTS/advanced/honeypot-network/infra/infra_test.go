@@ -13,6 +13,7 @@ Tests:
   Host keys, recordings and GeoIP files are kept in volumes
   The backend has time to store its last events, and a limit for its memory
   The documents name the ports and versions that are in use
+  The images have a Go that is new enough for go.mod
 
 Connects to:
   compose.yml, dev.compose.yml, cloudflared.compose.yml - the stacks
@@ -25,6 +26,7 @@ Connects to:
 package infra
 
 import (
+	"go/version"
 	"maps"
 	"net/url"
 	"os"
@@ -428,34 +430,44 @@ func TestImageContextLeavesOutSecretsAndLocalData(t *testing.T) {
 	)
 }
 
+func versionIn(t *testing.T, text, pattern string) string {
+	t.Helper()
+	found := regexp.MustCompile(pattern).FindStringSubmatch(text)
+	require.NotNil(t, found, pattern)
+	return found[1]
+}
+
 func TestDocumentsNameTheVersionsInUse(t *testing.T) {
-	version := func(text, pattern string) string {
-		found := regexp.MustCompile(pattern).FindStringSubmatch(text)
-		require.NotNil(t, found, pattern)
-		return found[1]
-	}
 	compose := services(t, prodCompose)
-	golang := version(read(t, "go.mod"), `(?m)^go (\d+\.\d+)`)
-	postgres := version(compose["postgres"].Image, `^postgres:([\d.]+)`)
-	redis := version(
-		read(t, "infra/docker/redis.dockerfile"), `FROM redis:([\d.]+)`,
+	golang := versionIn(t, read(t, "go.mod"), `(?m)^go (\d+\.\d+)`)
+	postgres := versionIn(t, compose["postgres"].Image, `^postgres:([\d.]+)`)
+	redis := versionIn(
+		t, read(t, "infra/docker/redis.dockerfile"), `FROM redis:([\d.]+)`,
 	)
 
 	for file, statements := range map[string][]string{
 		"README.md": {
-			"Go " + golang + ",", "PostgreSQL " + postgres + ",",
+			"Go " + golang + "+,", "PostgreSQL " + postgres + ",",
 			"Redis " + redis + ",",
 		},
-		"learn/00-OVERVIEW.md":           {"Go " + golang + "+"},
-		"learn/02-ARCHITECTURE.md":       {compose["postgres"].Image},
-		"infra/docker/go.dev.dockerfile": {"golang:" + golang + "-"},
-		"infra/docker/go.prod.dockerfile": {
-			"golang:" + golang + "-",
-		},
+		"learn/00-OVERVIEW.md":     {"Go " + golang + "+"},
+		"learn/02-ARCHITECTURE.md": {compose["postgres"].Image},
 	} {
 		for _, statement := range statements {
 			assert.Contains(t, read(t, file), statement, file)
 		}
+	}
+}
+
+func TestImagesHaveAGoThatCanBuildTheModule(t *testing.T) {
+	needed := versionIn(t, read(t, "go.mod"), `(?m)^go ([\d.]+)`)
+	for _, file := range []string{
+		"infra/docker/go.dev.dockerfile", "infra/docker/go.prod.dockerfile",
+	} {
+		inImage := versionIn(t, read(t, file), `(?m)^FROM golang:([\d.]+)-`)
+		assert.LessOrEqual(t,
+			version.Compare(version.Lang("go"+needed), "go"+inImage), 0, file,
+		)
 	}
 }
 

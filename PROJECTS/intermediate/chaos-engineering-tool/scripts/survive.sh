@@ -19,7 +19,7 @@
 set -euo pipefail
 
 BIN="${BIN:-$PWD/khaos}"
-IMAGE="${SMOKE_IMAGE:-alpine:3.22}"
+IMAGE="${SMOKE_IMAGE:-alpine:3.25}"
 
 RUN_ID="$$"
 OWNER_LABEL="khaos.survive=${RUN_ID}"

@@ -5,8 +5,8 @@
 # Output formats of 'cre check' and 'cre policy list'
 #
 # json prints all rows as one array, ndjson prints one object per line. The
-# human text is different in each command, so they write it themselves. A name
-# that is no format raises, and cre then ends with exit code 1.
+# human text is different in each command, so they write it themselves, in the
+# block of print.
 #
 # Key exports:
 #   OutputFormat - Human, Json or Ndjson
@@ -14,10 +14,12 @@
 #
 # Connects to:
 #   check.cr, policy.cr (commands) - take --output
+#   arguments.cr - has UsageError, for a name that is no format
 #   cli.cr - loads this file for them
 # ===================
 
 require "json"
+require "./arguments"
 
 module CRE::Cli
   enum OutputFormat
@@ -27,28 +29,15 @@ module CRE::Cli
   end
 
   module Output
-    def self.parse_format(s : String) : OutputFormat
-      case s.downcase
-      when "human"  then OutputFormat::Human
-      when "json"   then OutputFormat::Json
-      when "ndjson" then OutputFormat::Ndjson
-      else
-        raise "unknown output format: #{s} (valid: human, json, ndjson)"
-      end
+    def self.parse_format(text : String) : OutputFormat
+      OutputFormat.parse?(text) || raise UsageError.new("unknown output format: #{text} (valid: human, json, ndjson)")
     end
 
-    def self.print(io : IO, format : OutputFormat, data) : Nil
+    def self.print(io : IO, format : OutputFormat, rows : Array, & : ->) : Nil
       case format
-      in OutputFormat::Human
-        io.puts data.to_s
-      in OutputFormat::Json
-        io.puts data.to_json
-      in OutputFormat::Ndjson
-        if data.is_a?(Array)
-          data.each { |row| io.puts row.to_json }
-        else
-          io.puts data.to_json
-        end
+      in OutputFormat::Human  then yield
+      in OutputFormat::Json   then io.puts rows.to_json
+      in OutputFormat::Ndjson then rows.each { |row| io.puts row.to_json }
       end
     end
   end

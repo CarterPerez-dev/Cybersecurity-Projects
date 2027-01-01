@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "API Security Tester"
-    VERSION: str = "1.0.0"
+    VERSION: str = "1.0.1"
     DEBUG: bool = False
 
     DATABASE_URL: str
@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+    BCRYPT_ROUNDS: int = 12
 
     BACKEND_HOST: str = "0.0.0.0"
     BACKEND_PORT: int = 8000
@@ -83,6 +84,7 @@ class Settings(BaseSettings):
     SCANNER_ALLOW_PRIVATE_TARGETS: bool = False
 
     SCANNER_MAX_CONCURRENT_SCANS: int = 10
+    SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT: int = 3
     SCANNER_MAX_REQUESTS_PER_TEST: int = 50
     SCANNER_MAX_RESPONSE_BYTES: int = 1_048_576
     SCANNER_CONNECTION_TIMEOUT: int = 10

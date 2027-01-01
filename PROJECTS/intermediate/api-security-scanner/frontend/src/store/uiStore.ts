@@ -7,7 +7,7 @@
 // All of it is written to localStorage and stays there when the browser is
 // closed, so a password or a token must not be added. Those belong in the state
 // of their form. Data of another version is dropped and not migrated, as it can
-// hold passwords. Opening a form clears every form that has not changed for
+// hold passwords. Opening a form clears everything that has not changed for
 // seven days.
 //
 // Key exports:
@@ -17,33 +17,38 @@
 //   LoginForm.tsx, RegisterForm.tsx - keep the email here
 //   NewScanForm.tsx - keeps every field but the token for the target
 //   TestResultCard.tsx - keeps whether its evidence is open
-//   authStore.ts - clears the scan form at login and logout
-//   constants.ts - SCAN_TEST_TYPES has the test that is selected at first
+//   authStore.ts - clears what belongs to a user at login and logout
+//   constants.ts - what the form of a scan begins with
 // ===========================
 
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { immer } from 'zustand/middleware/immer'
-import { SCAN_TEST_TYPES, type ScanTestType } from '@/config/constants'
+import {
+  MAX_REQUESTS_PER_TEST,
+  SCAN_TEST_TYPES,
+  type ScanTestType,
+} from '@/config/constants'
 
-interface LoginFormState {
-  email: string
+interface Expiring {
   expiresAt: number | null
 }
 
-interface RegisterFormState {
+interface LoginFormState extends Expiring {
   email: string
-  expiresAt: number | null
 }
 
-interface ScanFormState {
+interface RegisterFormState extends Expiring {
+  email: string
+}
+
+interface ScanFormState extends Expiring {
   targetUrl: string
   selectedTests: ScanTestType[]
   maxRequests: string
-  expiresAt: number | null
 }
 
-interface TestResultsState {
+interface TestResultsState extends Expiring {
   expandedTests: Record<number, boolean>
 }
 
@@ -71,6 +76,7 @@ interface UIActions {
   clearLoginForm: () => void
   clearRegisterForm: () => void
   clearScanForm: () => void
+  clearUserData: () => void
   clearExpiredData: () => void
 }
 
@@ -79,6 +85,9 @@ type UIStore = UIState & UIActions
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
 
 const getExpiry = (): number => Date.now() + SEVEN_DAYS_MS
+
+const isExpired = ({ expiresAt }: Expiring): boolean =>
+  expiresAt !== null && expiresAt < Date.now()
 
 const initialLoginForm: LoginFormState = {
   email: '',
@@ -93,12 +102,13 @@ const initialRegisterForm: RegisterFormState = {
 const initialScanForm: ScanFormState = {
   targetUrl: '',
   selectedTests: [SCAN_TEST_TYPES.RATE_LIMIT],
-  maxRequests: '50',
+  maxRequests: MAX_REQUESTS_PER_TEST.toString(),
   expiresAt: null,
 }
 
 const initialTestResults: TestResultsState = {
   expandedTests: {},
+  expiresAt: null,
 }
 
 const initialState: UIState = {
@@ -138,6 +148,7 @@ export const useUIStore = create<UIStore>()(
         set((state) => {
           const currentValue = state.testResults.expandedTests[testId] ?? false
           state.testResults.expandedTests[testId] = !currentValue
+          state.testResults.expiresAt = getExpiry()
         })
       },
 
@@ -159,36 +170,27 @@ export const useUIStore = create<UIStore>()(
         })
       },
 
+      clearUserData: (): void => {
+        set((state) => {
+          state.scanForm = initialScanForm
+          state.testResults = initialTestResults
+        })
+      },
+
       clearExpiredData: (): void => {
         set((state) => {
-          const now = Date.now()
-
-          if (
-            state.loginForm.expiresAt !== null &&
-            state.loginForm.expiresAt < now
-          ) {
-            state.loginForm = initialLoginForm
-          }
-
-          if (
-            state.registerForm.expiresAt !== null &&
-            state.registerForm.expiresAt < now
-          ) {
+          if (isExpired(state.loginForm)) state.loginForm = initialLoginForm
+          if (isExpired(state.registerForm)) {
             state.registerForm = initialRegisterForm
           }
-
-          if (
-            state.scanForm.expiresAt !== null &&
-            state.scanForm.expiresAt < now
-          ) {
-            state.scanForm = initialScanForm
-          }
+          if (isExpired(state.scanForm)) state.scanForm = initialScanForm
+          if (isExpired(state.testResults)) state.testResults = initialTestResults
         })
       },
     })),
     {
       name: 'ui-storage',
-      version: 1,
+      version: 2,
       migrate: () => initialState,
       partialize: (state) => ({
         loginForm: state.loginForm,

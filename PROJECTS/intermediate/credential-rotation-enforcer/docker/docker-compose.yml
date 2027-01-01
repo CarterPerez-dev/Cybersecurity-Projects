@@ -48,10 +48,10 @@ services:
     container_name: cre-demo-fake-github
     working_dir: /app
     volumes: ["./fake-github:/app:ro"]
-    command: ["sh", "-c", "pip install --quiet flask && python /app/app.py"]
+    command: ["python", "app.py"]
     ports: ["127.0.0.1:${CRE_DEMO_GITHUB_PORT:-47700}:7000"]
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "--header", "Authorization: Bearer health", "http://127.0.0.1:7000/user"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7000/"]
       interval: 3s
       timeout: 3s
-      retries: 40
+      retries: 20

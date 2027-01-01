@@ -6,7 +6,8 @@
 #
 # Ids and tags are uuid and jsonb in the table and travel as text. update sets
 # updated_at to the current time and leaves kind, external_id and created_at as
-# they are.
+# they are. find_to_change locks the row until the transaction ends, and waits
+# for a person who has changed it and not committed yet. find never waits.
 #
 # Connects to:
 #   repos.cr - CredentialsRepo also sorts out the rows that do not parse
@@ -24,7 +25,7 @@ module CRE::Persistence::Postgres
   class CredentialsRepo < CRE::Persistence::CredentialsRepo
     SELECT_COLS = "id::text, external_id, kind, name, tags::text, current_version_id::text, pending_version_id::text, previous_version_id::text, created_at, updated_at, last_rotated_at"
 
-    def initialize(@db : DB::Database)
+    def initialize(@db : DB::Database | DB::Connection)
     end
 
     def insert(c : Domain::Credential) : Nil
@@ -51,15 +52,11 @@ module CRE::Persistence::Postgres
     end
 
     def find(id : UUID) : Domain::Credential?
-      @db.query_one?("SELECT #{SELECT_COLS} FROM credentials WHERE id = $1::uuid", id.to_s) do |rs|
-        read_credential(UUID.new(rs.read(String)), rs)
-      end
+      find_with("SELECT #{SELECT_COLS} FROM credentials WHERE id = $1::uuid", id)
     end
 
-    def find_by_external(kind : Domain::CredentialKind, external_id : String) : Domain::Credential?
-      @db.query_one?("SELECT #{SELECT_COLS} FROM credentials WHERE kind = $1 AND external_id = $2", kind.to_s, external_id) do |rs|
-        read_credential(UUID.new(rs.read(String)), rs)
-      end
+    def find_to_change(id : UUID) : Domain::Credential?
+      find_with("SELECT #{SELECT_COLS} FROM credentials WHERE id = $1::uuid FOR UPDATE", id)
     end
 
     def all : Array(Domain::Credential)
@@ -68,6 +65,10 @@ module CRE::Persistence::Postgres
 
     def unreadable : Array(UnreadableRow)
       @db.query("SELECT #{SELECT_COLS} FROM credentials") { |rs| unreadable_among(rs) }
+    end
+
+    private def find_with(sql : String, id : UUID) : Domain::Credential?
+      @db.query_one?(sql, id.to_s) { |rs| read_credential(UUID.new(rs.read(String)), rs) }
     end
 
     private def read_credential(id : UUID, rs : DB::ResultSet) : Domain::Credential

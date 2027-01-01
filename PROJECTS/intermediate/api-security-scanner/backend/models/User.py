@@ -48,13 +48,3 @@ class User(BaseModel):
         String representation of User
         """
         return f"<User(id={self.id}, email={self.email})>"
-
-    @property
-    def is_authenticated(self) -> bool:
-        """
-        Check if user is active
-
-        Returns:
-            bool: True if user is active
-        """
-        return self.is_active

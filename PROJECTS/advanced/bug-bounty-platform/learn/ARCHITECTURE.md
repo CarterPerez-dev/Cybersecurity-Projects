@@ -439,14 +439,14 @@ Both production images are built in two stages. The first one has the tools, the
 **Backend** (`infra/docker/fastapi.prod.dockerfile`, shortened):
 
 ```dockerfile
-FROM python:3.12-slim AS builder
+FROM python:3.15-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 COPY pyproject.toml uv.lock* ./
 RUN uv sync --locked --no-install-project --no-dev
 COPY . .
 RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.12-slim AS production
+FROM python:3.15-slim AS production
 COPY --from=builder --chown=appuser:appgroup /app/.venv /app/.venv
 COPY --from=builder --chown=appuser:appgroup /app/app /app/app
 USER appuser

@@ -48,16 +48,33 @@ export CRE_DB_PATH=/var/lib/cre/cre.db
 
 Every command looks for the database in the same order: `--db`, `DATABASE_URL`, `CRE_DB_PATH`, then `./cre.db`. `--db` takes `sqlite:PATH`, a plain SQLite path, or `postgres://...`. Only `run`, `watch` and `migrate` set up a database. The other commands exit with code 78 when the SQLite file is missing or the database holds no `cre` tables, so a mistyped name cannot pass for an empty database.
 
+`check`, `export` and `audit verify` only read. They change nothing in the database and leave no file beside it, even if they are interrupted. A SQLite backup may lie in a folder that they cannot write to, and `--db` may name a symbolic link. If somebody changes the file while they read it, they read it again, and give up with an error after five attempts. If the database comes from an older version of `cre` whose schema they cannot read any more, they exit with code 78 and leave the upgrade to `cre migrate`. `rotate` and `secret show` write to the database anyway, so they bring the schema up to date themselves.
+
 Four more have defaults that rarely need a change:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `CRE_SEAL_INTERVAL_SECONDS` | 300 | How often the daemon signs the new audit entries, if it has a signing key |
-| `CRE_AUDIT_FAILURE_MODE` | `panic` | What the daemon does when it cannot write the audit log. `panic` ends it with exit code 2. With `warn` it goes on without a record, and raises one critical alert per outage |
+| `CRE_AUDIT_FAILURE_MODE` | `panic` | What the daemon and `cre rotate` do when they cannot write the audit log. `panic` ends them with exit code 2. With `warn` they go on without a record and raise one critical alert per outage, and their exit code is 2 when they end later |
 | `CRE_HTTP_CONNECT_TIMEOUT_S` | 5 | Seconds that AWS, Vault, GitHub and Telegram have to accept a connection |
-| `CRE_HTTP_READ_TIMEOUT_S` | 30 | Seconds that they have to answer. Keep it above 5 with Telegram, whose bot waits that long for a message |
+| `CRE_HTTP_READ_TIMEOUT_S` | 30 | Seconds that they have to answer. However high it is, and however slowly an answer comes in, a rotation ends its requests after 15 minutes at most (see [When a rotation fails](#when-a-rotation-fails)) |
+
+A variable that is set but empty counts as not set. A value that `cre` cannot use, such as `CRE_TICK_SECONDS=5m`, is never replaced by the default: every command that needs the variable exits with code 78 and names it.
 
 Everything else (AWS, Vault, GitHub, Telegram) is **opt-in** — set those vars only if you want those integrations.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The command did what it was told. For `check`, `audit verify` and `verify-bundle`, nothing was wrong |
+| 1 | `check`: at least one violation. `rotate`: the rotation failed, and the old secret is still in use. Everything else: an error, such as a database that does not answer |
+| 2 | `audit verify` and `verify-bundle`: a check failed. `rotate`: the last step failed, and the new secret may be in use already, or not every step could be recorded. `run` and `watch`: the audit log did not get everything, which also counts if the gap is days old by then |
+| 64 | A mistake in the command line |
+| 78 | A mistake in the configuration. `check` also uses it for everything that keeps it from checking, so that code 1 always means a violation |
+| 130, 143 | Ctrl+C or TERM ended the command at once. `rotate`, `run` and `watch` only do that for the second one, and it may have cut off a rotation |
+
+Errors go to stderr. So `cre check --output=json > violations.json` leaves the file empty when nothing could be checked.
 
 ---
 
@@ -94,6 +111,8 @@ PGPASSWORD=change-me-owner psql -h db.internal -U cre_owner -d cre_prod -f confi
 ```bash
 export DATABASE_URL="postgres://cre:change-me-daemon@db.internal:5432/cre_prod"
 ```
+
+Some characters have a meaning of their own in a URL. If one of them is in the password or in the name of the role, write `%40` for `@`, `%2F` for `/`, `%3F` for `?`, `%23` for `#`, `%3A` for `:`, `%2B` for `+` and `%25` for `%`. Otherwise `cre` exits with code 78. Only a plain `%` can go unnoticed, and then the server refuses the password.
 
 ### Upgrades
 
@@ -147,7 +166,7 @@ cre audit public-key > audit_pubkey.hex
 
 ## 4. Define your policies
 
-Policies are **Crystal source files** in `policies/`. Every `.cr` file in that directory is compiled into the binary, so a change needs a rebuild. The repository ships none, only an example: a fresh build enforces nothing until you add a policy.
+Policies are **Crystal source files** in `policies/`. Every `.cr` file in that directory and its subfolders is compiled into the binary, so a change needs a rebuild. The repository ships none, only an example: a fresh build enforces nothing until you add a policy. The path in the `require` line of a policy file is relative to that file, so one in `policies/payments/` needs `require "../../src/cre/policy/dsl"`.
 
 ```bash
 cp policies/production.cr.example policies/production.cr
@@ -217,7 +236,7 @@ A third kind only shows when the binary starts: a policy without `match`, `max_a
 | `max_age` | Older credentials violate the policy. The age counts from `last_rotated_at`, or from `created_at` for a credential that was never rotated. |
 | `enforce` | `:rotate_immediately` rotates an overdue credential. `:notify_only` reports it. |
 | `warn_at` (optional) | Between this age and `max_age`, `cre` warns that the credential is due soon. |
-| `notify_via` (optional) | Who is told: `:telegram`, `:structured_log` or both. This covers warnings, violations and the rotations that the policy starts. Without this line, both are told. |
+| `notify_via` (optional) | Who is told: `:telegram`, `:structured_log` or both. This covers warnings, violations and the rotations that the policy starts, also when `cre` was killed in the middle of one. Without this line, both are told. What the daemon has to say about a rotation that a person has started goes to both. |
 
 The audit log records everything, whatever `notify_via` says. A warning, a violation or a conflict is reported when it begins, and again every 24 hours while it lasts.
 
@@ -236,9 +255,11 @@ The audit log records everything, whatever `notify_via` says. A warning, a viola
 | `GithubPat` | `name`, `scopes` (JSON array as string); `deliver_to` for the daemon to rotate it | `old_pat_id`, `expires_in_days` (default 90) |
 | `EnvFile` | `path`, `key` | `bytes` (default 32) |
 
+`value_length` and `bytes` say how many random bytes a new value is made of. `cre` writes them as URL-safe Base64, so 32 bytes become 43 characters. Below 16 the value could be guessed, so the rotation fails and nothing is changed. The same happens with a tag that is no whole number.
+
 Every tag value is a JSON string, numbers included: `"32"`, not `32`. A row that does not parse is skipped, logged on every tick, and makes `cre check` exit with code 1. The other credentials are not affected.
 
-`cre` keeps `current_lease_id` and `old_pat_id` up to date itself: each rotation stores the id of what it issued, so that the next one can revoke it. An id that could not be revoked stays in the tag, separated by a comma, and the next rotation tries it again. Set one by hand only when the application already uses a login that the first rotation should revoke.
+`cre` keeps `current_lease_id` and `old_pat_id` up to date itself: each rotation stores the id of what it issued, so that the next one can revoke it. It does that before the old login is revoked, so for a moment the tag names both, separated by a comma. An id that could not be revoked stays in the tag in the same way, and the next rotation tries it again. Set one by hand only when the application already uses a login that the first rotation should revoke.
 
 ### Seed examples
 
@@ -341,7 +362,7 @@ sudo install -d -o cre -g myapp -m 2750 /etc/myapp/secrets
 sudo install -o cre -g myapp -m 0640 /dev/null /etc/myapp/secrets/db.json
 ```
 
-The file then holds `{"username":"...","password":"..."}`. The application has to read it again when it changes, or when its login is rejected. If the file is missing or `cre` cannot replace it, the rotation fails, the new lease is revoked and the old login stays valid. If the old lease cannot be revoked afterwards, the application keeps the new login, `cre` raises a critical alert, and the next rotation revokes that lease too.
+The file then holds `{"username":"...","password":"..."}`. The application has to read it again when it changes, or when its login is rejected. If the file is missing or `cre` cannot replace it, the rotation fails, the new lease is revoked and the old login stays valid. If Vault does not even revoke the new lease, the reason of the failure ends with `the new secret could not be withdrawn and stays valid`, and the next rotation revokes it. If the old lease cannot be revoked afterwards, the application keeps the new login, `cre` raises a critical alert, and the next rotation revokes that lease too.
 
 The daemon does not rotate a Vault credential that has no `deliver_to` tag. It logs the reason on every tick, and the policy violation stays open.
 
@@ -352,7 +373,14 @@ cre rotate <credential-id>
 cre secret show <credential-id>
 ```
 
-Every rotated secret, of any kind, is stored encrypted under `CRE_KEK_HEX`. `cre secret show` prints the current one, and `--version=<version-id>` an older one. A secret opens only as the version it was stored as. If `cre` says `AEAD authentication failed`, somebody changed or moved the stored row, or `CRE_KEK_HEX` is another key. `cre rotate` then gets you a new one.
+Every rotated secret, of any kind, is stored encrypted under `CRE_KEK_HEX`. `cre secret show` prints the current one, and `--version=<version-id>` an older one. A secret opens only as the version it was stored as, and only under the KEK that it was stored under. If it does not open, the error says which of the two is wrong:
+
+- `the KEK does not open the key of this secret`: `CRE_KEK_HEX` is another key than it was then, or somebody changed the stored row.
+- `AEAD authentication failed`: the key is right, and somebody changed the stored row or moved it.
+
+`cre rotate` gets you a new secret in both cases.
+
+While a rotation is running, and after one that was cut off, there may be a second secret that is already in use. `cre secret show` then prints the current one as usual, and a warning on stderr names the version of the other. If that was the first rotation of the credential, there is no current one yet, and the error names the version instead.
 
 Which version counts as the current one is not protected. That is a plain column of the `credentials` table, which you edit yourself, so whoever can write to that table can point it back at an older version, and `cre secret show` prints that one.
 
@@ -364,9 +392,20 @@ The daemon leaves the credential alone for 1 minute, then for 2, 4 and so on, up
 
 `cre` asks Vault for a login only once per attempt. If Vault creates one and its answer gets lost on the way, the rotation fails, and nobody knows that login. It stays valid until its TTL ends, so do not make the `default_ttl` of the role longer than [section 7](#7-wire-hashicorp-vault) asks for. The same happens on every attempt when Vault takes longer than `CRE_HTTP_READ_TIMEOUT_S` to create a login. Raise that value if your database is slow.
 
-Only one rotation of a credential runs at a time. Ctrl+C does not cut it off: the daemon and `cre rotate` finish it first, and only a second Ctrl+C ends them at once. When `cre` is killed in the middle of one, the next can start 15 minutes after that one began. `cre` then marks the interrupted rotation as `Inconsistent`, raises a critical alert and starts over. `cre rotate` prints the alert above its result. Take it seriously: if the interrupted rotation had already issued a Vault login, `cre` does not track that login, and it stays valid until its TTL ends.
+A rotation also updates the row of its credential. If you edit or delete that row by hand, commit at once, because on Postgres it is locked until then. A rotation waits for 30 seconds, and then fails with `another session has locked the row`. If it has a new secret by then, that is withdrawn, and the daemon goes on with the next credential. If you lock the row after the application has got the new secret, there is no way back: the rotation ends as `Inconsistent`, and the alert names the version that is in use. On SQLite an open transaction locks the whole database, and `cre` waits for 5 seconds.
+
+Only one rotation of a credential runs at a time. Ctrl+C does not cut it off, and neither does a terminal that goes away, as when your SSH connection breaks: the daemon and `cre rotate` finish it first and then end. Only a second Ctrl+C ends them at once. If the daemon has to go on after you have logged out, run it [under systemd](#10-run-as-a-systemd-service) or with `nohup`.
+
+A rotation has 15 minutes. After 12 of them it sends no more requests, fails with `no time was left for the request`, and uses the rest to withdraw the new secret. One that is still open after 15 minutes counts as cut off, for example because `cre` was killed in the middle of it. The daemon looks for such rotations when it starts and on every tick, whether their credential is due or not. It marks them as `Inconsistent` and raises a critical alert. `cre rotate` does the same for its own credential and prints the alert above its result. `cre check` only looks at policies and says nothing about them. The alert ends in one of two ways:
+
+- `the secret it issued is stored as version ... and may be in use`: the application has either this login or the old one. The next rotation revokes both of them. If no policy rotates the credential soon, start it with `cre rotate <credential-id>`. If the application has no working login until then, `cre secret show <credential-id> --version=<version-id>` prints this one.
+- `a secret it issued may still be valid`: take it seriously. The rotation was cut off before it could store the login, so `cre` does not know it, and it stays valid until its TTL ends.
 
 The interrupted rotation may also leave a file named `*.pending.*` next to the `.env` or `deliver_to` file, with the new secret in it. A later rotation of the same file removes it.
+
+If `cre` is killed right after a rotation has ended, the audit log may not know how it ended. The daemon, or the next `cre rotate`, adds that entry once 15 minutes have passed, and dates it with the end of the rotation. If the rotation ended as `Inconsistent`, it also raises the alert again, because the first one may have got lost.
+
+Not every rotation that is still open after 15 minutes is dead. A laptop that was closed goes on where it was. `cre` then finds that another process has closed its rotation. It touches neither the credential nor a file any more, withdraws the new login unless the application has it already, and ends with `another process has closed this rotation`.
 
 ---
 
@@ -394,8 +433,7 @@ Create an IAM user (or assumable role) with this policy:
       "Action": [
         "secretsmanager:GetSecretValue",
         "secretsmanager:PutSecretValue",
-        "secretsmanager:UpdateSecretVersionStage",
-        "secretsmanager:DescribeSecret"
+        "secretsmanager:UpdateSecretVersionStage"
       ],
       "Resource": "arn:aws:secretsmanager:*:*:secret:cre-managed/*"
     }
@@ -510,7 +548,7 @@ For group chats: add the bot to the group, send `/status@your_bot` there, then c
 
 ### Env vars
 
-Both lists of chats are comma-separated:
+Both lists of chats are comma-separated, and a chat is always a number. A name such as `@alice` stops the daemon at its start with exit code 78:
 
 ```bash
 export TELEGRAM_TOKEN="123456:ABC-DEF..."
@@ -541,7 +579,7 @@ Boot output: `telegram: enabled`. Open Telegram, send `/status`, you should get 
 
 The chats also receive violations, warnings, critical alerts and failed rotations. A policy whose `notify_via` line leaves out `:telegram` sends nothing here.
 
-Notices that come within three seconds share one message, the most urgent first. Telegram limits the length of a message. When many credentials are overdue at once, the last line therefore says how many notices are left out, and `cre check` lists every violation. If Telegram cannot be reached, `cre` tries a message three times, then drops it and logs a warning. The audit log has all of it in any case.
+Notices that come within three seconds share one message, the most urgent first. Telegram limits the length of a message. When many credentials are overdue at once, the last line therefore says how many notices are left out, and `cre check` lists every violation. If Telegram cannot be reached, `cre` tries a message three times, then drops it and logs a warning. When only the answer of Telegram gets lost, the message arrives twice. The audit log has all of it in any case.
 
 ---
 
@@ -669,7 +707,7 @@ cre check --output=json > violations.json
 # exit code 0 = no violations, 1 = violations found, 78 = nothing could be checked
 ```
 
-Code 78 means that the binary has no policies or that there is no `cre` database under that name. If you pipe the output into another program, the shell reports that program's exit code, so set `pipefail` or write to a file as above.
+Code 78 means that the binary has no policies, that there is no `cre` database under that name, or that the database does not answer. A mistake in the command line gives 64. The reason is on stderr, never in `violations.json`. If you pipe the output into another program, the shell reports that program's exit code, so set `pipefail` or write to a file as above.
 
 ### Audit chain integrity
 
@@ -786,7 +824,7 @@ A replaced key cannot sign batches behind the change, and `cre verify-bundle` re
 - [ ] The output of that job is kept where nobody with access to the database can change it
 - [ ] Your auditors have `audit_pubkey.hex` from you directly, not from a bundle
 - [ ] Compliance bundle export tested end-to-end with a sample auditor walkthrough
-- [ ] Backup strategy for the database includes the `audit_events` table (point-in-time recovery preferred over snapshots — protects the chain). On SQLite, back up with `sqlite3 cre.db "VACUUM INTO 'backup.db'"`: while the daemon runs, the newest entries are in `cre.db-wal`, and a copy of `cre.db` alone misses them. `cre audit verify --db=backup.db` checks such a file without changing it
+- [ ] Backup strategy for the database includes the `audit_events` table (point-in-time recovery preferred over snapshots — protects the chain). On SQLite, back up with `sqlite3 cre.db "VACUUM INTO 'backup.db'"`: while the daemon runs, the newest entries are in `cre.db-wal`, and a copy of `cre.db` alone misses them. `cre audit verify --db=backup.db` checks such a file without changing it. A backup from a much older version of `cre` may have a schema that it cannot read. It says so, and `cre migrate --db=copy.db` brings a copy of the file up to date
 
 ---
 

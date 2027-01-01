@@ -6,12 +6,15 @@
 #
 # It has the audit log, the signed batches, the control mapping and a README
 # that explains the checks. The manifest has the checksums of these files, and
-# the signature covers the manifest. The batches have to be read before the log:
-# a daemon may seal in between, and a batch that ends behind the log fails the
-# verification. public_key.pem is 64 hex characters, in spite of its name.
+# the signature covers the manifest. Everything is read from the database when a
+# Bundle is created, so write can wait until that has turned out well. The
+# batches have to be read before the log: a daemon may seal in between, and a
+# batch that ends behind the log fails the verification. public_key.pem is 64
+# hex characters, in spite of its name.
 #
 # Key exports:
 #   Bundle - write creates the ZIP, without a signature if it has no signer
+#   Bundle#sealed? - whether it has any batch, without which nobody accepts it
 #
 # Connects to:
 #   export.cr - writes a bundle for 'cre export'
@@ -33,17 +36,26 @@ module CRE::Compliance
   class Bundle
     record FileEntry, name : String, sha256_hex : String, size : Int32
 
+    @batches : Array(Persistence::AuditBatch)
+    @entries : String
+
     def initialize(
-      @persistence : Persistence::Persistence,
+      persistence : Persistence::Persistence,
       @framework : String,
       @signer : Audit::Signing::Ed25519Signer? = nil,
     )
+      @batches = persistence.audit.all_batches
+      @entries = Bundle.entries_of(persistence.audit)
+    end
+
+    def sealed? : Bool
+      !@batches.empty?
     end
 
     def write(path : String) : Nil
       files = {
         "audit_batches.json"   => build_audit_batches_json,
-        "audit_log.ndjson"     => build_audit_log_ndjson,
+        "audit_log.ndjson"     => @entries,
         "control_mapping.json" => build_control_mapping_json,
         "README.md"            => build_readme,
       }
@@ -61,11 +73,9 @@ module CRE::Compliance
       end
     end
 
-    private def build_audit_log_ndjson : String
-      latest = @persistence.audit.latest_seq
-      return "" if latest == 0
+    protected def self.entries_of(audit : Persistence::AuditRepo) : String
       io = IO::Memory.new
-      @persistence.audit.each_in_range(1_i64, latest) do |entry|
+      audit.each_in_range(1_i64, audit.latest_seq) do |entry|
         row = {
           "seq"              => entry.seq,
           "event_id"         => entry.event_id.to_s,
@@ -86,9 +96,7 @@ module CRE::Compliance
     end
 
     private def build_audit_batches_json : String
-      batches = @persistence.audit.all_batches
-      return "[]" if batches.empty?
-      rows = batches.map do |b|
+      rows = @batches.map do |b|
         {
           "id"                  => b.id.to_s,
           "start_seq"           => b.start_seq,

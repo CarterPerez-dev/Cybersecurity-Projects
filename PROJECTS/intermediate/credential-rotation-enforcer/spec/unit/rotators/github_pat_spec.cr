@@ -6,10 +6,11 @@
 #
 # Tests:
 #   The four steps create a token, try it out and delete the old one
-#   A token that the API rejects does not pass verify
+#   When the API rejects the new token, verify raises its answer
+#   No token is issued for a lifetime that is no number of days
 #   A rollback deletes the new token
 #   The new token goes to the configured API and never to api.github.com
-#   An old token that is gone counts as deleted, any other error does not
+#   A token that is gone counts as deleted, any other error does not
 #
 # Connects to:
 #   github_pat.cr - the code under test
@@ -57,7 +58,7 @@ describe CRE::Rotators::GithubPatRotator do
     new_secret = rotator.generate(cred)
     new_secret.metadata["new_pat_id"].should eq "99999"
     new_secret.metadata["old_pat_id"].should eq "111"
-    String.new(new_secret.ciphertext).should eq "ghp_new"
+    String.new(new_secret.plaintext).should eq "ghp_new"
 
     rotator.apply(cred, new_secret)
 
@@ -73,23 +74,36 @@ describe CRE::Rotators::GithubPatRotator do
     deleted_old.should be_true
   end
 
-  it "verify returns false when /user fails with new token" do
+  it "passes on what the API says when the new token does not work" do
     cred = github_credential
     WebMock.stub(:get, "https://api.github.com/user")
       .to_return(status: 401, body: %({"message":"bad"}))
     rotator = CRE::Rotators::GithubPatRotator.new(gh_client)
     s = CRE::Domain::NewSecret.new(
-      ciphertext: "ghp_bad".to_slice,
+      plaintext: "ghp_bad".to_slice,
       metadata: {"new_pat_id" => "1", "old_pat_id" => "0"},
     )
-    rotator.verify(cred, s).should be_false
+    expect_raises(CRE::Github::GithubError, %(HTTP 401 {"message":"bad"})) { rotator.verify(cred, s) }
+  end
+
+  {"0", "-1", "soon", ""}.each do |lifetime|
+    it "issues no token when expires_in_days is '#{lifetime}'" do
+      github = FakeGithub.new
+      rotator = CRE::Rotators::GithubPatRotator.new(CRE::Github::Client.new(token: "admin", api_base: FakeGithub::API_BASE))
+
+      expect_raises(CRE::Rotators::RotatorError, "'expires_in_days'") do
+        rotator.generate(FakeGithub.credential({"expires_in_days" => lifetime}))
+      end
+
+      github.live.size.should eq 1
+    end
   end
 
   it "rollback_apply deletes the new PAT" do
     cred = github_credential
     rotator = CRE::Rotators::GithubPatRotator.new(gh_client)
     s = CRE::Domain::NewSecret.new(
-      ciphertext: "ghp_new".to_slice,
+      plaintext: "ghp_new".to_slice,
       metadata: {"new_pat_id" => "888"},
     )
     deleted = false
@@ -113,9 +127,9 @@ describe CRE::Rotators::GithubPatRotator do
     leaked.should be_empty
   end
 
-  it "takes a 404 on an old token as already revoked and any other error as a failure" do
+  it "takes a token that is gone as deleted, the new one of a rollback too, and any other error as a failure" do
     rotator = CRE::Rotators::GithubPatRotator.new(gh_client)
-    s = CRE::Domain::NewSecret.new(ciphertext: "ghp_new".to_slice, metadata: {"old_pat_id" => "111,222"})
+    s = CRE::Domain::NewSecret.new(plaintext: "ghp_new".to_slice, metadata: {"new_pat_id" => "333", "old_pat_id" => "111,222"})
     status = 404
     asked_for = [] of String
     WebMock.stub(:delete, /personal-access-tokens/).to_return do |request|
@@ -124,8 +138,10 @@ describe CRE::Rotators::GithubPatRotator do
     end
 
     rotator.commit(github_credential, s)
-    asked_for.should eq ["111", "222"]
+    rotator.rollback_apply(github_credential, s)
+    asked_for.should eq ["111", "222", "333"]
     status = 403
     expect_raises(CRE::Github::GithubError) { rotator.commit(github_credential, s) }
+    expect_raises(CRE::Github::GithubError) { rotator.rollback_apply(github_credential, s) }
   end
 end

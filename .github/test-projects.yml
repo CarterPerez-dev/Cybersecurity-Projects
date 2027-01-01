@@ -6,6 +6,7 @@
 #   root   a pull request runs the entry when it changes a file in here
 #   dir    where the command runs, if that is not the root
 #   tool   which toolchain to set up
+#   python the version in the project's image, so that the tests run on it too
 #   apt    system packages the build needs
 # $START_STACK is scripts/start-stack.sh
 # $TRY_INSTALLER is scripts/try-installer.sh
@@ -61,6 +62,7 @@
 - name: prompt-injection-firewall
   root: PROJECTS/beginner/prompt-injection-firewall
   tool: uv
+  python: '3.15'
   run: uv run --frozen pytest
 - name: linux-ebpf-security-tracer
   root: PROJECTS/beginner/linux-ebpf-security-tracer
@@ -78,6 +80,7 @@
   root: PROJECTS/advanced/bug-bounty-platform
   dir: PROJECTS/advanced/bug-bounty-platform/backend
   tool: uv
+  python: '3.15'
   run: |
     docker run --detach --rm --name ci-postgres --publish 127.0.0.1:47433:5432 \
       --env POSTGRES_PASSWORD=ci postgres:18-alpine
@@ -88,6 +91,7 @@
   root: PROJECTS/intermediate/siem-dashboard
   dir: PROJECTS/intermediate/siem-dashboard/backend
   tool: uv
+  python: '3.15'
   run: |
     docker run --detach --rm --name ci-mongo --publish 127.0.0.1:47662:27017 mongo:9.0
     docker run --detach --rm --name ci-redis --publish 127.0.0.1:47672:6379 redis:8-alpine
@@ -98,20 +102,24 @@
   root: PROJECTS/intermediate/api-security-scanner
   dir: PROJECTS/intermediate/api-security-scanner/backend
   tool: uv
+  python: '3.15'
   run: uv run --frozen --extra dev pytest
 - name: ai-threat-detection
   root: PROJECTS/advanced/ai-threat-detection
   dir: PROJECTS/advanced/ai-threat-detection/backend
   tool: uv
+  python: '3.14'
   run: uv run --frozen --extra dev --extra ml pytest
 - name: rveng
   root: PROJECTS/advanced/rveng
   tool: uv
+  python: '3.15'
   run: uv run --frozen pytest
 - name: encrypted-p2p-chat
   root: PROJECTS/advanced/encrypted-p2p-chat
   dir: PROJECTS/advanced/encrypted-p2p-chat/backend
   tool: uv
+  python: '3.15'
   run: |
     docker run --detach --rm --name ci-postgres --publish 127.0.0.1:47433:5432 \
       --env POSTGRES_PASSWORD=ci --env POSTGRES_DB=chat postgres:18-alpine

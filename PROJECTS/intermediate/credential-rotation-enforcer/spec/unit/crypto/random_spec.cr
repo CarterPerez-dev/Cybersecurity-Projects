@@ -7,7 +7,7 @@
 # Only the results of the comparison are tested, not the time it takes.
 #
 # Tests:
-#   bytes and hex give as much as was asked for, and bytes differ each time
+#   bytes gives as many as were asked for, and others each time
 #   Two slices are only equal with the same size and the same bytes
 #
 # Connects to:
@@ -27,12 +27,6 @@ describe CRE::Crypto::Random do
     a = CRE::Crypto::Random.bytes(32)
     b = CRE::Crypto::Random.bytes(32)
     a.should_not eq b
-  end
-
-  it "hex returns 2n hex chars" do
-    h = CRE::Crypto::Random.hex(16)
-    h.size.should eq 32
-    h.each_char { |c| ("0123456789abcdef".includes?(c)).should be_true }
   end
 
   describe "constant_time_equal?" do

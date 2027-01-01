@@ -6,16 +6,21 @@
 #
 # Each step runs once, in one transaction with its number. run looks first and
 # writes only if a step is missing, so a role that may not change the schema
-# can still open a database that is up to date. Step 5 stores the audit payload
+# can still open a database that is up to date. Two processes may find the same
+# step missing, so apply looks again under a lock. Step 5 stores the payload
 # as json, because content_hash covers its exact text and jsonb reorders keys.
-# Indexes spell a state as RotationState#to_s does: Postgres compares by case.
+# Before that step, an intact log would look broken, so OLDEST_READABLE is 5. A
+# step that adds a column has to raise it if a command that only reads asks for
+# that column. Indexes spell a state as RotationState#to_s does: Postgres
+# compares by case.
 #
 # Key exports:
 #   MIGRATIONS - all steps in order
+#   OLDEST_READABLE - the step from which a database can be read as it is
 #   run - applies the missing ones, or raises SchemaError without the rights
 #
 # Connects to:
-#   postgres_persistence.cr - migrate! calls run
+#   postgres_persistence.cr - migrate! calls run, readable? looks at the steps
 #   persistence.cr - has SchemaError
 # ===================
 
@@ -26,6 +31,8 @@ require "../persistence"
 module CRE::Persistence::Postgres
   module Migrations
     record Step, version : Int32, statements : Array(String)
+
+    OLDEST_READABLE = 5
 
     MIGRATIONS = [
       Step.new(1, [
@@ -185,35 +192,57 @@ module CRE::Persistence::Postgres
           SQL
         "CREATE INDEX audit_events_target_id ON audit_events(target_id, seq)",
       ]),
+      Step.new(7, [
+        "DROP TABLE IF EXISTS kek_versions",
+        "ALTER TABLE rotations DROP COLUMN IF EXISTS step_outcomes",
+      ]),
+      Step.new(8, [
+        "ALTER TABLE rotations ADD COLUMN recorded BOOLEAN NOT NULL DEFAULT true",
+      ]),
+      Step.new(9, [
+        "ALTER TABLE rotations ADD COLUMN notify_via TEXT NOT NULL DEFAULT ''",
+      ]),
     ]
 
     INSUFFICIENT_PRIVILEGE = "42501"
+
+    SCHEMA_LOCK = 0x6372655f736368_i64
 
     def self.run(db : DB::Database) : Nil
       applied = applied_versions(db)
       pending = MIGRATIONS.reject { |step| applied.includes?(step.version) }
       return if pending.empty?
 
-      db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
-      pending.each { |step| apply(db, step) }
+      exclusively(db, &.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
+      pending.each { |step| exclusively(db) { |connection| apply(connection, step) } }
     rescue ex : PQ::PQError
-      raise ex unless ex.field_message(:code) == INSUFFICIENT_PRIVILEGE
-      if applied.nil?
-        raise SchemaError.new("this role has no rights in the database (#{ex.message}); run config/postgres-grants.sql as the owner role first", cause: ex)
-      end
+      raise ex unless forbidden?(ex)
       raise SchemaError.new("the database schema is out of date and this role may not change it (#{ex.message}); run 'cre migrate' as the owner role first", cause: ex)
     end
 
-    private def self.apply(db : DB::Database, step : Step) : Nil
+    def self.applied_versions(db : DB::Database | DB::Connection) : Set(Int32)
+      return Set(Int32).new unless db.query_one("SELECT to_regclass('schema_migrations') IS NOT NULL", as: Bool)
+      db.query_all("SELECT version FROM schema_migrations", as: Int32).to_set
+    rescue ex : PQ::PQError
+      raise ex unless forbidden?(ex)
+      raise SchemaError.new("this role has no rights in the database (#{ex.message}); run config/postgres-grants.sql as the owner role first", cause: ex)
+    end
+
+    private def self.exclusively(db : DB::Database, & : DB::Connection ->) : Nil
       db.transaction do |tx|
-        step.statements.each { |statement| tx.connection.exec(statement) }
-        tx.connection.exec("INSERT INTO schema_migrations (version) VALUES ($1)", step.version)
+        tx.connection.exec("SELECT pg_advisory_xact_lock($1)", SCHEMA_LOCK)
+        yield tx.connection
       end
     end
 
-    private def self.applied_versions(db : DB::Database) : Set(Int32)
-      return Set(Int32).new unless db.query_one("SELECT to_regclass('schema_migrations') IS NOT NULL", as: Bool)
-      db.query_all("SELECT version FROM schema_migrations", as: Int32).to_set
+    private def self.apply(connection : DB::Connection, step : Step) : Nil
+      return if applied_versions(connection).includes?(step.version)
+      step.statements.each { |statement| connection.exec(statement) }
+      connection.exec("INSERT INTO schema_migrations (version) VALUES ($1)", step.version)
+    end
+
+    private def self.forbidden?(ex : PQ::PQError) : Bool
+      ex.field_message(:code) == INSUFFICIENT_PRIVILEGE
     end
   end
 end

@@ -7,12 +7,13 @@
 # Crystal's OpenSSL::Cipher takes neither associated data nor a tag, so this
 # file calls the EVP functions itself. encrypt uses a new random nonce each
 # time. decrypt raises unless ciphertext, key, nonce, tag and AAD belong
-# together. Only the length of the key is checked: LibCrypto reads 12 bytes of
-# nonce and 16 bytes of tag, even if the caller passes fewer.
+# together. The lengths of key, nonce and tag are checked first, because
+# LibCrypto reads as many bytes as it expects, even if there are fewer.
 #
 # Key exports:
 #   Aead - encrypt returns ciphertext, nonce and tag, decrypt takes them
-#   Aead::Error - the tag does not fit, or LibCrypto reports an error
+#   Aead::AuthenticationError - the tag does not fit
+#   Aead::Error - its base class, also for an error of LibCrypto
 #
 # Connects to:
 #   envelope.cr - encrypts secrets and their keys with it
@@ -28,6 +29,7 @@ end
 
 module CRE::Crypto
   module Aead
+    KEY_SIZE   = 32
     NONCE_SIZE = 12
     TAG_SIZE   = 16
 
@@ -37,8 +39,14 @@ module CRE::Crypto
 
     class Error < OpenSSL::Error; end
 
+    class AuthenticationError < Error
+      def initialize
+        super("AEAD authentication failed (tag mismatch / tampered ciphertext)", fetched: true)
+      end
+    end
+
     def self.encrypt(plaintext : Bytes, key : Bytes, aad : Bytes) : {Bytes, Bytes, Bytes}
-      raise ArgumentError.new("key must be 32 bytes (AES-256)") unless key.size == 32
+      check_size("key", key, KEY_SIZE)
       ctx = LibCrypto.evp_cipher_ctx_new
       raise Error.new("EVP_CIPHER_CTX_new") if ctx.null?
       begin
@@ -73,7 +81,9 @@ module CRE::Crypto
     end
 
     def self.decrypt(ciphertext : Bytes, key : Bytes, aad : Bytes, nonce : Bytes, tag : Bytes) : Bytes
-      raise ArgumentError.new("key must be 32 bytes") unless key.size == 32
+      check_size("key", key, KEY_SIZE)
+      check_size("nonce", nonce, NONCE_SIZE)
+      check_size("tag", tag, TAG_SIZE)
       ctx = LibCrypto.evp_cipher_ctx_new
       raise Error.new("EVP_CIPHER_CTX_new") if ctx.null?
       begin
@@ -97,9 +107,7 @@ module CRE::Crypto
 
         final_outl = 0
         result = LibCrypto.evp_cipherfinal_ex(ctx, pt_buf.to_unsafe + pt_size, pointerof(final_outl))
-        if result <= 0
-          raise Error.new("AEAD authentication failed (tag mismatch / tampered ciphertext)")
-        end
+        raise AuthenticationError.new if result <= 0
         pt_size += final_outl
 
         pt_buf[0, pt_size]
@@ -110,6 +118,10 @@ module CRE::Crypto
 
     private def self.check(rc : LibC::Int, what : String) : Nil
       raise Error.new("#{what} failed (rc=#{rc})") unless rc == 1
+    end
+
+    private def self.check_size(what : String, bytes : Bytes, size : Int32) : Nil
+      raise ArgumentError.new("#{what} must be #{size} bytes, not #{bytes.size}") unless bytes.size == size
     end
   end
 end

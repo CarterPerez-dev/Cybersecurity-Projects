@@ -9,22 +9,22 @@
 # theirs would stop working. The secret_arn tag names the secret, json_key the
 # field to replace if it is JSON, and value_length the number of random bytes.
 # commit takes AWSCURRENT from the version that generate has read. AWS refuses
-# that if somebody has stored another value since.
+# that if somebody has stored another value since. AWSPENDING may stay on the
+# new version after that: nobody reads it, and the next rotation moves it.
 #
 # Connects to:
 #   secrets_client.cr - has the calls to AWS
-#   rotator.cr - the contract of the four steps
-#   random.cr - makes the new value
+#   rotator.cr - the contract of the four steps, and random_value
 #   bootstrap.cr - registers it if the AWS keys are set
 # ===================
 
+require "log"
 require "../aws/secrets_client"
-require "../crypto/random"
 require "./rotator"
 
 module CRE::Rotators
   class AwsSecretsRotator < Rotator
-    DEFAULT_BYTES = 32
+    Log = ::Log.for("cre.aws_secrets")
 
     def initialize(@client : Aws::SecretsManagerClient)
     end
@@ -40,15 +40,13 @@ module CRE::Rotators
     def generate(c : Domain::Credential) : Domain::NewSecret
       raise RotatorError.new("missing 'secret_arn' tag") unless can_rotate?(c)
       secret_arn = c.tag("secret_arn").not_nil!
-      bytes = (c.tag("value_length") || DEFAULT_BYTES.to_s).to_i
-      raw = CRE::Crypto::Random.bytes(bytes)
-      fresh = Base64.urlsafe_encode(raw, padding: false)
+      fresh = random_value(c, "value_length")
 
       current = @client.get_secret_value(secret_arn, version_stage: Aws::SecretsManagerClient::AWSCURRENT)
       new_value = replace_in(current.secret_string, c.tag("json_key"), fresh)
       version = @client.put_secret_value(secret_arn, new_value)
       Domain::NewSecret.new(
-        ciphertext: new_value.to_slice,
+        plaintext: new_value.to_slice,
         metadata: {
           "version_id"          => version.version_id,
           "replaced_version_id" => current.version_id,
@@ -62,13 +60,9 @@ module CRE::Rotators
     end
 
     def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
-      version_id = s.metadata["version_id"]
-      secret_arn = s.metadata["secret_arn"]
-      retrieved = @client.get_secret_value(secret_arn, version_id: version_id)
-      expected = String.new(s.ciphertext)
-      retrieved.secret_string == expected
-    rescue
-      false
+      _ = c
+      retrieved = @client.get_secret_value(s.metadata["secret_arn"], version_id: s.metadata["version_id"])
+      retrieved.secret_string == String.new(s.plaintext)
     end
 
     def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil
@@ -83,23 +77,24 @@ module CRE::Rotators
         remove_from_version_id: s.metadata["replaced_version_id"],
       )
 
-      @client.update_secret_version_stage(
-        secret_arn,
-        Aws::SecretsManagerClient::AWSPENDING,
-        remove_from_version_id: version_id,
-      ) rescue nil
+      begin
+        remove_pending_label(s)
+      rescue ex
+        Log.warn(exception: ex) { "version #{version_id} of #{secret_arn} is in use, but still has the label AWSPENDING" }
+      end
     end
 
     def rollback_apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = c
-      version_id = s.metadata["version_id"]?
-      secret_arn = s.metadata["secret_arn"]?
-      return unless version_id && secret_arn
+      remove_pending_label(s)
+    end
+
+    private def remove_pending_label(s : Domain::NewSecret) : Nil
       @client.update_secret_version_stage(
-        secret_arn,
+        s.metadata["secret_arn"],
         Aws::SecretsManagerClient::AWSPENDING,
-        remove_from_version_id: version_id,
-      ) rescue nil
+        remove_from_version_id: s.metadata["version_id"],
+      )
     end
 
     private def replace_in(current : String?, json_key : String?, fresh : String) : String

@@ -6,6 +6,7 @@
 #
 # Tests:
 #   A batch has the range, the root and a signature that verifies
+#   The signed bytes are the range in big endian and the root behind it
 #   Without new entries there is no batch, and a batch has only new entries
 #   A second sealer is locked out while a batch is being signed
 #   A new signing key raises the number of the key and logs a warning
@@ -23,6 +24,8 @@ require "../../../src/cre/audit/audit_log"
 require "../../../src/cre/audit/batch_sealer"
 require "../../../src/cre/audit/signing"
 require "../../../src/cre/persistence/sqlite/sqlite_persistence"
+
+private SIGNER = CRE::Audit::Signing::Ed25519Signer.new(Bytes.new(32, 3_u8))
 
 private class InterruptedSigner < CRE::Audit::Signing::Ed25519Signer
   def initialize(private_key : Bytes, @other : OtherWriter)
@@ -45,18 +48,14 @@ describe CRE::Audit::BatchSealer do
     log.append("b", "s", nil, {"i" => "2"})
     log.append("c", "s", nil, {"i" => "3"})
 
-    kp = CRE::Audit::Signing::Ed25519Keypair.generate
-    signer = CRE::Audit::Signing::Ed25519Signer.from_keypair(kp)
-    sealer = CRE::Audit::BatchSealer.new(persist, signer)
-
-    batch = sealer.seal_pending.not_nil!
+    batch = CRE::Audit::BatchSealer.new(persist, SIGNER).seal_pending.not_nil!
     batch.start_seq.should eq 1_i64
     batch.end_seq.should eq 3_i64
     batch.signing_key_version.should eq 1
     batch.merkle_root.size.should eq 32
     batch.signature.size.should eq 64
 
-    verifier = CRE::Audit::Signing::Ed25519Verifier.new(kp.public_key)
+    verifier = CRE::Audit::Signing::Ed25519Verifier.new(SIGNER.public_key)
     msg = CRE::Audit::BatchSealer.pack_message(batch.start_seq, batch.end_seq, batch.merkle_root)
     verifier.verify(msg, batch.signature).should be_true
 
@@ -65,14 +64,17 @@ describe CRE::Audit::BatchSealer do
     persist.try(&.close)
   end
 
+  it "signs the range in big endian with the root behind it, as every stored batch was" do
+    root = Bytes.new(32, &.to_u8)
+    message = CRE::Audit::BatchSealer.pack_message(0x0102_i64, 0x0304050607_i64, root)
+    message.hexstring.should eq "0000000000000102" + "0000000304050607" + root.hexstring
+  end
+
   it "returns nil when nothing pending" do
     persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
     persist.migrate!
 
-    kp = CRE::Audit::Signing::Ed25519Keypair.generate
-    signer = CRE::Audit::Signing::Ed25519Signer.from_keypair(kp)
-    sealer = CRE::Audit::BatchSealer.new(persist, signer)
-    sealer.seal_pending.should be_nil
+    CRE::Audit::BatchSealer.new(persist, SIGNER).seal_pending.should be_nil
   ensure
     persist.try(&.close)
   end
@@ -81,9 +83,7 @@ describe CRE::Audit::BatchSealer do
     persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
     persist.migrate!
     log = CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8), 1, 1024)
-    kp = CRE::Audit::Signing::Ed25519Keypair.generate
-    signer = CRE::Audit::Signing::Ed25519Signer.from_keypair(kp)
-    sealer = CRE::Audit::BatchSealer.new(persist, signer)
+    sealer = CRE::Audit::BatchSealer.new(persist, SIGNER)
 
     log.append("a", "s", nil, {"i" => "1"})
     log.append("b", "s", nil, {"i" => "2"})

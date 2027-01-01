@@ -6,8 +6,11 @@ FastAPI dependency injection functions
 
 get_current_user() turns the bearer token of a request into its user. A valid
 signature is not enough: the account must still exist and be active, so a
-deactivated user is locked out at once. Every refusal is a 401, because the
-frontend drops the stored token on that status and on no other.
+deactivated user is locked out at once. A token names the account by its ID
+and its address, and both have to fit. The address can belong to a new account
+once the old one is deleted, and a database that is made anew or restored from
+a backup gives the same ID to somebody else. Every refusal is a 401, because
+the frontend drops the stored token on that status and on no other.
 
 Key exports:
   get_current_user() - returns the user as UserResponse, or answers 401
@@ -15,7 +18,7 @@ Key exports:
 Connects to:
   scans.py - all four routes depend on it
   security.py - decode_token() checks signature and expiry
-  user_repository.py - finds the account by the address in the token
+  user_repository.py - finds the account by the ID in the token
   database.py - get_db() opens the session
 """
 
@@ -47,18 +50,11 @@ def get_current_user(
     """
     try:
         payload = decode_token(credentials.credentials)
-        email: str | None = payload.get("sub")
+        user_id = int(payload.get("sub", ""))
 
-        if email is None:
-            raise HTTPException(
-                status_code = status.HTTP_401_UNAUTHORIZED,
-                detail = "Invalid authentication credentials",
-                headers = {"WWW-Authenticate": "Bearer"},
-            )
+        user = UserRepository.get_by_id(db, user_id)
 
-        user = UserRepository.get_by_email(db, email)
-
-        if not user:
+        if not user or user.email != payload.get("email"):
             raise HTTPException(
                 status_code = status.HTTP_401_UNAUTHORIZED,
                 detail = "User not found",

@@ -4,12 +4,18 @@
 #
 # Lets cre finish its work when a signal asks it to stop
 #
-# A daemon waits for INT or TERM, and 'cre rotate' finishes its rotation inside
-# defer. The handlers are gone after the first signal, so that a second one
-# ends the process at once. HUP must stay out of SIGNALS, or 'nohup cre run'
-# would stop when its terminal closes. From 1.22 on, Crystal ends a program
-# that writes what nobody reads any more, and Ctrl+C also ends the tee in
-# 'cre rotate ID | tee log', so outlive_readers turns that off.
+# Ctrl+C sends INT, systemd and docker stop send TERM, and a terminal that
+# closes sends HUP. A daemon waits for the first of them, and 'cre rotate'
+# finishes its rotation inside defer. One request can arrive as two signals:
+# timeout sends TERM twice, and when an ssh connection breaks, the shell and the
+# kernel send a HUP each. So everything within ONE_REQUEST counts once. After
+# that INT and TERM have their default effect, and a second Ctrl+C ends the
+# process at once. HUP does not, because nobody repeats it on purpose. If it was
+# ignored when cre started, as under nohup, it stays ignored. Crystal calls a
+# handler a moment after its signal has arrived, and if there is none by then,
+# Crystal ends the process with exit code 1, as if the rotation had failed. So
+# the handlers stay after the work is done, and the default effect comes from
+# LibC.signal: Signal#reset would take the handler away as well.
 #
 # Key exports:
 #   StopSignal - wait returns at the first signal or when its limit is over
@@ -22,43 +28,42 @@
 
 module CRE::Cli
   class StopSignal
-    SIGNALS  = {Signal::INT, Signal::TERM}
-    DEFERRED = {Signal::INT, Signal::TERM, Signal::HUP}
+    REPEATABLE  = {Signal::INT, Signal::TERM}
+    ONE_REQUEST = 100.milliseconds
 
     def self.defer(on_signal : ->, & : -> T) : T forall T
-      outlive_readers
-      DEFERRED.each do |signal|
-        signal.trap do
-          DEFERRED.each(&.reset)
-          on_signal.call
-        end
+      stop_signal = new
+      spawn(name: "stop-signal") do
+        stop_signal.wait
+        on_signal.call
       end
       yield
-    ensure
-      DEFERRED.each(&.reset)
-    end
-
-    protected def self.outlive_readers : Nil
-      {% if IO::FileDescriptor.has_method?("exit_on_broken_pipe=") %}
-        STDOUT.exit_on_broken_pipe = false
-        STDERR.exit_on_broken_pipe = false
-      {% end %}
     end
 
     def initialize
-      StopSignal.outlive_readers
-      @received = Channel(Nil).new(SIGNALS.size)
-      SIGNALS.each(&.trap { @received.send(nil) })
+      @open_until_asked = Channel(Nil).new
+      caught = ignored?(Signal::HUP) ? REPEATABLE : {*REPEATABLE, Signal::HUP}
+      caught.each(&.trap { ask })
     end
 
     def wait(limit : Time::Span? = nil) : Nil
-      return @received.receive if limit.nil?
+      return @open_until_asked.receive? if limit.nil?
       select
-      when @received.receive
+      when @open_until_asked.receive?
       when timeout(limit)
       end
-    ensure
-      SIGNALS.each(&.reset)
+    end
+
+    private def ask : Nil
+      first = @open_until_asked.close
+      return unless first
+      sleep ONE_REQUEST
+      REPEATABLE.each { |signal| LibC.signal(signal, LibC::SIG_DFL) }
+    end
+
+    private def ignored?(signal : Signal) : Bool
+      LibC.sigaction(signal, nil, out action)
+      action.sa_sigaction.pointer == LibC::SIG_IGN.pointer
     end
   end
 end

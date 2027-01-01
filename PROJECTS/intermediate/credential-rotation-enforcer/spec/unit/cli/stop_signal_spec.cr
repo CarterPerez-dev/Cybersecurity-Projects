@@ -5,44 +5,61 @@
 # Tests that a signal lets cre finish its rotation first
 #
 # The signal is sent while the fake Vault revokes the old login, in the middle
-# of the last step. The test about output that nobody reads needs Crystal 1.22,
-# and an older compiler leaves it out without a word.
+# of the last step. Vault only answers once cre has said that it will stop, so
+# the rotation is never over before the signal.
 #
 # Tests:
-#   INT and TERM with 'cre run' and 'cre watch', and HUP too with 'cre rotate'
+#   INT, TERM and HUP with 'cre run', 'cre watch' and 'cre rotate'
+#   The rotation also ends well when nobody reads the output any more
 #   'cre tui-demo' ends before its time is up
-#   Every handler is gone after the first signal, and after the work
+#   Two signals at once are one request, and a later INT or TERM ends cre
+#   One that comes just before that still finds its handler
+#   A signal after the work does not change how cre ends
+#   HUP has no effect in a process that nohup has started
 #
 # Connects to:
 #   stop_signal.cr - the code under test
 #   run.cr, watch.cr, rotate.cr, tui_demo.cr - wait for the signal
+#   best_effort_output.cr - swallows what nobody reads
 #   fake_vault.cr - tells when the last step has begun
 #   cli.cr, daemon.cr (support) - send the signal, and make the policy
+#   abandoned_output.cr - the output of a command whose reader has left
 # ===================
 
 require "../../spec_helper"
+require "../../support/abandoned_output"
 require "../../support/cli"
 require "../../support/daemon"
 require "../../support/fake_vault"
 
 WebMock.allow_net_connect = false
 
+private NOTICE = "a second signal quits at once"
+
 private ENVIRONMENT = {
   "CRE_KEK_HEX" => CliSpec::KEK_HEX, "CRE_HMAC_KEY_HEX" => CliSpec::HMAC_KEY_HEX,
   "VAULT_ADDR" => FakeVault::ADDRESS, "VAULT_TOKEN" => "t",
 }
 
-private def should_finish_a_rotation(& : CRE::Domain::Credential, Channel(Nil) -> CliSpec::Result?) : CliSpec::Result
-  result = nil
+private def noticed?(output : IO::Memory) : Bool
+  lost = output.is_a?(AbandonedOutput) ? output.lost.to_s : ""
+  output.to_s.includes?(NOTICE) || lost.includes?(NOTICE)
+end
+
+private def should_finish_a_rotation(signal : Signal, command : String, output : IO::Memory = IO::Memory.new) : Nil
   CliSpec.workspace(ENVIRONMENT) do |directory|
     File.write("login.json", "old login")
     vault = FakeVault.new
-    committing = Channel(Nil).new(1)
-    vault.on_revoke = ->(_lease_id : String) { committing.send(nil); sleep 0.2.seconds }
+    committing = false
+    vault.on_revoke = ->(_lease_id : String) do
+      committing = true
+      DaemonSpec.wait_until { noticed?(output) }
+    end
     credential = FakeVault.credential({"current_lease_id" => "in-use", "deliver_to" => "#{directory}/login.json"}, created_at: Time.utc - 400.days)
     CliSpec.with_database(&.credentials.insert(credential))
+    arguments = command == "rotate" ? [command, credential.id.to_s] : [command]
 
-    result = yield credential, committing
+    result = CliSpec.run_until(signal, arguments, output: output) { DaemonSpec.wait_until { committing } }
 
     result.try(&.code).should eq 0
     vault.revoked.should eq ["in-use"]
@@ -53,15 +70,11 @@ private def should_finish_a_rotation(& : CRE::Domain::Credential, Channel(Nil) -
       events.should contain "rotation.completed"
     end
   end
-  result.not_nil!
-end
-
-private def handled?(signal : Signal) : Bool
-  LibC.sigaction(signal, nil, out action)
-  !action.sa_sigaction.pointer.null?
 end
 
 describe CRE::Cli::StopSignal do
+  around_each { |example| CliSpec.restoring_signals { example.run } }
+
   before_each do
     WebMock.reset
     CRE::Policy.clear_registry!
@@ -71,48 +84,76 @@ describe CRE::Cli::StopSignal do
   after_each { CRE::Policy.clear_registry! }
 
   {"run", "watch"}.each do |command|
-    {Signal::INT, Signal::TERM}.each do |signal|
+    {Signal::INT, Signal::TERM, Signal::HUP}.each do |signal|
       it "lets cre #{command} finish the rotation that is running when #{signal} arrives" do
-        should_finish_a_rotation do |_credential, committing|
-          CliSpec.run_until(signal, command) { committing.receive }
-        end
+        should_finish_a_rotation(signal, command)
       end
     end
   end
 
   {Signal::INT, Signal::TERM, Signal::HUP}.each do |signal|
     it "lets cre rotate finish when #{signal} arrives, and cre says so" do
-      result = should_finish_a_rotation do |credential, committing|
-        CliSpec.run_until(signal, "rotate", credential.id) { committing.receive }
-      end
-      result.output.should match /finishing the rotation first.*rotation completed/m
+      output = IO::Memory.new
+      should_finish_a_rotation(signal, "rotate", output)
+      output.to_s.should match /finishing the rotation first.*rotation completed/m
     end
   end
 
-  it "ends cre tui-demo before its time is up" do
-    CliSpec.run_until(Signal::INT, "tui-demo", "--seconds=60") { sleep DaemonSpec::TICK }.try(&.code).should eq 0
+  {"run" => 1, "watch" => 1, "rotate" => 0}.each do |command, lines_read|
+    it "lets cre #{command} finish its rotation when its output has lost its reader after line #{lines_read}" do
+      should_finish_a_rotation(Signal::INT, command, AbandonedOutput.new(lines_read))
+    end
+  end
+
+  it "ends cre tui-demo before its time is up, and without a signal the time does" do
+    result = CliSpec.run_until(Signal::INT, "tui-demo", "--seconds=3600") do |screen|
+      DaemonSpec.wait_until { !screen.empty? }
+    end
+    result.try(&.code).should eq 0
     CliSpec.run("tui-demo", "--seconds=0").code.should eq 0
   end
 
-  it "is caught once, so that a second one ends the process at once" do
+  {"timeout" => Signal::TERM, "a terminal that closes" => Signal::HUP}.each do |sender, signal|
+    it "is one request when #{signal} comes twice, as from #{sender}" do
+      notices = 0
+      CRE::Cli::StopSignal.defer(-> { notices += 1; nil }) do
+        start = Time.instant
+        2.times { Process.signal(signal, Process.pid) }
+        CliSpec.await_default_effect
+        (Time.instant - start).should be >= CRE::Cli::StopSignal::ONE_REQUEST
+      end
+      notices.should eq 1
+    end
+  end
+
+  it "ends the process at once when INT or TERM comes again later, but not for HUP" do
+    CRE::Cli::StopSignal.defer(-> { }) do
+      Process.signal(Signal::HUP, Process.pid)
+      CliSpec.await_default_effect
+      CliSpec.default_effect?(Signal::HUP).should be_false
+    end
+  end
+
+  it "still has a handler for a signal that Crystal has received before the next one would end the process" do
+    CRE::Cli::StopSignal.defer(-> { }) do
+      Process.signal(Signal::INT, Process.pid)
+      CliSpec.await_default_effect
+      CRE::Cli::StopSignal::REPEATABLE.each(&.trap_handler?.should_not(be_nil))
+    end
+  end
+
+  it "does not end the process when it comes after the work" do
     notices = 0
-    CRE::Cli::StopSignal.defer(-> { notices += 1; nil }) do
-      handled?(Signal::TERM).should be_true
-      Process.signal(Signal::TERM, Process.pid)
-      DaemonSpec.wait_until { notices == 1 }
-      {Signal::INT, Signal::TERM, Signal::HUP}.none? { |signal| handled?(signal) }.should be_true
-    end
+    CRE::Cli::StopSignal.defer(-> { notices += 1; nil }) { "done" }.should eq "done"
+    Process.signal(Signal::TERM, Process.pid)
+    DaemonSpec.wait_until { notices == 1 }
+    CliSpec.await_default_effect
   end
 
-  it "has its default effect again after the work that it had to wait for" do
-    CRE::Cli::StopSignal.defer(-> { }) { "done" }.should eq "done"
-    {Signal::INT, Signal::TERM, Signal::HUP}.none? { |signal| handled?(signal) }.should be_true
+  it "has no effect as HUP in a process that nohup has started" do
+    Signal::HUP.ignore
+    CRE::Cli::StopSignal.new
+    Process.signal(Signal::HUP, Process.pid)
+    Signal::HUP.trap_handler?.should be_nil
   end
-
-  {% if IO::FileDescriptor.has_method?("exit_on_broken_pipe=") %}
-    it "is the only thing that ends cre, also when nobody reads its output any more" do
-      {STDOUT, STDERR}.each(&.exit_on_broken_pipe=(true))
-      CRE::Cli::StopSignal.defer(-> { }) { {STDOUT, STDERR}.any?(&.exit_on_broken_pipe?) }.should be_false
-    end
-  {% end %}
 end

@@ -10,7 +10,7 @@
 // Connects to:
 //   RegisterPage.tsx - shows it
 //   useAuth.ts - useRegister() sends the sign-up, then opens the login page
-//   validation.ts - registerSchema has the rules
+//   validation.ts - registerSchema has the rules, findErrors() the complaints
 //   uiStore.ts - keeps the email until a sign-up has worked
 //   errors.ts - finds the reason of a refusal in the answer
 // ===========================
@@ -22,9 +22,11 @@ import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { useRegister } from '@/hooks/useAuth'
 import { describeApiError } from '@/lib/errors'
-import { registerSchema } from '@/lib/validation'
+import { type FieldErrors, findErrors, registerSchema } from '@/lib/validation'
 import { useUIStore } from '@/store/uiStore'
 import './AuthForm.css'
+
+type Field = 'email' | 'password' | 'confirmPassword'
 
 export const RegisterForm = (): React.ReactElement => {
   const registerFormState = useUIStore((state) => state.registerForm)
@@ -35,11 +37,7 @@ export const RegisterForm = (): React.ReactElement => {
   const [email, setEmail] = useState<string>('')
   const [password, setPassword] = useState<string>('')
   const [confirmPassword, setConfirmPassword] = useState<string>('')
-  const [errors, setErrors] = useState<{
-    email?: string
-    password?: string
-    confirmPassword?: string
-  }>({})
+  const [errors, setErrors] = useState<FieldErrors<Field>>({})
 
   const { mutate: register, isPending, error } = useRegister()
 
@@ -48,103 +46,37 @@ export const RegisterForm = (): React.ReactElement => {
     setEmail(registerFormState.email)
   }, [clearExpiredData, registerFormState.email])
 
+  const checkField = (field: Field, value: string): void => {
+    const values = { email, password, confirmPassword, [field]: value }
+    const found = findErrors<Field>(registerSchema, values)
+    setErrors((previous) => ({ ...previous, [field]: found[field] }))
+  }
+
   const handleEmailChange = (value: string): void => {
     setEmail(value)
     setRegisterFormField('email', value)
-    if (errors.email !== null && errors.email !== undefined) {
-      validateField('email', value)
-    }
+    if (errors.email !== undefined) checkField('email', value)
   }
 
   const handlePasswordChange = (value: string): void => {
     setPassword(value)
-    if (errors.password !== null && errors.password !== undefined) {
-      validateField('password', value)
-    }
+    if (errors.password !== undefined) checkField('password', value)
   }
 
   const handleConfirmPasswordChange = (value: string): void => {
     setConfirmPassword(value)
-    if (errors.confirmPassword !== null && errors.confirmPassword !== undefined) {
-      validateField('confirmPassword', value)
+    if (errors.confirmPassword !== undefined) {
+      checkField('confirmPassword', value)
     }
-  }
-
-  const validateField = (
-    field: 'email' | 'password' | 'confirmPassword',
-    value: string
-  ): void => {
-    const result = registerSchema.safeParse({
-      email: field === 'email' ? value : email,
-      password: field === 'password' ? value : password,
-      confirmPassword: field === 'confirmPassword' ? value : confirmPassword,
-    })
-
-    if (!result.success) {
-      const fieldError = result.error.issues.find((err) => err.path[0] === field)
-      if (fieldError !== null && fieldError !== undefined) {
-        setErrors((prev) => ({ ...prev, [field]: fieldError.message }))
-      } else {
-        setErrors((prev) => {
-          const { [field]: _, ...rest } = prev
-          return rest
-        })
-      }
-    } else {
-      setErrors((prev) => {
-        const { [field]: _, ...rest } = prev
-        return rest
-      })
-    }
-  }
-
-  const handleBlur = (field: 'email' | 'password' | 'confirmPassword'): void => {
-    let value: string
-    if (field === 'email') {
-      value = email
-    } else if (field === 'password') {
-      value = password
-    } else {
-      value = confirmPassword
-    }
-    validateField(field, value)
-  }
-
-  const validateForm = (): boolean => {
-    const result = registerSchema.safeParse({
-      email,
-      password,
-      confirmPassword,
-    })
-
-    if (!result.success) {
-      const newErrors: {
-        email?: string
-        password?: string
-        confirmPassword?: string
-      } = {}
-
-      result.error.issues.forEach((err) => {
-        const field = err.path[0] as keyof typeof newErrors
-        if (field !== null && field !== undefined) {
-          newErrors[field] = err.message
-        }
-      })
-
-      setErrors(newErrors)
-      return false
-    }
-
-    setErrors({})
-    return true
   }
 
   const handleSubmit = (e: React.SubmitEvent<HTMLFormElement>): void => {
     e.preventDefault()
 
-    if (!validateForm()) {
-      return
-    }
+    const values = { email, password, confirmPassword }
+    const found = findErrors<Field>(registerSchema, values)
+    setErrors(found)
+    if (Object.keys(found).length > 0) return
 
     register(
       { email, password },
@@ -171,7 +103,7 @@ export const RegisterForm = (): React.ReactElement => {
           type="email"
           value={email}
           onChange={(e) => handleEmailChange(e.target.value)}
-          onBlur={() => handleBlur('email')}
+          onBlur={() => checkField('email', email)}
           error={errors.email}
           placeholder="you@example.com"
           autoComplete="email"
@@ -183,7 +115,7 @@ export const RegisterForm = (): React.ReactElement => {
           type="password"
           value={password}
           onChange={(e) => handlePasswordChange(e.target.value)}
-          onBlur={() => handleBlur('password')}
+          onBlur={() => checkField('password', password)}
           error={errors.password}
           placeholder="Enter your password"
           autoComplete="new-password"
@@ -195,7 +127,7 @@ export const RegisterForm = (): React.ReactElement => {
           type="password"
           value={confirmPassword}
           onChange={(e) => handleConfirmPasswordChange(e.target.value)}
-          onBlur={() => handleBlur('confirmPassword')}
+          onBlur={() => checkField('confirmPassword', confirmPassword)}
           error={errors.confirmPassword}
           placeholder="Confirm your password"
           autoComplete="new-password"

@@ -9,11 +9,11 @@ thread pool, an async handler would stop every other request
 
 Key exports:
   router - POST /auth/register and POST /auth/login
-  limiter - counts requests per client address, in the memory of one worker
 
 Connects to:
   auth_service.py - AuthService does the work
   user_schemas.py - bodies of requests and answers
+  rate_limit.py - counts the requests of each client
   config.py - API_RATE_LIMIT_REGISTER and API_RATE_LIMIT_LOGIN
   routes/__init__.py - hands the router to factory.py as auth_router
 """
@@ -24,12 +24,11 @@ from fastapi import (
     Request,
     status,
 )
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 
 from config import settings
 from core.database import get_db
+from core.rate_limit import limiter
 from schemas.user_schemas import (
     TokenResponse,
     UserCreate,
@@ -40,7 +39,6 @@ from services.auth_service import AuthService
 
 
 router = APIRouter(prefix = "/auth", tags = ["authentication"])
-limiter = Limiter(key_func = get_remote_address)
 
 
 @router.post(

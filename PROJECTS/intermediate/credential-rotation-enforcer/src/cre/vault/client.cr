@@ -59,21 +59,15 @@ module CRE::Vault
       http_put("/v1/sys/leases/revoke", {"lease_id" => lease_id}.to_json)
     end
 
-    def renew_lease(lease_id : String, increment : Int32 = 0) : Int32
-      payload = increment > 0 ? {"lease_id" => lease_id, "increment" => increment} : {"lease_id" => lease_id}
-      json = http_put("/v1/sys/leases/renew", payload.to_json)
+    def renew_lease(lease_id : String) : Int32
+      json = http_put("/v1/sys/leases/renew", {"lease_id" => lease_id}.to_json)
       json["lease_duration"].as_i
     end
 
-    def health : Hash(String, JSON::Any)
-      json = http_get("/v1/sys/health")
-      json.as_h
-    end
-
-    private def http_get(path : String, attempts : Int32 = CRE::Http::Retry::ATTEMPTS) : JSON::Any
+    private def http_get(path : String, attempts : Int32) : JSON::Any
       headers = HTTP::Headers{"X-Vault-Token" => @token}
       response = CRE::Http.request("GET", @addr + path, headers, label: "vault.GET#{path}", attempts: attempts)
-      raise VaultError.new("vault GET #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
+      raise VaultError.new("vault GET #{path}: HTTP #{response.status_code} #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
       JSON.parse(response.body)
     end
 
@@ -83,7 +77,7 @@ module CRE::Vault
         "Content-Type"  => "application/json",
       }
       response = CRE::Http.request("PUT", @addr + path, headers, body, label: "vault.PUT#{path}")
-      raise VaultError.new("vault PUT #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
+      raise VaultError.new("vault PUT #{path}: HTTP #{response.status_code} #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
       response.body.empty? ? JSON::Any.new(Hash(String, JSON::Any).new) : JSON.parse(response.body)
     end
   end

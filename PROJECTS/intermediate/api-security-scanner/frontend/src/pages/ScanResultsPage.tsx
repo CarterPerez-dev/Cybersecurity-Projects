@@ -5,13 +5,14 @@
 // Page at /scans/:id, with the results of one scan
 //
 // It shows the target, the date and a summary, and below them a card for every
-// test. If it cannot load the scan, it shows the reason that the server gave,
-// also for a scan that belongs to somebody else, and a button that tries again.
+// test. If it cannot load the scan, it shows the reason that the server gave and
+// a button that tries again. A scan that does not exist, belongs to somebody
+// else or has an ID that cannot exist is not found, and trying again is no use.
 //
 // Connects to:
 //   router.tsx - shows it to a user who is logged in
 //   useScan.ts - useGetScan() loads the scan
-//   errors.ts - describeApiError() has the reason
+//   errors.ts - readStatus(), and describeApiError() has the reason
 //   TestResultCard.tsx - the card for one test
 //   scanSummary.ts, utils.ts - the summary, and the date as text
 //   ScanResultsPage.css - has the colors of each tone
@@ -21,51 +22,50 @@ import { Link, useParams } from 'react-router-dom'
 import { Button } from '@/components/common/Button'
 import { TestResultCard } from '@/components/scan/TestResultCard'
 import { useGetScan } from '@/hooks/useScan'
-import { describeApiError } from '@/lib/errors'
+import { describeApiError, readStatus } from '@/lib/errors'
 import { summarizeScan } from '@/lib/scanSummary'
 import { formatDateTime } from '@/lib/utils'
 import './ScanResultsPage.css'
+
+const NO_SUCH_SCAN = [404, 422]
 
 export const ScanResultsPage = (): React.ReactElement => {
   const { id } = useParams<{ id: string }>()
   const scanId = id !== null && id !== undefined ? parseInt(id, 10) : 0
 
-  const { data: scan, isLoading, isFetching, error, refetch } = useGetScan(scanId)
+  const { data: scan, isFetching, error, refetch } = useGetScan(scanId)
 
-  if (isLoading) {
+  if (error !== null) {
+    const isMissing = NO_SUCH_SCAN.includes(readStatus(error) ?? 0)
+
+    return (
+      <div className="scan-results__error">
+        <p>
+          {isMissing
+            ? 'Scan not found.'
+            : describeApiError(error, 'Failed to load scan results.')}
+        </p>
+        {isMissing ? null : (
+          <Button
+            variant="secondary"
+            size="sm"
+            isLoading={isFetching}
+            onClick={() => void refetch()}
+          >
+            Try Again
+          </Button>
+        )}
+        <Link to="/" className="scan-results__back-link">
+          Back to Dashboard
+        </Link>
+      </div>
+    )
+  }
+
+  if (scan === undefined) {
     return (
       <div className="scan-results__loading">
         <p>Loading scan results...</p>
-      </div>
-    )
-  }
-
-  if (error !== null && error !== undefined) {
-    return (
-      <div className="scan-results__error">
-        <p>{describeApiError(error, 'Failed to load scan results.')}</p>
-        <Button
-          variant="secondary"
-          size="sm"
-          isLoading={isFetching}
-          onClick={() => void refetch()}
-        >
-          Try Again
-        </Button>
-        <Link to="/" className="scan-results__back-link">
-          Back to Dashboard
-        </Link>
-      </div>
-    )
-  }
-
-  if (scan === null || scan === undefined) {
-    return (
-      <div className="scan-results__error">
-        <p>Scan not found.</p>
-        <Link to="/" className="scan-results__back-link">
-          Back to Dashboard
-        </Link>
       </div>
     )
   }

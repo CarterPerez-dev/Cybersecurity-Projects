@@ -4,21 +4,22 @@
 #
 # Tests for the upgrade of a Postgres database that is already in use
 #
-# migrate_to builds the schema of an earlier version, and EVENTS has one record
-# of every type that earlier versions wrote. They stored it as jsonb, which does
-# not keep the text that was hashed. So AWKWARD has to hold every kind of
-# character that JSON encoders write in different ways.
+# EVENTS has one record of every type that earlier versions wrote. They stored
+# it as jsonb, which does not keep the text that was hashed. So AWKWARD has to
+# hold every kind of character that JSON encoders write in different ways.
 #
 # Tests:
 #   Only a database with the tables of cre counts as set up
 #   Records stored as jsonb verify after the upgrade, odd ones are left alone
 #   A completed rotation no longer counts as in flight
+#   Rotations stay when the columns and tables go that nothing reads
 #   A step that fails part way is undone and can run again
+#   Several processes that start at once run each step only once
 #
 # Connects to:
 #   migrations.cr (postgres) - the steps under test
 #   audit_log.cr - verifies the upgraded log
-#   postgres.cr - creates a database for each test
+#   postgres.cr - creates a database for each test, as an earlier version would
 # ===================
 
 require "../../spec_helper"
@@ -42,14 +43,6 @@ private EVENTS = {
   "alert.raised"            => {"severity" => "Critical", "message" => AWKWARD},
   "audit.batch.sealed"      => {"start_seq" => "1", "end_seq" => "9", "signing_key_version" => "1"},
 }
-
-private def migrate_to(persist, version : Int32)
-  persist.db.exec("CREATE TABLE schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
-  Migrations::MIGRATIONS.select { |step| step.version <= version }.each do |step|
-    step.statements.each { |statement| persist.db.exec(statement) }
-    persist.db.exec("INSERT INTO schema_migrations (version) VALUES ($1)", step.version)
-  end
-end
 
 private def insert_as_jsonb(persist, event_type : String, payload : Hash)
   ratchet = CRE::Audit::HmacRatchet.new(SEED, 1, CRE::Audit::AuditLog::RATCHET_EVERY)
@@ -79,7 +72,7 @@ describe Migrations do
   it "restores the hashed text of records that were stored as jsonb" do
     PostgresSpec.with_database do |uri|
       persist = PostgresSpec.connect(uri)
-      migrate_to(persist, 3)
+      PostgresSpec.migrate_to(persist, 3)
       EVENTS.each { |event_type, payload| insert_as_jsonb(persist, event_type, payload) }
       log = CRE::Audit::AuditLog.new(persist, SEED)
       log.verify_hash_chain.should be_false
@@ -97,7 +90,7 @@ describe Migrations do
   it "keeps a jsonb record that is not in the shape of an audit record" do
     PostgresSpec.with_database do |uri|
       persist = PostgresSpec.connect(uri)
-      migrate_to(persist, 3)
+      PostgresSpec.migrate_to(persist, 3)
       persist.db.exec("INSERT INTO audit_events (event_type, actor, payload, prev_hash, content_hash, hmac, hmac_key_version) VALUES ('e', 's', '[1]', ''::bytea, ''::bytea, ''::bytea, 1)")
 
       persist.migrate!
@@ -111,7 +104,7 @@ describe Migrations do
   it "lets a finished rotation of an existing database stop counting as in flight" do
     PostgresSpec.with_database do |uri|
       persist = PostgresSpec.connect(uri)
-      migrate_to(persist, 3)
+      PostgresSpec.migrate_to(persist, 3)
       credential_id = UUID.random.to_s
       persist.db.exec("INSERT INTO credentials (id, external_id, kind, name) VALUES ($1::uuid, 'x', 'EnvFile', 'x')", credential_id)
       persist.db.exec("INSERT INTO rotations (credential_id, rotator_kind, state) VALUES ($1::uuid, 'EnvFile', 'Completed')", credential_id)
@@ -126,10 +119,50 @@ describe Migrations do
     end
   end
 
+  it "keeps the rotations of an earlier version, and nothing that cre does not read" do
+    PostgresSpec.with_database do |uri|
+      persist = PostgresSpec.connect(uri)
+      PostgresSpec.migrate_to(persist, 6)
+      credential_id = UUID.random.to_s
+      persist.db.exec("INSERT INTO credentials (id, external_id, kind, name) VALUES ($1::uuid, 'x', 'EnvFile', 'x')", credential_id)
+      persist.db.exec("INSERT INTO rotations (credential_id, rotator_kind, state, failure_reason) VALUES ($1::uuid, 'EnvFile', 'Failed', 'denied')", credential_id)
+
+      persist.migrate!
+
+      persist.db.query_all("SELECT credential_id::text, state, failure_reason FROM rotations", as: {String, String, String}).should eq [{credential_id, "Failed", "denied"}]
+      columns = persist.db.query_all("SELECT column_name::text FROM information_schema.columns WHERE table_name = 'rotations'", as: String)
+      columns.should_not contain "step_outcomes"
+      persist.rotations.unrecorded.should be_empty
+      persist.db.query_one("SELECT to_regclass('kek_versions') IS NULL", as: Bool).should be_true
+    ensure
+      persist.try(&.close)
+    end
+  end
+
+  it "runs every step once when several processes start at the same moment" do
+    PostgresSpec.with_database do |uri|
+      processes = Array.new(4) { PostgresSpec.connect(uri) }
+      ended = Channel(Exception?).new
+      processes.each do |persist|
+        spawn do
+          persist.migrate!
+          ended.send(nil)
+        rescue ex
+          ended.send(ex)
+        end
+      end
+
+      processes.size.times { ended.receive.should be_nil }
+      processes.first.db.query_all("SELECT version FROM schema_migrations ORDER BY version", as: Int32).should eq Migrations::MIGRATIONS.map(&.version)
+    ensure
+      processes.try(&.each(&.close))
+    end
+  end
+
   it "undoes a step that fails part way, so the next start can run it again" do
     PostgresSpec.with_database do |uri|
       persist = PostgresSpec.connect(uri)
-      migrate_to(persist, 4)
+      PostgresSpec.migrate_to(persist, 4)
       persist.db.exec("CREATE FUNCTION no_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not now'; END $$")
       persist.db.exec("CREATE EVENT TRIGGER no_alter ON ddl_command_end WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION no_ddl()")
       expect_raises(PQ::PQError, "not now") { persist.migrate! }

@@ -5,9 +5,11 @@
 # Hands a new secret to its consumer by replacing a file
 #
 # The file is the one in the deliver_to tag. It has to exist already, because
-# its owner, group and mode decide who can read the new secret. The rename has
-# to stay the last step: when deliver raises, the orchestrator withdraws the
-# new secret, and a consumer that has read it by then would be locked out.
+# its owner, group and mode decide who can read the new secret. deliver writes
+# the new version beside it and gives its block the rename, which the caller has
+# to make while no other process can take over the rotation. That has to stay
+# the last step: when deliver raises, the orchestrator withdraws the new secret,
+# and a consumer that has read it by then would be locked out.
 #
 # Key exports:
 #   Delivery - deliver does nothing without the tag, TAG is its name
@@ -29,24 +31,25 @@ module CRE::Engine
 
     class Error < Exception; end
 
-    def self.deliver(c : Domain::Credential, secret : Domain::NewSecret) : Nil
+    def self.deliver(c : Domain::Credential, secret : Domain::NewSecret, & : (-> Nil) ->) : Nil
       path = c.tag(TAG)
-      replace(path, secret.ciphertext) if path
-    end
+      return if path.nil?
 
-    private def self.replace(path : String, content : Bytes) : Nil
-      live = File.info?(path, follow_symlinks: false)
-      raise Error.new("#{TAG} file #{path} does not exist; create it with the group and mode its reader needs") if live.nil?
-      raise Error.new("#{TAG} target #{path} is not a regular file") unless live.type.file?
-
-      staged = Rotators::StagedFile.write(path, content, live)
+      staged = Rotators::StagedFile.write(path, secret.plaintext, live_file(path))
       begin
-        File.rename(staged, path)
+        yield -> { File.rename(staged, path) }
       ensure
         File.delete?(staged)
       end
     rescue ex : IO::Error
       raise Error.new("cannot replace #{TAG} file #{path} and keep its owner, group and mode (see 'Files that cre replaces' in CONFIGURATION.md): #{ex.message}", cause: ex)
+    end
+
+    private def self.live_file(path : String) : File::Info
+      live = File.info?(path, follow_symlinks: false)
+      raise Error.new("#{TAG} file #{path} does not exist; create it with the group and mode its reader needs") if live.nil?
+      raise Error.new("#{TAG} target #{path} is not a regular file") unless live.type.file?
+      live
     end
   end
 end

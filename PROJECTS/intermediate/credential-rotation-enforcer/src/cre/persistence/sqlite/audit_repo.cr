@@ -4,13 +4,13 @@
 #
 # The audit log in SQLite: entries, and the signed batches over them
 #
-# exclusively starts with BEGIN IMMEDIATE, which takes the write lock before the
-# first read, so no other process writes until the transaction ends. SQLite is
-# used through a single connection, so the block has to work with the repo that
-# it gets: any other query waits for that connection and times out.
+# exclusively runs its block in a transaction that keeps every other process from
+# writing. The block has to work with the repo that it gets, because that one
+# uses the connection of the transaction.
 #
 # Connects to:
 #   repos.cr - AuditRepo, the contract of these methods
+#   transaction.cr - begins and ends the transaction of exclusively
 #   sqlite_persistence.cr - creates it
 #   migrations.cr (sqlite) - has the tables and the triggers on them
 #   audit_log.cr, batch_sealer.cr - write in the block of exclusively
@@ -18,6 +18,7 @@
 
 require "db"
 require "uuid"
+require "./transaction"
 require "../repos"
 
 module CRE::Persistence::Sqlite
@@ -31,17 +32,7 @@ module CRE::Persistence::Sqlite
     end
 
     def exclusively(& : AuditRepo -> T) : T forall T
-      @db.as(DB::Database).using_connection do |connection|
-        connection.exec("BEGIN IMMEDIATE")
-        begin
-          result = yield AuditRepo.new(connection)
-          connection.exec("COMMIT")
-          result
-        rescue ex
-          connection.exec("ROLLBACK") rescue nil
-          raise ex
-        end
-      end
+      Sqlite.exclusively(@db.as(DB::Database)) { |connection| yield AuditRepo.new(connection) }
     end
 
     def append(entry : AuditEntry) : Nil

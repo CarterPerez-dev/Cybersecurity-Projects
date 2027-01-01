@@ -4,7 +4,7 @@ version = "1.0.1"
 description = "Backend API for security testing tool"
 requires-python = ">=3.13"
 authors = [
-    {name = "CarerPerez-dev", email = "support@certgames.com"}
+    {name = "CarterPerez-dev", email = "support@certgames.com"}
 ]
 license = "AGPL-3.0-only"
 
@@ -50,7 +50,6 @@ dev = [
     "pylint-pydantic==0.4.1",
     "pylint-per-file-ignores==4.0.0",
     "pylint-plugin-utils==0.9.0",
-    "pylint-pydantic==0.4.1"
 ]
 
 [build-system]
@@ -206,7 +205,6 @@ load-plugins = [
     "pylint_per_file_ignores"
 ]
 persistent = true
-suggestion-mode = true
 init-hook = "import sys; import os; sys.path.insert(0, os.getcwd())"
 ignore = [
     "venv",

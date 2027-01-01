@@ -7,10 +7,11 @@ This document walks through the actual code. We'll build key features step by st
 backend/
 ├── main.py              # Application entry point
 ├── factory.py           # FastAPI app factory with middleware
-├── config.py            # Environment variables and constants
+├── config.py            # Settings with their defaults, read from the environment
 ├── core/
 │   ├── database.py      # SQLAlchemy engine and session factory, limits for PostgreSQL
 │   ├── outage.py        # What a caller reads while the database is away
+│   ├── rate_limit.py    # Request limits for each client and route
 │   ├── security.py      # Password hashing, JWT creation/validation
 │   ├── dependencies.py  # FastAPI dependency for the logged in user
 │   └── enums.py         # Type-safe enums for status, severity, test types
@@ -35,16 +36,16 @@ backend/
 │   └── scan_service.py  # Scan orchestration business logic
 ├── scanners/
 │   ├── base_scanner.py      # Common HTTP logic, retry handling
-│   ├── egress.py            # Connections that only lead to public addresses
+│   ├── egress.py            # Connections that only lead to public addresses, and end in time
 │   ├── rate_limit_scanner.py # Rate limiting detection
 │   ├── auth_scanner.py      # Authentication vulnerability detection
 │   ├── sqli_scanner.py      # SQL injection detection
 │   ├── idor_scanner.py      # IDOR/BOLA detection
 │   └── payloads.py          # Attack payloads organized by type
 └── tests/
-    ├── conftest.py          # SQLite database, API client, fake clock and target
+    ├── conftest.py          # SQLite database, API client, two accounts, fake clock and target
     ├── fake_target.py       # Answers the scanners instead of the network
-    └── test_*.py            # One file for each scanner, the API, outages and the deployment
+    └── test_*.py            # The scanners and their limits, the API, accounts, outages, deployment
 ```
 
 ## Building Authentication
@@ -56,14 +57,14 @@ What we're building: Secure password storage that protects user credentials even
 The code lives in `hash_password` in `backend/core/security.py`:
 ```python
 import bcrypt
-import jwt
+from config import settings
 
 def hash_password(password: str) -> str:
     """
     Hash a plain text password using bcrypt
     """
     password_bytes = password.encode("utf-8")  # Convert string to bytes
-    salt = bcrypt.gensalt()  # Generate random salt (default 12 rounds)
+    salt = bcrypt.gensalt(settings.BCRYPT_ROUNDS)  # Generate random salt, 12 rounds
     hashed = bcrypt.hashpw(password_bytes, salt)
     return hashed.decode("utf-8")  # Convert bytes back to string for storage
 ```
@@ -71,7 +72,7 @@ def hash_password(password: str) -> str:
 **Why this code works:**
 - **`encode` and `decode`**: Bcrypt requires byte input, not strings. The encoding/decoding dance converts between Python strings and byte arrays. The hash goes back to a string because SQLAlchemy's `String` column type expects one.
 - **`bcrypt.gensalt()`** generates a unique salt for each password. The salt is embedded in the output hash, so you don't store it separately.
-- **`bcrypt.hashpw()`** does the actual hashing. With default 12 rounds, this intentionally takes about 0.2 seconds. That's the point - makes brute forcing expensive.
+- **`bcrypt.hashpw()`** does the actual hashing. With 12 rounds, this intentionally takes about 0.2 seconds. That's the point - makes brute forcing expensive. Every further round doubles the time. The tests set `BCRYPT_ROUNDS` to 4, the least that bcrypt allows, because nobody attacks their passwords.
 
 Bcrypt can only hash 72 bytes, and `hashpw` raises an error for anything longer. `UserCreate` in `schemas/user_schemas.py` therefore refuses such a password at registration. It counts bytes and not characters: 35 letters like `é` take up 70 of them.
 
@@ -81,7 +82,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
     Verify a plain text password against a hashed password
     """
-    password_bytes = plain_password.encode("utf-8")
+    password_bytes = plain_password.encode("utf-8", "surrogatepass")
     hashed_bytes = hashed_password.encode("utf-8")
 
     if len(password_bytes) > BCRYPT_MAX_PASSWORD_BYTES:
@@ -97,7 +98,33 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 4. Hashes `password_bytes` with that same salt
 5. Compares the result - if they match, password is correct
 
-Step 2 is about more than a clean error. `checkpw` raises for long passwords too, but it only runs if the account exists. An unhandled exception there would answer 500 for registered addresses and 401 for all others, which tells anyone who asks whether an address has an account.
+Step 2 keeps a login with a long password from ending in a 500, because `checkpw` raises an error for it just like `hashpw`. In step 1, `surrogatepass` does the same for a password that is not valid Unicode, like `"\ud800"` in JSON. It is a wrong password, and the login has to say so.
+
+`login_user` in `services/auth_service.py` calls this function for every login, even if nobody has the address:
+```python
+HASH_OF_AN_UNKNOWN_ACCOUNT = hash_password(token_urlsafe())
+
+user = UserRepository.get_by_email(db, login_data.email)
+stored_hash = user.hashed_password if user else HASH_OF_AN_UNKNOWN_ACCOUNT
+is_right = verify_password(login_data.password, stored_hash)
+
+if not user or not is_right:
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid email or password",
+    )
+```
+
+It looks like wasted work. But if the function returned as soon as the query finds nothing, an unknown address would get its answer after 2 milliseconds and a known one after 200. The message says "email or password" so that nobody learns which addresses have an account, and the clock would tell them. The sign-up still does, with "Email already registered". Where that has to stay a secret, the page says the same in both cases and the difference goes to the address by mail.
+
+Computers get faster, and one day `BCRYPT_ROUNDS` has to go up. That changes no hash that is already stored, because a new one takes the password, and nobody has it. The login has it for a moment. So after a right password `login_user` also does this:
+```python
+if needs_rehash(user.hashed_password):  # "$2b$12$..." says that it took 12 rounds
+    hashed_password = hash_password(login_data.password)
+    UserRepository.update_password_hash(db, user.id, hashed_password)
+```
+
+Until its next login an account keeps the old hash. Its check takes another time than the one of `HASH_OF_AN_UNKNOWN_ACCOUNT`, so for that long the clock tells them apart again.
 
 **Common mistakes here:**
 ```python
@@ -121,7 +148,8 @@ Now we need to create authentication tokens after successful login.
 
 In `create_access_token` in `core/security.py`:
 ```python
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+import jwt
 from config import settings
 
 def create_access_token(
@@ -134,9 +162,9 @@ def create_access_token(
     to_encode = data.copy()  # Don't modify the original dict
 
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = datetime.now(UTC) + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(
+        expire = datetime.now(UTC) + timedelta(
             minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES  # 1440 = 24 hours
         )
 
@@ -152,7 +180,7 @@ def create_access_token(
 
 **Key parts explained:**
 
-**`data.copy()`** - Copy the data dict because we're about to modify it. If we mutated the original, the caller would see `{"sub": "user@example.com", "exp": 1234567890}` instead of just the email.
+**`data.copy()`** - Copy the data dict because we're about to modify it. If we mutated the original, the caller would find an `exp` in it that he never put there. `login_user` passes in `{"sub": "1", "email": "user@example.com"}`, the ID and the address of the account.
 
 **`expire`** - Calculate when the token expires. If no `expires_delta` is passed, default to 24 hours from `config.py`. The `exp` claim is part of the JWT standard - libraries automatically check it.
 
@@ -165,7 +193,7 @@ def create_access_token(
 
 The result looks like:
 ```
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyQGV4YW1wbGUuY29tIiwiZXhwIjoxNzM4MzY4MDAwfQ.signature_here
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwiZW1haWwiOiJ1c2VyQGV4YW1wbGUuY29tIiwiZXhwIjoxNzM4MzY4MDAwfQ.signature_here
 ```
 
 **Why we do it this way:**
@@ -201,19 +229,13 @@ def get_current_user(
     try:
         # Decode and verify the JWT
         payload = decode_token(credentials.credentials)
-        email: str | None = payload.get("sub")
-
-        if email is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+        user_id = int(payload.get("sub", ""))
 
         # Load user from database
-        user = UserRepository.get_by_email(db, email)
+        user = UserRepository.get_by_id(db, user_id)
 
-        if not user:
+        # The token names the account twice, and both have to fit
+        if not user or user.email != payload.get("email"):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User not found",
@@ -266,9 +288,11 @@ This verifies:
 - Algorithm matches expected (prevents "none" algorithm attack)
 - Token hasn't expired (checks `exp` claim automatically)
 
-**`payload.get("sub")`** - Extract the `sub` (subject) claim. This is the user identifier we put in the token during login. If it is missing, the token is malformed. Return 401 with `WWW-Authenticate` header per HTTP standards.
+**`int(payload.get("sub", ""))`** - Extract the `sub` (subject) claim. This is the user ID we put in the token during login, as a string because the JWT standard wants one. If it is missing or not a number, `int` raises a `ValueError`, and that ends in the same 401 as a bad signature, with the `WWW-Authenticate` header per HTTP standards.
 
-**`UserRepository.get_by_email()`** - Load the full user record from the database. We could skip this and just use the email from the token, but the record tells us two things the token cannot:
+**`user.email != payload.get("email")`** - Neither the address nor the ID is enough on its own. An address can get a second account after the first one is deleted, and a token with nothing but the address would open that one for whoever has the old token. An ID is only unique within one database. Throw the database away with `docker compose -f dev.compose.yml down -v`, and the next user who signs up gets ID 1 again, while a token from an hour ago still has a valid signature, because `SECRET_KEY` has not changed. `tests/test_auth_api.py` tries both.
+
+**`UserRepository.get_by_id()`** - Load the full user record from the database. We could skip this and just use the ID from the token, but the record tells us two things the token cannot:
 - User still exists (wasn't deleted after token was issued)
 - User is still active (wasn't deactivated)
 
@@ -276,7 +300,7 @@ Both cases answer 401. For the inactive account a 403 would fit the meaning, but
 
 **`UserResponse.model_validate()`** - Convert SQLAlchemy model to Pydantic schema. This excludes `hashed_password` from the response (Pydantic schema doesn't include it).
 
-**`except ValueError`** - Catch `ValueError` from `decode_token()` and convert to HTTP 401. The `from None` suppresses the chained exception traceback - cleaner error messages for clients.
+**`except ValueError`** - Catch `ValueError` from `decode_token()` and `int()` and convert to HTTP 401. The `from None` suppresses the chained exception traceback - cleaner error messages for clients.
 
 ### Testing Authentication
 
@@ -313,7 +337,7 @@ Expected output: First request creates user, second returns JWT, third returns s
 
 If you see `401 Unauthorized`, check:
 - Token is being sent in header (not query param, not body)
-- Format is exactly `Bearer <token>` with capital B
+- Format is `Bearer <token>`, the token alone is refused
 - Token hasn't expired (24 hours from login)
 - User still exists in database and is active
 - `SECRET_KEY` is still the one the token was signed with
@@ -509,15 +533,17 @@ def _test_boolean_based_sqli(self, normal: requests.Response) -> dict[str, Any]:
 
 **`true_payloads` and `false_payloads`** - Split payloads into "always true" and "always false" conditions.
 
+They fit a query that puts the value in quotes, like `WHERE id = '{id}'`. The quote in the payload ends the value, and `--` turns the quote that is left over into a comment.
+
 True condition example: `1' AND 1=1--`
 ```sql
-SELECT * FROM users WHERE id = 1' AND 1=1--'
+SELECT * FROM users WHERE id = '1' AND 1=1--'
 ```
 The `1=1` is always true, so if vulnerable, this returns data.
 
 False condition example: `1' AND 1=2--`
 ```sql
-SELECT * FROM users WHERE id = 1' AND 1=2--'
+SELECT * FROM users WHERE id = '1' AND 1=2--'
 ```
 The `1=2` is never true, so if vulnerable, this returns empty result.
 
@@ -756,41 +782,50 @@ payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256", "none"])
 
 ### IDOR Prevention Pattern
 
-Authorization checks in `get_scan_by_id` in `services/scan_service.py`:
+The authorization check is part of the query, in `get_by_id` in `repositories/scan_repository.py`:
+```python
+@staticmethod
+def get_by_id(db: Session, scan_id: int, user_id: int) -> Scan | None:
+    """
+    Get a scan of a user by ID with test results loaded
+    """
+    return (
+        db.query(Scan)
+        .options(joinedload(Scan.test_results))
+        .filter(Scan.id == scan_id, Scan.user_id == user_id)  # CRITICAL: only the owner's
+        .first()
+    )
+```
+
+`get_scan_by_id` in `services/scan_service.py` turns "nothing found" into an answer:
 ```python
 @staticmethod
 def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:
     """
-    Get scan by ID with authorization check
+    Get a scan of the user
     """
-    scan = ScanRepository.get_by_id(db, scan_id)
+    scan = ScanRepository.get_by_id(db, scan_id, user_id)
 
     if not scan:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Scan not found",
-        )
-
-    # CRITICAL: Check if user owns this scan
-    if scan.user_id != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to access this scan",
+            detail=SCAN_NOT_FOUND,
         )
 
     return ScanResponse.model_validate(scan)
 ```
 
-**What the two answers give away:**
+**What the answer gives away:**
 - Request scan 999 (doesn't exist) → 404 "Scan not found"
-- Request scan 123 (exists, belongs to someone else) → 403 "Not authorized to access this scan"
+- Request scan 123 (exists, belongs to someone else) → 404 "Scan not found"
 
-Nobody gets to see a scan of someone else, but the difference between the two answers says which IDs are in use. Whoever counts through them learns how many scans there are. An API for which that is a secret answers 404 in both cases, so "doesn't exist" and "exists but you can't access it" look the same.
+Nothing, and that is the point. A 403 for the second one would be just as safe for the content of the scan, but the difference would say which IDs are in use.
 
-**The authorization check:**
-The second `if` compares `scan.user_id` (owner) with `user_id` (requester). If they don't match, return 403.
+**Why in the query:**
+The other way is to load the scan and then compare `scan.user_id` with `user_id`. That works as long as everybody who loads a scan remembers the `if`. `user_id` is a parameter without a default here, so a caller that forgets the owner fails at once, and `delete` finds the scan with the same function.
 
-This happens at the service layer, NOT the route layer. Every code path that retrieves scans goes through the service, so we can't forget the check.
+**How to test it:**
+It takes two accounts. With one, every request is for a scan of its own, and the tests stay green when the check is gone. `tests/test_scan_access.py` lets a second user read, list, and delete the scan of the first one, and compares the answers with those for an ID that was never used.
 
 ## Data Flow Example
 
@@ -811,14 +846,16 @@ def create_scan(
     """
     Create and execute a new security scan
     """
-    return ScanService.run_scan(db, current_user.id, scan_request)
+    client = identify_client(request)
+    return ScanService.run_scan(db, current_user.id, scan_request, client)
 ```
 
 At this point:
 - `scan_request` is validated by Pydantic (correct URL format, valid test types)
 - `current_user` is authenticated (JWT was valid, user exists in database and is active)
 - `db` is a fresh SQLAlchemy session
-- Rate limiting checked - if the client's address exceeded 15 scans/minute, request was rejected before this function runs
+- `client` is the address the request came from, or its IPv6 network. The same function names the clients for the rate limits (`core/rate_limit.py`)
+- Rate limiting checked - if the client exceeded 15 scans/minute, request was rejected before this function runs
 - The function runs in a thread of FastAPI's thread pool, because it is a plain `def`. A scan can take minutes, and in an `async def` handler nobody else would get an answer until it is over
 
 What happens next: Call service layer to orchestrate the scan.
@@ -835,18 +872,14 @@ scanner_mapping: dict[TestType, type[BaseScanner]] = {
     TestType.IDOR: IDORScanner,
 }
 
-scan_slots = BoundedSemaphore(settings.SCANNER_MAX_CONCURRENT_SCANS)  # 10
-
 @staticmethod
-def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanResponse:
-    if not scan_slots.acquire(blocking=False):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Too many scans are running, please try again in a minute",
-            headers={"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)},
-        )
-
-    try:
+def run_scan(
+    db: Session,
+    user_id: int,
+    scan_request: ScanRequest,
+    client: str,
+) -> ScanResponse:
+    with occupy_slot(client):
         db.commit()  # Gives the database connection back before the slow part
         started_at = datetime.now(UTC)
         tests = sorted(
@@ -854,8 +887,40 @@ def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanRespon
             key=lambda test_type: test_type is TestType.RATE_LIMIT,
         )
         results = [ScanService._run_test(test_type, scan_request) for test_type in tests]
+```
+
+`occupy_slot` in the same file counts the scans that are running, all of them and those of each client:
+```python
+running_scans: Counter[str] = Counter()
+running_scans_lock = Lock()
+
+@contextmanager
+def occupy_slot(client: str) -> Iterator[None]:
+    retry_after = {"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)}
+
+    with running_scans_lock:
+        if running_scans[client] >= settings.SCANNER_MAX_CONCURRENT_SCANS_PER_CLIENT:  # 3
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Scans from your address are still running, "
+                "please wait for one of them to end",
+                headers=retry_after,
+            )
+        if running_scans.total() >= settings.SCANNER_MAX_CONCURRENT_SCANS:  # 10
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Too many scans are running, please try again in a minute",
+                headers=retry_after,
+            )
+        running_scans[client] += 1
+
+    try:
+        yield  # The scan runs here
     finally:
-        scan_slots.release()
+        with running_scans_lock:
+            running_scans[client] -= 1
+            if not running_scans[client]:
+                del running_scans[client]
 ```
 
 Each test runs in `_run_test`:
@@ -889,6 +954,7 @@ def _run_test(test_type: TestType, scan_request: ScanRequest) -> TestResultCreat
 
 This code:
 - Takes one of 10 scan slots. FastAPI has 40 threads for all requests of a worker, so without a limit a handful of users could occupy every one of them with scans and nobody could even log in
+- Leaves slots for others. The targets decide how long a scan takes, and somebody who scans his own slow server could otherwise keep all 10 to himself. What counts is the client and not the account, because anybody can create ten accounts
 - Ends the transaction that `get_current_user` opened when it read the user. The session returns its connection to the pool, which has 15 at most, and takes a new one when the results are saved
 - Runs the rate limit test last. It uses up what the target allows, so the other tests need their answers before it
 - Maps test type enums to actual scanner classes
@@ -1126,6 +1192,50 @@ def make_request(
 
 4. **500 Server Error**: Exponential backoff for 3 retries, then return the 500 response (don't raise exception). Let caller decide how to handle. Requests with a payload pass `retry=False` and get the first answer, whatever it is.
 
+### A Target That Never Finishes
+
+`timeout=10` does not end a request after 10 seconds. It is the timeout of the socket, and that one starts anew whenever something arrives. A server that sends one byte every 9 seconds never runs into it:
+```
+HTTP/1.1 200 OK
+X-Padding: aaaaaaaaaaaaaaaa...
+```
+
+The line goes on for as long as the server likes, and the scan keeps its slot until then. Looking at the clock between two reads of the body does not help. `http.client` reads the status line, the headers, the size of every chunk, and the trailers by itself, and urllib3 reads a compressed body until something comes out of it. All of that happens within a single call, where the scanner is not asked.
+
+These reads have one thing in common: they come from the file that `http.client` makes of the socket. `TargetConnection` in `scanners/egress.py` puts a reader of its own in that place:
+```python
+def _begin_answer(self, connected: socket.socket, *args: Any, **options: Any) -> HTTPResponse:
+    response = TargetResponse(connected, *args, **options)
+    source = response.fp.detach()
+    reader = PunctualReader(connected, source, lambda: self.timeout)
+    response.fp = BufferedReader(reader)
+    return response
+```
+
+`PunctualReader` sets the timeout of the socket again before every read:
+```python
+def readinto(self, buffer: Buffer) -> int | None:
+    self.connected.settimeout(self.find_timeout())
+    return self.source.readinto(buffer)
+```
+
+And the timeout of the connection is a property that knows the time:
+```python
+@property
+def timeout(self) -> float:
+    return min(self.longest_wait, self.time_left())
+```
+
+`longest_wait` is the timeout of the request, 10 seconds. `time_left` is `_require_time` of the scanner. With 30 seconds left, a read may wait for 10. With 4 left it may wait for 4, and with none `_require_time` raises `ScanInconclusiveError`. urllib3 asks for the same property when it connects, so the connection, the TLS handshake, and sending the request end in time as well.
+
+The lookup of a name is different. `getaddrinfo` has no timeout and nothing can interrupt it, so `look_up` gives it a thread of its own and stops waiting when the time is over.
+
+`tests/test_time_limit.py` starts real servers that send one part of an answer after the other a byte at a time, and measures how long each of them can hold a test.
+
+A target can also use up time without any wait, by what its answer makes Python do. Nothing looks at the clock while a library works, so such an answer must not get that far:
+- **Headers.** `http.client` accepts a hundred of them with 64 KB each, and the cookie jar of Python works on the right six megabytes for almost half a minute. `TargetResponse` in `scanners/egress.py` refuses an answer with more than 64 KB of headers in all.
+- **The charset.** `requests` decodes a body with the charset that the target names, and Python knows some that no website uses. The time for `punycode` grows with the square of the length, which makes more than two minutes for a megabyte. `_read_body` in `base_scanner.py` reads such a body as UTF-8.
+
 ## Performance Optimizations
 
 ### Before: Naive Database Queries (N+1 Problem)
@@ -1197,16 +1307,16 @@ def _create_session(self) -> requests.Session:
 
     session.hooks["response"].append(self._read_body)
 
-    adapter = LimitedAdapter(self._claim_request)
+    adapter = LimitedAdapter(self._claim_request, self._require_time)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
 
     return session
 ```
 
-The adapter does two jobs. It keeps the limits of the test, and its connections refuse internal addresses (`scanners/egress.py`, explained in [02-ARCHITECTURE.md](./02-ARCHITECTURE.md)). `trust_env` belongs to the second one: `requests` would use a proxy that is named in `HTTP_PROXY`, and a proxy looks names up by itself, where our check does not see the address.
+The adapter does two jobs. It asks `_claim_request` before every request, and it takes its connections from the pools in `scanners/egress.py`. These refuse internal addresses, which [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) explains, and ask `_require_time` how long they may wait, which is the section above. `trust_env` belongs to the addresses: `requests` would use a proxy that is named in `HTTP_PROXY`, and a proxy looks names up by itself, where our check does not see the address.
 
-The hook reads the body of every response. `requests` would do that on its own, but without a limit: a target that answers with ten gigabytes fills the memory of the worker, and one that sends a byte every few seconds never runs into the timeout, because that only measures the time between two pieces of data. `_read_body` stops after 1 MB and when the test runs out of time.
+The hook reads the body of every response. `requests` would do that on its own, but without a limit, and a target that answers with ten gigabytes would fill the memory of the worker. `_read_body` stops after 1 MB.
 
 **Why this matters:**
 
@@ -1356,43 +1466,21 @@ def create_scan(
 - **Foreign key constraints**: PostgreSQL enforces `test_results.scan_id` references `scans.id`. The scan has to reach the database before its results do, but it does not have to be committed. `db.flush()` sends the INSERT and fills in `scan.id`, and later statements of the same transaction can refer to it.
 - **`scan_date`**: The service stores the scan after the tests are done and passes the time they started.
 
-### Bulk Inserts for Performance
+### One Commit for All Results
 
-Creating test results in batch:
-```python
-# repositories/test_result_repository.py
-@staticmethod
-def bulk_create(
-    db: Session,
-    test_results: list[TestResult],
-    commit: bool = True
-) -> list[TestResult]:
-    """
-    Create multiple test results in bulk
-    """
-    db.add_all(test_results)  # Add all at once
-
-    if commit:
-        db.commit()
-        for result in test_results:
-            db.refresh(result)  # Refresh each to get IDs
-
-    return test_results
-```
-
-**Why bulk insert:**
-
-Individual inserts:
+A commit after every result:
 ```python
 for result in results:
-    db.add(result)
-    db.commit()  # Commit after each - 4 commits for 4 results
+    TestResultRepository.create_test_result(db=db, ...)  # Commits by default
+# 4 commits for 4 results
 ```
 
-Bulk insert:
+What `run_scan` does:
 ```python
-db.add_all(results)
-db.commit()  # Single commit for all 4 results
+for result in results:
+    TestResultRepository.create_test_result(db=db, ..., commit=False)
+
+db.commit()  # Single commit for the scan and all 4 results
 ```
 
 A commit is the expensive part, because PostgreSQL waits until the data is safely on the disk. One commit for all results waits once instead of four times, and it stores either all of them or none.
@@ -1476,7 +1564,7 @@ User can view other users' scans by changing scan ID in URL.
 # Vulnerable - no ownership check
 @router.get("/scans/{scan_id}")
 def get_scan(scan_id: int, db: Session = Depends(get_db)):
-    scan = ScanRepository.get_by_id(db, scan_id)
+    scan = db.query(Scan).filter(Scan.id == scan_id).first()
     if not scan:
         raise HTTPException(404)
     return scan  # Returns any scan, regardless of ownership
@@ -1484,19 +1572,16 @@ def get_scan(scan_id: int, db: Session = Depends(get_db)):
 
 **Fix:**
 ```python
-# Correct - verify ownership
+# Correct - ask for the scan of this user
 @router.get("/scans/{scan_id}")
 def get_scan(
     scan_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    scan = ScanRepository.get_by_id(db, scan_id)
+    scan = ScanRepository.get_by_id(db, scan_id, current_user.id)
     if not scan:
         raise HTTPException(404)
-
-    if scan.user_id != current_user.id:
-        raise HTTPException(403, detail="Not authorized")
 
     return scan
 ```
@@ -1520,7 +1605,7 @@ import jwt
 token = "eyJ..."
 decoded = jwt.decode(token, options={"verify_signature": False})  # Only for debugging
 print(decoded)
-# {"sub": "user@example.com", "exp": 1704067200}
+# {"sub": "1", "email": "user@example.com", "exp": 1704067200}
 
 exp_time = datetime.datetime.fromtimestamp(decoded["exp"])
 now = datetime.datetime.now()
@@ -1596,11 +1681,11 @@ print(response.status_code, response.elapsed, response.history)
 3. Check time limits if the target is slow:
 ```python
 # config.py
-SCANNER_CONNECTION_TIMEOUT: int = 10  # For a single request
+SCANNER_CONNECTION_TIMEOUT: int = 10  # For a connection, and for the next piece of an answer
 SCANNER_MAX_SECONDS_PER_TEST: int = 40  # For all requests of a test
 ```
 
-To give a slow target more time, raise the second value. `proxy_read_timeout` in both files in `conf/nginx/` and `timeout` in `frontend/src/lib/api.ts` have to grow with it, because they have to outlast all four tests.
+To give a slow target more time, raise the second value. `proxy_read_timeout` in both files in `conf/nginx/` and `timeout` in `frontend/src/lib/api.ts` have to grow with it, because they have to outlast all four tests and the time it takes to store the results. `tests/test_deployment.py` does the calculation for you.
 
 4. Try with another target:
 ```bash
@@ -1682,13 +1767,14 @@ def create_scan(
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user),
 ) -> ScanResponse:
-    return ScanService.run_scan(db, current_user.id, scan_request)
+    client = identify_client(request)
+    return ScanService.run_scan(db, current_user.id, scan_request, client)
 ```
 
-Just 3 lines:
+Just 3 steps:
 1. Dependency injection provides db and current_user
-2. Call service layer
-3. Return result
+2. Take what the service needs out of the request, which the service itself never sees
+3. Call service layer and return result
 
 **All business logic lives in services.** Routes handle HTTP concerns:
 - Parsing request
@@ -1826,8 +1912,10 @@ export const TEST_TYPE_LABELS: Record<ScanTestType, string> = {
 
 **6. Make room for a fifth test** in `backend/config.py`. Nginx and the frontend wait 180 seconds for a scan, and five tests of 40 seconds take longer than that:
 ```python
-SCANNER_MAX_SECONDS_PER_TEST: int = 35
+SCANNER_MAX_SECONDS_PER_TEST: int = 33
 ```
+
+Five times 33 are 165 seconds. The other 15 are not too many, because the results have to be stored before the scan can answer. If the database is slow, that takes up to twice `DATABASE_PATIENCE_SECONDS`, which is 10.
 
 That's it. Routes, schemas, and repositories stay as they are, because they accept whatever `TestType` lists.
 

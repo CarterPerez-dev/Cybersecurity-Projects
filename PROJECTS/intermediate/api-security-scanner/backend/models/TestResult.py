@@ -78,23 +78,3 @@ class TestResult(BaseModel):
             f"<TestResult(id={self.id}, test_name={self.test_name.value}, "
             f"status={self.status.value})>"
         )
-
-    @property
-    def is_vulnerable(self) -> bool:
-        """
-        Check if this test result indicates a vulnerability
-
-        Returns:
-            bool: True if status is vulnerable
-        """
-        return self.status == ScanStatus.VULNERABLE
-
-    @property
-    def is_high_severity(self) -> bool:
-        """
-        Check if this is a high severity vulnerability
-
-        Returns:
-            bool: True if severity is high
-        """
-        return self.severity == Severity.HIGH

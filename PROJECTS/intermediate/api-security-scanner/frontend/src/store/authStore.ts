@@ -7,10 +7,10 @@
 // localStorage has a copy, so a login survives a reload. isLoading stays true
 // until loadUserFromStorage() has looked there. An expired token is not noticed
 // before the first request. Login and logout also empty the query cache and the
-// scan form, because the next user may be somebody else.
+// scan form and close all evidence, because the next user may be somebody else.
 //
 // Key exports:
-//   useAuthStore - setAuth(), clearAuth(), loadUserFromStorage(), setLoading()
+//   useAuthStore - setAuth(), clearAuth(), loadUserFromStorage()
 //
 // Connects to:
 //   useAuth.ts, App.tsx - set and clear the login, and restore it at the start
@@ -37,14 +37,13 @@ interface AuthActions {
   setAuth: (user: AuthUser, token: string) => void
   clearAuth: () => void
   loadUserFromStorage: () => void
-  setLoading: (loading: boolean) => void
 }
 
 type AuthStore = AuthState & AuthActions
 
 const forgetPreviousUser = (): void => {
   queryClient.clear()
-  useUIStore.getState().clearScanForm()
+  useUIStore.getState().clearUserData()
 }
 
 export const useAuthStore = create<AuthStore>()(
@@ -109,12 +108,6 @@ export const useAuthStore = create<AuthStore>()(
           state.isLoading = false
         })
       }
-    },
-
-    setLoading: (loading: boolean): void => {
-      set((state) => {
-        state.isLoading = loading
-      })
     },
   }))
 )

@@ -62,7 +62,7 @@ describe StagedFile do
       path = File.join(directory, ".env")
       File.write(path, "API_KEY=old\n")
 
-      expect_raises(File::Error, "Operation not permitted") { StagedFile.write(path, SECRET, owned_by_root(path)) }
+      expect_raises(File::Error, "Error changing owner") { StagedFile.write(path, SECRET, owned_by_root(path)) }
 
       Dir.children(directory).should eq [".env"]
     end

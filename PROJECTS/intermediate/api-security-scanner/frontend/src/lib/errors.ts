@@ -11,11 +11,13 @@
 // Key exports:
 //   describeApiError() - the reason from the answer, or the fallback
 //   createApiErrorHandler() - an onError that shows the reason in a toast
+//   readStatus(), isRefusal() - the status, and if asking again is pointless
 //
 // Connects to:
 //   LoginForm.tsx, RegisterForm.tsx - show the reason below the fields
 //   ScansList.tsx, ScanResultsPage.tsx - show it in place of what is missing
 //   useAuth.ts, useScan.ts - show it in a toast
+//   queryClient.ts - does not repeat what was refused
 //   factory.py - lets slowapi answer an exceeded limit
 //   errors.test.ts - tries each of these answers
 // ===========================
@@ -41,6 +43,14 @@ const readReason = (data: unknown): string => {
   const reason = data.detail ?? data.error
   if (Array.isArray(reason)) return readInvalidFields(reason)
   return typeof reason === 'string' ? reason : ''
+}
+
+export const readStatus = (error: unknown): number | undefined =>
+  isAxiosError(error) ? error.response?.status : undefined
+
+export const isRefusal = (error: unknown): boolean => {
+  const status = readStatus(error)
+  return status !== undefined && status >= 400 && status < 500
 }
 
 export const describeApiError = (error: unknown, fallback: string): string => {

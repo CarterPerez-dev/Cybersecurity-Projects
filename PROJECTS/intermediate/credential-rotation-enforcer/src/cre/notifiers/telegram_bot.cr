@@ -7,7 +7,8 @@
 # Viewer chats can only read, operator chats can also use /rotate. In a group,
 # every member has the rights of the group. A bot that is an administrator there
 # also gets the commands for other bots, and leaves them alone. /rotate asks the
-# worker first, so the operator hears at once why nothing would be rotated.
+# worker first, so the operator hears at once why nothing would be rotated. An
+# answer that does not get through is only logged, and the next command follows.
 #
 # Key exports:
 #   TelegramBot - start and stop, and poll_once for a single round
@@ -96,14 +97,20 @@ module CRE::Notifiers
 
     def poll_once : Nil
       username = (@username ||= @telegram.username)
-      updates = @telegram.get_updates(offset: @last_offset == 0 ? nil : @last_offset, timeout: 5)
+      updates = @telegram.get_updates(offset: @last_offset == 0 ? nil : @last_offset)
       updates.each do |u|
         @last_offset = u.update_id + 1
         chat_id = u.chat_id
         text = u.text
         next if chat_id.nil? || text.nil? || !text.starts_with?('/') || for_another_bot?(text, username)
-        @telegram.send_message(chat_id, reply_to(chat_id, text)) rescue nil
+        answer(chat_id, text)
       end
+    end
+
+    private def answer(chat_id : Int64, text : String) : Nil
+      @telegram.send_message(chat_id, reply_to(chat_id, text))
+    rescue ex
+      Log.warn(exception: ex) { "telegram answer to #{text.split.first} failed for chat=#{chat_id}" }
     end
 
     private def for_another_bot?(text : String, username : String) : Bool
@@ -121,7 +128,7 @@ module CRE::Notifiers
     private def status_message : String
       total = @persistence.credentials.all.size
       in_flight = @persistence.rotations.in_flight.size
-      "● live\nCredentials: #{total}\nIn-flight rotations: #{in_flight}"
+      "live\nCredentials: #{total}\nIn-flight rotations: #{in_flight}"
     end
 
     private def queue_message : String

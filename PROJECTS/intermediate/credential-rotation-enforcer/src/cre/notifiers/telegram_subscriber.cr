@@ -4,10 +4,11 @@
 #
 # Sends violations, alerts and failed rotations to the Telegram chats
 #
-# A bot may send 20 messages a minute to a group, and one evaluation can find
-# hundreds of violations. So everything within PAUSE shares one message, the
-# most urgent first, and the last line counts what did not fit. One fiber takes
-# the events and another one sends, because the bus may wait for the first.
+# A rotation that completes is not reported. A bot may send 20 messages a minute
+# to a group, and one evaluation can find hundreds of violations. So everything
+# within PAUSE shares one message, the most urgent first, and the last line
+# counts what did not fit. One fiber takes the events and another one sends,
+# because the bus may wait for the first.
 #
 # Connects to:
 #   telegram.cr - sends the messages
@@ -36,7 +37,7 @@ module CRE::Notifiers
     @finished : ::Channel(Nil)
     @waiting : Array(Events::Event)
 
-    def initialize(@bus : Engine::EventBus, @telegram : Telegram, @viewer_chats : Array(Int64), @notify_on_success : Bool = false, @pause : Time::Span = PAUSE)
+    def initialize(@bus : Engine::EventBus, @telegram : Telegram, @viewer_chats : Array(Int64), @pause : Time::Span = PAUSE)
       @finished = ::Channel(Nil).new
       @sending = Mutex.new
       @waiting = [] of Events::Event
@@ -111,18 +112,11 @@ module CRE::Notifiers
     private def format(ev : Events::Event) : String?
       case ev
       when Events::RotationFailed
-        "! Rotation FAILED for credential #{ev.credential_id} (rotation #{ev.rotation_id}): #{ev.reason}"
+        "FAILED: rotation #{ev.rotation_id} of credential #{ev.credential_id}: #{ev.reason}"
       when Events::PolicyViolation
-        "⚠ Policy violation: '#{ev.policy_name}' on #{ev.credential_id} (#{ev.reason})"
+        "VIOLATION: policy '#{ev.policy_name}' on #{ev.credential_id} (#{ev.reason})"
       when Events::AlertRaised
-        sev = case ev.severity
-              in Events::Severity::Critical then "!"
-              in Events::Severity::Warn     then "⚠"
-              in Events::Severity::Info     then "ℹ"
-              end
-        "#{sev} #{ev.message}"
-      when Events::RotationCompleted
-        @notify_on_success ? "✓ Rotation completed for credential #{ev.credential_id}" : nil
+        "#{ev.severity.to_s.upcase}: #{ev.message}"
       end
     end
   end

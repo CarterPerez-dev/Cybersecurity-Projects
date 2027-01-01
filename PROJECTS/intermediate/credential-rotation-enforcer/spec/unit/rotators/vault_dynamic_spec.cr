@@ -9,7 +9,7 @@
 #
 # Tests:
 #   The four steps get a login, renew its lease and revoke the old one
-#   A lease that Vault does not renew does not pass verify
+#   When Vault does not renew the new lease, verify raises its answer
 #   A rollback revokes the new lease
 #   Without an old lease, commit revokes nothing
 #
@@ -70,23 +70,23 @@ describe CRE::Rotators::VaultDynamicRotator do
     revoked.should be_true
   end
 
-  it "verify returns false on Vault error" do
+  it "passes on what Vault says when it refuses to renew the new lease" do
     cred = vault_credential
     WebMock.stub(:put, "http://vault.test/v1/sys/leases/renew")
       .to_return(status: 403, body: %({"errors":["denied"]}))
     rotator = CRE::Rotators::VaultDynamicRotator.new(vault_client)
     s = CRE::Domain::NewSecret.new(
-      ciphertext: "{}".to_slice,
+      plaintext: "{}".to_slice,
       metadata: {"lease_id" => "x"},
     )
-    rotator.verify(cred, s).should be_false
+    expect_raises(CRE::Vault::VaultError, %(HTTP 403 {"errors":["denied"]})) { rotator.verify(cred, s) }
   end
 
   it "rollback_apply revokes the new lease" do
     cred = vault_credential
     rotator = CRE::Rotators::VaultDynamicRotator.new(vault_client)
     s = CRE::Domain::NewSecret.new(
-      ciphertext: "{}".to_slice,
+      plaintext: "{}".to_slice,
       metadata: {"lease_id" => "new-lease-id"},
     )
     revoked = false

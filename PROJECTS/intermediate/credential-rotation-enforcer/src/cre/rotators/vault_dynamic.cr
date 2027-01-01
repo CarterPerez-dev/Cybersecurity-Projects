@@ -9,6 +9,8 @@
 # that tag and keeps the ones that it could not revoke, so it only has to be set
 # by hand to replace a login that cre has not issued. verify renews the new
 # lease. That shows that Vault knows the login, not that the database takes it.
+# If Vault refuses, for example because the token may not renew a lease, its
+# answer becomes the reason of the failed rotation.
 #
 # Connects to:
 #   client.cr (vault) - has the requests to Vault
@@ -45,7 +47,7 @@ module CRE::Rotators
       }.to_json
 
       Domain::NewSecret.new(
-        ciphertext: payload.to_slice,
+        plaintext: payload.to_slice,
         metadata: {
           "lease_id"       => ds.lease_id,
           "lease_duration" => ds.lease_duration.to_s,
@@ -63,10 +65,8 @@ module CRE::Rotators
       _ = c
       lease_id = s.metadata["lease_id"]?
       return false if lease_id.nil? || lease_id.empty?
-      @client.renew_lease(lease_id, increment: 0)
+      @client.renew_lease(lease_id)
       true
-    rescue
-      false
     end
 
     def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil

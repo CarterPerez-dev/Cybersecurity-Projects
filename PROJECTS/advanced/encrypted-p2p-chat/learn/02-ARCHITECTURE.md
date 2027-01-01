@@ -36,7 +36,7 @@ Everything that follows is grounded in the actual source code. File references n
                                   │
                                   │
 ┌────────────────────────────────────────────────────────────────────┐
-│ FastAPI backend (Python 3.13, async, one process)                  │
+│ FastAPI backend (Python 3.15, async, one process)                  │
 │                                                                    │
 │ Routers:   auth, rooms, encryption, websocket                      │
 │ Services:  auth, prekey, message, presence, websocket              │

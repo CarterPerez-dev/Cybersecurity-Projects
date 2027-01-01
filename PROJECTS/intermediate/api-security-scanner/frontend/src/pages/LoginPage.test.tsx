@@ -9,6 +9,7 @@
 //
 // Tests:
 //   A refused login shows the reason, or a text of its own if there is none
+//   A field gets the same complaint when it is left and when the form is sent
 //   The email survives a reload, and the password never gets into localStorage
 //   A password that an older version has left there is removed
 //
@@ -26,8 +27,10 @@ import {
   INVALID_EMAIL,
   openApp,
   press,
+  readComplaint,
   readField,
   refuseEmail,
+  WAYS_TO_CHECK_A_FIELD,
 } from '@/testing/app'
 
 const PASSWORD = 'Sup3rSecretPw'
@@ -56,6 +59,20 @@ it.each<[string, () => ApiReply]>([
 
   const alert = await screen.findByRole('alert')
   expect(alert.textContent).toBe(reason)
+})
+
+describe.each(WAYS_TO_CHECK_A_FIELD)('after %s', (_way, check) => {
+  it.each([
+    ['Email', '', 'Email is required'],
+    ['Email', 'me@example', 'Invalid email format'],
+    ['Password', '', 'Password is required'],
+  ])('a login with the %s "%s" says "%s"', async (label, value, complaint) => {
+    await openLogin()
+    fill(label, value)
+    check(screen.getByLabelText(label))
+
+    expect(readComplaint(label)).toBe(complaint)
+  })
 })
 
 describe('password of a login', () => {

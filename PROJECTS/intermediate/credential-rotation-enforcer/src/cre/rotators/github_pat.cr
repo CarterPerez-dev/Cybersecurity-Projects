@@ -6,9 +6,11 @@
 #
 # GitHub has no API that creates a personal access token, so this only shows the
 # four steps on an API that does. The tags name and scopes are required, scopes
-# as a JSON list. commit deletes the tokens whose ids are in old_pat_id. Each
-# rotation puts the id of its own token there and keeps the ones that it could
-# not delete.
+# as a JSON list. verify asks who the new token belongs to, which the API only
+# answers for one that works. commit deletes the tokens whose ids are in
+# old_pat_id. Each rotation puts the id of its own token there and keeps the
+# ones that it could not delete. A token that is gone counts as deleted, because
+# the answer to the first request may have got lost.
 #
 # Connects to:
 #   client.cr (github) - has the requests to that API
@@ -37,12 +39,12 @@ module CRE::Rotators
     def generate(c : Domain::Credential) : Domain::NewSecret
       raise RotatorError.new("missing 'name' or 'scopes' tag") unless can_rotate?(c)
       scopes = Array(String).from_json(c.tag("scopes").not_nil!)
-      expires_in_days = (c.tag("expires_in_days") || "90").to_i
+      expires_in_days = whole_number_in(c, "expires_in_days", Github::Client::DEFAULT_LIFETIME_DAYS, from: 1)
 
       new_token = @client.create_pat(c.tag("name").not_nil!, scopes, expires_in_days)
 
       Domain::NewSecret.new(
-        ciphertext: new_token.token_value.to_slice,
+        plaintext: new_token.token_value.to_slice,
         metadata: {
           "new_pat_id" => new_token.id.to_s,
           "old_pat_id" => c.tag("old_pat_id") || "",
@@ -57,20 +59,14 @@ module CRE::Rotators
 
     def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
       _ = c
-      probe = Github::Client.new(String.new(s.ciphertext), @client.api_base)
+      probe = Github::Client.new(String.new(s.plaintext), @client.api_base)
       probe.me
       true
-    rescue
-      false
     end
 
     def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = c
-      old_pats(s).each do |id|
-        @client.delete_pat(id.to_i64)
-      rescue ex : Github::GithubError
-        raise ex unless ex.status == 404
-      end
+      old_pats(s).each { |id| delete(id) }
     end
 
     def needs_delivery? : Bool
@@ -86,7 +82,13 @@ module CRE::Rotators
       _ = c
       new_id = s.metadata["new_pat_id"]?
       return if new_id.nil? || new_id.empty?
-      @client.delete_pat(new_id.to_i64)
+      delete(new_id)
+    end
+
+    private def delete(id : String) : Nil
+      @client.delete_pat(id.to_i64)
+    rescue ex : Github::GithubError
+      raise ex unless ex.status == 404
     end
 
     private def old_pats(s : Domain::NewSecret) : Array(String)

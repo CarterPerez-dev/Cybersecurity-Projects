@@ -7,6 +7,7 @@
 # Tests:
 #   Telegram hears of a violation and gets its answers, with both commands
 #   The first lines say what is switched on
+#   Both commands end with 2 when the audit log has lost an entry
 #   stop returns with a stuck audit log, and the new secret is withdrawn
 #   'cre watch' logs to a file, or ends before it touches the database
 #
@@ -32,8 +33,8 @@ private KEYED    = {"CRE_KEK_HEX" => CliSpec::KEK_HEX, "CRE_HMAC_KEY_HEX" => Cli
 private TELEGRAM = {"TELEGRAM_TOKEN" => FakeTelegram::TOKEN, "TELEGRAM_VIEWER_CHATS" => FakeTelegram::CHAT.to_s}
 private LOG_FILE = "cre-watch.log"
 
-private def logged?(text : String) : Bool
-  File.exists?(LOG_FILE) && File.read(LOG_FILE).includes?(text)
+private def logged?(text : String, file : String = LOG_FILE) : Bool
+  File.exists?(file) && File.read(file).includes?(text)
 end
 
 private def with_a_stuck_audit_log(credentials : Array(CRE::Domain::Credential), env = {} of String => String, & : CRE::Cli::Daemon ->) : Nil
@@ -64,6 +65,11 @@ private def recorded?(event_type : String) : Bool
   false
 end
 
+private def rotated? : Bool
+  CliSpec.with_database { |persist| return persist.rotations.completed_since(Time.utc - 1.hour) > 0 }
+  false
+end
+
 describe "the daemon" do
   before_each do
     WebMock.reset
@@ -90,7 +96,9 @@ describe "the daemon" do
 
     it "lists what is switched on, and what is not, when cre #{command} starts" do
       CliSpec.workspace(KEYED.merge({"CRE_SIGNING_KEY_HEX" => CliSpec::SIGNING_KEY_HEX, "CRE_KEK_VERSION" => "3"})) do
-        result = CliSpec.run_until(Signal::TERM, command, "--interval=7") { sleep DaemonSpec::TICK }
+        result = CliSpec.run_until(Signal::TERM, command, "--interval=7") do |output|
+          DaemonSpec.wait_until { output.to_s.includes?("telegram:") }
+        end
 
         result.not_nil!.output.should contain <<-TEXT
           tick 7s, db sqlite:cre.db
@@ -102,13 +110,27 @@ describe "the daemon" do
           TEXT
       end
     end
+
+    it "ends cre #{command} with 2 when the audit log has lost an entry, even if it may go on without one" do
+      CliSpec.workspace(KEYED.merge({"CRE_AUDIT_FAILURE_MODE" => "warn"})) do
+        File.write("app.env", "K=old\n")
+        CliSpec.with_database do |persist|
+          persist.credentials.insert(DaemonSpec.credential(tags: {"path" => "app.env", "key" => "K"}))
+          persist.db.exec("CREATE TRIGGER disk_full BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        end
+
+        result = CliSpec.run_until(Signal::TERM, command) { DaemonSpec.wait_until { rotated? } }
+
+        result.not_nil!.code.should eq 2
+      end
+    end
   end
 
   describe "whose audit log does not answer any more" do
     it "stops, even if more events are waiting than the bus holds" do
       with_a_stuck_audit_log(Array.new(700) { DaemonSpec.credential }) do |daemon|
         daemon.start
-        sleep 0.5.seconds
+        DaemonSpec.wait_until { daemon.bus.full? }
         stop(daemon).should be_false
       end
     end
@@ -120,7 +142,7 @@ describe "the daemon" do
       with_a_stuck_audit_log([credential], {"VAULT_ADDR" => FakeVault::ADDRESS, "VAULT_TOKEN" => "t"}) do |daemon|
         vault.on_issue = -> do
           more_than_the_bus_holds.times { spawn { daemon.bus.publish(CRE::Events::SchedulerTick.new) rescue nil } }
-          sleep 1.millisecond
+          DaemonSpec.wait_until { daemon.bus.full? }
           bus_is_full.send(nil)
           nil
         end
@@ -138,7 +160,7 @@ describe "the daemon" do
     it "stops without its last batch, and loses no event if none is waiting" do
       with_a_stuck_audit_log([] of CRE::Domain::Credential, {"CRE_SIGNING_KEY_HEX" => CliSpec::SIGNING_KEY_HEX}) do |daemon|
         daemon.start
-        sleep DaemonSpec::TICK
+        DaemonSpec.wait_until { daemon.persistence.audit.as(StuckAuditRepo).waiting == 1 }
         stop(daemon).should be_true
       end
     end
@@ -161,20 +183,21 @@ describe "the daemon" do
   it "puts the log of cre watch where --log says, behind what is there" do
     CliSpec.workspace(KEYED) do
       File.write("other.log", "from before\n")
-      CliSpec.run_until(Signal::TERM, "watch", "--log=other.log") { sleep DaemonSpec::TICK }
+      CliSpec.run_until(Signal::TERM, "watch", "--log=other.log") do
+        DaemonSpec.wait_until { logged?("engine started", "other.log") }
+      end
 
       File.read("other.log").should start_with "from before\n"
-      File.read("other.log").should contain "engine started"
       File.exists?(LOG_FILE).should be_false
     end
   end
 
   it "stops before it touches the database when cre watch cannot write its log" do
     CliSpec.workspace(KEYED) do |directory|
-      result = CliSpec.run_until(Signal::TERM, "watch", "--log=missing/cre.log") { sleep DaemonSpec::TICK }.not_nil!
+      result = CliSpec.run_until(Signal::TERM, "watch", "--log=missing/cre.log") { }.not_nil!
       result.code.should eq 78
-      result.output.should contain "missing/cre.log"
-      result.output.should contain "--log"
+      result.errors.should contain "missing/cre.log"
+      result.errors.should contain "--log"
       Dir.children(directory).should be_empty
     end
   end

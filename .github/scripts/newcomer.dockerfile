@@ -30,7 +30,7 @@ RUN . /etc/os-release \
         -e "s#\.org/tumbleweed/#.org/history/$VERSION_ID/tumbleweed/#" /etc/zypp/repos.d/*.repo \
     && { zypper --non-interactive install curl gawk shadow sudo || [ $? -eq 106 ]; }
 
-FROM alpine:3.23 AS alpine
+FROM alpine:3.25 AS alpine
 RUN apk add --no-cache bash curl shadow sudo
 
 FROM ${SYSTEM}

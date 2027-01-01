@@ -29,7 +29,7 @@ README.md
 - Three-layer tamper-evident audit log: SHA-256 hash chain + ratcheting HMAC-SHA256 + Ed25519-signed Merkle batches
 - AEAD envelope encryption (AES-256-GCM, per-row DEKs wrapped by KEK, AAD-bound to the credential and its version, reserved `algorithm_id` byte for crypto agility)
 - Handover before revocation: a new secret is stored encrypted, and written to the file named in the credential's `deliver_to` tag, before the old one is revoked. `cre secret show` prints a stored secret and records who asked
-- Contained failures: a rotation that fails is tried again after 1 minute, then 2, then 4, up to 6 hours. Stopping the daemon finishes the rotation that is running, and one that a crash cut off is reported and started over
+- Contained failures: a rotation that fails is tried again after 1 minute, then 2, then 4, up to 6 hours. Stopping the daemon finishes the rotation that is running. The daemon reports one that a crash cut off as soon as its 15 minutes are over, and the next rotation of that credential revokes the login it had stored together with the old one
 - Hand-rolled live TUI (no external TUI framework — stdlib ANSI escapes only) with event-driven repaints coalesced to a tick interval
 - Bidirectional Telegram bot — viewer tier (`/status`, `/queue`, `/history`, `/alerts`) + operator tier (`/rotate`)
 - Compliance evidence export bundle (signed ZIP with audit log, Merkle batches, control mapping for SOC 2 / PCI-DSS / ISO 27001 / HIPAA)
@@ -101,7 +101,7 @@ Then:
 | `cre export --framework=soc2 --out=evidence.zip` | signed compliance bundle |
 | `cre verify-bundle evidence.zip --public-key=audit_pubkey.hex` | offline check of a bundle |
 
-`cre check` exits 1 when any credential violates its policy or matches more than one, and 78 when it could not check anything: no policy is compiled in, or it was not pointed at a `cre` database. Without `--db`, every command uses `DATABASE_URL`, then `CRE_DB_PATH`, then `./cre.db`. `cre rotate` and `cre secret show` need `CRE_KEK_HEX` for the stored secret and `CRE_HMAC_KEY_HEX` for the audit log. `cre audit verify` needs `CRE_HMAC_KEY_HEX`.
+`cre check` exits 1 when any credential violates its policy or matches more than one, and 78 when it could not check anything: no policy is compiled in, it was not pointed at a `cre` database, or the database does not answer. [CONFIGURATION.md](CONFIGURATION.md#exit-codes) lists the codes of the other commands. Without `--db`, every command uses `DATABASE_URL`, then `CRE_DB_PATH`, then `./cre.db`. `cre rotate` and `cre secret show` need `CRE_KEK_HEX` for the stored secret and `CRE_HMAC_KEY_HEX` for the audit log. `cre audit verify` needs `CRE_HMAC_KEY_HEX`.
 
 ## Flagship Rotators
 
@@ -110,7 +110,7 @@ Then:
 | AWS Secrets Manager | `secretsmanager.<region>.amazonaws.com`, for values that Secrets Manager alone defines | SigV4 (rolled from scratch in `src/cre/aws/signer.cr`) |
 | HashiCorp Vault | `vault read database/creds/<role>` + lease revoke | `X-Vault-Token` |
 | Local `.env` file | the file itself, replaced by an atomic rename with owner, group and mode kept | n/a |
-| GitHub tokens (emulator only) | `docker/fake-github` | `Bearer <any value>` |
+| GitHub tokens (emulator only) | `docker/fake-github` | `Bearer <any value>` to create and delete tokens; `/user` only knows the tokens it has issued |
 
 Three limits to know before you point it at something real:
 
@@ -167,7 +167,7 @@ No layer can see that entries were cut off the end of the log together with the 
 
 **Direct LibCrypto FFI** for AES-256-GCM AEAD (Crystal stdlib `OpenSSL::Cipher` lacks GCM auth_data/auth_tag) and Ed25519 signing (stdlib lacks high-level wrapper). Bindings live in `src/cre/crypto/aead.cr` and `src/cre/audit/signing.cr`.
 
-**Testing:** stdlib `Spec` runner. `just ci` runs the formatter, the linter and 480+ unit tests, none of which needs a server. `just db-up` starts a PostgreSQL in Docker, and `just test-integration` runs the integration tests against it. `just demo-full-check` starts the Docker stack and checks that every rotator completes a rotation against it.
+**Testing:** stdlib `Spec` runner. `just ci` runs the formatter, the linter and about 1000 unit tests, none of which needs a server. Two of them start the emulated GitHub API with `python3`, and count as pending if there is no Python 3.10 or newer. `just db-up` starts a PostgreSQL in Docker, and `just test-integration` runs the integration tests against it. `just demo-full-check` starts the Docker stack and checks that every rotator completes a rotation against it.
 
 ## Configuration
 

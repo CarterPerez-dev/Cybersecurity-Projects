@@ -11,6 +11,7 @@
 # Connects to:
 #   staged_file_spec.cr, env_file_spec.cr, delivery_spec.cr - replace a file
 #   bootstrap_spec.cr - writes to a log
+#   check_spec.cr - writes the result of a check
 # ===================
 
 require "c/sys/resource"
@@ -22,7 +23,7 @@ lib LibC
 end
 
 module FullDisk
-  def self.simulate(& : ->) : Nil
+  def self.simulate(& : -> T) : T forall T
     LibC.getrlimit(LibC::RLIMIT_FSIZE, out limit)
     none = limit
     none.rlim_cur = 0

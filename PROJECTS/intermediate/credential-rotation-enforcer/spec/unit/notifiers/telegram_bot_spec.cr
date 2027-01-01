@@ -13,12 +13,14 @@
 #   Commands for other bots of a group are left alone
 #   The help, the guide and the bot have the same commands
 #   A command that fails gets an answer, and the next one is handled
+#   An answer that Telegram refuses is logged, and the next one is sent
 #
 # Connects to:
 #   telegram_bot.cr - the code under test
 #   fake_telegram.cr - has the commands and the answers
 # ===================
 
+require "log/spec"
 require "../../spec_helper"
 require "webmock"
 require "../../support/daemon"
@@ -72,25 +74,13 @@ describe CRE::Notifiers::TelegramBot do
 
   it "operator can /rotate; publishes RotationScheduled" do
     persist, bus, _, bot = fresh_setup
-
-    received = [] of CRE::Events::Event
-    received_mutex = Mutex.new
-    ch = bus.subscribe
-    spawn do
-      loop do
-        ev = ch.receive
-        received_mutex.synchronize { received << ev }
-      rescue ::Channel::ClosedError
-        break
-      end
-    end
-
+    events = bus.subscribe
     credential = DaemonSpec.credential
     persist.credentials.insert(credential)
-    reply = bot.handle_command(200_i64, "/rotate #{credential.id}")
-    reply.should contain "rotation scheduled"
-    sleep 0.1.seconds
-    received_mutex.synchronize { received.any?(CRE::Events::RotationScheduled).should be_true }
+
+    bot.handle_command(200_i64, "/rotate #{credential.id}").should contain "rotation scheduled"
+
+    DaemonSpec.wait_for(CRE::Events::RotationScheduled, events).credential_id.should eq credential.id
   ensure
     bus.try(&.stop)
     persist.try(&.close)
@@ -149,7 +139,7 @@ describe CRE::Notifiers::TelegramBot do
     persist, bus, worker, bot = fresh_setup
     credential = DaemonSpec.credential
     persist.credentials.insert(credential)
-    audit = CRE::Engine::Subscribers::AuditSubscriber.new(bus, CRE::Audit::AuditLog.new(persist, Bytes.new(32, 1_u8)))
+    audit = CRE::Engine::Subscribers::AuditSubscriber.new(bus, CRE::Audit::AuditLog.new(persist, Bytes.new(32, 1_u8)), persist.rotations)
     audit.start
     worker.start
 
@@ -159,7 +149,7 @@ describe CRE::Notifiers::TelegramBot do
     entries = persist.audit.range(1_i64, persist.audit.latest_seq)
     entries.map(&.actor).uniq!.should eq ["telegram:200"]
   ensure
-    worker.try(&.stop)
+    worker.try { |running| DaemonSpec.stop(running) }
     audit.try(&.stop)
     bus.try(&.stop)
     persist.try(&.close)
@@ -266,6 +256,21 @@ describe CRE::Notifiers::TelegramBot do
     reply = bot.handle_command(100_i64, "/help")
     reply.should contain "/status"
     reply.should contain "/rotate"
+  ensure
+    bus.try(&.stop)
+    persist.try(&.close)
+  end
+
+  it "logs an answer that it cannot send, and still handles the next command" do
+    persist, bus, _, bot = fresh_setup
+    telegram = FakeTelegram.new("/status", "/queue")
+    telegram.refusals = 1
+
+    logged = Log.capture("cre.telegram_bot") { bot.poll_once }
+
+    logged.check(:warn, "telegram answer to /status failed for chat=#{FakeTelegram::CHAT}")
+    logged.entry.exception.to_s.should contain "bot was blocked"
+    telegram.sent.should eq ["queue empty"]
   ensure
     bus.try(&.stop)
     persist.try(&.close)

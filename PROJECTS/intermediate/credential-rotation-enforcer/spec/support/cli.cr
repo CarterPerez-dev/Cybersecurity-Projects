@@ -6,12 +6,20 @@
 #
 # workspace gives a spec an empty folder and clears the variables that configure
 # cre first, so that a developer's own database or keys never reach a spec.
-# run_until sends a real signal to this process. It traps the signal before the
-# command starts, so a command that does not catch it gives nil instead of
-# ending the whole run.
+# run_until gives its block the output of the running command to wait for, and
+# sends a real signal to this process after it. It has a StopSignal of its own
+# before the command starts, so a command that does not catch the signal gives
+# nil instead of ending the whole run. The handlers of the spec runner come back
+# afterwards, but not before the StopSignal is done with the signal that came.
+# StopSignal changes the effect of a signal behind Crystal's back, and trap only
+# registers with the system again after a reset.
 #
 # Key exports:
 #   CliSpec.workspace, run, run_until - a folder, and commands in it
+#   CliSpec.restoring_signals - gives the handlers from before its block back
+#   CliSpec.await_default_effect - waits until a second signal would end cre
+#   CliSpec.default_effect? - whether the system would end cre at a signal now
+#   CliSpec.create_database_at - a database as an earlier version left it
 #   CliSpec.write_audit_log, tamper - seal a log, change it past its triggers
 #   CliSpec.with_worker - a worker with the rotators that are configured
 #   CliSpec::EVERY_INTEGRATION - the variables that turn every rotator on
@@ -19,9 +27,12 @@
 # Connects to:
 #   cli.cr (src) - dispatch runs the command
 #   bootstrap.cr - register_rotators fills the worker
+#   stop_signal.cr - has the handlers of the commands
+#   daemon.cr (support) - wait_until
 # ===================
 
 require "file_utils"
+require "./daemon"
 require "../../src/cre/cli/cli"
 require "../../src/cre/audit/audit_log"
 require "../../src/cre/audit/batch_sealer"
@@ -40,7 +51,7 @@ module CliSpec
     "GITHUB_API_BASE" => "http://github.test", "GITHUB_TOKEN" => "t",
   }
 
-  record Result, code : Int32, output : String
+  record Result, code : Int32, output : String, errors : String
 
   def self.workspace(env = {} of String => String, & : String ->) : Nil
     saved = ENV.to_h
@@ -49,7 +60,7 @@ module CliSpec
     directory = File.tempname("cli_spec_")
     Dir.mkdir(directory)
     begin
-      Dir.cd(directory) { yield File.realpath(directory) }
+      restoring_signals { Dir.cd(directory) { yield File.realpath(directory) } }
     ensure
       Log.setup_from_env(default_level: :none)
       FileUtils.rm_rf(directory)
@@ -58,25 +69,28 @@ module CliSpec
     end
   end
 
-  def self.run(*arguments) : Result
-    io = IO::Memory.new
-    code = CRE::Cli.dispatch(arguments.map(&.to_s).to_a, io)
-    Result.new(code, io.to_s)
+  def self.run(*arguments, output : IO = IO::Memory.new) : Result
+    run(arguments.map(&.to_s).to_a, output: output)
   end
 
-  def self.run_until(signal : Signal, *arguments, & : ->) : Result?
-    signal.trap { }
-    finished = Channel(Result).new(1)
-    spawn { finished.send(run(*arguments)) }
-    begin
-      yield
-    rescue ex
-      end_with(signal, finished)
-      raise ex
+  def self.run(arguments : Array(String), *, output : IO = IO::Memory.new) : Result
+    errors = IO::Memory.new
+    code = CRE::Cli.dispatch(arguments, output, errors)
+    Result.new(code, output.to_s, errors.to_s)
+  end
+
+  def self.run_until(signal : Signal, *arguments, output : IO::Memory = IO::Memory.new, & : IO::Memory ->) : Result?
+    restoring_signals do
+      CRE::Cli::StopSignal.new
+      finished = Channel(Result).new(1)
+      spawn { finished.send(run(*arguments, output: output)) }
+      begin
+        yield output
+      ensure
+        result = end_with(signal, finished)
+      end
+      result
     end
-    end_with(signal, finished)
-  ensure
-    signal.reset
   end
 
   private def self.end_with(signal : Signal, finished : Channel(Result)) : Result?
@@ -87,9 +101,32 @@ module CliSpec
       Process.signal(signal, Process.pid)
     end
     select
-    when result = finished.receive then result
-    when timeout(5.seconds) then nil
+    when result = finished.receive
+    when timeout(DaemonSpec::PATIENCE)
     end
+    await_default_effect
+    result
+  end
+
+  def self.restoring_signals(& : -> T) : T forall T
+    handlers = {Signal::INT, Signal::TERM, Signal::HUP}.map { |signal| {signal, signal.trap_handler?} }
+    begin
+      yield
+    ensure
+      handlers.each do |signal, handler|
+        signal.reset
+        signal.trap(&handler) if handler
+      end
+    end
+  end
+
+  def self.await_default_effect : Nil
+    DaemonSpec.wait_until { CRE::Cli::StopSignal::REPEATABLE.all? { |signal| default_effect?(signal) } }
+  end
+
+  def self.default_effect?(signal : Signal) : Bool
+    LibC.sigaction(signal, nil, out action)
+    action.sa_sigaction.pointer == LibC::SIG_DFL.pointer
   end
 
   def self.with_database(path : String = "cre.db", & : CRE::Persistence::Sqlite::SqlitePersistence ->) : Nil
@@ -98,6 +135,16 @@ module CliSpec
     yield persist
   ensure
     persist.try(&.close)
+  end
+
+  def self.create_database_at(step : Int32, path : String = "cre.db") : Nil
+    DB.connect("sqlite3:#{path}") do |db|
+      db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+      CRE::Persistence::Sqlite::Migrations::MIGRATIONS.select(&.version.<=(step)).each do |migration|
+        migration.statements.each { |statement| db.exec(statement) }
+        db.exec("INSERT INTO schema_migrations (version) VALUES (?)", migration.version)
+      end
+    end
   end
 
   def self.write_audit_log(path : String = "cre.db", entries : Int32 = 3, signer : CRE::Audit::Signing::Ed25519Signer = self.signer) : Nil

@@ -9,7 +9,8 @@
 # keys have to come from outside, because whoever forges a bundle also chooses
 # the key in it. The manifest needs the key of the last batch or a later one,
 # since nothing else vouches for the entries behind that batch. Exit code 2
-# means that a check failed or that the file cannot be read.
+# means that a check failed or that the file cannot be read, and 64 that there
+# is no such file.
 #
 # Connects to:
 #   batch_chain.cr - checks the batches and says which keys still count
@@ -22,6 +23,7 @@ require "base64"
 require "compress/zip"
 require "json"
 require "openssl/digest"
+require "../arguments"
 require "../bootstrap"
 require "../../audit/batch_chain"
 require "../../audit/canonical"
@@ -40,30 +42,16 @@ module CRE::Cli::Commands
     BATCHES    = "audit_batches.json"
 
     def execute(argv : Array(String), io : IO) : Int32
-      _help_requested = false
-      bundle_path = nil
       public_key_path = nil
       integrity_only = false
-
-      OptionParser.parse(argv) do |parser|
-        parser.banner = USAGE
+      wanted = Arguments.parse(argv, io, USAGE, "<evidence.zip>") do |parser|
         parser.on("--public-key=PATH", "the exporter's public keys, as 'cre audit public-key' prints them, one per line, oldest first (default: $#{Bootstrap::PUBLIC_KEY_VAR})") { |p| public_key_path = p }
         parser.on("--integrity-only", "check that the bundle is consistent, not who made it") { integrity_only = true }
-        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
-        parser.unknown_args { |args| bundle_path = args.first? }
       end
-      return 0 if _help_requested
+      return 0 unless wanted
 
-      if bundle_path.nil?
-        io.puts USAGE
-        return 64
-      end
-      bundle = bundle_path.not_nil!
-
-      unless File.exists?(bundle)
-        io.puts "bundle not found: #{bundle}"
-        return 2
-      end
+      bundle = argv.first
+      raise UsageError.new("bundle not found: #{bundle}") unless File.exists?(bundle)
 
       verifiers = Bootstrap.audit_verifiers(public_key_path)
       if verifiers.empty? && (own = Bootstrap.signer)

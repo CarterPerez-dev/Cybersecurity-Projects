@@ -75,9 +75,9 @@ describe CRE::Aws::SecretsManagerClient do
     end
   end
 
-  it "respects custom endpoint (LocalStack)" do
-    WebMock.stub(:post, "http://localstack-test/")
-      .with(headers: {"X-Amz-Target" => "secretsmanager.PutSecretValue"})
+  it "respects custom endpoint (LocalStack), its port included" do
+    WebMock.stub(:post, "http://localstack-test:4566/")
+      .with(headers: {"X-Amz-Target" => "secretsmanager.PutSecretValue", "Host" => "localstack-test:4566"})
       .to_return(body: %({"VersionId":"local-v1"}))
 
     client = CRE::Aws::SecretsManagerClient.new(

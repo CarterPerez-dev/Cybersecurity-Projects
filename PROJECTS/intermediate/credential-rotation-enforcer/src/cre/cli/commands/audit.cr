@@ -7,8 +7,10 @@
 # verify checks the hash chain and the HMAC ratchet. With a public key it also
 # checks the signed batches and prints how far they reach, because entries cut
 # off the end leave no trace: only a copy of that line, kept outside the
-# database, can show later that the log once went further. The exit code is 2
-# when a check fails, and for an empty log unless --allow-empty is given.
+# database, can show later that the log once went further. Everything is printed
+# at the end, because the log is read again if the database has changed
+# meanwhile. The exit code is 2 when a check fails, and for an empty log unless
+# --allow-empty is given.
 #
 # Connects to:
 #   audit_log.cr - has the checks
@@ -18,6 +20,7 @@
 
 require "../../audit/audit_log"
 require "../../audit/signing"
+require "../arguments"
 require "../bootstrap"
 
 module CRE::Cli::Commands
@@ -44,65 +47,76 @@ module CRE::Cli::Commands
       sub = argv.shift?
       case sub
       when "verify"     then verify(argv, io)
-      when "public-key" then print_public_key(io)
+      when "public-key" then print_public_key(argv, io)
       when nil, "--help", "-h"
         io.puts USAGE
         0
       else
-        io.puts "unknown audit subcommand: #{sub}"
-        64
+        raise UsageError.new("unknown audit subcommand: #{sub}\n#{USAGE}")
       end
     end
 
     private def verify(argv : Array(String), io : IO) : Int32
-      _help_requested = false
       db_flag = nil
       public_key_path = nil
       allow_empty = false
-
-      OptionParser.parse(argv) do |parser|
-        parser.banner = "Usage: cre audit verify [options]"
+      wanted = Arguments.parse(argv, io, "Usage: cre audit verify [options]") do |parser|
         parser.on("--db=URL", Bootstrap::DB_OPTION_HELP) { |u| db_flag = u }
         parser.on("--public-key=PATH", "Ed25519 public keys (32 bytes hex) that signed the batches, one per line, oldest first") { |p| public_key_path = p }
         parser.on("--allow-empty", "accept a log that has no entries") { allow_empty = true }
-        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
-      return 0 if _help_requested
+      return 0 unless wanted
 
       hmac_key = Bootstrap.require_hmac_key
       previous_keys = Bootstrap.previous_hmac_keys
       verifiers = Bootstrap.audit_verifiers(public_key_path)
 
-      Bootstrap.with_existing_database(db_flag) do |persist|
-        entries = persist.audit.count
-        if entries == 0 && !allow_empty
-          io.puts "audit log is empty, so nothing was verified (pass --allow-empty if that is expected)"
-          return 2
-        end
+      code, findings = Bootstrap.with_existing_database(db_flag) do |persist|
+        text = IO::Memory.new
+        {verify_log(persist, hmac_key, previous_keys, verifiers, allow_empty, text), text.to_s}
+      end
+      io.print findings
+      code
+    end
 
-        log = CRE::Audit::AuditLog.new(persist, hmac_key)
-        results = [
-          report(io, "hash chain", log.verify_hash_chain),
-          report(io, "HMAC ratchet", log.verify_hmac_ratchet(hmac_key, previous_keys)),
-        ]
-        if verifiers.empty?
-          io.puts "  Merkle batches: not checked (no public key supplied)"
-        else
-          problem = log.batch_problem(verifiers)
-          results << report(io, "Merkle batches", problem.nil?, problem || last_seal(persist))
-        end
+    private def verify_log(
+      persist : CRE::Persistence::Persistence,
+      hmac_key : Bytes,
+      previous_keys : Array(Bytes),
+      verifiers : Array(CRE::Audit::Signing::Ed25519Verifier),
+      allow_empty : Bool,
+      io : IO,
+    ) : Int32
+      entries = persist.audit.count
+      if entries == 0 && !allow_empty
+        io.puts "audit log is empty, so nothing was verified (pass --allow-empty if that is expected)"
+        return 2
+      end
 
-        if results.all?
-          io.puts "audit chain valid: #{entries} entries"
-          0
-        else
-          io.puts "audit chain BROKEN: verification failed"
-          2
-        end
+      log = CRE::Audit::AuditLog.new(persist, hmac_key)
+      results = [
+        report(io, "hash chain", log.verify_hash_chain),
+        report(io, "HMAC ratchet", log.verify_hmac_ratchet(hmac_key, previous_keys)),
+      ]
+      if verifiers.empty?
+        io.puts "  Merkle batches: not checked (no public key supplied)"
+      else
+        problem = log.batch_problem(verifiers)
+        results << report(io, "Merkle batches", problem.nil?, problem || last_seal(persist))
+      end
+
+      if results.all?
+        io.puts "audit chain valid: #{entries} entries"
+        0
+      else
+        io.puts "audit chain BROKEN: verification failed"
+        2
       end
     end
 
-    private def print_public_key(io : IO) : Int32
+    private def print_public_key(argv : Array(String), io : IO) : Int32
+      return 0 unless Arguments.parse(argv, io, "Usage: cre audit public-key")
+
       signer = Bootstrap.signer
       raise Bootstrap::ConfigError.new("#{Bootstrap::SIGNING_KEY_VAR} is not set") if signer.nil?
       io.puts signer.public_key.hexstring

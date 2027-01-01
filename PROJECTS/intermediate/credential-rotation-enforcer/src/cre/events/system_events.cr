@@ -6,11 +6,12 @@
 #
 # ShutdownRequested stops nothing. Engine#drain publishes it behind everything
 # else, and once the audit subscriber receives it, all earlier events have been
-# written to the audit log.
+# written to the audit log. An alert is recorded already if the audit subscriber
+# raises it itself, about something that a crash has kept out of the log.
 #
 # Key exports:
 #   AlertRaised, Severity - something that an operator should know
-#   SchedulerTick - time to compare all credentials with the policies
+#   SchedulerTick - time to look at all credentials and all open rotations
 #   AuditBatchSealed - a new signed batch, which is recorded as well
 #
 # Connects to:
@@ -31,8 +32,9 @@ module CRE::Events
   class AlertRaised < Event
     getter severity : Severity
     getter message : String
+    getter? recorded : Bool
 
-    def initialize(@severity : Severity, @message : String, @channels : Array(Policy::Channel) = [] of Policy::Channel)
+    def initialize(@severity : Severity, @message : String, @channels : Array(Policy::Channel) = [] of Policy::Channel, @recorded : Bool = false)
       super()
     end
   end

@@ -6,16 +6,18 @@
 //
 // A scan can take minutes. useCreateScan remembers the token it was started
 // with. If the store has another one or none when the answer comes, it shows
-// neither a toast nor the results.
+// neither a toast nor the results. The list is loaded again after every attempt
+// to delete a scan, also a failed one, which may be gone in another tab.
 //
 // Key exports:
 //   useGetScans, useGetScan - the list, and one scan
 //   useCreateScan - starts a scan, then opens its results
-//   useDeleteScan - deletes one, no page uses it yet
+//   useDeleteScan - deletes one, and its results from the cache
 //
 // Connects to:
-//   ScansList.tsx, ScanResultsPage.tsx, NewScanForm.tsx - use them
+//   ScansList.tsx, ScanResultsPage.tsx, NewScanForm.tsx, DeleteScan.tsx - use them
 //   scanService.ts, guards.ts - send the requests, and check the answers
+//   queryClient.ts - how long what was loaded counts as fresh
 //   authStore.ts, scanSummary.ts - have the token, and the text of a warning
 // ===========================
 
@@ -56,8 +58,6 @@ export const useGetScans = (): UseQueryResult<GetScansResponse, AxiosError> => {
       }
       return response
     },
-    staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 10,
   })
 }
 
@@ -73,8 +73,6 @@ export const useGetScan = (
       }
       return response
     },
-    staleTime: 1000 * 60 * 5,
-    gcTime: 1000 * 60 * 10,
   })
 }
 
@@ -137,13 +135,14 @@ export const useDeleteScan = (): UseMutationResult<
       await scanMutations.deleteScan(id)
       return undefined
     },
-    onSuccess: (): void => {
-      void queryClient.invalidateQueries({
-        queryKey: scanQueryKeys.lists(),
-      })
-
+    onSuccess: (_nothing, id): void => {
+      queryClient.removeQueries({ queryKey: scanQueryKeys.detail(id) })
       toast.success('Scan deleted successfully!')
     },
     onError: createApiErrorHandler(SCAN_ERROR_CONTEXTS.DELETE_SCAN),
+    onSettled: (): Promise<void> =>
+      queryClient.invalidateQueries({
+        queryKey: scanQueryKeys.lists(),
+      }),
   })
 }

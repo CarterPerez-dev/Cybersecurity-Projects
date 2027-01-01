@@ -20,7 +20,7 @@ Lint/NotNil:
 
 Style/VerboseBlock:
   Excluded:
-    - policies/*
+    - policies/**/*
 
 Metrics/CyclomaticComplexity:
   MaxComplexity: 20

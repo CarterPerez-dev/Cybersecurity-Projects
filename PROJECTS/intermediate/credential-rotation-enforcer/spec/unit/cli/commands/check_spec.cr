@@ -9,18 +9,21 @@
 # Tests:
 #   An overdue credential is found, in whatever way the database is named
 #   A missing or foreign database ends with 78 and stays as it is
+#   So does one that does not answer, and a result that cannot be written
 #   A binary without policies ends with 78 as well
 #   Two policies, or a match block that raises, fail at any age
 #   A row that cannot be read fails and is named
-#   Log lines go to stderr, because stdout carries the JSON
+#   Log lines and errors go to stderr, because stdout carries the JSON
 #
 # Connects to:
 #   check.cr - the code under test
 #   cli.cr (support) - runs cre in an empty folder
+#   full_disk.cr - makes the write of the result fail
 # ===================
 
 require "../../../spec_helper"
 require "../../../support/cli"
+require "../../../support/full_disk"
 require "../../../../src/cre/policy/builder"
 
 private def register_policy(name : String = "rotate-monthly", max_age : Time::Span = 30.days, &matcher : CRE::Domain::Credential -> Bool)
@@ -87,8 +90,34 @@ describe CRE::Cli::Commands::Check do
     CliSpec.workspace do |directory|
       result = CliSpec.run("check", "--db=sqlite:missing.db")
       result.code.should eq 78
-      result.output.should contain "missing.db"
+      result.errors.should contain "missing.db"
       Dir.children(directory).should be_empty
+    end
+  end
+
+  {
+    "a Postgres server that does not answer" => {"postgres://cre:hunter2@/cre?host=/nonexistent.sock", "No such file or directory"},
+    "a file that is no database"             => {"notes.txt", "file is not a database"},
+  }.each do |trouble, (target, reason)|
+    it "tells #{trouble} from a violation, and keeps its JSON output free of the error" do
+      CliSpec.workspace do
+        File.write("notes.txt", "this is a text and no database")
+        result = CliSpec.run("check", "--db=#{target}", "--output=json")
+        result.code.should eq 78
+        result.errors.should contain reason
+        result.errors.should_not contain "hunter2"
+        result.output.should be_empty
+      end
+    end
+  end
+
+  it "does not pass for a check without violations when its result cannot be written" do
+    CliSpec.workspace do
+      seed(1.day)
+      File.open("violations.json", "w") do |file|
+        file.flush_on_newline = STDOUT.flush_on_newline?
+        FullDisk.simulate { CliSpec.run("check", "--output=json", output: file) }.code.should eq 78
+      end
     end
   end
 
@@ -97,7 +126,7 @@ describe CRE::Cli::Commands::Check do
       DB.open("sqlite3:notes.db", &.exec("CREATE TABLE notes (text TEXT)"))
       result = CliSpec.run("check", "--db=notes.db")
       result.code.should eq 78
-      result.output.should contain "notes.db"
+      result.errors.should contain "notes.db"
       tables = DB.open("sqlite3:notes.db", &.query_all("SELECT name FROM sqlite_master", as: String))
       tables.should eq ["notes"]
     end
@@ -109,7 +138,7 @@ describe CRE::Cli::Commands::Check do
       seed_overdue
       result = CliSpec.run("check")
       result.code.should eq 78
-      result.output.should contain "policies/"
+      result.errors.should contain "policies/"
     end
   end
 

@@ -20,13 +20,15 @@ require "../../../src/cre/notifiers/log_notifier"
 require "../../../src/cre/events/credential_events"
 
 private def log_of(events : Array(CRE::Events::Event)) : Log::EntriesChecker
-  Log.capture("cre.notifier") do
+  Log.capture("cre.notifier") do |logged|
     bus = CRE::Engine::EventBus.new
     notifier = CRE::Notifiers::LogNotifier.new(bus)
     notifier.start
     bus.run
     events.each { |event| bus.publish event }
-    sleep DaemonSpec::TICK
+    bus.publish CRE::Events::AlertRaised.new(:info, "the last one")
+    DaemonSpec.wait_until { logged.@entries.last?.try(&.data[:text]?) == "the last one" }
+    logged.@entries.pop
     notifier.stop
     bus.stop
   end

@@ -88,11 +88,6 @@ module CRE::Tui
       @state
     end
 
-    def force_render : Nil
-      Renderer.new(@state, @io, @use_color).render
-      @last_render = Time.utc
-    end
-
     private def surviving_errors(&) : Nil
       yield
     rescue ex

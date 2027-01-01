@@ -7,7 +7,7 @@
 # Tests:
 #   A plaintext comes back with the same key and the same AAD
 #   Another AAD or a changed ciphertext is an error
-#   A key that does not have 32 bytes is refused
+#   A key, a nonce or a tag of another size is refused
 #
 # Connects to:
 #   aead.cr - the code under test
@@ -57,5 +57,14 @@ describe CRE::Crypto::Aead do
     expect_raises(ArgumentError) do
       CRE::Crypto::Aead.encrypt("x".to_slice, bad_key, "a".to_slice)
     end
+  end
+
+  it "does not read behind the end of a nonce or a tag that is too short" do
+    key = CRE::Crypto::Random.bytes(32)
+    aad = "x".to_slice
+    ct, nonce, tag = CRE::Crypto::Aead.encrypt("secret".to_slice, key, aad)
+
+    expect_raises(ArgumentError, "nonce must be 12 bytes, not 4") { CRE::Crypto::Aead.decrypt(ct, key, aad, nonce[0, 4], tag) }
+    expect_raises(ArgumentError, "tag must be 16 bytes, not 4") { CRE::Crypto::Aead.decrypt(ct, key, aad, nonce, tag[0, 4]) }
   end
 end

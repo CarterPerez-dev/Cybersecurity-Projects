@@ -9,10 +9,11 @@
 # controls differently.
 #
 # Key exports:
-#   ControlMapping - for returns the table of a framework by its name
+#   ControlMapping - for returns the table of a framework, frameworks the names
 #
 # Connects to:
 #   bundle.cr - writes the table of the chosen framework into a bundle
+#   export.cr - takes only these names for --framework
 # ===================
 
 module CRE::Compliance
@@ -52,19 +53,14 @@ module CRE::Compliance
       "audit.batch.sealed" => ["164.312(b)"],
     }
 
+    BY_FRAMEWORK = {"soc2" => SOC2, "pci_dss" => PCI_DSS, "iso27001" => ISO27001, "hipaa" => HIPAA}
+
     def self.for(framework : String) : Hash(String, Array(String))
-      case framework.downcase
-      when "soc2"     then SOC2
-      when "pci_dss"  then PCI_DSS
-      when "iso27001" then ISO27001
-      when "hipaa"    then HIPAA
-      else
-        raise ArgumentError.new("unknown framework: #{framework} (valid: soc2, pci_dss, iso27001, hipaa)")
-      end
+      BY_FRAMEWORK[framework]? || raise ArgumentError.new("unknown framework: #{framework} (valid: #{frameworks.join(", ")})")
     end
 
     def self.frameworks : Array(String)
-      %w[soc2 pci_dss iso27001 hipaa]
+      BY_FRAMEWORK.keys
     end
   end
 end

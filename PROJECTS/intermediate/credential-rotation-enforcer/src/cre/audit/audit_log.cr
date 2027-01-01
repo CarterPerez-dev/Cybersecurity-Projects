@@ -6,11 +6,14 @@
 #
 # append links an entry to the one before by hash and signs that hash with the
 # HMAC ratchet. It reads both positions from the stored entries while it holds
-# the log, because another process may have appended in the meantime. The hash
-# chain shows an entry that was changed or taken out of the middle, the ratchet
-# shows hashes that somebody recomputed without the seed, and the signed batches
-# need only a public key to check. Seeds and public keys that were replaced
-# have to be passed in the order in which they were used.
+# the log, because another process may have appended in the meantime. Whoever
+# can add rows also chooses the key version in them, so append believes only one
+# that a log of this length can have reached. An entry is dated with the time of
+# its event, which may have waited. The hash chain shows an entry that was
+# changed or taken out of the middle, the ratchet shows hashes that somebody
+# recomputed without the seed, and the signed batches need only a public key to
+# check. Seeds and public keys that were replaced have to be passed in the order
+# in which they were used.
 #
 # Key exports:
 #   AuditLog - append, verify_hash_chain, verify_hmac_ratchet, batch_problem
@@ -40,6 +43,8 @@ module CRE::Audit
     RATCHET_EVERY     = 1024
 
     @seed : Bytes
+    @key : Bytes
+    @key_version : Int32
 
     def initialize(
       @persistence : Persistence::Persistence,
@@ -49,12 +54,14 @@ module CRE::Audit
     )
       raise ArgumentError.new("seed key must be 32 bytes") unless seed.size == 32
       @seed = seed.dup
+      @key = @seed
+      @key_version = FIRST_KEY_VERSION
     end
 
-    def append(event_type : String, actor : String, target_id : UUID?, payload : Hash) : Persistence::AuditEntry
+    def append(event_type : String, actor : String, target_id : UUID?, payload : Hash, occurred_at : Time = Time.utc) : Persistence::AuditEntry
+      occurred_at = as_stored(occurred_at)
       @persistence.audit.exclusively do |audit|
         event_id = UUID.random
-        occurred_at = now
         record = Canonical.build(event_id, occurred_at, event_type, actor, target_id, payload)
         prev_hash = audit.latest_hash
         content_hash = HashChain.next_hash(prev_hash, record.to_slice)
@@ -110,23 +117,27 @@ module CRE::Audit
       problem
     end
 
-    def ratchet_version : Int32
-      @persistence.audit.newest.try(&.hmac_key_version) || @hmac_version
-    end
-
-    private def now : Time
-      time = Time.utc
+    private def as_stored(time : Time) : Time
       time - (time.nanosecond % 1000).nanoseconds
     end
 
     private def ratchet_after(audit : Persistence::AuditRepo) : HmacRatchet
       if newest = audit.newest
         version = newest.hmac_key_version
-        ratchet = HmacRatchet.resume(@seed, version, audit.rows_under_key(version), @ratchet_every)
-        return ratchet if ratchet.accepts?(version, newest.content_hash, newest.hmac)
+        if key = key_at(version, audit)
+          ratchet = HmacRatchet.new(key, version, @ratchet_every, audit.rows_under_key(version))
+          return ratchet if ratchet.accepts?(version, newest.content_hash, newest.hmac)
+        end
         Log.warn { "the newest entry does not verify under the current HMAC key, so a new ratchet starts; the key it replaces is needed to verify the older entries" }
       end
       HmacRatchet.new(@seed, @hmac_version, @ratchet_every)
+    end
+
+    private def key_at(version : Int32, audit : Persistence::AuditRepo) : Bytes?
+      return @key if version == @key_version
+      return if version < FIRST_KEY_VERSION || (version - FIRST_KEY_VERSION).to_i64 * @ratchet_every > audit.count
+      @key_version = version
+      @key = HmacRatchet.key_at(version, @seed)
     end
 
     private def start_over(seeds : Array(Bytes), entry : Persistence::AuditEntry) : HmacRatchet?

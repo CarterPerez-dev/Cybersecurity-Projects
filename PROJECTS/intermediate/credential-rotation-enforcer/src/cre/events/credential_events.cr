@@ -8,7 +8,8 @@
 # learn from nothing else who asked for it and which notifiers may report it.
 # Leaving it out is no error: the event then counts as one of cre itself and
 # goes to every notifier. anchor is the rotation_anchor that a policy saw when
-# it asked, and nil in the request of a person.
+# it asked, and nil in the request of a person. Only the two events that end a
+# rotation take a time, because they may be recorded long after it.
 #
 # Key exports:
 #   Origin - who asked for a rotation, and which channels may report it
@@ -19,6 +20,7 @@
 #   rotation_orchestrator.cr - publishes the events of a rotation
 #   evaluator.cr, telegram_bot.cr - publish the requests
 #   rotation_worker.cr - compares anchor before it rotates
+#   audit_subscriber.cr - records the end of a rotation, if need be later
 # ===================
 
 require "uuid"
@@ -102,7 +104,7 @@ module CRE::Events
   end
 
   class RotationCompleted < RotationEvent
-    def initialize(credential_id : UUID, rotation_id : UUID, origin : Origin = Origin.new)
+    def initialize(credential_id : UUID, rotation_id : UUID, origin : Origin = Origin.new, @occurred_at : Time = Time.utc)
       super(credential_id, rotation_id, origin)
     end
   end
@@ -110,7 +112,7 @@ module CRE::Events
   class RotationFailed < RotationEvent
     getter reason : String
 
-    def initialize(credential_id : UUID, rotation_id : UUID, @reason : String, origin : Origin = Origin.new)
+    def initialize(credential_id : UUID, rotation_id : UUID, @reason : String, origin : Origin = Origin.new, @occurred_at : Time = Time.utc)
       super(credential_id, rotation_id, origin)
     end
   end

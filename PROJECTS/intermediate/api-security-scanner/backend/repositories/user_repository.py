@@ -5,25 +5,23 @@ user_repository.py
 User repository for database operations
 
 create_user() raises IntegrityError for an address that is taken, and the
-caller has to roll back. No route leads to get_all_active(),
-update_active_status(), or delete(), so an account can only be turned off in
-the database or from a Python shell.
+caller has to roll back. No route leads to update_active_status() and
+delete(). They are for whoever runs the stack, learn/02-ARCHITECTURE.md has
+the command under "Turning an Account Off".
 
 Key exports:
-  UserRepository - find, create, list, turn off, and delete accounts
+  UserRepository - find, create, change, turn off, and delete accounts
 
 Connects to:
   User.py - the model
   auth_service.py - sign-up and login
   dependencies.py - loads the user of a token
-  config.py - DEFAULT_PAGINATION_LIMIT
 """
 
 from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from config import settings
 from models.User import User
 
 
@@ -86,24 +84,31 @@ class UserRepository:
         return user
 
     @staticmethod
-    def get_all_active(db: Session,
-                       skip: int = 0,
-                       limit: int | None = None) -> list[User]:
+    def update_password_hash(
+        db: Session,
+        user_id: int,
+        hashed_password: str,
+        commit: bool = True
+    ) -> User | None:
         """
-        Get all active users with pagination
+        Update the hash of a user's password
 
         Args:
             db: Database session
-            skip: Number of records to skip
-            limit: Maximum number of records to return (DEFAULT_PAGINATION_LIMIT)
+            user_id: User ID
+            hashed_password: Bcrypt hashed password
+            commit: Whether to commit the transaction
 
         Returns:
-            list[User]: List of active users
+            User | None: Updated user or None if not found
         """
-        if limit is None:
-            limit = settings.DEFAULT_PAGINATION_LIMIT
-
-        return db.query(User).filter(User.is_active).offset(skip).limit(limit).all()
+        user = UserRepository.get_by_id(db, user_id)
+        if user:
+            user.hashed_password = hashed_password
+            if commit:
+                db.commit()
+                db.refresh(user)
+        return user
 
     @staticmethod
     def update_active_status(
@@ -135,7 +140,7 @@ class UserRepository:
     @staticmethod
     def delete(db: Session, user_id: int, commit: bool = True) -> bool:
         """
-        Delete a user
+        Delete a user (cascades to scans and their test results)
 
         Args:
             db: Database session

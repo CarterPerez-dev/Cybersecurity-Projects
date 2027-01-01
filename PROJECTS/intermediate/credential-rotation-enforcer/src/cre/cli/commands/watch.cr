@@ -12,11 +12,14 @@
 # Connects to:
 #   daemon.cr - does the work, the same as for 'cre run'
 #   tui.cr, state.cr, snapshotter.cr - draw the screen and keep its numbers
-#   stop_signal.cr - waits for INT or TERM
+#   stop_signal.cr - waits for the signal that ends it
 #   bootstrap.cr - sends the log to the file
+#   best_effort_output.cr - prints what stands around the screen
 #   cli.cr - runs it
 # ===================
 
+require "../arguments"
+require "../best_effort_output"
 require "../bootstrap"
 require "../daemon"
 require "../stop_signal"
@@ -28,33 +31,30 @@ module CRE::Cli::Commands
     LOG_PERMISSIONS  = 0o600
 
     def execute(argv : Array(String), io : IO) : Int32
-      _help_requested = false
       db_flag = nil
-      interval = Bootstrap.tick_seconds
+      interval = nil
       log_path = DEFAULT_LOG_PATH
-
-      OptionParser.parse(argv) do |parser|
-        parser.banner = "Usage: cre watch [options]"
+      wanted = Arguments.parse(argv, io, "Usage: cre watch [options]") do |parser|
         parser.on("--db=URL", Bootstrap::DB_OPTION_HELP) { |u| db_flag = u }
-        parser.on("--interval=SECONDS", "scheduler tick interval") { |i| interval = i.to_i }
+        parser.on("--interval=SECONDS", Bootstrap::INTERVAL_OPTION_HELP) { |i| interval = Arguments.whole_number("--interval", i, from: 1) }
         parser.on("--log=PATH", "file for the log lines, which would spoil the screen (default: ./#{DEFAULT_LOG_PATH})") { |p| log_path = p }
-        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
-      return 0 if _help_requested
+      return 0 unless wanted
 
       log_to(log_path)
-      daemon = Daemon.new(db_flag, interval.seconds, io)
+      daemon = Daemon.new(db_flag, Bootstrap.tick_interval(interval), io)
       state = CRE::Tui::State.new(kek_version: Bootstrap.kek_version)
       snapshotter = CRE::Tui::Snapshotter.new(state, daemon.persistence)
       tui = CRE::Tui::Tui.new(daemon.bus, state, io)
       stop_signal = StopSignal.new
 
+      around_the_screen = BestEffortOutput.new(io)
       daemon.describe
-      io.puts "log: #{log_path}"
+      around_the_screen.puts "log: #{log_path}"
 
       at_exit do |status|
         tui.stop
-        io.puts "cre ended because of an error, see #{log_path}" unless status.zero?
+        around_the_screen.puts "cre ended because of an error, see #{log_path}" unless status.zero?
       end
       tui.start
       begin

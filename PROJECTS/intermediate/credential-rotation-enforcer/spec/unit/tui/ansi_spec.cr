@@ -6,7 +6,6 @@
 #
 # Tests:
 #   A color stands before the text, and a reset behind it
-#   move names the row and the column
 #   strip leaves only the text
 #
 # Connects to:
@@ -22,10 +21,6 @@ describe CRE::Tui::Ansi do
     out.should contain "\e[32m"
     out.should contain "hello"
     out.should end_with "\e[0m"
-  end
-
-  it "move produces a CSI cursor-position sequence" do
-    CRE::Tui::Ansi.move(5, 10).should eq "\e[5;10H"
   end
 
   it "strip removes escape sequences" do

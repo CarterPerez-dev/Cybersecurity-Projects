@@ -1,16 +1,24 @@
+# ©AngelaMos | 2026
 # .pre-commit-config.yaml
+#
+# For a repository that holds this project alone. Inside Cybersecurity-Projects,
+# pre-commit reads the file in the root of the repository. The tools have the
+# versions of backend/uv.lock.
 
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.8
+  - repo: local
     hooks:
-      - id: ruff
-        args: ["backend/"]
+      - id: ruff-check
+        name: Ruff Linting
+        entry: bash -c 'cd backend && uv run --frozen --extra dev ruff check .'
+        language: system
+        types: [python]
+        pass_filenames: false
         always_run: true
 
       - id: mypy-check
         name: MyPy Type Checking
-        entry: bash -c 'cd backend && mypy .'
+        entry: bash -c 'cd backend && uv run --frozen --extra dev mypy .'
         language: system
         types: [python]
         pass_filenames: false
@@ -18,7 +26,7 @@ repos:
 
       - id: pylint-check
         name: PyLint Code Quality
-        entry: bash -c 'cd backend && pylint .'
+        entry: bash -c 'cd backend && uv run --frozen --extra dev pylint .'
         language: system
         types: [python]
         pass_filenames: false

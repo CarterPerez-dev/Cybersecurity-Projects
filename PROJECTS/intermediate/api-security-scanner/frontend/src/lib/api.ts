@@ -6,22 +6,21 @@
 //
 // Every request takes the token from localStorage. After a 401 the stored login
 // is removed and the browser loads /login. Login and sign-up are exempt, as a
-// wrong password is a 401 too. Their paths are written out here and have to
-// follow AUTH_ENDPOINTS. A request may take three minutes, since a scan only
-// answers when its last test is done.
+// wrong password is a 401 too. A request may take three minutes, since a scan
+// only answers when its last test is done.
 //
 // Key exports:
-//   api - get(), post(), put() and delete(), each returns the body alone
+//   api - get(), post() and delete(), each returns the body alone
 //
 // Connects to:
 //   authService.ts, scanService.ts - send all requests through it
 //   authStore.ts - stores the login that is read and removed here
-//   constants.ts - API_BASE_URL and STORAGE_KEYS
+//   constants.ts - API_BASE_URL, AUTH_ENDPOINTS and STORAGE_KEYS
 //   test_deployment.py - compares the timeout with the time limits of all tests
 // ===========================
 
 import axios, { type AxiosError } from 'axios'
-import { API_BASE_URL, STORAGE_KEYS } from '@/config/constants'
+import { API_BASE_URL, AUTH_ENDPOINTS, STORAGE_KEYS } from '@/config/constants'
 
 const axiosInstance = axios.create({
   baseURL: API_BASE_URL,
@@ -50,12 +49,9 @@ axiosInstance.interceptors.response.use(
   },
   (error: AxiosError) => {
     if (error.response?.status === 401) {
-      const requestUrl = error.config?.url ?? ''
-      const isAuthEndpoint =
-        requestUrl.includes('/auth/login') ||
-        requestUrl.includes('/auth/register')
+      const authEndpoints: string[] = Object.values(AUTH_ENDPOINTS)
 
-      if (!isAuthEndpoint) {
+      if (!authEndpoints.includes(error.config?.url ?? '')) {
         localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN)
         localStorage.removeItem(STORAGE_KEYS.USER)
         window.location.href = '/login'
@@ -73,11 +69,6 @@ export const api = {
 
   post: async <T>(url: string, data?: unknown): Promise<T> => {
     const response = await axiosInstance.post<T>(url, data)
-    return response.data
-  },
-
-  put: async <T>(url: string, data?: unknown): Promise<T> => {
-    const response = await axiosInstance.put<T>(url, data)
     return response.data
   },
 

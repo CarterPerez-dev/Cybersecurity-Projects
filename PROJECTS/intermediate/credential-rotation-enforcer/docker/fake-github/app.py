@@ -5,63 +5,114 @@ app.py
 Emulator of an API that creates and deletes personal access tokens
 
 GitHub has no API that creates them, so the GitHub rotator of cre only
-runs against this one. The tokens are kept in memory and are gone after
-a restart. /user accepts any bearer token, so the verify step of the
-rotator does not notice a wrong one here.
+runs against this one. The verify step of the rotator asks /user whether
+the new token works. So /user answers only to a token that was issued
+here and not deleted since. Anybody may create and delete tokens. They
+are kept in memory and are gone after a restart. All of it comes with
+Python, so the container has nothing to install. The specs run it with
+the python3 of the developer, which has to be 3.10 or newer.
 
 Key exports:
-  app - the Flask application, on port 7000 of its container
+  Api - the answers, one method for each HTTP method
+  HOST, PORT - where it listens, from the environment or 0.0.0.0:7000
 
 Connects to:
   docker-compose.yml - runs it as the service fake-github
   client.cr (github) - sends the requests
-  fake_github.cr - has the same endpoints for the specs of cre
+  fake_github.cr - gives the specs of cre the same answers
+  fake_github_spec.cr - compares the two
 """
 
-from flask import Flask, jsonify, request
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
 
-app = Flask(__name__)
-TOKENS: dict[int, dict] = {}
-NEXT_ID = 100000
+HOST = os.environ.get("HOST", "0.0.0.0")
+PORT = int(os.environ.get("PORT", "7000"))
+
+TOKENS_PATH = "/user/personal-access-tokens"
+FIRST_ID = 100_000
+
+next_ids = count(FIRST_ID)
+live_tokens: dict[int, str] = {}
 
 
-@app.route("/user", methods=["GET"])
-def user():
+class Api(BaseHTTPRequestHandler):
     """
-    Say who the caller is, whatever bearer token it sends
+    Answers the requests of cre and of the health check
     """
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return jsonify({"message": "Bad credentials"}), 401
-    return jsonify({"login": "fake-bot", "id": 1})
 
+    protocol_version = "HTTP/1.1"
 
-@app.route("/user/personal-access-tokens", methods=["POST"])
-def create_pat():
-    """
-    Create a token and answer with its id, its value and a fixed end date
-    """
-    global NEXT_ID
-    body = request.get_json() or {}
-    pat_id = NEXT_ID
-    NEXT_ID += 1
-    TOKENS[pat_id] = body
-    return jsonify({
-        "id": pat_id,
-        "token": f"ghp_fake_{pat_id}",
-        "expires_at": "2026-12-31T00:00:00Z",
-    })
+    def do_GET(self) -> None:
+        """
+        Answer everybody at /, and the owner of a live token at /user
+        """
+        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+        if self.path == "/":
+            self.answer(HTTPStatus.OK, {"current_user_url": "/user"})
+        elif self.path != "/user":
+            self.answer(HTTPStatus.NOT_FOUND, {"message": "Not Found"})
+        elif scheme == "Bearer" and token in live_tokens.values():
+            self.answer(HTTPStatus.OK, {"login": "fake-bot", "id": 1})
+        else:
+            self.answer(HTTPStatus.UNAUTHORIZED, {"message": "Bad credentials"})
 
+    def do_POST(self) -> None:
+        """
+        Issue a token that ends after as many days as the caller asks for
+        """
+        if self.path != TOKENS_PATH:
+            self.answer(HTTPStatus.NOT_FOUND, {"message": "Not Found"})
+            return
 
-@app.route("/user/personal-access-tokens/<int:pat_id>", methods=["DELETE"])
-def delete_pat(pat_id):
-    """
-    Delete a token, or answer 404 if there is none with this id
-    """
-    if TOKENS.pop(pat_id, None) is None:
-        return jsonify({"message": "Not Found"}), 404
-    return "", 204
+        size = int(self.headers["Content-Length"])
+        wanted = json.loads(self.rfile.read(size))
+        days = timedelta(days=wanted["expires_in_days"])
+        end = datetime.now(timezone.utc) + days
+        token_id = next(next_ids)
+        live_tokens[token_id] = f"ghp_fake_{token_id}"
+        self.answer(
+            HTTPStatus.CREATED,
+            {
+                "id": token_id,
+                "token": live_tokens[token_id],
+                "expires_at": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+        )
+
+    def do_DELETE(self) -> None:
+        """
+        Delete a token, or answer 404 if there is none with this id
+        """
+        parent, _, token_id = self.path.rpartition("/")
+        known = parent == TOKENS_PATH and token_id.isdecimal()
+        if known and live_tokens.pop(int(token_id), None):
+            self.answer(HTTPStatus.NO_CONTENT)
+        else:
+            self.answer(HTTPStatus.NOT_FOUND, {"message": "Not Found"})
+
+    def answer(
+        self,
+        status: HTTPStatus,
+        body: dict[str, str | int] | None = None,
+    ) -> None:
+        """
+        Send the status, and the body as JSON if there is one
+        """
+        content = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        if content:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=7000)
+    server = ThreadingHTTPServer((HOST, PORT), Api)
+    print(f"listening on {HOST}:{server.server_port}", flush=True)
+    server.serve_forever()

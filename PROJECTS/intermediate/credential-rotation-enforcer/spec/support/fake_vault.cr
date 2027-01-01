@@ -11,6 +11,7 @@
 # Key exports:
 #   FakeVault - issued and revoked list the leases, lease names one by number
 #   protected_leases - leases whose revocation is refused with 403
+#   may_renew - false for a token that is not allowed to renew a lease
 #   FakeVault.credential - a credential for the role
 #
 # Connects to:
@@ -30,6 +31,7 @@ class FakeVault
   property on_issue : -> Nil = -> { }
   property on_revoke : String -> Nil = ->(_lease_id : String) { }
   getter protected_leases = [] of String
+  property? may_renew = true
 
   def initialize
     WebMock.stub(:get, "#{ADDRESS}/v1/#{ROLE_PATH}").to_return do |_request|
@@ -41,6 +43,7 @@ class FakeVault
       })
     end
     WebMock.stub(:put, "#{ADDRESS}/v1/sys/leases/renew").to_return do |request|
+      next respond(403, {errors: ["permission denied"]}) unless @may_renew
       live = @issued.includes?(lease_id(request)) && !@revoked.includes?(lease_id(request))
       live ? respond(200, {lease_duration: 3600}) : respond(400, {errors: ["lease not found"]})
     end

@@ -21,6 +21,7 @@
 
 require "./policy"
 require "../domain/credential"
+require "../explain"
 
 module CRE::Policy
   record Finding, kind : Kind, credential : Domain::Credential, policies : Array(Policy), reason : String do
@@ -39,7 +40,7 @@ module CRE::Policy
       matching = policies.select do |policy|
         policy.matches?(c)
       rescue ex
-        return new(:matcher_error, c, [policy], "policy '#{policy.name}' cannot be applied: #{ex.message}")
+        return new(:matcher_error, c, [policy], "policy '#{policy.name}' cannot be applied: #{CRE.explain(ex)}")
       end
       return if matching.empty?
 

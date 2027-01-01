@@ -4,8 +4,9 @@
 #
 # Audit repo that never answers, as if its table were locked for good
 #
-# exclusively sleeps for ever, so every append and every seal waits. This file
-# also gives SqlitePersistence a setter with which a spec puts the repo in.
+# exclusively sleeps for ever, so every append and every seal waits, and waiting
+# counts them. This file also gives SqlitePersistence a setter with which a spec
+# puts the repo in.
 #
 # Connects to:
 #   audit_repo.cr (sqlite) - the class that it extends
@@ -15,7 +16,10 @@
 require "../../src/cre/persistence/sqlite/sqlite_persistence"
 
 class StuckAuditRepo < CRE::Persistence::Sqlite::AuditRepo
+  getter waiting = 0
+
   def exclusively(& : CRE::Persistence::Sqlite::AuditRepo -> T) : T forall T
+    @waiting += 1
     sleep
     super { |audit| yield audit }
   end

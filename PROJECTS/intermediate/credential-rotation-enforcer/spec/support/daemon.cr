@@ -6,13 +6,20 @@
 #
 # run puts an engine, a worker, an evaluator and a scheduler with a tick of 50
 # milliseconds on one database, and stops them when its block ends. Telegram,
-# the TUI and the batch sealer are not part of it.
+# the TUI and the batch sealer are not part of it. The bus keeps the order of
+# the events, so when a Marker comes out of it, every event from before has been
+# handed over. Nobody has to guess how long that takes.
 #
 # Key exports:
 #   DaemonSpec.run - gives its block the event bus
 #   DaemonSpec.database, credential, policy - what the daemon works on
-#   DaemonSpec.wait_until - fails if its block is not true within 5 seconds
-#   DaemonSpec::TICK - that interval
+#   DaemonSpec.wait_until - fails if its block is not true after PATIENCE
+#   DaemonSpec.wait_for - the next event of a class, with the same limit
+#   DaemonSpec.settle - waits until every subscriber has its events
+#   DaemonSpec.published - all events that one subscriber got until now
+#   DaemonSpec.pass_ticks - waits for some more ticks of the scheduler
+#   DaemonSpec.stop - stops a worker, and fails if that takes too long
+#   EventBus#full? - whether the next publish would have to wait
 #
 # Connects to:
 #   engine.cr, rotation_worker.cr, evaluator.cr, scheduler.cr - what it runs
@@ -28,8 +35,18 @@ require "../../src/cre/policy/builder"
 require "../../src/cre/policy/evaluator"
 require "../../src/cre/rotators/rotator"
 
+class CRE::Engine::EventBus
+  def full? : Bool
+    @inbox.@queue.try(&.size) == @inbox.@capacity
+  end
+end
+
 module DaemonSpec
-  TICK = 50.milliseconds
+  TICK     = 50.milliseconds
+  PATIENCE = 30.seconds
+
+  class Marker < CRE::Events::Event
+  end
 
   def self.policy(name : String = "everything", max_age : Time::Span = 30.days, action : CRE::Policy::Action = :rotate_immediately, &) : CRE::Policy::Policy
     builder = CRE::Policy::Builder.new(name)
@@ -60,12 +77,47 @@ module DaemonSpec
     )
   end
 
-  def self.wait_until(limit : Time::Span = 5.seconds, file = __FILE__, line = __LINE__, & : -> Bool) : Nil
-    deadline = Time.instant + limit
+  def self.wait_until(file = __FILE__, line = __LINE__, & : -> Bool) : Nil
+    deadline = Time.instant + PATIENCE
     until yield
-      fail("still not true after #{limit}", file, line) if Time.instant > deadline
+      fail("still not true after #{PATIENCE}", file, line) if Time.instant > deadline
       sleep 5.milliseconds
     end
+  end
+
+  def self.settle(bus : CRE::Engine::EventBus) : Nil
+    behind = bus.subscribe(&.is_a?(Marker))
+    published(bus, behind)
+    behind.close
+  end
+
+  def self.published(bus : CRE::Engine::EventBus, events : ::Channel(CRE::Events::Event)) : Array(CRE::Events::Event)
+    bus.publish(Marker.new)
+    received = [] of CRE::Events::Event
+    wait_for(Marker, events) { |event| received << event }
+    received
+  end
+
+  def self.wait_for(type : T.class, events : ::Channel(CRE::Events::Event), file = __FILE__, line = __LINE__, & : CRE::Events::Event ->) : T forall T
+    loop do
+      select
+      when event = events.receive
+        return event if event.is_a?(T)
+        yield event
+      when timeout(PATIENCE)
+        fail("no #{type} within #{PATIENCE}", file, line)
+      end
+    end
+  end
+
+  def self.wait_for(type : T.class, events : ::Channel(CRE::Events::Event), file = __FILE__, line = __LINE__) : T forall T
+    wait_for(type, events, file, line) { }
+  end
+
+  def self.pass_ticks(bus : CRE::Engine::EventBus, count : Int32) : Nil
+    ticks = bus.subscribe(&.is_a?(CRE::Events::SchedulerTick))
+    count.times { wait_for(CRE::Events::SchedulerTick, ticks) }
+    ticks.close
   end
 
   def self.run(persist : CRE::Persistence::Persistence, policies : Array(CRE::Policy::Policy), rotator : CRE::Rotators::Rotator? = nil, & : CRE::Engine::EventBus ->) : Nil
@@ -83,8 +135,21 @@ module DaemonSpec
     ensure
       scheduler.stop
       evaluator.stop
-      worker.stop
+      stop(worker)
       engine.stop
+    end
+  end
+
+  def self.stop(worker : CRE::Engine::RotationWorker, file = __FILE__, line = __LINE__) : Nil
+    stopped = ::Channel(Nil).new
+    spawn do
+      worker.stop
+      stopped.close
+    end
+    select
+    when stopped.receive?
+    when timeout(PATIENCE)
+      fail("the worker has not stopped within #{PATIENCE}", file, line)
     end
   end
 end

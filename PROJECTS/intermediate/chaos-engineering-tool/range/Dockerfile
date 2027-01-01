@@ -1,7 +1,7 @@
 # ©AngelaMos | 2026
 # Dockerfile
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -13,7 +13,7 @@ COPY bundle.go ./
 COPY range ./range
 RUN CGO_ENABLED=0 go build -trimpath -o /out/khaos-range ./cmd/khaos-range
 
-FROM alpine:3.22
+FROM alpine:3.25
 
 RUN adduser -D -u 10001 range
 COPY --from=build /out/khaos-range /usr/local/bin/khaos-range

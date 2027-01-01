@@ -36,7 +36,7 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/journal"
 )
 
-const restartImage = "alpine:3.22"
+const restartImage = "alpine:3.25"
 
 func dockerOrSkip(t *testing.T) *dockerx.Client {
 	t.Helper()

@@ -2,14 +2,14 @@
 # ©AngelaMos | 2026
 # canary.dev.dockerfile
 # =============================================================================
-# Development image: golang:1.26-alpine + Air for hot reload.
+# Development image: golang:1.27-alpine + Air for hot reload.
 # Source is bind-mounted by dev.compose.yml; Air rebuilds on file change.
 #
 # Build context: ./backend
 # Reads .air.toml from the bind-mounted source.
 # =============================================================================
 
-FROM golang:1.26-alpine
+FROM golang:1.27-alpine
 
 RUN apk add --no-cache git curl wget
 

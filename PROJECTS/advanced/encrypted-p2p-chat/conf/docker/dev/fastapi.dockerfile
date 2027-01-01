@@ -1,7 +1,7 @@
 # ©AngelaMos | 2026
 # fastapi.dockerfile
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/
 

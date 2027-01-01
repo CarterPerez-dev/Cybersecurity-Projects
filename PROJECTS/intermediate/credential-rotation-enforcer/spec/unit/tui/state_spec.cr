@@ -8,6 +8,7 @@
 #   A rotation moves on with its steps, and is gone once it has completed
 #   Its progress follows from the step, whatever events were lost before
 #   A failed rotation is listed as such
+#   An event is listed with the time at which it happened
 #   Only the last 20 events are kept
 #
 # Connects to:
@@ -16,6 +17,7 @@
 # ===================
 
 require "../../spec_helper"
+require "../../support/daemon"
 require "../../../src/cre/tui/state"
 require "../../../src/cre/events/credential_events"
 
@@ -42,7 +44,17 @@ describe CRE::Tui::State do
     state.apply(CRE::Events::RotationCompleted.new(cred_id, rot_id))
     state.active.has_key?(cred_id).should be_false
     state.recent.size.should eq 1
-    state.recent.first.symbol.should eq "✓"
+    state.recent.first.label.should eq "ok"
+  end
+
+  it "dates an event with the time at which it happened, not with the one at which it arrived" do
+    state = CRE::Tui::State.new
+    event = CRE::Events::RotationCompleted.new(UUID.random, UUID.random)
+    DaemonSpec.wait_until { Time.utc > event.occurred_at }
+
+    state.apply(event)
+
+    state.recent.first.occurred_at.should eq event.occurred_at
   end
 
   it "shows the step that a rotation has reached, whatever events were dropped on the way" do
@@ -60,7 +72,7 @@ describe CRE::Tui::State do
     state = CRE::Tui::State.new
     cred_id = UUID.random
     state.apply(CRE::Events::RotationFailed.new(cred_id, UUID.random, "boom"))
-    state.recent.first.symbol.should eq "!"
+    state.recent.first.label.should eq "fail"
     state.recent.first.summary.should contain "FAILED"
   end
 

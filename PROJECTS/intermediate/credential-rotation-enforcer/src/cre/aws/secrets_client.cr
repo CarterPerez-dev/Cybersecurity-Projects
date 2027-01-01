@@ -38,9 +38,8 @@ module CRE::Aws
   end
 
   class SecretsManagerClient
-    AWSCURRENT  = "AWSCURRENT"
-    AWSPENDING  = "AWSPENDING"
-    AWSPREVIOUS = "AWSPREVIOUS"
+    AWSCURRENT = "AWSCURRENT"
+    AWSPENDING = "AWSPENDING"
 
     record SecretVersion, version_id : String, secret_string : String?
 
