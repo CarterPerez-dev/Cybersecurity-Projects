@@ -120,7 +120,8 @@ class ReportRepository(BaseRepository[Report]):
         result = await session.execute(
             select(Report).options(*cls.summary()).where(
                 Report.researcher_id == researcher_id
-            ).order_by(Report.created_at.desc()).offset(skip).limit(limit)
+            ).order_by(Report.created_at.desc(),
+                       Report.id.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -158,7 +159,8 @@ class ReportRepository(BaseRepository[Report]):
             query = query.where(Report.status == status_filter)
 
         result = await session.execute(
-            query.order_by(Report.created_at.desc()).offset(skip).limit(limit)
+            query.order_by(Report.created_at.desc(),
+                           Report.id.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -198,9 +200,10 @@ class ReportRepository(BaseRepository[Report]):
             select(Report).join(Program,
                                 Report.program_id == Program.id).where(
                                     Program.company_id == company_id
-                                ).options(*cls.summary()).order_by(
-                                    Report.created_at.desc()
-                                ).offset(skip).limit(limit)
+                                ).options(
+                                    *cls.summary()
+                                ).order_by(Report.created_at.desc(),
+                                           Report.id.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -271,7 +274,8 @@ class CommentRepository(BaseRepository[Comment]):
             query = query.where(Comment.is_internal == False)
 
         result = await session.execute(
-            query.order_by(Comment.created_at.desc()).offset(skip).limit(limit)
+            query.order_by(Comment.created_at.desc(),
+                           Comment.id.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 

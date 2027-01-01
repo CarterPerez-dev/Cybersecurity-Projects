@@ -77,9 +77,9 @@ class AdminRepository:
             query = query.where(Program.status == status_filter)
 
         result = await session.execute(
-            query.options(*ProgramRepository.summary()).order_by(
-                Program.created_at.desc()
-            ).offset(skip).limit(limit)
+            query.options(*ProgramRepository.summary()
+                          ).order_by(Program.created_at.desc(),
+                                     Program.id.desc()).offset(skip).limit(limit)
         )
         return [tuple(row) for row in result.all()]
 
@@ -149,7 +149,8 @@ class AdminRepository:
             query.options(
                 *ReportRepository.summary(),
                 *ProgramRepository.summary(),
-            ).order_by(Report.created_at.desc()).offset(skip).limit(limit)
+            ).order_by(Report.created_at.desc(),
+                       Report.id.desc()).offset(skip).limit(limit)
         )
         return result.all()
 
@@ -245,7 +246,8 @@ class AdminRepository:
             query = query.where(User.role == role_filter)
 
         result = await session.execute(
-            query.order_by(User.created_at.desc()).offset(skip).limit(limit)
+            query.order_by(User.created_at.desc(),
+                           User.id.desc()).offset(skip).limit(limit)
         )
         return [tuple(row) for row in result.all()]
 

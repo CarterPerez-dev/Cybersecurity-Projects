@@ -95,7 +95,8 @@ class ProgramRepository(BaseRepository[Program]):
             select(Program).options(*cls.summary()).where(
                 Program.status == ProgramStatus.ACTIVE,
                 Program.visibility == ProgramVisibility.PUBLIC,
-            ).order_by(Program.created_at.desc()).offset(skip).limit(limit)
+            ).order_by(Program.created_at.desc(),
+                       Program.id.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -129,7 +130,8 @@ class ProgramRepository(BaseRepository[Program]):
         result = await session.execute(
             select(Program).options(*cls.summary()).where(
                 Program.company_id == company_id
-            ).order_by(Program.created_at.desc()).offset(skip).limit(limit)
+            ).order_by(Program.created_at.desc(),
+                       Program.id.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
