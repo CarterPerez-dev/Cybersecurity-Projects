@@ -186,7 +186,7 @@ def decode_token(token: str) -> dict[str, str]:
             algorithms=[settings.ALGORITHM]  # Explicitly specify allowed algorithms
         )
         return payload
-    except JWTError as e:
+    except jwt.InvalidTokenError as e:
         raise ValueError(f"Invalid token: {str(e)}") from e
 ```
 
