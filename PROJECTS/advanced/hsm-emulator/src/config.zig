@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // config.zig
+//
+// Names, limits and file format numbers of the module
+//
+// The token file does not record the cost of Argon2id (pin_kdf_t, pin_kdf_m_kib and
+// pin_kdf_p), so a change there makes every PIN of an existing token wrong. The sizes
+// for HMAC keys are only reported to the host, nothing refuses a key outside of them.
+//
+// Key exports:
+//   supported_mechanisms - the 21 mechanisms that C_GetMechanismList returns
+//   token_path_env, object_path_env - environment variables that move the two files
+//   login_max_attempts - wrong PINs in a row until a login is locked
+//
+// Connects to:
+//   slot_token.zig, general.zig - tell the host these names and limits
+//   pin.zig - takes the cost of Argon2id
+//   token.zig, object_store.zig - paths, versions and limits of the two files
+//   cipher.zig, ecdsa.zig, rsa.zig - key sizes
 
 const ck = @import("ck.zig");
 

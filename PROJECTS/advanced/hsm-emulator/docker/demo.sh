@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # demo.sh
+#
+# Runs the built module through pkcs11-tool: token, signatures, AES, list of objects
+#
+# The entry point of the Docker image. The first command that fails ends the script,
+# often without a message, because the errors of key generation, signing and AES go to
+# /dev/null. A wrong signature does not end it: the image has OpenSC 0.23, and that
+# pkcs11-tool prints "Invalid signature" and exits with 0 all the same.
+#
+# Connects to:
+#   Dockerfile - copies it into the image and sets the module and the two file paths
 
 set -euo pipefail
 

@@ -2,7 +2,8 @@
 # ©AngelaMos | 2026
 # install.sh
 #
-# Builds the PKCS#11 module in this folder, tests it, and loads it with OpenSC.
+# Builds the PKCS#11 module in this folder, tests it, and loads it with OpenSC
+#
 # Missing system packages are installed, and a Zig of the version the code is
 # written for is downloaded if yours is another one or fails.
 #

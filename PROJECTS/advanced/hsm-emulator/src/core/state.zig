@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // state.zig
+//
+// The one instance of the module, and the lock around it
+//
+// acquire() returns the instance with the lock held, and the caller has to unlock it.
+// Calls that hash a PIN release the lock meanwhile. cryptoBegin() counts them, so that
+// finalize() can wait for them, and returns the generation of the token: if
+// currentGeneration() differs afterwards, the token has changed. cryptoBegin() and
+// cryptoEnd() have to be called with the lock held, cryptoAbort() without it.
+//
+// Key exports:
+//   Instance - token, sessions, objects, who is logged in, and the master key
+//   acquire, mutex - the way in and the way out
+//   cryptoBegin, cryptoEnd, cryptoAbort, bumpGeneration - for work without the lock
+//
+// Connects to:
+//   general.zig - initialize(), finalize() and parseInitArgs()
+//   slot_token.zig, session.zig (api) - release the lock while they hash a PIN
+//   token.zig, session.zig (core), object_store.zig - what the instance holds
+//   lock.zig - the type of mutex
 
 const std = @import("std");
 const builtin = @import("builtin");

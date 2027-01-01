@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // keystore.zig
+//
+// The master key of the token, and the sealing of key values with it
+//
+// The master key is 32 random bytes. The token file only has it encrypted, with a key
+// that Argon2id makes from the User PIN and a salt of its own, so C_SetPIN encrypts
+// these 32 bytes again and no object. A sealed value is nonce, ciphertext and tag in
+// one piece. The tag covers the type of the attribute, but not which object it is from.
+//
+// Key exports:
+//   generateMasterKey, wrap, unwrap, rewrap - the master key and its encrypted form
+//   seal, unseal - one attribute value
+//
+// Connects to:
+//   slot_token.zig - makes the master key, and wraps it again for a new PIN
+//   session.zig (api) - unwraps it when the User logs in
+//   object_store.zig - seals and opens the values
+//   token.zig - stores the wrapped key
+//   pin.zig - derive() and genSalt()
 
 const std = @import("std");
 const config = @import("../config.zig");

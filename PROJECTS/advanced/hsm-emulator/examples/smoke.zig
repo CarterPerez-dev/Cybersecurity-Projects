@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // smoke.zig
+//
+// Loads the built library the way a host does, and walks through the life of a token
+//
+// Every call goes through the list that C_GetFunctionList returns, and the first wrong
+// answer ends the run. The token and object files are in /tmp and are deleted before
+// and after. Three wrong PINs lock the User on the way. Nobody is logged in from there
+// on, so the key pairs made later need CKA_PRIVATE=false, and a step that needs the
+// User belongs before the lockout. No object here is a token object, so the run does
+// not show that a key survives a restart.
+//
+// Connects to:
+//   ck.zig - types and constants, through the module "ck"
+//   main.zig - C_GetFunctionList, which it looks up in zig-out/lib/libhsm.so
+//   build.zig - the smoke step installs the library, then runs this
 
 const std = @import("std");
 const ck = @import("ck");

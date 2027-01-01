@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // object_store.zig
+//
+// Objects as lists of attributes, and the file that keeps the token objects
+//
+// Key values of a token object that is sensitive or not extractable are sealed with the
+// master key before they go into the file, and in memory when the User logs out. A file
+// that load() cannot read counts as an empty store, and the next save() overwrites it.
+// That includes one above 4 MiB (object_read_limit), which save() writes all the same.
+//
+// Key exports:
+//   Object, Store - one object, and up to 256 of them with their handles
+//   save, load - write and read the file
+//   unlock, lock - open the sealed values at login, seal them again at logout
+//   scrubUnsealed - puts zeros over the values that lock() has failed to seal
+//   visible - hides private objects from everybody but the User
+//
+// Connects to:
+//   state.zig - owns the Store, loads it and seals it again
+//   object.zig, keymgmt.zig, crypto_ops.zig - work with the objects
+//   keystore.zig, env.zig - seal() and unseal(), and resolvePath() for the file
 
 const std = @import("std");
 const ck = @import("../ck.zig");

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // session.zig
+//
+// The table of open sessions, and what each of them is doing
+//
+// A session has at most one operation of each kind. When an operation ends or its
+// session closes, its memory is overwritten. A handle is the place in the table plus
+// one, so a new session can get the handle of a closed one.
+//
+// Key exports:
+//   Table - 64 places, with open(), get() and close()
+//   Session - flags, the running search, and operations such as SignOp and EncryptOp
+//   GcmStream - collects an AES-GCM message, up to 16 MiB, until the last call
+//
+// Connects to:
+//   state.zig - keeps the Table
+//   session.zig (api), object.zig, crypto_ops.zig - open sessions and work in them
+//   digest.zig, mac.zig, cipher.zig, ecdsa.zig, rsa.zig - types inside an operation
 
 const std = @import("std");
 const ck = @import("../ck.zig");

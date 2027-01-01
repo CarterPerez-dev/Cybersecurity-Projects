@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // crypto_ops.zig
+//
+// The Cryptoki calls for digests, signatures and encryption
+//
+// An Init call puts an operation into the session, where it stays until a later call
+// completes it. Update and Final refuse RSA. AES-GCM returns nothing before its last
+// call, because no plaintext may leave before the tag is checked. The two calls that
+// decrypt and digest or verify in one go take AES-CBC without padding only: in other
+// modes C_DecryptFinal returns the end of the text, and the digest would miss it.
+//
+// Key exports:
+//   C_DigestInit, C_SignInit, C_VerifyInit - start a digest, a signature or its check
+//   C_EncryptInit, C_DecryptInit - start to encrypt or decrypt with AES or RSA
+//
+// Connects to:
+//   main.zig - puts the 29 calls into the function list
+//   session.zig (core) - keeps the operations
+//   object_store.zig - the keys, and visible() to hide private ones
+//   digest.zig, mac.zig, cipher.zig, ecdsa.zig, rsa.zig - do the computing
 
 const std = @import("std");
 const ck = @import("../ck.zig");

@@ -1,5 +1,14 @@
 // ©AngelaMos | 2026
 // random.zig
+//
+// Random bytes for the host
+//
+// C_GenerateRandom asks the operating system for them on every call. There is nothing
+// that a seed could change, so C_SeedRandom always refuses. Both want an open session.
+//
+// Connects to:
+//   main.zig - puts both into the function list
+//   state.zig - acquire(), and the Io that randomSecure() needs
 
 const ck = @import("../ck.zig");
 const state = @import("../core/state.zig");

@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // token.zig
+//
+// The token file: hashes of the PINs, failed tries and the wrapped master key
+//
+// saveTo() writes a second file and renames it, so a crash leaves the old one in place.
+// loadFrom() takes a file of another size or version for no token at all. With a new
+// token_record_version every existing token is therefore uninitialized, and its sealed
+// objects are lost together with the master key.
+//
+// Key exports:
+//   Token, PinSlot - what is known about the token while the module runs
+//   save, load - write and read the file at the path that env.zig finds
+//
+// Connects to:
+//   state.zig - loads it in C_Initialize and keeps it
+//   slot_token.zig, session.zig (api) - change it, then call save()
+//   pin.zig, keystore.zig - the types of the hashes and of the wrapped key
+//   env.zig - resolvePath()
 
 const std = @import("std");
 const config = @import("../config.zig");

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // session.zig
+//
+// Sessions, login and logout, and the saved state of a digest
+//
+// C_Login releases the lock while Argon2id runs, and fails if the token has changed in
+// the meantime. For the User it also unwraps the master key and opens the sealed key
+// values. Logout, or the end of the last session, seals them again.
+//
+// Key exports:
+//   C_Login, C_Logout - for all sessions at once
+//   C_GetOperationState, C_SetOperationState - only a digest, only for the same build
+//
+// Connects to:
+//   main.zig - puts the eight calls into the function list
+//   session.zig (core), state.zig - the table of sessions, and the lock
+//   pin.zig, keystore.zig - check the PIN and unwrap the master key
+//   token.zig, object_store.zig - save the count of wrong PINs, open the sealed values
 
 const std = @import("std");
 const ck = @import("../ck.zig");

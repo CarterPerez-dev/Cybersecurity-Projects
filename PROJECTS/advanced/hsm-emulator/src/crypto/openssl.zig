@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // openssl.zig
+//
+// The functions and constants of libcrypto that RSA needs, declared by hand
+//
+// Nothing compares this file with the headers of OpenSSL. zig build accepts a wrong
+// name, with or without --release, and makes a library that no host can load. zig build
+// test stops at it, but only if a test reaches the code that calls the function. A
+// wrong type or number only shows when the call runs, at the earliest in the tests of
+// rsa.zig. OpenSSL has to be version 3 or later: EVP_PKEY_fromdata() and OSSL_PARAM_BLD
+// do not exist before.
+//
+// Connects to:
+//   rsa.zig - the only file that uses these
+//   build.zig - links libcrypto
 
 pub const EVP_PKEY = opaque {};
 pub const EVP_PKEY_CTX = opaque {};

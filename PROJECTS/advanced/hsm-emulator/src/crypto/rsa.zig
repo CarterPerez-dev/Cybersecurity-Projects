@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // rsa.zig
+//
+// RSA through libcrypto: key pairs, signatures and encryption
+//
+// No key stays in OpenSSL between two calls. generate() takes the numbers out of it,
+// and every other function builds the key from them again. From OpenSSL 3.2 on,
+// decrypt() returns random bytes and no error when PKCS#1 v1.5 padding is wrong, so
+// that a caller cannot tell a bad ciphertext from a good one. No test covers that.
+//
+// Key exports:
+//   generate - a new key pair, as the numbers that a key object holds
+//   sign, verify - PKCS#1 v1.5 and PSS, for a message or for its hash
+//   recover - gets the message back out of a PKCS#1 v1.5 signature
+//   encrypt, decrypt - PKCS#1 v1.5 and OAEP
+//
+// Connects to:
+//   openssl.zig - the functions of libcrypto
+//   crypto_ops.zig, keymgmt.zig - call it with the numbers of a key
+//   session.zig (core) - keeps the SignParams or CryptParams of a running operation
 
 const std = @import("std");
 const ck = @import("../ck.zig");

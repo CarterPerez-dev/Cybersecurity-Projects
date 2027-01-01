@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // slot_token.zig
+//
+// The slot, its token, the list of mechanisms, and the calls that set a PIN
+//
+// C_InitToken on a token that exists asks for the SO PIN, then deletes the User PIN and
+// all objects. Three wrong SO PINs in a row lock it, and only deleting the token file
+// helps. C_InitPIN makes a new master key. Values sealed with the old one are lost, and
+// while there are any, the User cannot log in. C_InitToken deletes them.
+//
+// Key exports:
+//   C_InitToken, C_InitPIN, C_SetPIN - hash the PIN without holding the lock
+//   C_GetSlotList, C_GetSlotInfo, C_GetTokenInfo - one slot with one token
+//   C_GetMechanismList, C_GetMechanismInfo - the mechanisms with their key sizes
+//
+// Connects to:
+//   main.zig - puts the eight calls into the function list
+//   config.zig - the names, the limits and the list of mechanisms
+//   state.zig - the lock, and bumpGeneration() after a change to the token
+//   pin.zig, keystore.zig - hash the PIN and wrap the master key
+//   token.zig, object_store.zig - save() for the two files
 
 const std = @import("std");
 const ck = @import("../ck.zig");

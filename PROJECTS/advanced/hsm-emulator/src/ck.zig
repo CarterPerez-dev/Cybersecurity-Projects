@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // ck.zig
+//
+// The Cryptoki v2.40 interface as Zig types, written by hand
+//
+// Hosts are compiled with the official C headers, so every number, field and argument
+// here has to match them. The structs are laid out the way a C compiler does it on
+// 64-bit Linux. Windows packs them to single bytes, which this file does not do.
+//
+// Key exports:
+//   CK_FUNCTION_LIST - all 68 functions, in the order that hosts rely on
+//   CK_ATTRIBUTE, CK_MECHANISM - templates and parameters that a host passes in
+//   CK_RV - the type of every return code, from CKR_OK on
+//
+// Connects to:
+//   main.zig - fills in the function list
+//   abi_test.zig - compares this file with the headers in vendor/pkcs11
+//   smoke.zig - calls the built library with these types
 
 pub const CK_BYTE = u8;
 pub const CK_CHAR = u8;

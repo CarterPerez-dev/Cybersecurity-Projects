@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // cipher.zig
+//
+// AES in CBC and GCM mode, and AES key wrap (RFC 3394)
+//
+// Keys have 128 or 256 bits, because the Zig standard library has no AES-192. A Cipher
+// takes CBC input in parts of any length. With padding it holds back the last full
+// block while it decrypts, since only the end of the text shows where the padding is.
+//
+// Key exports:
+//   Cipher - key, mode and state of one AES operation
+//   encryptOutLen, decryptOutLen - buffer size, with padding the most that can come out
+//   aesKeyWrap, aesKeyUnwrap - encrypt one key with another
+//
+// Connects to:
+//   crypto_ops.zig - encrypts and decrypts with it
+//   keymgmt.zig - wraps and unwraps keys
+//   session.zig (core) - keeps the Cipher of a running operation
 
 const std = @import("std");
 const ck = @import("../ck.zig");

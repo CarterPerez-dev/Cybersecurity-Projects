@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // object.zig
+//
+// The Cryptoki calls that create, copy, find, read, change and destroy objects
+//
+// While no User is logged in, private objects do not exist for the caller: a search
+// leaves them out, and their handles are invalid. C_GetAttributeValue refuses a key
+// value as long as the key is sensitive or not extractable.
+//
+// Key exports:
+//   insertNew - stores a finished object, or frees it and says why not
+//   materializeDefaults - fills in what a template left out
+//
+// Connects to:
+//   main.zig - puts the nine calls into the function list
+//   keymgmt.zig - stores new keys with insertNew()
+//   object_store.zig - Object, visible() and save()
+//   session.zig (core) - a session keeps the result of its search
 
 const std = @import("std");
 const ck = @import("../ck.zig");

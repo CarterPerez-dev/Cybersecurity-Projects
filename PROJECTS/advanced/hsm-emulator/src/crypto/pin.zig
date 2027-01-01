@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // pin.zig
+//
+// Argon2id for the PINs of the SO and the User
+//
+// derive() turns a PIN and a salt into 32 bytes, and takes 64 MiB of memory for it.
+// verify() does the same and compares the result with the stored hash in constant
+// time.
+//
+// Key exports:
+//   genSalt - 16 random bytes for a new PIN
+//   derive, verify - hash a PIN, or check one
+//
+// Connects to:
+//   config.zig - the cost, and the length of salt and hash
+//   slot_token.zig, session.zig (api) - set and check PINs
+//   token.zig - keeps a Salt and a Hash for each PIN
+//   keystore.zig - derives the key that encrypts the master key
 
 const std = @import("std");
 const config = @import("../config.zig");

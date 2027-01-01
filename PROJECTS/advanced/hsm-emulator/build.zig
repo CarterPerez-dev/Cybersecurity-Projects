@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // build.zig
+//
+// Builds libhsm.so and has the steps for its tests and for the smoke run
+//
+// A plain zig build makes a Debug library, --release the ReleaseSafe one that ships.
+// Zig 0.17.1 does not apply pkcs11.map to a Debug library, and there only the line
+// sanitize_c = .trap keeps 34 symbols of the UBSan runtime out of the exports. The test
+// step compiles only what a test reaches. That leaves out parts of the library: all of
+// main.zig, util.zig, src/api, env.zig, lock.zig and state.zig, and functions like
+// save() in token.zig. A wrong type there only shows in zig build and the smoke step.
+//
+// Connects to:
+//   main.zig - root of the library, which links libcrypto for RSA
+//   pkcs11.map - version script that exports C_GetFunctionList and nothing else
+//   shim.h - leads translate-c to the OASIS headers for abi_test.zig
+//   abi_test.zig, test_all.zig - the two programs of the test step
+//   smoke.zig - loads the library that the install step has put into zig-out
 
 const std = @import("std");
 
