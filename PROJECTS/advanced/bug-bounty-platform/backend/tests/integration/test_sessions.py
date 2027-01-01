@@ -9,12 +9,14 @@ age_revocations moves the first use an hour back, so that no test waits.
 
 Tests:
   A replayed token ends its own session, two tabs at the same moment do not
+  A logout ends the session of one device, end_all_sessions those of all
   A password change keeps this device signed in and no other
+  A login that only renews the hash of the password signs nobody out
   Expired tokens are deleted at the next login or refresh, spent ones stay
   The stored address comes from the connection, or from nginx
 
 Connects to:
-  auth/routes.py - the routes under test
+  auth/routes.py, auth/repository.py - the routes and the method under test
   RefreshToken.py - the stored tokens, read and changed directly
   conftest.py - proxied_client and RefreshTokenFactory
 """
@@ -30,20 +32,26 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from httpx import AsyncClient, Response
+from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.RefreshToken import RefreshToken
-from conftest import RefreshTokenFactory
+from auth.repository import RefreshTokenRepository
+from conftest import RefreshTokenFactory, UserFactory, bearer
 from user.User import User
 
 
 URL_LOGIN = "/v1/auth/login"
 URL_REFRESH = "/v1/auth/refresh"
+URL_LOGOUT = "/v1/auth/logout"
+URL_ME = "/v1/auth/me"
 URL_CHANGE_PASSWORD = "/v1/auth/change-password"
 
 PASSWORD = "TestPass123"
 NEW_PASSWORD = "NewTestPass456"
+
+OUTDATED_HASHER = Argon2Hasher(time_cost = 1)
 
 
 async def login(
@@ -127,6 +135,73 @@ async def test_replay_leaves_other_sessions_alone(
     await refresh(client, stolen)
 
     assert (await refresh(client, other_device)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_logout_leaves_the_other_devices_signed_in(
+    client: AsyncClient,
+    test_user: User,
+):
+    """
+    Whoever signs out on a borrowed computer goes on working on their own
+    """
+    borrowed = await login(client, test_user)
+    own = await login(client, test_user)
+    client.cookies.clear()
+
+    response = await client.post(
+        URL_LOGOUT,
+        headers = {"Cookie": f"refresh_token={borrowed}"},
+    )
+
+    assert response.status_code == 204
+    assert (await refresh(client, borrowed)).status_code == 401
+    assert (await refresh(client, own)).status_code == 200
+    assert (await client.get(URL_ME, headers = bearer(test_user))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_end_of_all_sessions_leaves_no_token_that_works(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """
+    A refresh token that is left would buy new access tokens, whatever happens to the old
+    """
+    colleague = await UserFactory.create(db_session)
+    stolen = await login(client, test_user)
+    others = await login(client, colleague)
+    headers, others_headers = bearer(test_user), bearer(colleague)
+
+    ended = await RefreshTokenRepository.end_all_sessions(db_session, test_user.id)
+
+    assert ended == 1
+    assert (await client.get(URL_ME, headers = headers)).status_code == 401
+    assert (await refresh(client, stolen)).status_code == 401
+    assert (await client.get(URL_ME, headers = others_headers)).status_code == 200
+    assert (await refresh(client, others)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_login_that_renews_an_outdated_hash_signs_nobody_out(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """
+    The password is still the one with which all other devices have signed in
+    """
+    outdated = OUTDATED_HASHER.hash(PASSWORD)
+    test_user.hashed_password = outdated
+    await db_session.flush()
+    other_device = bearer(test_user)
+
+    await login(client, test_user)
+
+    await db_session.refresh(test_user)
+    assert test_user.hashed_password != outdated
+    assert (await client.get(URL_ME, headers = other_device)).status_code == 200
 
 
 @pytest.mark.asyncio

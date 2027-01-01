@@ -14,7 +14,7 @@
 //   usePrograms.ts - useMyPrograms loads one page of the list
 //   program.types.ts - ProgramSummary, one row of the table
 //   new.tsx, edit.tsx, programs/[slug]/index.tsx - create, edit and view
-//   pagination.tsx - the buttons below the table
+//   pagination.tsx, load-error.tsx - the buttons, and a list that is missing
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
@@ -23,6 +23,7 @@ import { Link } from 'react-router-dom'
 import { useMyPrograms } from '@/api/hooks'
 import { type ProgramSummary, STATUS_LABELS } from '@/api/types'
 import { PAGINATION, ROUTES } from '@/config'
+import { LoadError } from '@/core/app/load-error'
 import { Pagination } from '@/core/app/pagination'
 import styles from './programs.module.scss'
 
@@ -75,30 +76,23 @@ function ProgramRow({
 
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
-  const { data, isLoading, error } = useMyPrograms(page, PAGINATION.DEFAULT_SIZE)
+  const { data, error, refetch } = useMyPrograms(page, PAGINATION.DEFAULT_SIZE)
 
-  if (isLoading) {
+  if (!data) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.loading}>Loading programs...</div>
+          {error ? (
+            <LoadError subject="programs" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading programs...</div>
+          )}
         </div>
       </div>
     )
   }
 
-  if (error) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.error}>Failed to load programs</div>
-        </div>
-      </div>
-    )
-  }
-
-  const programs = data?.items ?? []
-  const total = data?.total ?? 0
+  const { items: programs, total } = data
 
   return (
     <div className={styles.page}>

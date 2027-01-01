@@ -7,9 +7,11 @@
 // It adds the access token. After a 401 it gets a new one and repeats the
 // request once, except for login and logout. The tabs of a browser take turns
 // under a lock, because they share one refresh cookie and the server takes each
-// cookie only once. Browsers have these locks on HTTPS and localhost only. If
-// the refresh gets a 401 as well, the session is over and the page reloads, so
-// that ProtectedRoute asks for a login that leads back to it.
+// cookie only once. Browsers have these locks on HTTPS and localhost only. A
+// browser finishes the refresh even if the page is left or loaded again, or else
+// the new cookie would be lost and the old one used up. If the refresh gets a 401 as
+// well, the session is over and the page reloads, so that ProtectedRoute asks for a
+// login that leads back to it.
 //
 // Key exports:
 //   apiClient - the client, which fails with an ApiError
@@ -24,6 +26,7 @@
 import axios, {
   type AxiosError,
   type AxiosInstance,
+  type AxiosRequestConfig,
   type InternalAxiosRequestConfig,
 } from 'axios'
 import { AUTH_ERROR_MESSAGES, isValidTokenResponse } from '@/api/types'
@@ -41,6 +44,11 @@ const ENDPOINTS_WITHOUT_REFRESH: readonly string[] = [
   API_ENDPOINTS.AUTH.LOGOUT,
 ]
 
+const OUTLIVES_THE_PAGE: AxiosRequestConfig = {
+  adapter: 'fetch',
+  fetchOptions: { keepalive: true },
+}
+
 const getBaseURL = (): string => {
   return import.meta.env.VITE_API_URL ?? '/api'
 }
@@ -53,7 +61,11 @@ export const apiClient: AxiosInstance = axios.create({
 })
 
 const requestAccessToken = async (): Promise<string> => {
-  const response = await apiClient.post<unknown>(API_ENDPOINTS.AUTH.REFRESH)
+  const response = await apiClient.post<unknown>(
+    API_ENDPOINTS.AUTH.REFRESH,
+    undefined,
+    OUTLIVES_THE_PAGE
+  )
 
   if (!isValidTokenResponse(response.data)) {
     throw new ApiError(

@@ -6,8 +6,10 @@
 //
 // ProtectedRoute sends them to the login page and adds the path they wanted as
 // ?redirect=. GuestRoute is the counterpart for the login and registration pages.
-// As soon as somebody is signed in, it goes on to that path, or to /chat. Both
-// show a spinner while they redirect.
+// As soon as somebody is signed in, it goes on to that path. It goes to /chat if
+// there is none, if it leads to another site, or if the router would fail on the
+// part after the #, because that cannot be decoded. Both show a spinner while
+// they redirect.
 //
 // Key components:
 //   ProtectedRoute - Takes children, and redirectTo if it is not /login
@@ -27,8 +29,30 @@ import { useStore } from '../../lib/use-store'
 import { $isAuthenticated } from '../../stores'
 import { Spinner } from '../UI/Spinner'
 
+const START_PAGE = '/chat'
+const LEADING_SLASHES = /^\/+/
+
 interface ProtectedRouteProps extends ParentProps {
   redirectTo?: string
+}
+
+function canBeDecoded(hash: string): boolean {
+  try {
+    decodeURIComponent(hash)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function pathInThisApp(address: string | null): string {
+  const { origin } = window.location
+  if (!address || !URL.canParse(address, origin)) return START_PAGE
+
+  const url = new URL(address, origin)
+  if (url.origin !== origin || !canBeDecoded(url.hash)) return START_PAGE
+  const path = url.pathname.replace(LEADING_SLASHES, '/')
+  return `${path}${url.search}${url.hash}`
 }
 
 export function ProtectedRoute(props: ProtectedRouteProps): JSX.Element {
@@ -77,8 +101,7 @@ export function GuestRoute(props: ParentProps): JSX.Element {
   createEffect(() => {
     if (isAuthenticated()) {
       const params = new URLSearchParams(location.search)
-      const redirectPath = params.get('redirect') ?? '/chat'
-      navigate(redirectPath, { replace: true })
+      navigate(pathInThisApp(params.get('redirect')), { replace: true })
     }
   })
 

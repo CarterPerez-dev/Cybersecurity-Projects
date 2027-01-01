@@ -13,11 +13,13 @@
 //   Several tabs stay signed in when they load at once
 //   A browser without locks gets its new token too
 //   Requests that are refused together share one refresh
+//   The browser finishes a refresh even if the page is left
 //   Only a refresh that is answered with a 401 ends the session
+//   The page still knows after it has been reloaded who was signed in
 //
 // Connects to:
 //   api.config.ts - the client under test
-//   auth.store.ts - knows if somebody is signed in
+//   auth.store.ts - knows if somebody is signed in, and who it was
 // ===================
 
 import {
@@ -28,10 +30,22 @@ import {
   type InternalAxiosRequestConfig,
 } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type UserResponse, UserRole } from '@/api/types'
 import { API_ENDPOINTS, HTTP_STATUS } from '@/config'
 
 const TABS = 3
 const NEW_TOKEN = 'access-2'
+
+const USER: UserResponse = {
+  id: '019b0000-0000-7000-8000-000000000001',
+  created_at: '2026-01-06T01:01:22.847036Z',
+  updated_at: null,
+  email: 'ann@example.com',
+  full_name: 'Ann',
+  is_active: true,
+  is_verified: false,
+  role: UserRole.USER,
+}
 
 const PROTECTED_URL = API_ENDPOINTS.AUTH.ME
 const REFRESH_URL = API_ENDPOINTS.AUTH.REFRESH
@@ -120,12 +134,15 @@ const createStorage = (): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> =>
   }
 }
 
-const openTab = async (backend: AxiosAdapter): Promise<AxiosInstance> => {
+const openTab = async (backend?: AxiosAdapter): Promise<AxiosInstance> => {
   vi.resetModules()
   const { apiClient } = await import('./api.config')
   const { useAuthStore } = await import('@/core/lib')
-  useAuthStore.setState({ isAuthenticated: true })
-  apiClient.defaults.adapter = backend
+  useAuthStore.setState({ isAuthenticated: true, user: USER })
+  apiClient.interceptors.request.use((config) => {
+    config.adapter = backend ?? config.adapter
+    return config
+  })
   return apiClient
 }
 
@@ -141,6 +158,7 @@ beforeEach(() => {
   vi.stubGlobal('window', {
     location: { reload },
     localStorage: createStorage(),
+    addEventListener: vi.fn(),
   })
 })
 
@@ -182,6 +200,27 @@ describe('access token refresh', () => {
     expect(server.requested.filter((url) => url === REFRESH_URL)).toHaveLength(1)
   })
 
+  it('is finished by the browser even if the page is left', async () => {
+    const fetched: Request[] = []
+    vi.stubGlobal('fetch', async (request: Request) => {
+      fetched.push(request)
+      return Response.json(renewed.data)
+    })
+    const server = createServer((_, isRenewed) => ({
+      status: isRenewed ? HTTP_STATUS.OK : HTTP_STATUS.UNAUTHORIZED,
+    }))
+    const tab = await openTab()
+    tab.defaults.adapter = server.adapter
+    tab.defaults.baseURL = 'http://localhost/api'
+
+    await tab.get(PROTECTED_URL)
+
+    expect(server.requested).toEqual([PROTECTED_URL, PROTECTED_URL])
+    expect(
+      fetched.map(({ method, url, keepalive }) => [method, url, keepalive])
+    ).toEqual([['POST', `http://localhost/api${REFRESH_URL}`, true]])
+  })
+
   it('also serves a request that is refused while another is repeated', async () => {
     let finishFirst = (): void => {}
     let refuseSecond = (): void => {}
@@ -214,15 +253,17 @@ describe('access token refresh', () => {
 })
 
 describe('end of a session', () => {
-  it('reloads the page, which then asks for a login and is still known', async () => {
+  it('reloads the page, which asks for a login and still knows the user', async () => {
     const server = createServer(() => ({ status: HTTP_STATUS.UNAUTHORIZED }))
     const tab = await openTab(server.adapter)
 
     await expect(tab.get(PROTECTED_URL)).rejects.toThrow()
+    expect(reload).toHaveBeenCalledOnce()
+    vi.resetModules()
 
     const { useAuthStore } = await import('@/core/lib')
     expect(useAuthStore.getState().isAuthenticated).toBe(false)
-    expect(reload).toHaveBeenCalledOnce()
+    expect(useAuthStore.getState().user).toEqual(USER)
   })
 
   it.each([API_ENDPOINTS.AUTH.LOGIN, API_ENDPOINTS.AUTH.LOGOUT])(

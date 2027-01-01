@@ -54,7 +54,7 @@ Search finds people by username or display name. Their encryption keys are fetch
 
 ### Empty Conversation
 
-A new conversation with the other person's name, username, and presence in the header. Anybody can pick "Bob" as a display name, but only one account is @bob. The server only ever stores ciphertext, so the text you read here comes from your own browser
+A new conversation with the other person's name, username, and presence in the header. Anybody can pick "Bob" as a display name, but only one account is @bob. The server cannot read messages, so the text you read here comes from your own browser. It does know who writes to whom and when
 
 ![Empty Conversation](assets/images/empty-conversation.png)
 
@@ -62,7 +62,7 @@ A new conversation with the other person's name, username, and presence in the h
 
 ### First Message
 
-The first message is encrypted in the sender's browser with a key derived from the recipient's published keys, then pushed over WebSocket. The server only sees ciphertext
+The first message is encrypted in the sender's browser with a key derived from the recipient's published keys, then pushed over WebSocket. The server passes it on without being able to read it, but it knows who wrote to whom and when
 
 ![First Message](assets/images/first-message.png)
 

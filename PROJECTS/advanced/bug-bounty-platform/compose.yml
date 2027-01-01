@@ -48,7 +48,6 @@ services:
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
-      - RELOAD=false
       - FORWARDED_ALLOW_IPS=*
       - SECRET_KEY=${SECRET_KEY:?run just setup first}
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-app_db}

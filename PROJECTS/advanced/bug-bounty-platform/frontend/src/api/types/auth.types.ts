@@ -5,12 +5,14 @@
 // Schemas, types and messages for accounts, sessions and passwords
 //
 // newPasswordSchema repeats the rules in field_types.py of the backend, so that
-// a form can name the broken one by itself. No test compares the two.
-// accountEmailSchema is for login and the admin panel, because accounts can
-// have addresses that email() refuses.
+// a form can name the broken one by itself. A test there compares the lengths,
+// but not the kinds of characters. Every form uses accountEmailSchema, because
+// accounts can have addresses that email() refuses. The role unknown stands for
+// one of a newer version, and nobody can assign it.
 //
 // Key exports:
-//   UserRole, UserResponse - the roles, and an account as the server sends it
+//   UserRole, AssignableRole - the roles, and those that an admin can give
+//   UserResponse - an account as the server sends it
 //   newPasswordSchema, accountEmailSchema, loginRequestSchema - for forms
 //   isValidUserResponse, isValidTokenResponse and the others - for answers
 //
@@ -18,7 +20,7 @@
 //   config.ts - PASSWORD_CONSTRAINTS
 //   user.types.ts - builds its schemas on the ones for address and password
 //   useAuth.ts, api.config.ts - check the answers
-//   login/index.tsx, settings/index.tsx - check their forms
+//   login/index.tsx, settings/index.tsx, admin/index.tsx - check their forms
 // ===================
 
 import { z } from 'zod'
@@ -33,14 +35,21 @@ export const UserRole = {
 
 export type UserRole = (typeof UserRole)[keyof typeof UserRole]
 
-export const ASSIGNABLE_ROLE_LABELS: Record<
-  Exclude<UserRole, 'unknown'>,
-  string
-> = {
+export const AssignableRole = {
+  USER: UserRole.USER,
+  COMPANY: UserRole.COMPANY,
+  ADMIN: UserRole.ADMIN,
+} as const
+
+export type AssignableRole = (typeof AssignableRole)[keyof typeof AssignableRole]
+
+export const ASSIGNABLE_ROLE_LABELS: Record<AssignableRole, string> = {
   user: 'User',
   company: 'Company',
   admin: 'Admin',
 }
+
+export const UNKNOWN_ROLE_LABEL = 'Not known here, stays as it is'
 
 export const accountEmailSchema = z
   .string()
@@ -88,12 +97,6 @@ export const loginRequestSchema = z.object({
     .max(PASSWORD_CONSTRAINTS.MAX_LENGTH),
 })
 
-export const registerRequestSchema = z.object({
-  email: z.string().email(),
-  password: newPasswordSchema,
-  full_name: z.string().max(255).optional(),
-})
-
 export const passwordChangeRequestSchema = z.object({
   current_password: z.string(),
   new_password: newPasswordSchema,
@@ -107,7 +110,6 @@ export type UserResponse = z.infer<typeof userResponseSchema>
 export type TokenResponse = z.infer<typeof tokenResponseSchema>
 export type TokenWithUserResponse = z.infer<typeof tokenWithUserResponseSchema>
 export type LoginRequest = z.infer<typeof loginRequestSchema>
-export type RegisterRequest = z.infer<typeof registerRequestSchema>
 export type PasswordChangeRequest = z.infer<typeof passwordChangeRequestSchema>
 export type LogoutAllResponse = z.infer<typeof logoutAllResponseSchema>
 
@@ -159,12 +161,10 @@ export class AuthResponseError extends Error {
 }
 
 export const AUTH_ERROR_MESSAGES = {
-  INVALID_USER_RESPONSE: 'Invalid user data from server',
   INVALID_LOGIN_RESPONSE: 'Invalid login response from server',
   INVALID_TOKEN_RESPONSE: 'Invalid token response from server',
   INVALID_LOGOUT_RESPONSE: 'Invalid logout response from server',
-  NO_REFRESH_TOKEN: 'No refresh token available',
-  SESSION_EXPIRED: 'Session expired',
+  LOGOUT_FAILED: 'Logout failed, you are still logged in',
 } as const
 
 export const AUTH_SUCCESS_MESSAGES = {
@@ -172,9 +172,4 @@ export const AUTH_SUCCESS_MESSAGES = {
     `Welcome back${name !== null ? `, ${name}` : ''}!`,
   LOGOUT_SUCCESS: 'Logged out successfully',
   PASSWORD_CHANGED: 'Password changed successfully',
-  REGISTERED: 'Account created successfully!',
 } as const
-
-export type AuthErrorMessage =
-  (typeof AUTH_ERROR_MESSAGES)[keyof typeof AUTH_ERROR_MESSAGES]
-export type AuthSuccessMessage = typeof AUTH_SUCCESS_MESSAGES

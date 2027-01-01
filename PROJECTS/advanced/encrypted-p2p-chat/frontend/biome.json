@@ -81,27 +81,5 @@
         "useValidAnchor": "error"
       }
     }
-  },
-  "overrides": [
-    {
-      "includes": ["src/main.tsx"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noNonNullAssertion": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": ["src/components/UI/Tooltip.tsx"],
-      "linter": {
-        "rules": {
-          "a11y": {
-            "noStaticElementInteractions": "off"
-          }
-        }
-      }
-    }
-  ]
+  }
 }

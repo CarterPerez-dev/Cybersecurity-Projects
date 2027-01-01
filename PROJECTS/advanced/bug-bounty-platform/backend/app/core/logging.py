@@ -11,11 +11,14 @@ that correlation.py has bound.
 
 Key exports:
   configure_logging - sets up structlog and the standard logging module
-  get_logger - logger for events of the app, nothing calls it yet
+  get_logger - logger for events of the app
+  reason_of - an error in one line, for an event that needs no traceback
 
 Connects to:
   config.py - reads ENVIRONMENT and LOG_LEVEL
   factory.py - calls configure_logging when the app starts
+  security.py, health_routes.py - log what they cannot tell the client
+  rate_limit.py, database.py - log that Redis or PostgreSQL is away
 """
 
 import logging
@@ -92,3 +95,14 @@ def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
     Get a structured logger instance
     """
     return structlog.get_logger(name)
+
+
+def reason_of(error: Exception) -> str:
+    """
+    Name an error with its class, because the message alone can be empty
+
+    SQLAlchemy adds the statement and its values to the message of the driver, and both
+    can be private. The driver's own error is in orig
+    """
+    cause = getattr(error, "orig", None) or error
+    return f"{type(cause).__name__}: {cause}".removesuffix(": ")

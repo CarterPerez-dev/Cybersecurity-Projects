@@ -3,7 +3,7 @@
 // reports.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -44,6 +44,13 @@
   @include breakpoint-up('md') {
     grid-template-columns: repeat(4, 1fr);
   }
+}
+
+.statsMissing {
+  grid-column: 1 / -1;
+  font-size: $font-size-sm;
+  color: $text-muted;
+  text-align: center;
 }
 
 .stat {
@@ -245,13 +252,6 @@
   @include flex-center;
   padding: $space-12;
   color: $text-muted;
-  font-size: $font-size-sm;
-}
-
-.error {
-  @include flex-center;
-  padding: $space-12;
-  color: $error-default;
   font-size: $font-size-sm;
 }
 

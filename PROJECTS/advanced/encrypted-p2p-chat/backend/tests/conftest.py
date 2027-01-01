@@ -4,25 +4,30 @@ conftest.py
 
 Fixtures that run the whole app without any server
 
-PostgreSQL is replaced by SQLite in memory, SurrealDB by the engine built into
-its SDK, and Redis by a class with a dictionary. SURREAL_URL can point the tests
-at a real SurrealDB instead. Users register through the API with a software
-passkey, which the WebAuthn library checks like any other.
+PostgreSQL is replaced by SQLite, with a file for each test and a connection for
+each session, SurrealDB by the engine built into its SDK, and Redis by a class
+with a dictionary. SURREAL_URL can point the tests at a real SurrealDB instead.
+Users register through the API with a software passkey, which the WebAuthn
+library checks like any other.
 
 Key exports:
   browser, register - A client with its own cookies, and a signed-up user in it
   sessions, db_session, test_user - Database sessions, and a user without a passkey
   surreal, redis - The other two stores, empty for each test
-  KEYS - Made-up public keys that the API accepts
+  KEYS - Public keys that the API accepts, made up except for the signing key
 
 Connects to:
   factory.py - create_app() builds the app
   authenticator.py - the software passkey
+  client_keys.py - signs the prekey in KEYS
+  outages.py - which modules open database sessions, and the end of every pause
 """
 
+import asyncio
 import secrets
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,28 +36,30 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
 from surrealdb.connections.async_embedded import AsyncEmbeddedSurrealConnection
 
-from app.api import websocket as websocket_api
 from app.config import settings
-from app.core import websocket_manager
 from app.core.rate_limit import limiter
 from app.core.redis_manager import redis_manager
 from app.core.surreal_manager import surreal_db
 from app.factory import create_app
-from app.models.Base import get_session
+from app.models import Base
 from app.models.User import User
-from app.services import websocket_service
+from app.services.presence_service import presence_service
 from tests.authenticator import SoftAuthenticator
+from tests.client_keys import Signer
+from tests.outages import SESSION_USERS, forget_pauses
 
+
+SIGNER = Signer()
 
 KEYS = {
     "identity_key": "ik",
-    "identity_key_ed25519": "ik-ed",
+    "identity_key_ed25519": SIGNER.public_key,
     "signed_prekey": "spk",
-    "signed_prekey_signature": "sig",
+    "signed_prekey_signature": SIGNER.sign("spk"),
     "one_time_prekeys": ["opk1",
                          "opk2"],
 }
@@ -84,17 +91,23 @@ class MemoryRedis:
         return int(self.values.pop(key, None) is not None)
 
 
+def _never_wait_for_the_disk(connection: Any, _record: object) -> None:
+    """
+    Leave out the flush after every commit, since a test needs no crash safety
+    """
+    connection.execute("PRAGMA synchronous = OFF")
+
+
 @pytest_asyncio.fixture
 async def sessions(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[async_sessionmaker[AsyncSession]]:
     """
-    Sessions on one in-memory database, used by routes and sockets alike
+    Sessions for routes and sockets on one file, each with its own connection
     """
-    engine = create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        poolclass = StaticPool,
-    )
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'chat.sqlite'}")
+    event.listen(engine.sync_engine, "connect", _never_wait_for_the_disk)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
 
@@ -103,7 +116,8 @@ async def sessions(
         class_ = AsyncSession,
         expire_on_commit = False,
     )
-    for module in (websocket_api, websocket_manager, websocket_service):
+    monkeypatch.setattr(Base, "engine", engine)
+    for module in SESSION_USERS:
         monkeypatch.setattr(module, "async_session_maker", maker)
     yield maker
     await engine.dispose()
@@ -127,11 +141,15 @@ async def surreal(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[None]:
 
     By default this is the engine embedded in the SDK, which starts with
     no accounts to sign in to. Set SURREAL_URL and SURREAL_PASSWORD to
-    run the same tests against a server
+    run the same tests against a server. Every test has an event loop of
+    its own, and a lock cannot move from one to the next
     """
     async def skip_sign_in(self: object, credentials: dict[str, str]) -> None:
         return None
 
+    forget_pauses(monkeypatch)
+    monkeypatch.setattr(surreal_db, "_opening_room", asyncio.Lock())
+    monkeypatch.setattr(presence_service, "_overdue", set())
     monkeypatch.setattr(AsyncEmbeddedSurrealConnection, "signin", skip_sign_in)
     monkeypatch.setattr(settings, "SURREAL_DATABASE", f"test_{secrets.token_hex(8)}")
     await surreal_db.connect()
@@ -154,18 +172,12 @@ def app(
     sessions: async_sessionmaker[AsyncSession],
     surreal: None,
     redis: MemoryRedis,
-) -> Iterator[FastAPI]:
+) -> FastAPI:
     """
-    The whole application on in-memory stores
+    The whole application on stores that need no server
     """
-    async def session_override() -> AsyncGenerator[AsyncSession]:
-        async with sessions() as session:
-            yield session
-
-    application = create_app()
-    application.dependency_overrides[get_session] = session_override
     limiter.reset()
-    yield application
+    return create_app()
 
 
 @pytest.fixture
@@ -227,7 +239,6 @@ async def test_user(db_session: AsyncSession) -> User:
         username = "testuser",
         display_name = "Test User",
         is_active = True,
-        is_verified = True,
         webauthn_user_handle = secrets.token_bytes(64),
     )
     db_session.add(user)

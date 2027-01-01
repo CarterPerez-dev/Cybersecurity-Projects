@@ -97,7 +97,6 @@ class AuthService:
         session: AsyncSession,
         user_id: UUID,
         verified: VerifiedRegistration,
-        device_name: str | None = None,
     ) -> Credential:
         """
         Add a verified WebAuthn credential to the open transaction
@@ -112,7 +111,6 @@ class AuthService:
             backup_state = verified.backup_state,
             attestation_type = verified.attestation_format,
             transports = ",".join(sorted(verified.transports)) or None,
-            device_name = device_name,
             last_used_at = datetime.now(UTC),
         )
         session.add(credential)
@@ -287,7 +285,6 @@ class AuthService:
             session = session,
             user_id = user.id,
             verified = verified,
-            device_name = request.device_name,
         )
         await session.commit()
 

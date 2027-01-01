@@ -6,15 +6,18 @@ The WebSocket endpoint at /ws
 
 A connection from the page of another site is refused right away. One without a
 valid session, or one more than a user may have, is accepted and closed again,
-so that the browser learns the reason. For all others, reading, writing and
-heartbeats run side by side. When the client leaves or can no longer be written
-to, the socket is dropped and the contacts are sent the new presence.
+so that the browser learns the reason. The same happens while the session cannot
+be looked up, and the browser tries again later. For all others, reading, writing
+and heartbeats run side by side. When the client leaves or can no longer be
+written to, the socket is dropped and the contacts are sent the new presence.
 
 Connects to:
   websocket_manager.py - Connection, and the list of open sockets
   websocket_service.py - route_message() acts on each message
-  presence_service.py - sends presence when a socket opens or ends
+  presence_service.py - sends presence when a socket opens or ends, and after a
+    ping what could not be sent while SurrealDB was away
   dependencies.py - user_for_session() checks the cookie
+  outage.py - ends that check if a database does not answer
   websocket-manager.ts - the other end, in the browser
 """
 
@@ -31,11 +34,14 @@ from fastapi import (
 from app.config import (
     SESSION_COOKIE_NAME,
     WS_CLOSE_FORBIDDEN_ORIGIN,
+    WS_CLOSE_TRY_AGAIN_LATER,
     WS_CLOSE_UNAUTHENTICATED,
     WS_MAX_CONNECTIONS_PER_USER,
     settings,
 )
 from app.core.dependencies import user_for_session
+from app.core.exceptions import DatabaseUnavailableError
+from app.core.outage import answered_in_time
 from app.core.websocket_manager import Connection, connection_manager
 from app.models.Base import async_session_maker
 from app.services.presence_service import presence_service
@@ -62,8 +68,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     await websocket.accept()
     token = websocket.cookies.get(SESSION_COOKIE_NAME, "")
-    async with async_session_maker() as session:
-        user = await user_for_session(session, token)
+    try:
+        async with answered_in_time(), async_session_maker() as session:
+            user = await user_for_session(session, token)
+    except DatabaseUnavailableError as exc:
+        logger.error("Could not check the session of a new socket: %s", exc)
+        await websocket.close(
+            code = WS_CLOSE_TRY_AGAIN_LATER,
+            reason = exc.public_message,
+        )
+        return
     if user is None:
         await websocket.close(
             code = WS_CLOSE_UNAUTHENTICATED,
@@ -75,7 +89,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     if not connection_manager.connect(connection):
         connection.send_error(
             "max_connections",
-            f"Maximum {WS_MAX_CONNECTIONS_PER_USER} connections per user",
+            f"This account has {WS_MAX_CONNECTIONS_PER_USER} open connections already. "
+            "Close another tab or wait, this one keeps trying",
         )
         connection.close()
         await connection.transmit()
@@ -95,7 +110,10 @@ async def _serve(connection: Connection) -> None:
     Run both directions of a socket until either of them ends
     """
     transmitting = asyncio.create_task(connection.transmit())
-    keeping_alive = asyncio.create_task(connection_manager.keep_alive(connection))
+    keeping_alive = asyncio.create_task(
+        connection_manager.keep_alive(connection,
+                                      presence_service.catch_up)
+    )
     try:
         await presence_service.announce(connection.user_id)
         await presence_service.send_contacts_to(connection.user_id)

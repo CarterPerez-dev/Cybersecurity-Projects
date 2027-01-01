@@ -14,17 +14,19 @@ Key exports:
   connection_manager - Finds the sockets of a user and works out their presence
 
 Connects to:
-  websocket.py (api) - runs transmit() and keep_alive() for each connection
+  websocket.py (api) - runs transmit() and keep_alive() for each connection, and
+    says what is done after each ping
   message_service.py, presence_service.py, websocket_service.py - send to users
   rooms.py (api) - sends a new room to the invited person
   auth.py (api) - closes the sockets of a session that signs out
   dependencies.py - keep_alive() looks the session up again
+  outage.py - ends that lookup if a database does not answer
   throttle.py - says how long a client that sends too much has to wait
 """
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
@@ -43,6 +45,7 @@ from app.config import (
 )
 from app.core.dependencies import user_for_session
 from app.core.enums import PresenceStatus
+from app.core.outage import answered_in_time
 from app.core.throttle import Throttle
 from app.models.Base import async_session_maker
 from app.schemas.websocket import ErrorMessageWS, WSHeartbeat
@@ -225,7 +228,12 @@ class ConnectionManager:
                 if connection.session_token == session_token:
                     connection.close(WS_CLOSE_UNAUTHENTICATED, "Session ended")
 
-    async def keep_alive(self, connection: Connection) -> None:
+    async def keep_alive(
+        self,
+        connection: Connection,
+        after_ping: Callable[[],
+                             Awaitable[None]],
+    ) -> None:
         """
         Ping the client, and close its socket once its session has
         expired, been signed out, or belongs to a deactivated account
@@ -233,7 +241,7 @@ class ConnectionManager:
         while True:
             await asyncio.sleep(WS_HEARTBEAT_INTERVAL)
             try:
-                async with async_session_maker() as session:
+                async with answered_in_time(), async_session_maker() as session:
                     user = await user_for_session(session, connection.session_token)
             except Exception as exc:
                 logger.warning("Could not recheck a session: %s", exc)
@@ -242,6 +250,7 @@ class ConnectionManager:
                 connection.close(WS_CLOSE_UNAUTHENTICATED, "Session ended")
                 return
             connection.send(WSHeartbeat(timestamp = datetime.now(UTC)))
+            await after_ping()
 
 
 connection_manager = ConnectionManager()

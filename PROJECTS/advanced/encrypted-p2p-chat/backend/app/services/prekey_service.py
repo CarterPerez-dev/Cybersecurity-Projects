@@ -5,10 +5,11 @@ prekey_service.py
 Stores the public keys of users and hands out prekey bundles
 
 A user has one identity, one signed prekey in use and a supply of one-time
-prekeys. A one-time prekey goes to a single sender, also when several ask at the
-same moment, because its row is locked while it is taken. When none is left, the
-bundle comes without one. A new X25519 identity key retires the supply that
-belonged to the old one.
+prekeys. An upload is refused if the Ed25519 key in it did not sign the prekey in
+it, since no contact would accept a bundle made of them. A one-time prekey goes to
+a single sender, also when several ask at the same moment, because its row is
+locked while it is taken. When none is left, the bundle comes without one. A new
+X25519 identity key retires the supply that belonged to the old one.
 
 Key exports:
   prekey_service - The instance that the app shares
@@ -25,19 +26,19 @@ import logging
 from datetime import (
     UTC,
     datetime,
-    timedelta,
 )
 from dataclasses import dataclass
 from uuid import UUID
 
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_der_public_key
 from sqlalchemy import func, update
 from sqlmodel import col, select
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
+from webauthn.helpers import base64url_to_bytes
 
-from app.config import (
-    SIGNED_PREKEY_ROTATION_HOURS,
-)
 from app.core.exceptions import (
     DatabaseError,
     InvalidDataError,
@@ -74,8 +75,24 @@ class PublishedKeys:
     Which of a user's own keys the server is handing out
     """
     identity_key: str | None
+    identity_key_ed25519: str | None
     signed_prekey: str | None
+    signed_prekey_signature: str | None
     one_time_prekeys_left: int
+
+
+def _is_signed(signing_key: str, prekey: str, signature: str) -> bool:
+    """
+    Whether an Ed25519 key made a signature over the bytes of a prekey
+    """
+    try:
+        signer = load_der_public_key(base64url_to_bytes(signing_key))
+        if not isinstance(signer, Ed25519PublicKey):
+            return False
+        signer.verify(base64url_to_bytes(signature), base64url_to_bytes(prekey))
+    except (ValueError, UnsupportedAlgorithm, InvalidSignature):
+        return False
+    return True
 
 
 class PrekeyService:
@@ -98,6 +115,13 @@ class PrekeyService:
         Uploading the same keys twice changes nothing, so a client that
         lost the response can safely send them again
         """
+        if not _is_signed(
+                identity_key_ed25519,
+                signed_prekey,
+                signed_prekey_signature,
+        ):
+            raise InvalidDataError("The signature does not fit the signed prekey")
+
         await self._lock_user(session, user_id)
 
         identity = await self._identity(session, user_id)
@@ -149,7 +173,9 @@ class PrekeyService:
         )
         return PublishedKeys(
             identity_key = identity.public_key if identity else None,
+            identity_key_ed25519 = identity.public_key_ed25519 if identity else None,
             signed_prekey = signed.public_key if signed else None,
+            signed_prekey_signature = signed.signature if signed else None,
             one_time_prekeys_left = unused.one(),
         )
 
@@ -257,10 +283,11 @@ class PrekeyService:
         signature: str,
     ) -> None:
         """
-        Put a signed prekey in place of the current one, unless it is the same
+        Put a signed prekey in place of the current one, or renew its signature
         """
         current = await self._active_signed_prekey(session, user_id)
         if current is not None and current.public_key == public_key:
+            current.signature = signature
             return
 
         await session.exec(
@@ -276,8 +303,6 @@ class PrekeyService:
                 public_key = public_key,
                 signature = signature,
                 is_active = True,
-                expires_at = datetime.now(UTC) +
-                timedelta(hours = SIGNED_PREKEY_ROTATION_HOURS),
             )
         )
 

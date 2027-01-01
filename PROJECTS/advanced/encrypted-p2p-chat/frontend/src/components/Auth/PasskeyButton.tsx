@@ -6,7 +6,8 @@
 //
 // Asks the browser once, when it appears, what it can do. Without WebAuthn the
 // button is disabled and says why. If the device has an authenticator built in, a
-// line below the button announces biometric sign-in.
+// line below the button says how it may recognize its user. The browser does not
+// tell which of the ways it is.
 //
 // Key components:
 //   PasskeyButton - Takes mode and onClick, and optionally loading and disabled
@@ -83,7 +84,7 @@ export function PasskeyButton(props: PasskeyButtonProps): JSX.Element {
 
       <Show when={webAuthnSupported() && platformAvailable()}>
         <p class="font-pixel text-[8px] text-success text-center">
-          BIOMETRIC AUTH AVAILABLE
+          WORKS WITH FINGERPRINT, FACE OR PIN
         </p>
       </Show>
     </div>

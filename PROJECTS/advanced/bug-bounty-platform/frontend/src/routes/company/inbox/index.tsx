@@ -15,7 +15,7 @@
 //   useReports.ts - useInbox loads one page of the list
 //   report.types.ts - ReportSummary, one row of the table
 //   company/reports/[id].tsx - the triage page, opened by a click on a row
-//   pagination.tsx - the buttons below the table
+//   pagination.tsx, load-error.tsx - the buttons, and a list that is missing
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
@@ -28,6 +28,7 @@ import {
   SEVERITY_LABELS,
 } from '@/api/types'
 import { PAGINATION, ROUTES } from '@/config'
+import { LoadError } from '@/core/app/load-error'
 import { Pagination } from '@/core/app/pagination'
 import styles from './inbox.module.scss'
 
@@ -67,30 +68,23 @@ function ReportRow({ report }: { report: ReportSummary }): React.ReactElement {
 
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
-  const { data, isLoading, error } = useInbox(page, PAGINATION.DEFAULT_SIZE)
+  const { data, error, refetch } = useInbox(page, PAGINATION.DEFAULT_SIZE)
 
-  if (isLoading) {
+  if (!data) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.loading}>Loading inbox...</div>
+          {error ? (
+            <LoadError subject="inbox" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading inbox...</div>
+          )}
         </div>
       </div>
     )
   }
 
-  if (error) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.error}>Failed to load inbox</div>
-        </div>
-      </div>
-    )
-  }
-
-  const reports = data?.items ?? []
-  const total = data?.total ?? 0
+  const { items: reports, total } = data
 
   return (
     <div className={styles.page}>

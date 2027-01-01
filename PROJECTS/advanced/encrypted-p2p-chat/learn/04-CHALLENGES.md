@@ -30,7 +30,7 @@ The settings exist, but nothing reads them. The features exist, but nothing can 
 - `frontend/src/stores/settings.store.ts` has `showReadReceipts` and `showTypingIndicators`, with setters, saved in localStorage
 - `ChatHeader.tsx` has an `onSettingsClick` prop that nobody passes, so the button is waiting for you. `ModalType` in `frontend/src/stores/ui.store.ts` lists the dialogs the app knows, `Chat.tsx` mounts them, and `SafetyNumber.tsx` is a good model for a new one
 - `reportTyping` in `frontend/src/components/Chat/ChatInput.tsx` sends typing events
-- `markRoomRead` in `frontend/src/services/message.service.ts` sends receipts, and `acknowledgeRead` in the same file handles incoming ones
+- `markRoomRead` in `frontend/src/services/message.service.ts` sends receipts, `repeatLostReceipts` sends those again that never reached the server, and `acknowledgeRead` handles incoming ones
 - `mark_read` in `backend/app/services/message_service.py` records the time and tells the sender
 
 **Implementation approach:**
@@ -39,7 +39,7 @@ The settings exist, but nothing reads them. The features exist, but nothing can 
 
 2. Typing is the easy half. When the setting is off, `reportTyping` sends nothing, and `TypingIndicator.tsx` shows nothing.
 
-3. Receipts have a trap. Try the obvious solution first: when the setting is off, do not send the receipt. Then reload the page and look at the unread counts. Every message you have read is unread again, because `get_unread_counts` in `surreal_manager.py` counts messages without a `read_at`. The receipt does two jobs. It clears *your* badge, and it informs *the sender*.
+3. Receipts have a trap. Try the obvious solution first: when the setting is off, `markRoomRead` does not send the receipt. Then reload the page. The sender sees that you have read the message after all, because `repeatLostReceipts` takes a message that is read here and unread on the server for one whose receipt got lost. Silence that one as well, and the server counts every message you have read as unread forever, because `get_unread_counts` in `surreal_manager.py` counts messages without a `read_at`. With every connection the badge is back, and it only goes away once your browser has loaded all of these messages again to find out that it knows them. The receipt does two jobs. It clears *your* badge, and it informs *the sender*.
 
 4. Separate the two. Add a flag to `MarkReadWS` in `backend/app/schemas/websocket.py` that says whether the sender may know, and respect it in `mark_read`.
 
@@ -52,7 +52,7 @@ The settings exist, but nothing reads them. The features exist, but nothing can 
 
 **How to test:**
 - Turn receipts off for Bob, send him a message, open it. Alice's check mark must not turn green, not even after she reloads
-- Reload Bob's page and verify that his unread count stays at zero
+- Reload Bob's page and verify that his unread count stays at zero, and that his browser does not ask for what he has read already (Network tab, `unread=true`)
 - Watch the frames in the browser DevTools (Network tab, WS) and confirm that nothing about reading is sent that says more than it should
 - Turn receipts back on and check that only new messages report being read
 
@@ -81,11 +81,11 @@ The settings exist, but nothing reads them. The features exist, but nothing can 
 
 1. Do not store `verified: true`. Store the identity that was compared, both keys of it, for example as `verified_identity` in `PeerRecord`. A contact is verified when `isSameIdentity` says that it equals the identity of their current session. When the keys change, the answer changes by itself, and no code can forget to reset a flag.
 
-2. Make the field survive. `encrypt` and `open` copy the existing record, but `meetPeer` builds a new one, and `renewSession` saves that. So your field disappears in the moment the contact gets new keys, which is exactly when you need to know that they had been verified. Write the failing test first.
+2. Make the field survive. `sealFor` and `open` copy the existing record, but `meetPeer` builds a new one, and `renewSession` saves that. So your field disappears in the moment the contact gets new keys, which is exactly when you need to know that they had been verified. It also disappears when a contact has not answered for 30 days, because `reachablePeer` starts over with the same function. Write the failing tests first.
 
 3. Add the button to the dialog and a mark to `ChatHeader.tsx`. The lock from `EncryptionBadge.tsx` is always there, so do not reuse it for this. It has to be something that can be absent.
 
-4. For the stretch goal, make sure your text never goes to keys you did not verify. When the server answers `stale_identity`, the message is held back, but one click on TRY AGAIN sends it, compared or not. For a verified contact, let `retryMessage` show the new safety number and ask first. Then find the second path to the same problem. When the contact writes first with new keys, a warning appears, but your next reply goes to those keys and nothing in `transmit` asks you about it.
+4. For the stretch goal, make sure your text never goes to keys you did not verify. When the server answers `stale_identity`, the message is held back, but one click on TRY AGAIN sends it, compared or not. And when the contact writes first with new keys, a warning appears, but your next reply goes to those keys without a question. Everything you send passes through `sealIn` in `frontend/src/services/message.service.ts`, a new message as well as one or all of those that failed. That is where it is settled, at the moment of the click, for which keys a text is meant. For a verified contact, show the new safety number there and ask first.
 
 5. Look at the messages, too, and not only at the contact. The app marks a message that was sent with other keys than the contact was using (`from_other_keys`). It does not know which keys you verified, so it is wrong in both directions. After a change, only the first message is marked. Those that follow with the same keys are not, and they stay in the chat even if the keys change back. And honest messages from before a change are marked when they are opened late, although you may have verified exactly those keys. "When a Contact Gets New Keys" in `01-CONCEPTS.md` goes through the cases. For a verified contact you can do better. `open` knows which identity a message was opened with. Store it with the message, and let `MessageBubble.tsx` compare it with the one you verified.
 
@@ -107,7 +107,7 @@ The settings exist, but nothing reads them. The features exist, but nothing can 
 
 ### Challenge 3: Timestamps for Everyone
 
-**What to build:** Times and dates that follow the reader's language and habits, day separators that say "Today" and "Yesterday", and a message order that does not depend on a correct clock.
+**What to build:** Times and dates that follow the reader's language and habits, day separators that say "Today" and "Yesterday", and messages that show the right time even if your clock is wrong.
 
 **Why it matters:** The Double Ratchet handles cryptographic out-of-order delivery (see `skipMessageKeys` in `frontend/src/crypto/double-ratchet.ts`), but the UI also needs to handle display ordering correctly, and time is a surprisingly deep source of bugs. The app sorts messages by time and shows separators between days already. It does so for a reader in the United States with a correct clock.
 
@@ -119,24 +119,25 @@ The settings exist, but nothing reads them. The features exist, but nothing can 
 **Where to start reading:**
 
 - `frontend/src/lib/date.ts`: `formatMessageTime` writes "2:34 PM" for everyone. `formatMessageDate` knows today and yesterday, in English, and only `formatRelativeTime` and `formatLastSeen` use it
-- `dayLabel` in `frontend/src/components/Chat/MessageList.tsx` makes labels like "Tue, Jan 15", with the year added for other years, in English for everyone. `groupMessagesByDate` below it uses the label itself as the key of the group
-- `setMessages` in `frontend/src/stores/messages.store.ts` sorts by `created_at`
-- `sendMessage` in `frontend/src/services/message.service.ts` sets `created_at` from the local clock, and `confirmMessage` replaces it with the server's time
+- `dayLabel` in `frontend/src/components/Chat/MessageList.tsx` makes labels like "Tue, Jan 15", with the year added for other years, in English for everyone. `groupByDay` below it puts the messages of a day together, under the midnight with which the day began
+- `inOrder` in `frontend/src/stores/messages.store.ts` sorts messages by `created_at`, and puts those that are being sent below all others. One that failed stands behind the message that was the newest when it was written (`written_after`, or `written_behind` if that one had not arrived yet itself). So a wrong clock cannot move a message to another place. All it changes is the time that you read in the bubble
+- `sendMessage` in `frontend/src/services/message.service.ts` sets `created_at` from the local clock, and `confirmMessage` replaces it with the server's time. A message that failed keeps the local one
+- `dateFor` in `MessageList.tsx` keeps the day of such a message between those of its neighbors
 
 **Implementation approach:**
 
 1. Replace the fixed formats with `Intl.DateTimeFormat(undefined, ...)`, which uses the reader's own language and 12 or 24 hour clock. `Intl.RelativeTimeFormat` with `numeric: 'auto'` knows the words for today and yesterday in every language.
 
-2. Group messages by the actual day and only then make a label for it. A label works as a key as long as it means the same day forever. "Tue, Jan 15" nearly does. "Today" does not.
+2. Keep grouping by the actual day, and only make other labels for it. A label works as a key as long as it means the same day forever. "Tue, Jan 15" nearly does. "Today" does not, and that is what the midnight in `groupByDay` is good for.
 
-3. Handle clock skew. If Alice's clock is 5 minutes ahead, a message she is sending sorts below everything that arrives in the next 5 minutes, and jumps up when the server confirms it. The server sends its own time every 30 seconds in the `timestamp` of the heartbeat, which the client ignores. Use it to estimate the difference and correct the local time.
+3. Handle clock skew. A message that Alice is sending shows the time of her own clock, and that of the server as soon as it is confirmed. If her clock is 5 minutes ahead, the time in the bubble jumps back by 5 minutes, and shortly before midnight the message even stands under tomorrow for a moment. The server sends its own time every 30 seconds in the `timestamp` of the heartbeat, which the client ignores. Use it to estimate the difference and correct the local time.
 
 4. Keep the labels honest. A chat that stays open over midnight must not keep calling yesterday "Today".
 
 **How to test:**
-- `date.ts` has no tests yet. Write them. `crypto-service.test.ts` shows how to fake the clock with `vi.useFakeTimers`
+- `date.test.ts` covers `formatMessageDate` and shows how to stop the clock with `vi.useFakeTimers`. Write tests for the other three functions, and let the ones that are there expect the labels of a fixed language
 - Change your browser's language and check both the time format and the separators
-- Give one browser a clock that is 10 minutes ahead, send a message while the other person sends several, and verify the order never changes on screen. Changing your computer's clock will not do, because the containers share it. Replace `Date` in the DevTools console of that one tab instead
+- Give one browser a clock that is 10 minutes ahead, send a message, and verify that the time in the bubble stays the same when the clock icon turns into a check mark. Changing your computer's clock will not do, because the containers share it. Replace `Date` in the DevTools console of that one tab instead
 
 ---
 
@@ -345,7 +346,7 @@ Follow the assumption through the code. It is in more places than you expect:
 - `_send_message` in `backend/app/services/websocket_service.py`: refuses a message from or for any identity but the published one
 - The index `one_message_per_attempt` in `backend/app/core/surreal_manager.py`: one stored message per `temp_id`
 - `_deliver` in `backend/app/services/message_service.py`: sends the same ciphertext to every socket a user has open
-- `PeerRecord` and `encrypt` in `frontend/src/crypto/crypto-service.ts`: a list of sessions per contact, of which one is used for sending
+- `PeerRecord` and `sealFor` in `frontend/src/crypto/crypto-service.ts`: a list of sessions per contact, of which one is used for sending
 - `withOpenedSession` and `maintainKeys` in the same file: a second identity can only mean that the first one was replaced, and the date of the last message says which of the two is in use
 
 Signal's specification of the Sesame algorithm (https://signal.org/docs/specifications/sesame/) describes how to manage sessions with many devices. The way this project keeps several sessions per contact and prefers the last one used is a small piece of it.
@@ -447,7 +448,7 @@ The tradeoff is weaker security compared to the Double Ratchet, because the send
 - `SendMessageWS` has one recipient, and `mark_read` stores one `read_at` per message
 - `getOtherParticipant` in `frontend/src/stores/rooms.store.ts` assumes there is only one other person. `findReplaced` in `people-store.ts` remembers that one, and `isFromPeer` in `message.service.ts` ignores everybody else. With a group, somebody has to decide who may add a member, and the clients have to be able to check it
 - `deriveMessageKey` in `frontend/src/crypto/double-ratchet.ts` is the same single-direction chain that Sender Keys use
-- `cryptoService.encrypt` gives you a secure channel to each member. You will use it to hand out sender keys
+- `cryptoService.sealFor` gives you a secure channel to each member. You will use it to hand out sender keys
 
 **Implementation phases:**
 
@@ -675,7 +676,7 @@ In this project, half of the work is already done, and it is worth understanding
 
 **The hard parts:**
 
-- What happens if the recipient never reads the message? Then its key still exists, in the chain or among the skipped keys, and the ciphertext on the server is still readable to them. Decide on a maximum lifetime, and drop the key when it is over.
+- What happens if the recipient never reads the message? If they stay offline, its key still exists, in the chain or among the skipped keys, and the ciphertext on the server is still readable to them. If they come online and only never open the chat, the text is in their IndexedDB already, because `openUnreadMessages` in `message.service.ts` opens what was missed without showing it. Decide on a maximum lifetime, and drop the key and the text when it is over.
 - What about screenshots? You cannot prevent them, nor a modified client that ignores the timer. Disappearing messages are an agreement between people who trust each other, not a protection against the recipient.
 - JavaScript gives no control over memory. Strings cannot be overwritten, and a `Uint8Array` you clear may have been copied before. True secure deletion in JavaScript is not possible. Document this limitation.
 - Deleting from IndexedDB does not wipe the disk. The browser's storage engine keeps old data until it cleans up. Encrypting the stored text with a key that is deleted later only moves the problem to that key.
@@ -865,7 +866,7 @@ Build a corporate messaging system with compliance features (backup and recovery
 
 ### Slim Down What Every Message Writes
 
-Every message you send or receive writes the contact's complete record to IndexedDB: up to 5 sessions, each with its whole ratchet state, including every saved key for a skipped message. Look at `encrypt` and `open` in `frontend/src/crypto/crypto-service.ts` and `serializeRatchetState` in `double-ratchet.ts`.
+Every message you send or receive writes the contact's complete record to IndexedDB: up to 5 sessions, each with its whole ratchet state, including every saved key for a skipped message. Look at `sealFor` and `open` in `frontend/src/crypto/crypto-service.ts` and `serializeRatchetState` in `double-ratchet.ts`.
 
 Normally that is nothing. A session without skipped keys is about 1 KB. But the cache holds up to 2,000 keys, and then a single session is about 230 KB. A contact with several such sessions costs a megabyte per message, read and written, to change a few hundred bytes.
 
@@ -907,7 +908,7 @@ Decide whether you want to limit the size of the `outbox` as well, and what shou
 
 **Target:** Document the breaking point and propose a horizontal scaling strategy.
 
-**Setting up:** The development stack is the right target, and port 30200 reaches the backend without nginx in between. In production, nginx allows 20 connections per address, and you would be testing that limit. You need accounts, and accounts need passkeys. `SoftAuthenticator` in `backend/tests/authenticator.py` is a passkey in software, and `backend/tests/conftest.py` shows how to register with it. Publish keys for each account with `POST /encryption/keys` (any text will do, the server does not check it) and create a room for every pair. Then write one entry per account to `people.json`: `session`, `identity`, `room_id`, `peer_id`, and `peer_identity`. The two identities are the `identity_key` that this account and its peer have published. The server allows 5 new registrations per minute per address, 5 sockets per user, and 60 messages per user per minute. Raise the limits in a copy for testing, not in the code you ship.
+**Setting up:** The development stack is the right target, and port 30200 reaches the backend without nginx in between. In production, nginx allows 20 connections per address, and you would be testing that limit. You need accounts, and accounts need passkeys. `SoftAuthenticator` in `backend/tests/authenticator.py` is a passkey in software, and `backend/tests/conftest.py` shows how to register with it. Publish keys for each account with `POST /encryption/keys` and create a room for every pair. The server only checks that the Ed25519 key in an upload has signed the prekey in it. `KEYS` in `conftest.py` passes that check and will do for every account. Then write one entry per account to `people.json`: `session`, `identity`, `room_id`, `peer_id`, and `peer_identity`. The two identities are the `identity_key` that this account and its peer have published. The server allows 5 new registrations per minute per address, 5 sockets per user, and 60 messages per user per minute. Raise the limits in a copy for testing, not in the code you ship.
 
 **Load test script outline (k6):**
 ```javascript
@@ -963,7 +964,7 @@ Run with: `k6 run --vus 100 --duration 60s load_test.js`
 
 - **Works:** delivering messages. Each process runs its own live query and sends what concerns its own sockets
 - **Breaks:** typing, read receipts, `message_sent` for the sender's other tabs, `room_created`, closing sockets on sign-out, and presence, because `presence_of` only sees the tabs of its own process. A process that starts also marks everybody offline (`clear_presence`), including the people connected to the other one
-- **Gets weaker:** the send limit in `websocket_service.py` and the limits from `slowapi`, which are counted per process, and the lock in `open_direct_room`. Without it, the unique index still prevents a second room, but one of two simultaneous requests gets an error
+- **Gets weaker:** the send limit in `websocket_service.py` and the limits from `slowapi`, which are counted per process, and the locks in `open_direct_room` and `create_message`. Without the first, the unique index still prevents a second room, but one of two simultaneous requests gets an error. Without the second, the same happens to one of two people who write in the same room at the same moment
 
 To scale to multiple server instances:
 1. Use Redis Pub/Sub for cross-instance events. When Server A needs to reach a user, it publishes to a channel, and every server forwards to the sockets it has
@@ -1008,7 +1009,7 @@ Perform a manual security audit of the X3DH and Double Ratchet implementations. 
 
 1. **HKDF parameter usage** (`deriveSecret` in `x3dh.ts`, `deriveRootAndChain` in `double-ratchet.ts`): Compare every parameter with the specification. Is the salt correct? Are the info strings distinct between different uses? Are the output lengths appropriate?
 
-2. **Key and nonce reuse** (`aesGcmEncrypt` in `primitives.ts`, `exclusively` and `encrypt` in `crypto-service.ts`): Is the nonce fresh for every encryption? Can you construct a sequence of events, with crashes, two tabs, or a restored browser profile, in which one message key encrypts two messages?
+2. **Key and nonce reuse** (`aesGcmEncrypt` in `primitives.ts`, `exclusively` and `sealFor` in `crypto-service.ts`): Is the nonce fresh for every encryption? Can you construct a sequence of events, with crashes, two tabs, or a restored browser profile, in which one message key encrypts two messages?
 
 3. **What is authenticated** (`authenticatedData` in `double-ratchet.ts`): List everything the server sends along with a message: id, room, sender, time, header. Which of these are covered by the tag? For each one that is not, describe what a malicious server could do by changing it.
 

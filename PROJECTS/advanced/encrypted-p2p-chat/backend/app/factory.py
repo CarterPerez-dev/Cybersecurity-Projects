@@ -7,13 +7,18 @@ Builds the FastAPI app and says what starts and stops with it
 create_app() puts the middleware, the exception handlers and the four routers
 together and adds the routes / and /health. On startup the app connects to Redis
 and SurrealDB, marks everybody offline, and starts the task that delivers
-messages. PostgreSQL is opened by the first query. The pages /docs and /redoc
-exist in development only.
+messages. PostgreSQL is opened by the first query. The schema at /openapi.json,
+and with it the pages /docs and /redoc, exists in development only.
+
+/health asks the three databases at the same time. One that has not answered
+after HEALTH_TIMEOUT_SECONDS counts as down, so the answer comes while whoever
+asks is still waiting. All other HTTP routes are given up in time as well.
 
 Connects to:
   auth.py, encryption.py, rooms.py, websocket.py (api) - the routers
   message_service.py - deliver_forever() runs until shutdown
-  redis_manager.py, surreal_manager.py - opened here and asked by /health
+  Base.py, redis_manager.py, surreal_manager.py - what /health asks
+  outage.py - give_up_in_time() for every route that asks a database
   exception_handlers.py - registers its handlers on the app
   main.py, conftest.py - use create_app() for uvicorn and for the tests
 """
@@ -24,7 +29,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Response, status
+from fastapi import Depends, FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
@@ -37,9 +42,11 @@ from app.config import (
     APP_STATUS,
     APP_VERSION,
     GZIP_MINIMUM_SIZE,
+    HEALTH_TIMEOUT_SECONDS,
     settings,
 )
 from app.core.exception_handlers import register_exception_handlers
+from app.core.outage import give_up_in_time
 from app.core.rate_limit import limiter
 from app.core.redis_manager import redis_manager
 from app.core.surreal_manager import surreal_db
@@ -83,8 +90,7 @@ def create_app() -> FastAPI:
         title = settings.APP_NAME,
         description = APP_DESCRIPTION,
         version = APP_VERSION,
-        docs_url = "/docs" if settings.is_development else None,
-        redoc_url = "/redoc" if settings.is_development else None,
+        openapi_url = "/openapi.json" if settings.is_development else None,
         lifespan = lifespan,
     )
 
@@ -120,11 +126,18 @@ def create_app() -> FastAPI:
         """
         Report on each database, failing when any of them is unreachable
         """
-        services = {
-            "postgres": await is_database_healthy(),
-            "redis": await redis_manager.is_healthy(),
-            "surrealdb": await surreal_db.is_healthy(),
+        checks = {
+            "postgres": asyncio.ensure_future(is_database_healthy()),
+            "redis": asyncio.ensure_future(redis_manager.is_healthy()),
+            "surrealdb": asyncio.ensure_future(surreal_db.is_healthy()),
         }
+        await asyncio.wait(checks.values(), timeout = HEALTH_TIMEOUT_SECONDS)
+        services = {
+            name: check.done() and check.result()
+            for name, check in checks.items()
+        }
+        for check in checks.values():
+            check.cancel()
         healthy = all(services.values())
         if not healthy:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -133,9 +146,10 @@ def create_app() -> FastAPI:
             services = services,
         )
 
-    app.include_router(auth_router)
-    app.include_router(rooms_router)
-    app.include_router(encryption_router)
+    in_time = [Depends(give_up_in_time, scope = "function")]
+    app.include_router(auth_router, dependencies = in_time)
+    app.include_router(rooms_router, dependencies = in_time)
+    app.include_router(encryption_router, dependencies = in_time)
     app.include_router(websocket_router)
 
     return app

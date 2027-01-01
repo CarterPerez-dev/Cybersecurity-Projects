@@ -5,8 +5,10 @@ security.py
 Password hashing, tokens and the refresh cookie
 
 Argon2 takes 64 MiB for each hash, so hashing waits for its own thread.
-An unknown address costs a login the same work as a wrong password. The
-access token is a JWT, the refresh token a random string kept as a hash.
+An unknown address costs a login the same work as a wrong password. A
+stored hash that cannot be read answers like a wrong password too, but
+leaves a line in the log. The access token is a JWT, the refresh token a
+random string kept as a hash.
 
 Key exports:
   hash_password, verify_password, verify_password_with_timing_safety - Argon2id
@@ -15,6 +17,7 @@ Key exports:
 
 Connects to:
   config.py - reads SECRET_KEY and the lifetimes of the tokens
+  logging.py - get_logger
   auth/service.py, auth/routes.py, user/service.py - passwords, tokens, cookie
   core/dependencies.py, rate_limit.py - call decode_access_token
 """
@@ -35,13 +38,17 @@ from uuid import UUID
 import jwt
 from fastapi import Response
 from pwdlib import PasswordHash
+from pwdlib.exceptions import HashVerificationError, UnknownHashError
 
 from config import (
     settings,
     PASSWORD_HASHING_THREADS,
     TokenType,
 )
+from .logging import get_logger
 
+
+logger = get_logger(__name__)
 
 password_hasher = PasswordHash.recommended()
 
@@ -89,7 +96,11 @@ async def verify_password(plain_password: str,
             plain_password,
             hashed_password,
         )
-    except Exception:
+    except (UnknownHashError, HashVerificationError) as error:
+        logger.error(
+            "password_hash_not_usable",
+            reason = str(error.__cause__ or error),
+        )
         return False, None
 
 
@@ -117,12 +128,7 @@ async def verify_password_with_timing_safety(
     return await verify_password(plain_password, hashed_password)
 
 
-def create_access_token(
-    user_id: UUID,
-    token_version: int,
-    extra_claims: dict[str,
-                       Any] | None = None,
-) -> str:
+def create_access_token(user_id: UUID, token_version: int) -> str:
     """
     Create a short lived access token
     """
@@ -134,8 +140,6 @@ def create_access_token(
         "iat": now,
         "exp": now + timedelta(minutes = settings.ACCESS_TOKEN_EXPIRE_MINUTES),
     }
-    if extra_claims:
-        payload.update(extra_claims)
 
     return jwt.encode(
         payload,
@@ -144,12 +148,7 @@ def create_access_token(
     )
 
 
-def create_refresh_token(
-    user_id: UUID,
-    family_id: UUID,
-) -> tuple[str,
-           str,
-           datetime]:
+def create_refresh_token() -> tuple[str, str, datetime]:
     """
     Create a long lived refresh token
 
@@ -190,13 +189,6 @@ def hash_token(token: str) -> str:
     Hash a token for secure storage
     """
     return hashlib.sha256(token.encode()).hexdigest()
-
-
-def generate_secure_token(nbytes: int = 32) -> str:
-    """
-    Generate a cryptographically secure random token
-    """
-    return secrets.token_urlsafe(nbytes)
 
 
 def set_refresh_cookie(response: Response, token: str) -> None:

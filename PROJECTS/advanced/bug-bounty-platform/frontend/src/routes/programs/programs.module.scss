@@ -3,7 +3,7 @@
 // programs.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -129,13 +129,6 @@
   @include flex-center;
   padding: $space-12;
   color: $text-muted;
-  font-size: $font-size-sm;
-}
-
-.error {
-  @include flex-center;
-  padding: $space-12;
-  color: $error-default;
   font-size: $font-size-sm;
 }
 

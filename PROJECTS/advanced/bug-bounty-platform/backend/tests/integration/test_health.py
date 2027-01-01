@@ -4,52 +4,40 @@ test_health.py
 
 Tests for the two health checks
 
-Redis is played by a small server inside the test. It greets the client
-like Redis and then gives one reply to every command, or none at all. The
+Redis is played by a small server inside the test. It answers, refuses
+the password or falls asleep, or there is nothing at its address. The
 check has to answer within a few seconds all the same.
 
 Tests:
   /health needs no database, and no test gives it a Redis that is away
   The detailed check answers with 200 even if the database is missing
-  A Redis that refuses the password or stays silent makes it degraded
+  A Redis that cannot be used makes it degraded, and the log has the reason
+  Both are asked at the same time
 
 Connects to:
   health_routes.py - the routes under test
   database.py, config.py - get an engine and a REDIS_URL for the test
+  redis_server.py - the Redis of the tests
   conftest.py - client
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine
+from structlog.testing import capture_logs
 
 from config import settings, REDIS_TIMEOUT_SECONDS
 from core.database import sessionmanager
+from ..redis_server import RedisServer
 
 
 URL_HEALTH = "/health"
 URL_HEALTH_DETAILED = "/health/detailed"
 
-REDIS_GREETING = b"%1\r\n+proto\r\n:3\r\n"
-REDIS_REPLIES = [
-    pytest.param(b"+PONG\r\n",
-                 "healthy",
-                 "healthy",
-                 id = "answers"),
-    pytest.param(
-        b"-NOAUTH Authentication required.\r\n",
-        "unhealthy",
-        "degraded",
-        id = "wants another password"
-    ),
-    pytest.param(b"",
-                 "unhealthy",
-                 "degraded",
-                 id = "says nothing"),
-]
+UNUSED_PORT = 1
 
 
 @pytest.fixture
@@ -64,31 +52,13 @@ async def database(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 
 
 @pytest.fixture
-async def redis_url(
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-) -> AsyncIterator[str]:
+def redis_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[RedisServer]:
     """
-    Address of a server that greets like Redis and has one reply for all other commands
+    Redis that the settings name
     """
-    async def answer(
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        """
-        Greet the client, and give every other command the reply of the test
-        """
-        while commands := await reader.read(1024):
-            for command in commands.split(b"*")[1 :]:
-                writer.write(REDIS_GREETING if b"HELLO" in command else request.param)
-            await writer.drain()
-        writer.close()
-
-    server = await asyncio.start_server(answer, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    monkeypatch.setattr(settings, "REDIS_URL", f"redis://127.0.0.1:{port}")
-    yield settings.REDIS_URL
-    server.close()
+    with RedisServer() as server:
+        monkeypatch.setattr(settings, "REDIS_URL", f"redis://127.0.0.1:{server.port}")
+        yield server
 
 
 @pytest.mark.asyncio
@@ -132,27 +102,85 @@ async def test_detailed_check_notices_a_missing_database(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("redis_url",
-     "redis",
-     "overall"),
-    REDIS_REPLIES,
-    indirect = ["redis_url"],
-)
-async def test_detailed_check_covers_a_configured_redis(
+async def test_detailed_check_reaches_a_configured_redis(
     client: AsyncClient,
     database: None,
-    redis_url: str,
-    redis: str,
-    overall: str,
+    redis_server: RedisServer,
 ):
     """
-    Without Redis each worker counts requests alone, so the limits are higher than set
+    All is well, and there is nothing to say about it in the log
     """
-    async with asyncio.timeout(3 * REDIS_TIMEOUT_SECONDS):
+    with capture_logs() as lines:
         response = await client.get(URL_HEALTH_DETAILED)
 
     health = response.json()
+    assert health["status"] == "healthy"
+    assert health["redis"] == "healthy"
+    assert not lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("trouble",
+     "reason"),
+    [
+        ("refuses",
+         "AuthenticationError: Authentication required."),
+        ("sleeps",
+         "TimeoutError: Timeout reading from "),
+        ("is gone",
+         f" connecting to 127.0.0.1:{UNUSED_PORT}."),
+    ],
+)
+async def test_detailed_check_says_why_redis_cannot_be_used(
+    client: AsyncClient,
+    database: None,
+    redis_server: RedisServer,
+    monkeypatch: pytest.MonkeyPatch,
+    trouble: str,
+    reason: str,
+):
+    """
+    Everybody can read that it is unhealthy, and whoever has the log can repair it
+
+    Without Redis each worker counts requests alone, so the limits are higher than set
+    """
+    if trouble == "refuses":
+        redis_server.refusals["PING"] = "NOAUTH Authentication required."
+    elif trouble == "sleeps":
+        redis_server.is_awake.clear()
+    else:
+        monkeypatch.setattr(settings, "REDIS_URL", f"redis://127.0.0.1:{UNUSED_PORT}")
+
+    with capture_logs() as lines:
+        async with asyncio.timeout(3 * REDIS_TIMEOUT_SECONDS):
+            response = await client.get(URL_HEALTH_DETAILED)
+
+    health = response.json()
     assert health["database"] == "healthy"
-    assert health["redis"] == redis
-    assert health["status"] == overall
+    assert health["redis"] == "unhealthy"
+    assert health["status"] == "degraded"
+    assert [line["component"] for line in lines] == ["redis"]
+    assert reason in lines[0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_detailed_check_asks_both_at_the_same_time(
+    client: AsyncClient,
+    redis_server: RedisServer,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """
+    A monitor would lose its patience if it had to wait for one after the other
+    """
+    both = asyncio.Barrier(2)
+
+    async def meet_the_other() -> None:
+        await both.wait()
+
+    monkeypatch.setattr("core.health_routes.ask_database", meet_the_other)
+    monkeypatch.setattr("core.health_routes.ask_redis", meet_the_other)
+
+    response = await client.get(URL_HEALTH_DETAILED)
+
+    assert response.json()["status"] == "healthy"

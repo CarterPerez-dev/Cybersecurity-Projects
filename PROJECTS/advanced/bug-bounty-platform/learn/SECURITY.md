@@ -282,7 +282,19 @@ Adding 1 to `users.token_version` makes all access tokens of the account invalid
 
 A normal logout does not raise it, because the other devices of the user would have to refresh as well. It revokes the refresh tokens of its own session. The browser forgets the access token, but a copy of it works until it expires.
 
-**Refresh tokens need their own step.** They carry no version, and a refresh hands out an access token with the current one. If a password change only raised the version, whoever holds a stolen refresh cookie could simply refresh. `UserService.change_password` therefore ends both kinds of token:
+**Refresh tokens need their own step.** They carry no version, and a refresh hands out an access token with the current one. If a password change only raised the version, whoever holds a stolen refresh cookie could simply refresh. `RefreshTokenRepository.end_all_sessions` is therefore the only place that raises it, and it revokes the refresh tokens as well:
+
+```python
+user.token_version += 1
+result = await session.execute(
+    update(RefreshToken).where(
+        RefreshToken.user_id == user_id,
+        RefreshToken.is_revoked == False,
+    ).values(is_revoked = True, revoked_at = datetime.now(UTC))
+)
+```
+
+Nobody can forget one half of it. Logging out everywhere calls it, and so does `UserService.change_password`:
 
 ```python
 hashed = await hash_password(new_password)
@@ -291,8 +303,8 @@ current = await UserRepository.lock(self.session, user.id)
 if current is None or current.token_version != token_version:
     raise TokenRevokedError()
 
-await UserRepository.update_password(self.session, current, hashed)  # also increments token_version
-await RefreshTokenRepository.revoke_all_user_tokens(self.session, current.id)
+await UserRepository.update_password(self.session, current, hashed)
+await RefreshTokenRepository.end_all_sessions(self.session, current.id)
 ```
 
 `token_version` is the number the user had when the request came in. The user is read again after the slow hashing, as in the login. Somebody who knows the old password could otherwise send a change of their own at the same moment and replace the new password a moment after it was set.
@@ -310,7 +322,7 @@ The route then opens a new session for the device that made the change, so only 
 - `COMPANY` - Marks the account of a company. It has the same rights as `USER`
 - `ADMIN` - Platform admin (can access admin panel)
 
-A fourth value, `UNKNOWN`, stands for a role in the database that this version of the app does not know. It never opens the admin panel.
+A fourth value, `UNKNOWN`, stands for a role in the database that this version of the app does not know. It never opens the admin panel, and no request can give it to an account. The admin panel shows it and leaves it alone until an admin picks another role.
 
 **The first admin** is the account that signs up with the address in `ADMIN_EMAIL`. This works only while there is no admin yet. From then on, admins appoint each other in the admin panel. Addresses are not verified, so sign up with this one before anybody else can reach the site.
 
@@ -345,16 +357,16 @@ FastAPI resolves `AdminOnly` before it calls the route. Without the role, the fu
 
 ### Resource Ownership
 
-A role says what kind of user somebody is. It does not say whether this program is theirs. The services check that after loading the program, here in `ProgramService.update_program`:
+A role says what kind of user somebody is. It does not say whether this program is theirs. The services check that after loading the program, with `require_owner` in `backend/app/program/service.py`:
 
 ```python
-program = await ProgramRepository.get_by_id(self.session, program_id)
-if not program:
-    raise ProgramNotFound(str(program_id))
-
+program = require_visible(program, user, str(program_id))
 if program.company_id != user.id:
     raise NotProgramOwner()  # 403
+return program
 ```
+
+`require_visible` comes first and answers with a 404 to whoever may not even [know the program](#program-visibility). A 403 only goes to somebody who can open it anyway.
 
 Admins get the same 403 here. They have routes of their own under `/api/v1/admin`, so an admin who uses the site like everybody else cannot change somebody's program by accident.
 
@@ -371,6 +383,8 @@ Admins get the same 403 here. They have routes of their own under `/api/v1/admin
 | View admin panel | No | Yes |
 
 The admin override (`PATCH /api/v1/admin/reports/{id}`) may set any status. Triage has to follow the workflow in [DATABASE.md](./DATABASE.md#reports).
+
+**One forgotten line opens a route.** `backend/tests/integration/test_access.py` has a table with every route and what each kind of visitor gets there: nobody, a stranger, the researcher, the owner, an admin, a suspended account. A route that is missing in the table fails the tests, so a new one cannot be added without this decision.
 
 **An ID is not a permission.** Report and program responses contain the IDs of researchers and companies. If any signed-in user could look up an account by its ID, each of these IDs would lead to an email address. `UserService.get_visible_user` answers 404 to everyone but the owner and admins, the same as for an account that does not exist.
 
@@ -397,9 +411,9 @@ def is_visible_to(self, viewer: User | None) -> bool:
 | Invite only | No | Owner and admins |
 | Any draft | No | Owner and admins |
 
-The routes for a program, its assets and its reward tiers apply this rule, and so does submitting a report. There are no invitations yet, so an invite only program is closed to all researchers.
+Every route that takes a program applies this rule, whether it reads the program, changes it, lists its reports or sends one. There are no invitations yet, so an invite only program is closed to all researchers.
 
-**The refusal must not confirm that the program exists.** `require_visible` in `backend/app/program/service.py` answers the same for a hidden program and for one that is not there: 404 to a signed-in user and 401 to an anonymous visitor. The 401 is there for the owner. The frontend keeps the access token in memory only, so the first request after a page reload is anonymous. It refreshes the session on a 401 and repeats the request, but a 404 would be the final answer. One hint remains: slugs are unique, so creating a program with a taken slug fails with a 409.
+**The refusal must not confirm that the program exists.** `require_visible` in `backend/app/program/service.py` answers the same for a hidden program and for one that is not there: 404 to a signed-in user and 401 to an anonymous visitor. That has to hold for all routes. A `DELETE` that says 403 for a draft and 404 for a random ID gives away what the `GET` keeps to itself. The 401 is there for the owner. The frontend keeps the access token in memory only, so the first request after a page reload is anonymous. It refreshes the session on a 401 and repeats the request, but a 404 would be the final answer. One hint remains: slugs are unique, so creating a program with a taken slug fails with a 409.
 
 ---
 
@@ -589,7 +603,11 @@ class ProgramCreate(BaseSchema):
         max_length = PROGRAM_DESCRIPTION_MAX_LENGTH
     )
     rules: str | None = Field(default = None, max_length = PROGRAM_RULES_MAX_LENGTH)
-    response_sla_hours: int = Field(default = 72, ge = 1, le = 720)
+    response_sla_hours: int = Field(
+        default = RESPONSE_SLA_HOURS_DEFAULT,
+        ge = RESPONSE_SLA_HOURS_MIN,
+        le = RESPONSE_SLA_HOURS_MAX
+    )
     visibility: ProgramVisibility = ProgramVisibility.PUBLIC
 ```
 
@@ -643,6 +661,8 @@ COMMENT_MAX_LENGTH = 20000
 
 Long texts are stored in `Text` columns, which have no limit of their own, so the schema is the only place that can refuse them.
 
+The forms have copies of these numbers in `frontend/src/config.ts`, so that a field can say what is wrong before anything is sent. That is a service for the user and no protection. The rules for a slug are copied as well, because no page asks for an address that a program cannot have. `backend/tests/unit/test_frontend_limits.py` fails when a copy differs.
+
 **A limit for each text is not enough.** An answer with many of them adds them up, and the backend holds several copies while it builds the answer. All four workers share 1 GiB, so a few such answers at the same moment would get a worker killed. The number of texts in an answer is therefore limited too:
 
 | Answer | What keeps it small |
@@ -692,19 +712,16 @@ The request schemas and the `ADMIN_EMAIL` setting use this type, and login passe
 **Implementation:**
 
 ```python
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 
 limiter = AppLimiter(  # A slowapi Limiter with apply_default
     key_func = get_identifier,  # Whose requests are counted together
     key_style = "endpoint",  # Which requests: all URLs of one route
-    storage_uri = str(settings.REDIS_URL),  # Shared by all workers
+    storage_uri = f"shared+{settings.REDIS_URL}",  # All workers count in Redis
     default_limits = [settings.RATE_LIMIT_DEFAULT],
 )
 
 app = FastAPI(dependencies = [Depends(limiter.apply_default)])
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 @router.post("/login")
 @limiter.limit(settings.RATE_LIMIT_AUTH, key_func = get_remote_address)
@@ -716,7 +733,7 @@ async def login(...):
 - `RATE_LIMIT_DEFAULT` counts each route and each client separately. 100 requests for the program list use up the quota of that route, not the one of the report list
 - `RATE_LIMIT_AUTH` replaces it on login, sign-up and password changes. These routes run Argon2, so each request costs the server far more than it costs the client
 
-**Why a dependency?** slowapi comes with `SlowAPIMiddleware` for the default limit, but the middleware only finds routes that are listed on the app object itself. In the FastAPI version of this project, routes added with `include_router` are not in that list and pass without being counted. A dependency of the app runs for every route, wherever it was declared.
+**Why a dependency?** slowapi comes with `SlowAPIMiddleware` for the default limit, but the middleware only finds routes that are listed on the app object itself. In the FastAPI version of this project, routes added with `include_router` are not in that list and pass without being counted. A dependency of the app runs for every route, wherever it was declared. The only pages it does not reach are those that FastAPI adds by itself: `/docs`, `/redoc` and `/openapi.json`. They contain nothing secret and ask no database, and nginx limits them like everything under `/api`.
 
 **Why count by route and not by URL?** Slugs and IDs are part of the URL. With a counter for each URL, somebody who tries out a thousand program slugs starts a thousand counters and never reaches a limit.
 
@@ -738,11 +755,20 @@ X-RateLimit-Reset: 1704123456.392395
 Retry-After: 59
 
 {
-  "error": "Rate limit exceeded: 20 per 1 minute"
+  "detail": "Rate limit exceeded: 20 per 1 minute",
+  "type": "RateLimitExceeded"
 }
 ```
 
-**When Redis is down,** `in_memory_fallback_enabled` lets every worker count for itself, so four workers allow up to four times as many requests until Redis is back. A Redis that accepts connections and never answers is worse than one that refuses them: every request would hang in the limiter. The limiter gives up on it after `REDIS_TIMEOUT_SECONDS` (1).
+slowapi has a handler of its own, which answers with a different shape. `rate_limit_exception_handler` in `backend/app/factory.py` replaces it, so a client can read this error like [all others](./ARCHITECTURE.md#errors).
+
+**When Redis is down,** every worker counts for itself, so four workers allow up to four times as many requests until Redis is back. `SharedStorage` in `backend/app/core/rate_limit.py` holds the counters and decides who counts:
+
+- **Nobody waits for long.** A Redis that accepts connections and never answers is worse than one that refuses them, because every request would hang in the limiter. A container that was stopped is gone from the name service too, and the lookup can take many seconds to say so. Nothing can interrupt it, so a thread asks Redis, and the request waits for `REDIS_TIMEOUT_SECONDS` (1) at most. The first request without an answer is counted in memory, and the ones after it do not ask
+- **No visitor finds out whether Redis is back.** One thread asks every `REDIS_RETRY_SECONDS` (5). It does not send a ping but counts, because a Redis without free memory answers the one and refuses the other
+- **Nobody gets a new quota.** A worker remembers the last count that Redis has told it, and goes on from there
+
+The log has one line when it begins, `redis_lost` with the reason, and `redis_back` when it is over.
 
 ### Per-User Rate Limiting
 
@@ -851,19 +877,20 @@ async def get_report(report_id: UUID, user: CurrentUser, session: DBSession):
 
 Everybody who is signed in can read every report whose ID they get hold of. The route knows who is asking and does not use it.
 
-**Secure code**, from `ReportService.get_report`:
+**Secure code**, from `ReportService.require_side`, which every route for a single report calls first:
 
 ```python
-is_researcher = report.researcher_id == user.id
-is_program_owner = program and program.company_id == user.id
-
-if not is_researcher and not is_program_owner:
-    raise ReportNotFound(str(report_id))
-
-return ReportDetailResponse.model_validate(report)
+if report is not None:
+    program = await ProgramRepository.get_by_id(self.session, report.program_id)
+    if program is not None and user.id in (
+            report.researcher_id,
+            program.company_id,
+    ):
+        return report, program
+raise ReportNotFound(str(report_id))
 ```
 
-- Only the two sides of a report can open it. Everybody else gets the same 404 as for a report that does not exist
+- Only the two sides of a report can open it. Everybody else gets the same 404 as for a report that does not exist, whatever they try to do with it. The wrong one of the two sides, such as a researcher who tries to triage, gets a 403
 - Permission is not always yes or no. The researcher may read the comments, but not the internal notes of the company. `ReportService.list_comments` leaves them out of the query, so the number of comments does not give them away either
 
 ---
@@ -944,7 +971,7 @@ Worth watching:
 - Refresh tokens that are used a second time
 - Changes to roles
 
-This project does not write such events yet. `get_logger` in `backend/app/core/logging.py` returns the logger to start from. In `AuthService.authenticate` it could look like this:
+This project does not write such events yet. It only logs what is broken: every error that ends in a 500, a database or a Redis that does not answer, a component that fails its health check, and a stored password hash that cannot be read, which looks like a wrong password to the user. `get_logger` in `backend/app/core/logging.py` returns the logger to start from. In `AuthService.authenticate` it could look like this:
 
 ```python
 if not is_valid or user is None:

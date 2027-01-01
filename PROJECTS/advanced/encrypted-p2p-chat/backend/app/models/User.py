@@ -47,7 +47,6 @@ class User(BaseDBModel, table = True):
     )
     display_name: str = Field(nullable = False, max_length = DISPLAY_NAME_MAX_LENGTH)
     is_active: bool = Field(default = True, nullable = False)
-    is_verified: bool = Field(default = False, nullable = False)
 
     webauthn_user_handle: bytes = Field(
         nullable = False,

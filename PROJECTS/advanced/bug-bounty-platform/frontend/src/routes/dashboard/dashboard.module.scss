@@ -3,7 +3,7 @@
 // dashboard.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -65,12 +65,15 @@
   letter-spacing: $tracking-wide;
 }
 
-.statsLoading {
-  grid-column: 1 / -1;
-  @include flex-center;
-  padding: $space-8;
-  color: $text-muted;
+.statsMissing {
+  margin-bottom: $space-8;
+  padding: $space-5;
+  background: $bg-surface-100;
+  border: 1px solid $border-default;
+  border-radius: $radius-lg;
   font-size: $font-size-sm;
+  color: $text-muted;
+  text-align: center;
 }
 
 .columns {

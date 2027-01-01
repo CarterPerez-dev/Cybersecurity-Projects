@@ -8,6 +8,13 @@
 // StoredCiphertext is the same message as the server has it. from_other_keys
 // marks a message that was sent with other keys than the contact was using.
 //
+// Until the server has confirmed an own message, created_at is the time of the
+// computer, which can be wrong. written_after is the date of the newest message that
+// had arrived when it was written, and that one always comes from the server. What
+// stood below that one had no such date yet, so written_behind has the ids, together
+// with all ids that are noted there. Once a message is confirmed it has another id,
+// and keeps the first one as temp_id, so that it is still found under that.
+//
 // Key exports:
 //   Message, MessageStatus - A readable message and what became of it
 //   Room, Participant, Person - A conversation and who takes part in it
@@ -31,12 +38,15 @@ export type RoomType = 'direct'
 
 export interface Message {
   id: string
+  temp_id?: string
   room_id: string
   sender_id: string
   sender_username: string
   content: string
   status: MessageStatus
   created_at: string
+  written_after?: string
+  written_behind?: string[]
   from_other_keys?: boolean
 }
 

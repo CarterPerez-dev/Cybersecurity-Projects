@@ -1,0 +1,21 @@
+// ===================
+// © AngelaMos | 2026
+// notice.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.notice {
+  font-size: $font-size-sm;
+  color: $accent-orange;
+
+  a {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    @include transition-fast;
+
+    @include hover {
+      filter: brightness(1.2);
+    }
+  }
+}

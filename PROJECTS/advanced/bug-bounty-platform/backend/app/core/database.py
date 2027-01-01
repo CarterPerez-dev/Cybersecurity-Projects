@@ -2,33 +2,35 @@
 ⒸAngelaMos | 2025
 database.py
 
-Database engines, sessions and transactions
+Database engine, sessions and transactions
 
 A session commits when its block ends and rolls back if anything was
 raised. An error that only means that another request was faster becomes
-a ConflictError. The app uses the async side alone: nothing asks for the
-sync engine or its sessions, and Alembic creates an engine in env.py.
+a ConflictError. A server that hangs keeps no request waiting for long:
+opening a connection, getting a free one and every statement have a
+deadline. Alembic creates an engine of its own in env.py, without them.
+
+A request that cannot use the database ends in DatabaseUnavailable,
+wherever that shows, and the log has one line with the reason for it.
 
 Key exports:
   sessionmanager - the one DatabaseSessionManager of a worker
   get_db_session - session of a request, see DBSession
+  is_outage, is_conflict - tell errors that are no mistake of the app
 
 Connects to:
-  config.py, exceptions.py - DB_* settings, SQLSTATE codes, ConflictError
-  factory.py, health_routes.py - open the engines, check the connection
+  config.py - DB_* settings, deadlines, codes of PostgreSQL
+  exceptions.py - ConflictError and DatabaseUnavailable
+  logging.py - get_logger, and reason_of for the log
+  factory.py, health_routes.py - open the engine, check the connection
   core/dependencies.py - wraps get_db_session as DBSession
 """
 
 import contextlib
-from collections.abc import (
-    AsyncIterator,
-    Iterator,
-)
+from collections.abc import AsyncIterator
 
-from sqlalchemy import create_engine
-from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -36,17 +38,23 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from config import (
     settings,
+    DATABASE_CONNECT_TIMEOUT_SECONDS,
+    DATABASE_POOL_TIMEOUT_SECONDS,
+    DATABASE_STATEMENT_TIMEOUT_SECONDS,
+    SQLSTATES_WITHOUT_CONNECTION,
     SQLSTATE_DEADLOCK_DETECTED,
     SQLSTATE_FOREIGN_KEY_VIOLATION,
     SQLSTATE_UNIQUE_VIOLATION,
 )
-from .exceptions import ConflictError
+from .exceptions import ConflictError, DatabaseUnavailable
+from .logging import get_logger, reason_of
 
+
+logger = get_logger(__name__)
 
 CONFLICT_STATES = {
     SQLSTATE_DEADLOCK_DETECTED,
@@ -55,13 +63,46 @@ CONFLICT_STATES = {
 }
 
 
+def is_outage(error: Exception) -> bool:
+    """
+    Check if PostgreSQL is gone, hangs or takes no connection
+
+    The driver raises what the system says while it connects, and a TimeoutError after a
+    deadline. Both are an OSError, and nothing else in a route uses the network or files.
+    Once there was a connection, SQLAlchemy knows if it is lost
+    """
+    if not isinstance(error, DBAPIError):
+        return isinstance(error, OSError | PoolTimeoutError)
+    if error.connection_invalidated:
+        return True
+    state = getattr(error.orig, "sqlstate", None) or ""
+    return state.startswith(SQLSTATES_WITHOUT_CONNECTION)
+
+
+@contextlib.asynccontextmanager
+async def explain_outage() -> AsyncIterator[None]:
+    """
+    Turn a lost database into an error that a visitor can read, and log one line about it
+
+    Raises:
+        DatabaseUnavailable: If the block could not use the database
+    """
+    try:
+        yield
+    except Exception as error:
+        if not is_outage(error):
+            raise
+        logger.error("database_unavailable", reason = reason_of(error))
+        raise DatabaseUnavailable from error
+
+
 def is_conflict(error: Exception) -> bool:
     """
     Check if another request got in the way, so that trying again can help
 
     It has taken a unique value, deleted a row that is needed, or both have waited for
     each other. SQLAlchemy raises StaleDataError if the row to update is the deleted one.
-    Every other error is a bug in the app, which has to end in a 500 and in the log
+    What is neither this nor an outage is a bug in the app, which has to end in a 500
     """
     if isinstance(error, StaleDataError):
         return True
@@ -72,50 +113,32 @@ def is_conflict(error: Exception) -> bool:
 
 class DatabaseSessionManager:
     """
-    Manages database connections and sessions for both sync and async contexts
+    Manages the database connections and sessions of a worker
     """
     def __init__(self) -> None:
         self._async_engine: AsyncEngine | None = None
-        self._sync_engine: Engine | None = None
         self._async_sessionmaker: async_sessionmaker[AsyncSession] | None = None
-        self._sync_sessionmaker: sessionmaker[Session] | None = None
 
     def init(self, database_url: str) -> None:
         """
-        Initialize database engines and session factories
+        Initialize the database engine and the session factory
         """
-        base_url = make_url(database_url)
-
-        async_url = base_url.set(drivername = "postgresql+asyncpg")
         self._async_engine = create_async_engine(
-            async_url,
+            make_url(database_url).set(drivername = "postgresql+asyncpg"),
             pool_size = settings.DB_POOL_SIZE,
             max_overflow = settings.DB_MAX_OVERFLOW,
-            pool_timeout = settings.DB_POOL_TIMEOUT,
+            pool_timeout = DATABASE_POOL_TIMEOUT_SECONDS,
             pool_recycle = settings.DB_POOL_RECYCLE,
             pool_pre_ping = True,
             echo = settings.DEBUG,
+            connect_args = {
+                "timeout": DATABASE_CONNECT_TIMEOUT_SECONDS,
+                "command_timeout": DATABASE_STATEMENT_TIMEOUT_SECONDS,
+            },
         )
         self._async_sessionmaker = async_sessionmaker(
             bind = self._async_engine,
             class_ = AsyncSession,
-            autocommit = False,
-            autoflush = False,
-            expire_on_commit = False,
-        )
-
-        sync_url = base_url.set(drivername = "postgresql+psycopg2")
-        self._sync_engine = create_engine(
-            sync_url,
-            pool_size = settings.DB_POOL_SIZE,
-            max_overflow = settings.DB_MAX_OVERFLOW,
-            pool_timeout = settings.DB_POOL_TIMEOUT,
-            pool_recycle = settings.DB_POOL_RECYCLE,
-            pool_pre_ping = True,
-            echo = settings.DEBUG,
-        )
-        self._sync_sessionmaker = sessionmaker(
-            bind = self._sync_engine,
             autocommit = False,
             autoflush = False,
             expire_on_commit = False,
@@ -129,11 +152,6 @@ class DatabaseSessionManager:
             await self._async_engine.dispose()
             self._async_engine = None
             self._async_sessionmaker = None
-
-        if self._sync_engine:
-            self._sync_engine.dispose()
-            self._sync_engine = None
-            self._sync_sessionmaker = None
 
     @contextlib.asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
@@ -173,33 +191,6 @@ class DatabaseSessionManager:
         async with self._async_engine.begin() as connection:
             yield connection
 
-    @property
-    def sync_engine(self) -> Engine:
-        """
-        Sync engine for the same database
-        """
-        if self._sync_engine is None:
-            raise RuntimeError("DatabaseSessionManager is not initialized")
-        return self._sync_engine
-
-    @contextlib.contextmanager
-    def sync_session(self) -> Iterator[Session]:
-        """
-        Sync session that commits on success and rolls back on an exception
-        """
-        if self._sync_sessionmaker is None:
-            raise RuntimeError("DatabaseSessionManager is not initialized")
-
-        session = self._sync_sessionmaker()
-        try:
-            yield session
-            session.commit()
-        except Exception:
-            session.rollback()
-            raise
-        finally:
-            session.close()
-
 
 sessionmanager = DatabaseSessionManager()
 
@@ -211,5 +202,5 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
     Depend on DBSession instead. Its function scope makes the commit happen before the
     response is sent, and all dependencies of a request share the one session
     """
-    async with sessionmanager.session() as session:
+    async with explain_outage(), sessionmanager.session() as session:
         yield session

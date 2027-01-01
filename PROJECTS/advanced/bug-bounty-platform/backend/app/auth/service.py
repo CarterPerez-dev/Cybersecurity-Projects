@@ -13,7 +13,7 @@ Key exports:
   AuthService - opens, refreshes and ends sessions
 
 Connects to:
-  repository.py - stores and revokes refresh tokens
+  repository.py - stores and revokes refresh tokens, ends all sessions
   user/repository.py - finds and locks the user
   security.py - checks the password and creates tokens
   dependencies.py - creates the service for a route
@@ -113,14 +113,13 @@ class AuthService:
         """
         Open a new token family and return its first refresh token
         """
-        family_id = uuid6.uuid7()
-        raw_refresh, token_hash, expires_at = create_refresh_token(user.id, family_id)
+        raw_refresh, token_hash, expires_at = create_refresh_token()
 
         await RefreshTokenRepository.create_token(
             self.session,
             user_id = user.id,
             token_hash = token_hash,
-            family_id = family_id,
+            family_id = uuid6.uuid7(),
             expires_at = expires_at,
             device_id = device_id,
             device_name = device_name,
@@ -198,9 +197,7 @@ class AuthService:
 
         access_token = create_access_token(user.id, user.token_version)
 
-        new_raw_token, new_hash, expires_at = create_refresh_token(
-            user.id, stored_token.family_id
-        )
+        new_raw_token, new_hash, expires_at = create_refresh_token()
 
         await RefreshTokenRepository.create_token(
             self.session,
@@ -246,8 +243,4 @@ class AuthService:
 
         Returns count of revoked sessions
         """
-        await UserRepository.increment_token_version(self.session, user)
-        return await RefreshTokenRepository.revoke_all_user_tokens(
-            self.session,
-            user.id
-        )
+        return await RefreshTokenRepository.end_all_sessions(self.session, user.id)

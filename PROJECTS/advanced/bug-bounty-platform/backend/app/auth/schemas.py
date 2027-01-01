@@ -4,16 +4,15 @@ schemas.py
 
 Requests and responses for signing in
 
-Routes use PasswordChange and the two token responses. The other four
-belong to no route: login reads a form, refresh reads the cookie, and a
-password reset does not exist.
+Only a password change has a request schema. Login reads a form, refresh
+and logout read the cookie.
 
 Key exports:
   TokenResponse, TokenWithUserResponse - what refresh and login return
   PasswordChange - current and new password
 
 Connects to:
-  field_types.py - rules for passwords and addresses
+  field_types.py - rules for passwords
   user/schemas.py - UserResponse, which login returns with the token
   routes.py, service.py - take and return them
 """
@@ -22,17 +21,8 @@ from core.base_schema import BaseSchema
 from core.field_types import (
     ExactPassword,
     NewPassword,
-    NormalizedEmail,
 )
 from user.schemas import UserResponse
-
-
-class LoginRequest(BaseSchema):
-    """
-    Schema for login request
-    """
-    email: NormalizedEmail
-    password: ExactPassword
 
 
 class TokenResponse(BaseSchema):
@@ -48,28 +38,6 @@ class TokenWithUserResponse(TokenResponse):
     Schema for login response with user data
     """
     user: UserResponse
-
-
-class RefreshTokenRequest(BaseSchema):
-    """
-    Schema for refresh token request via body
-    """
-    refresh_token: str
-
-
-class PasswordResetRequest(BaseSchema):
-    """
-    Schema for password reset request
-    """
-    email: NormalizedEmail
-
-
-class PasswordResetConfirm(BaseSchema):
-    """
-    Schema for password reset confirmation
-    """
-    token: str
-    new_password: NewPassword
 
 
 class PasswordChange(BaseSchema):

@@ -1,0 +1,122 @@
+// ===================
+// © AngelaMos | 2026
+// modal.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: $z-modal;
+  @include flex-center;
+}
+
+.modalOverlay {
+  @include absolute-fill;
+  background: rgb(0, 0, 0, 70%);
+}
+
+.modalContent {
+  position: relative;
+  width: 100%;
+  max-width: 400px;
+  margin: $space-4;
+  background: $bg-surface-100;
+  border: 1px solid $border-default;
+  border-radius: $radius-lg;
+  padding: $space-6;
+}
+
+.modalHeader {
+  @include flex-between;
+  margin-bottom: $space-5;
+}
+
+.modalTitle {
+  font-size: $font-size-lg;
+  font-weight: $font-weight-semibold;
+  color: $text-default;
+}
+
+.modalClose {
+  width: 32px;
+  height: 32px;
+  @include flex-center;
+  border: none;
+  border-radius: $radius-md;
+  background: transparent;
+  color: $text-light;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
+
+  svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+.fields {
+  @include flex-column;
+  gap: $space-4;
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  gap: $space-3;
+  margin-top: $space-6;
+}
+
+.submitBtn,
+.cancelBtn,
+.deleteBtn {
+  flex: 1;
+  height: 44px;
+  @include flex-center;
+  border: none;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  cursor: pointer;
+  @include transition-fast;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.submitBtn {
+  background: $white;
+  color: $black;
+
+  @include hover {
+    filter: brightness(0.9);
+  }
+}
+
+.cancelBtn {
+  background: transparent;
+  border: 1px solid $border-default;
+  color: $text-light;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
+}
+
+.deleteBtn {
+  background: $error-default;
+  color: $white;
+
+  @include hover {
+    filter: brightness(0.9);
+  }
+}

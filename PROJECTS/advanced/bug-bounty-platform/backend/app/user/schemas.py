@@ -6,7 +6,8 @@ Requests and responses for accounts
 
 UserCreate has no role, so nobody can choose one at sign-up. Admins have
 two schemas of their own, which can set the role, the status and the
-address of an account.
+address of an account. No request can set the role unknown, which only
+stands for a stored one that this version of the app does not know.
 
 Key exports:
   UserCreate, UserUpdate - sign-up, and what users change themselves
@@ -18,6 +19,8 @@ Connects to:
   routes.py, service.py, admin/routes.py - take and return them
   auth/schemas.py - returns UserResponse with the token of a login
 """
+
+from typing import Literal
 
 from pydantic import (
     Field,
@@ -38,6 +41,9 @@ from core.field_types import (
     NormalizedEmail,
     require_value,
 )
+
+
+AssignableRole = Literal[UserRole.USER, UserRole.COMPANY, UserRole.ADMIN]
 
 
 class UserCreate(BaseSchema):
@@ -63,7 +69,7 @@ class UserUpdateAdmin(UserUpdate):
     email: NormalizedEmail | None = None
     is_active: bool | None = None
     is_verified: bool | None = None
-    role: UserRole | None = None
+    role: AssignableRole | None = None
 
     refuse_null = field_validator(
         "email",
@@ -80,7 +86,7 @@ class AdminUserCreate(BaseSchema):
     email: NormalizedEmail
     password: NewPassword
     full_name: str | None = Field(default = None, max_length = FULL_NAME_MAX_LENGTH)
-    role: UserRole = UserRole.USER
+    role: AssignableRole = UserRole.USER
     is_active: bool = True
     is_verified: bool = False
 
@@ -94,13 +100,3 @@ class UserResponse(BaseResponseSchema):
     is_active: bool
     is_verified: bool
     role: UserRole
-
-
-class UserListResponse(BaseSchema):
-    """
-    Schema for paginated user list
-    """
-    items: list[UserResponse]
-    total: int
-    page: int
-    size: int

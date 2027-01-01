@@ -11,31 +11,29 @@ Tests:
   Login and sign-up count by address, whatever token is sent
   A password change counts by account, whatever the address is
   Other routes have the default limit, counted for each route and client
-  Requests go on, and are still limited, while Redis does not answer
+  The tests count in memory, also in a container that has a REDIS_URL
 
 Connects to:
-  rate_limit.py - limiter, which gets a silent Redis for one test
+  rate_limit.py - get_identifier and the default limit
   auth/routes.py, user/routes.py - the routes with a stricter limit
-  conftest.py - client and proxied_client
+  test_shared_limits.py - tests the same limits with Redis, and without it
+  conftest.py - client and proxied_client, and takes REDIS_URL away
 """
 
+import os
 import secrets
-import socket
-import threading
-import time
+import subprocess
+import sys
+from pathlib import Path
 from uuid import uuid4
-from collections.abc import Iterator
 
 import jwt
 import pytest
 from httpx import AsyncClient
-from limits.storage import storage_from_string
-from limits.strategies import FixedWindowRateLimiter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from conftest import UserFactory, bearer
-from core.rate_limit import limiter
 from core.security import create_access_token, decode_access_token
 from user.User import User
 
@@ -51,10 +49,12 @@ URL_HEALTH = "/health"
 DEFAULT_LIMIT = int(settings.RATE_LIMIT_DEFAULT.split("/")[0])
 LOGIN_LIMIT = int(settings.RATE_LIMIT_AUTH.split("/")[0])
 
-SILENCE_SECONDS = 5
-
 ATTACKER = {"X-Forwarded-For": "198.51.100.66"}
 VISITOR = {"X-Forwarded-For": "203.0.113.9"}
+
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+REDIS_OF_THE_STACK = "redis://:password@redis:6379"
+SHOW_COUNTERS = "from conftest import limiter; print(type(vars(limiter)['_storage']).__name__)"
 
 
 async def guess(client: AsyncClient, user: User, headers: dict[str, str]) -> int:
@@ -83,29 +83,6 @@ def forged_token() -> dict[str, str]:
         algorithm = settings.JWT_ALGORITHM,
     )
     return {"Authorization": f"Bearer {token}"}
-
-
-@pytest.fixture
-def silent_redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """
-    Redis that accepts connections and says nothing until it hangs up
-
-    The limiter gets it with the options it was created with
-    """
-    server = socket.create_server(("127.0.0.1", 0))
-    storage = storage_from_string(
-        f"redis://127.0.0.1:{server.getsockname()[1]}",
-        **vars(limiter)["_storage_options"],
-    )
-    monkeypatch.setattr(limiter, "_storage", storage)
-    monkeypatch.setattr(limiter, "_limiter", FixedWindowRateLimiter(storage))
-    monkeypatch.setattr(limiter, "_storage_dead", False)
-
-    hang_up = threading.Timer(SILENCE_SECONDS, server.close)
-    hang_up.start()
-    yield
-    hang_up.cancel()
-    server.close()
 
 
 @pytest.mark.asyncio
@@ -312,21 +289,22 @@ async def test_responses_say_how_many_requests_are_left(client: AsyncClient):
     assert response.headers["X-RateLimit-Remaining"] == str(DEFAULT_LIMIT - 1)
 
 
-@pytest.mark.asyncio
-async def test_requests_go_on_while_redis_does_not_answer(
-    client: AsyncClient,
-    silent_redis: None,
-):
+def test_tests_do_not_count_in_the_redis_of_a_running_stack():
     """
-    The API does not wait for Redis, and the limits are kept in memory meanwhile
+    No test could empty its counters, and the health check of the stack adds to them
     """
-    started = time.monotonic()
-    codes = [(await client.get(URL_PROGRAMS)).status_code]
-    waited = time.monotonic() - started
+    result = subprocess.run(
+        [sys.executable,
+         "-c",
+         SHOW_COUNTERS],
+        cwd = BACKEND_ROOT,
+        env = {
+            **os.environ,
+            "REDIS_URL": REDIS_OF_THE_STACK
+        },
+        capture_output = True,
+        text = True,
+        check = True,
+    )
 
-    codes += [
-        (await client.get(URL_PROGRAMS)).status_code for _ in range(DEFAULT_LIMIT)
-    ]
-
-    assert waited < SILENCE_SECONDS
-    assert codes == [200] * DEFAULT_LIMIT + [429]
+    assert result.stdout.strip() == "MemoryStorage"

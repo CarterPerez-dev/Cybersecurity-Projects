@@ -16,7 +16,8 @@ SolidJS frontend with Vite, TypeScript, and Tailwind CSS v4. All of the message 
 - **@solidjs/router** - Client-side routing
 - **nanostores 1.5** - State management. `useStore` in `src/lib/use-store.ts` shows a store on the screen
 - **WebCrypto and IndexedDB** - Built into the browser, used directly for keys, encryption, and storage
-- **Vitest 5** - Tests
+- **Vitest 5 and happy-dom** - Tests, and a page in memory for those that render a component
+- **Biome 2.6** - Formats and lints. ESLint only adds rules that need the types
 
 `@tanstack/solid-query` is installed and its provider is mounted in `src/index.tsx`, but no component uses it yet. REST calls go through `src/lib/api-client.ts`.
 
@@ -42,7 +43,19 @@ pnpm lint:eslint
 pnpm typecheck
 ```
 
-The tests cover X3DH, the Double Ratchet, whole conversations between several people and tabs, what happens to a message from sending to history, what the client does when the server lies about messages, about people, or about who is signed in, that every chat on the screen keeps its own person, what a display name can be, and how the client waits when it asks too fast. They run on an in-memory IndexedDB. `just test-frontend` runs them from the project root.
+`pnpm format` writes the layout that `pnpm lint` asks for, and `pnpm format:check` only looks at it.
+
+The tests cover:
+
+- X3DH, the Double Ratchet, and the calls to WebCrypto below them, against published examples
+- Whole conversations between several people and tabs, and how long a key lives
+- What happens to a message from sending to history, also when the connection breaks in between or the chat is open in two tabs
+- What the client does when the server lies about messages, about people, or about who is signed in
+- What signing out leaves behind
+- The chat page as a whole, and the components in which something can go wrong: writing, searching for people, starting a chat, reading back in it, and redirects
+- Addresses that lead to no page
+
+They run on an in-memory IndexedDB. `just test-frontend` runs them from the project root.
 
 ## Build
 
@@ -56,13 +69,11 @@ Output in `dist/` directory. The production image runs the same build and serves
 
 The routes are in `src/App.tsx`: `/`, `/register`, `/login`, `/chat`, and a 404 page. If you know React Router, `@solidjs/router` will look familiar:
 
-- `<A>` component for navigation (not `<Link>`)
+- `<A>` component for navigation (not `<Link>`). It fails on a page whose address cannot be decoded, so the 404 page has a plain `<a>`, which the router handles as well
 - `useNavigate()` for programmatic navigation
 - `useLocation()` for the current path and query string
 - `useParams()` and `useSearchParams()` exist too, for route and query parameters
 
 ## Environment Variables
 
-None are needed. The page talks to the origin that served it: `/api` for REST calls and `/ws` for the WebSocket.
-
-- `VITE_API_URL` - Optional, read at build time in `src/config.ts`. Replaces `/api` as the base of every REST call
+There are none. The page talks to the origin that served it: `/api` for REST calls and `/ws` for the WebSocket. In production, the content security policy blocks every other address.

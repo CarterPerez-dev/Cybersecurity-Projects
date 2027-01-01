@@ -13,6 +13,11 @@
 // what an older version stored for all accounts, but does not wait for it: a tab
 // that still runs that version holds it open.
 //
+// A tab holds a lock while it opens a database. A browser may freeze a page that
+// somebody leaves, to have it ready if they come back. If it froze one that is just
+// making its database, no other page could open that database any more. It does not
+// freeze a page that holds a lock.
+//
 // Key exports:
 //   openAccount, closeAccount, eraseAccount - Choose the database, or delete it
 //   transact - Runs requests against the open database
@@ -77,6 +82,11 @@ async function connect(userId: string): Promise<IDBDatabase> {
   return database
 }
 
+async function connectUnderLock(userId: string): Promise<IDBDatabase> {
+  const lock = databaseName(userId)
+  return await navigator.locks.request(lock, () => connect(userId))
+}
+
 function askToKeepStorage(): void {
   if (!('storage' in navigator)) return
   navigator.storage.persist().catch((error: unknown) => {
@@ -88,7 +98,7 @@ export async function openAccount(userId: string): Promise<void> {
   if (account !== userId) {
     await closeAccount()
     account = userId
-    connection = connect(userId)
+    connection = connectUnderLock(userId)
     askToKeepStorage()
   }
   await connection

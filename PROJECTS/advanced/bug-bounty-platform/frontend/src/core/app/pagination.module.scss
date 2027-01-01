@@ -3,7 +3,7 @@
 // pagination.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .pagination {
   @include flex-center;

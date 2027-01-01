@@ -2,75 +2,106 @@
 // AngelaMos | 2026
 // submit.tsx
 //
-// Form for sending a vulnerability report to a program
+// Page for sending a vulnerability report to a program
 //
-// If the API refuses the report, useSubmitReport shows the reason and the
-// text stays in the form, so the catch block has nothing to do. The text is
-// kept nowhere else. A reload loses it, and the API client reloads the page
-// when the session is over.
+// What is typed survives a reload and the end of a session, each program with a
+// draft of its own. If the API refuses the report, useSubmitReport shows the
+// reason and the draft stays. It stays as well if the answer is lost, and then the
+// report can have arrived. Nobody can take back a second one, so the page looks for a
+// report with this title in the latest ones of the user. As long as there is none to
+// link to, it says where to look.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
 //
 // Connects to:
 //   usePrograms.ts - useProgram finds the program behind the slug
-//   useReports.ts - useSubmitReport sends the report
-//   config.ts - REPORT_CONSTRAINTS, the limits of the text fields
+//   useReports.ts - useSubmitReport sends the report and clears its draft, and
+//     useMyReports has the ones that were sent before
+//   report.form.store.ts - keeps the draft until it is sent, or until a logout
+//   errors.ts, notice.tsx - whether the report can have arrived, and what to do then
+//   report-form.tsx, load-error.tsx - the fields, and what is shown without them
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
-import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { useProgram, useSubmitReport } from '@/api/hooks'
-import { SEVERITY_LABELS, Severity } from '@/api/types'
-import { REPORT_CONSTRAINTS, ROUTES } from '@/config'
+import { useMyReports, useProgram, useSubmitReport } from '@/api/hooks'
+import type { ProgramDetail } from '@/api/types'
+import { ROUTES } from '@/config'
+import { mayBeStored } from '@/core/api'
+import { LoadError } from '@/core/app/load-error'
+import { Notice } from '@/core/app/notice'
+import { ReportForm } from '@/core/app/report-form'
+import { EMPTY_REPORT, useReportFormStore } from '@/core/lib'
 import styles from './submit.module.scss'
+
+function NewReport({ program }: { program: ProgramDetail }): React.ReactElement {
+  const navigate = useNavigate()
+  const submitReport = useSubmitReport()
+  const { data: myReports } = useMyReports()
+  const { reports, setReport } = useReportFormStore()
+  const draft = reports[program.id] ?? EMPTY_REPORT
+  const sentBefore = myReports?.items.find(
+    ({ program_id, title }) =>
+      program_id === program.id && title === draft.title.trim()
+  )
+
+  const handleSubmit = (): void => {
+    submitReport.mutate(
+      {
+        program_id: program.id,
+        title: draft.title,
+        description: draft.description,
+        steps_to_reproduce: draft.stepsToReproduce || undefined,
+        impact: draft.impact || undefined,
+        severity_submitted: draft.severity,
+      },
+      { onSuccess: () => navigate(ROUTES.REPORTS.LIST) }
+    )
+  }
+
+  return (
+    <ReportForm
+      draft={draft}
+      isPending={submitReport.isPending}
+      submitLabel="Submit Report"
+      pendingLabel="Submitting..."
+      onChange={(changes) => setReport(program.id, { ...draft, ...changes })}
+      onSubmit={handleSubmit}
+      onCancel={() => navigate(ROUTES.PROGRAMS.DETAIL(program.slug))}
+    >
+      {sentBefore && (
+        <Notice>
+          You have already sent a report with this title to {program.name}:{' '}
+          <Link to={ROUTES.REPORTS.DETAIL(sentBefore.id)}>
+            {sentBefore.title}
+          </Link>
+        </Notice>
+      )}
+      {!sentBefore && mayBeStored(submitReport.error) && (
+        <Notice>
+          Your report may have arrived anyway. Look at{' '}
+          <Link to={ROUTES.REPORTS.LIST}>My Reports</Link> before you submit it
+          again.
+        </Notice>
+      )}
+    </ReportForm>
+  )
+}
 
 export function Component(): React.ReactElement {
   const { slug } = useParams<{ slug: string }>()
-  const navigate = useNavigate()
-  const { data: program, isLoading: programLoading } = useProgram(slug ?? '')
-  const submitReport = useSubmitReport()
-
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
-  const [stepsToReproduce, setStepsToReproduce] = useState('')
-  const [impact, setImpact] = useState('')
-  const [severity, setSeverity] = useState<Severity>(Severity.MEDIUM)
-
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-
-    if (!program) return
-
-    try {
-      await submitReport.mutateAsync({
-        program_id: program.id,
-        title,
-        description,
-        steps_to_reproduce: stepsToReproduce || undefined,
-        impact: impact || undefined,
-        severity_submitted: severity,
-      })
-      navigate(ROUTES.REPORTS.LIST)
-    } catch {}
-  }
-
-  if (programLoading) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.loading}>Loading...</div>
-        </div>
-      </div>
-    )
-  }
+  const { data: program, error, refetch } = useProgram(slug ?? '')
 
   if (!program) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.error}>Program not found</div>
+          {error ? (
+            <LoadError subject="program" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading...</div>
+          )}
         </div>
       </div>
     )
@@ -92,114 +123,9 @@ export function Component(): React.ReactElement {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className={styles.form}>
-          <div className={styles.field}>
-            <label htmlFor="title" className={styles.label}>
-              Title
-            </label>
-            <input
-              id="title"
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className={styles.input}
-              placeholder="Brief, descriptive title"
-              required
-              maxLength={REPORT_CONSTRAINTS.TITLE_MAX_LENGTH}
-            />
-          </div>
-
-          <div className={styles.field}>
-            <label htmlFor="severity" className={styles.label}>
-              Severity Assessment
-            </label>
-            <select
-              id="severity"
-              value={severity}
-              onChange={(e) => setSeverity(e.target.value as Severity)}
-              className={styles.select}
-            >
-              {Object.entries(SEVERITY_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <span className={styles.hint}>
-              Your initial assessment. The program may adjust this after review.
-            </span>
-          </div>
-
-          <div className={styles.field}>
-            <label htmlFor="description" className={styles.label}>
-              Description
-            </label>
-            <textarea
-              id="description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className={styles.textarea}
-              placeholder="Detailed description of the vulnerability..."
-              required
-              rows={6}
-              maxLength={REPORT_CONSTRAINTS.DESCRIPTION_MAX_LENGTH}
-            />
-          </div>
-
-          <div className={styles.field}>
-            <label htmlFor="steps" className={styles.label}>
-              Steps to Reproduce
-            </label>
-            <textarea
-              id="steps"
-              value={stepsToReproduce}
-              onChange={(e) => setStepsToReproduce(e.target.value)}
-              className={styles.textarea}
-              placeholder="1. Go to...&#10;2. Click on...&#10;3. Observe that..."
-              rows={6}
-              maxLength={REPORT_CONSTRAINTS.STEPS_MAX_LENGTH}
-            />
-            <span className={styles.hint}>
-              Clear, numbered steps to reproduce the issue
-            </span>
-          </div>
-
-          <div className={styles.field}>
-            <label htmlFor="impact" className={styles.label}>
-              Impact
-            </label>
-            <textarea
-              id="impact"
-              value={impact}
-              onChange={(e) => setImpact(e.target.value)}
-              className={styles.textarea}
-              placeholder="What is the security impact? What can an attacker do?"
-              rows={4}
-              maxLength={REPORT_CONSTRAINTS.IMPACT_MAX_LENGTH}
-            />
-            <span className={styles.hint}>
-              Explain the potential damage or risk this vulnerability poses
-            </span>
-          </div>
-
-          <div className={styles.actions}>
-            <Link
-              to={ROUTES.PROGRAMS.DETAIL(program.slug)}
-              className={styles.cancelButton}
-            >
-              Cancel
-            </Link>
-            <button
-              type="submit"
-              className={styles.submitButton}
-              disabled={
-                submitReport.isPending || !title.trim() || !description.trim()
-              }
-            >
-              {submitReport.isPending ? 'Submitting...' : 'Submit Report'}
-            </button>
-          </div>
-        </form>
+        <div className={styles.card}>
+          <NewReport key={program.id} program={program} />
+        </div>
       </div>
     </div>
   )

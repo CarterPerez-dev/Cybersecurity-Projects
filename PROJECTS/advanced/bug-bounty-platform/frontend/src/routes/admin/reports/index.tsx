@@ -5,22 +5,27 @@
 // Admin page that lists all reports and can overrule their triage
 //
 // An admin can set any status, also one that a triage could not reach from the
-// current one. Only what differs from the loaded report is sent. The table
-// shows the final severity, or the submitted one until there is a final one.
-// Bounties are typed in dollars and sent in cents.
+// current one. Only what differs from the loaded report is sent. If the answer is
+// lost, the next save sends the same fields again, because nobody knows if they are
+// stored. The table shows the final severity, or the submitted one until there is a
+// final one. Bounties are typed in dollars and sent in cents. What is no amount is
+// not sent, and the field says what it takes.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
+//   EditReport - the dialog, with a mutation of its own
 //
 // Connects to:
 //   useAdmin.ts - loads the list page by page and sends the changes
-//   changed.fields.ts - finds the fields that were edited
+//   changed.fields.ts, money.ts - find what a save has to send, and read the bounty
 //   admin.types.ts - AdminReportResponse, one row with program and researcher
+//   modal.tsx, field-error.tsx - the frame of the dialog, and a wrong amount
+//   load-error.tsx - shown in place of a list that is missing
 //   routers.tsx - loads the page for admins
 // ===================
 
 import { useState } from 'react'
-import { LuPencil, LuX } from 'react-icons/lu'
+import { LuPencil } from 'react-icons/lu'
 import { useAdminReports, useAdminUpdateReport } from '@/api/hooks'
 import {
   type AdminReportResponse,
@@ -30,57 +35,140 @@ import {
   type Severity,
 } from '@/api/types'
 import { PAGINATION } from '@/config'
-import { changedFields } from '@/core/lib'
+import { FieldError } from '@/core/app/field-error'
+import { LoadError } from '@/core/app/load-error'
+import { Modal } from '@/core/app/modal'
+import {
+  changedFields,
+  formatMoney,
+  MONEY_HINT,
+  moneyText,
+  parseMoney,
+  useKnownFields,
+} from '@/core/lib'
 import styles from './reports.module.scss'
 
-type ModalState =
-  { type: 'closed' } | { type: 'edit'; report: AdminReportResponse }
+interface ReportDialogProps {
+  report: AdminReportResponse
+  onClose: () => void
+}
+
+function EditReport({ report, onClose }: ReportDialogProps): React.ReactElement {
+  const updateReport = useAdminUpdateReport()
+  const { known, forgetUnlessRefused } = useKnownFields(report)
+  const [bountyError, setBountyError] = useState<string>()
+
+  const handleUpdate = (formData: FormData): void => {
+    const severity = formData.get('severity_final') as Severity | ''
+    const bounty = parseMoney(String(formData.get('bounty_amount')))
+    setBountyError(bounty === undefined ? MONEY_HINT : undefined)
+    if (bounty === undefined) return
+
+    const edited = {
+      status: formData.get('status') as ReportStatus,
+      severity_final: severity || null,
+      bounty_amount: bounty,
+    }
+
+    const data = changedFields(edited, known)
+    updateReport.mutate(
+      { id: report.id, data },
+      { onSuccess: onClose, onError: forgetUnlessRefused(data) }
+    )
+  }
+
+  return (
+    <Modal
+      title="Override Report"
+      submitLabel="Save Override"
+      pendingLabel="Saving..."
+      isPending={updateReport.isPending}
+      onSubmit={handleUpdate}
+      onClose={onClose}
+    >
+      <div className={styles.reportLabel}>
+        {report.title}
+        <span className={styles.reportSubLabel}>
+          {report.program_name} - {report.researcher_email}
+        </span>
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editStatus">
+          Status
+        </label>
+        <select
+          id="editStatus"
+          name="status"
+          className={styles.select}
+          defaultValue={report.status}
+        >
+          {Object.entries(REPORT_STATUS_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editSeverity">
+          Final Severity
+        </label>
+        <select
+          id="editSeverity"
+          name="severity_final"
+          className={styles.select}
+          defaultValue={report.severity_final ?? ''}
+        >
+          <option value="">Not set</option>
+          {Object.entries(SEVERITY_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editBounty">
+          Bounty Amount ($)
+        </label>
+        <input
+          id="editBounty"
+          name="bounty_amount"
+          type="text"
+          inputMode="decimal"
+          className={styles.input}
+          defaultValue={moneyText(report.bounty_amount)}
+          placeholder="0"
+          aria-invalid={bountyError !== undefined}
+          aria-describedby={bountyError && 'editBountyError'}
+        />
+        <FieldError id="editBountyError" message={bountyError} />
+      </div>
+    </Modal>
+  )
+}
 
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [severityFilter, setSeverityFilter] = useState<string>('')
-  const [modal, setModal] = useState<ModalState>({ type: 'closed' })
+  const [edited, setEdited] = useState<AdminReportResponse | null>(null)
 
-  const { data, isLoading, error } = useAdminReports({
+  const { data, error, refetch } = useAdminReports({
     page,
     size: PAGINATION.DEFAULT_SIZE,
     status: statusFilter || undefined,
     severity: severityFilter || undefined,
   })
-  const updateReport = useAdminUpdateReport()
-
-  const handleUpdate = (
-    report: AdminReportResponse,
-    formData: FormData
-  ): void => {
-    const severity = formData.get('severity_final') as Severity | ''
-    const bounty = formData.get('bounty_amount') as string
-    const edited = {
-      status: formData.get('status') as ReportStatus,
-      severity_final: severity || null,
-      bounty_amount: bounty ? Math.round(parseFloat(bounty) * 100) : null,
-    }
-
-    updateReport.mutate(
-      { id: report.id, data: changedFields(edited, report) },
-      { onSuccess: () => setModal({ type: 'closed' }) }
-    )
-  }
-
-  const formatCurrency = (cents: number | null): string => {
-    if (cents === null) return '-'
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-    }).format(cents / 100)
-  }
 
   const toCamelCase = (str: string): string =>
     str.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
 
-  const totalPages = data ? Math.ceil(data.total / PAGINATION.DEFAULT_SIZE) : 0
+  const totalPages = Math.max(
+    Math.ceil((data?.total ?? 0) / PAGINATION.DEFAULT_SIZE),
+    PAGINATION.DEFAULT_PAGE
+  )
+  if (data && page > totalPages) setPage(totalPages)
 
   return (
     <div className={styles.page}>
@@ -132,13 +220,14 @@ export function Component(): React.ReactElement {
         </div>
 
         <div className={styles.tableBody}>
-          {isLoading && <div className={styles.loading}>Loading...</div>}
+          {!data &&
+            (error ? (
+              <LoadError subject="reports" error={error} onRetry={refetch} />
+            ) : (
+              <div className={styles.loading}>Loading...</div>
+            ))}
 
-          {error && !data && (
-            <div className={styles.error}>Failed to load reports</div>
-          )}
-
-          {!isLoading && data?.items.length === 0 && (
+          {data?.items.length === 0 && (
             <div className={styles.empty}>No reports found</div>
           )}
 
@@ -180,14 +269,16 @@ export function Component(): React.ReactElement {
               </div>
               <div className={styles.tableCell} data-label="Bounty">
                 <span className={styles.bountyAmount}>
-                  {formatCurrency(report.bounty_amount)}
+                  {report.bounty_amount === null
+                    ? '-'
+                    : formatMoney(report.bounty_amount)}
                 </span>
               </div>
               <div className={styles.actions}>
                 <button
                   type="button"
                   className={styles.actionBtn}
-                  onClick={() => setModal({ type: 'edit', report })}
+                  onClick={() => setEdited(report)}
                   aria-label="Edit report"
                 >
                   <LuPencil />
@@ -224,112 +315,12 @@ export function Component(): React.ReactElement {
         )}
       </div>
 
-      {modal.type === 'edit' && (
-        <div className={styles.modal}>
-          <button
-            type="button"
-            className={styles.modalOverlay}
-            onClick={() => setModal({ type: 'closed' })}
-            onKeyDown={(e) => e.key === 'Escape' && setModal({ type: 'closed' })}
-            aria-label="Close modal"
-          />
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Override Report</h2>
-              <button
-                type="button"
-                className={styles.modalClose}
-                onClick={() => setModal({ type: 'closed' })}
-              >
-                <LuX />
-              </button>
-            </div>
-            <form
-              className={styles.form}
-              onSubmit={(e) => {
-                e.preventDefault()
-                handleUpdate(modal.report, new FormData(e.currentTarget))
-              }}
-            >
-              <div className={styles.reportLabel}>
-                {modal.report.title}
-                <span className={styles.reportSubLabel}>
-                  {modal.report.program_name} - {modal.report.researcher_email}
-                </span>
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editStatus">
-                  Status
-                </label>
-                <select
-                  id="editStatus"
-                  name="status"
-                  className={styles.select}
-                  defaultValue={modal.report.status}
-                >
-                  {Object.entries(REPORT_STATUS_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editSeverity">
-                  Final Severity
-                </label>
-                <select
-                  id="editSeverity"
-                  name="severity_final"
-                  className={styles.select}
-                  defaultValue={modal.report.severity_final ?? ''}
-                >
-                  <option value="">Not set</option>
-                  {Object.entries(SEVERITY_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editBounty">
-                  Bounty Amount ($)
-                </label>
-                <input
-                  id="editBounty"
-                  name="bounty_amount"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  className={styles.input}
-                  defaultValue={
-                    modal.report.bounty_amount !== null
-                      ? (modal.report.bounty_amount / 100).toFixed(2)
-                      : ''
-                  }
-                  placeholder="0.00"
-                />
-              </div>
-              <div className={styles.formActions}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  onClick={() => setModal({ type: 'closed' })}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className={styles.submitBtn}
-                  disabled={updateReport.isPending}
-                >
-                  {updateReport.isPending ? 'Saving...' : 'Save Override'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {edited && (
+        <EditReport
+          key={edited.id}
+          report={edited}
+          onClose={() => setEdited(null)}
+        />
       )}
     </div>
   )

@@ -30,6 +30,7 @@ from core.dependencies import (
 )
 from core.responses import (
     AUTH_401,
+    CONFLICT_409,
     FORBIDDEN_403,
     NOT_FOUND_404,
 )
@@ -174,7 +175,8 @@ async def get_report(
     responses = {
         **AUTH_401,
         **FORBIDDEN_403,
-        **NOT_FOUND_404
+        **NOT_FOUND_404,
+        **CONFLICT_409
     },
 )
 async def update_report(

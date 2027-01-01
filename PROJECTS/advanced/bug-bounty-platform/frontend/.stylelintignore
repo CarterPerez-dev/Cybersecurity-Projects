@@ -17,6 +17,3 @@ out/
 
 # Generated files
 *.min.css
-
-# Error system styles - ignore from linting
-src/core/app/_toastStyles.scss

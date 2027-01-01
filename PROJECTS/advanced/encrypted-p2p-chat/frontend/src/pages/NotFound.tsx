@@ -5,14 +5,15 @@
 // 404 Not Found page
 //
 // Shown for every path that has no route, with a button that leads to the home
-// page.
+// page. The path may be one that cannot be decoded. The component A of the router
+// fails on those, so the button is inside a plain link, and a click on it still
+// goes through the router.
 //
 // Connects to:
 //   App.tsx - the route *
 //   Button.tsx - the button
 // ===================
 
-import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'
 import { Button } from '../components/UI'
 
@@ -28,11 +29,11 @@ export default function NotFound(): JSX.Element {
           THE PAGE YOU ARE LOOKING FOR DOES NOT EXIST
         </p>
 
-        <A href="/">
+        <a href="/">
           <Button variant="primary" size="lg">
             GO HOME
           </Button>
-        </A>
+        </a>
       </div>
     </div>
   )

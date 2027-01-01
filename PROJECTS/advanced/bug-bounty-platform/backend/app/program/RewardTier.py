@@ -4,8 +4,9 @@ RewardTier.py
 
 Database model of the bounty range for one severity
 
-min_bounty and max_bounty are in cents, and USD is the only currency. A
-unique constraint allows one range for each severity of a program.
+min_bounty and max_bounty are in cents, and USD is the only currency. The
+constraints allow one range for each severity of a program, and none that
+ends below its start.
 
 Connects to:
   Program.py - the program it belongs to and is deleted with
@@ -17,7 +18,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
@@ -45,9 +46,12 @@ class RewardTier(Base, UUIDMixin, TimestampMixin):
     Bounty reward tier by severity for a program
     """
     __tablename__ = "reward_tiers"
-    __table_args__ = (UniqueConstraint("program_id",
-                                       "severity"),
-                      )
+    __table_args__ = (
+        UniqueConstraint("program_id",
+                         "severity"),
+        CheckConstraint("max_bounty >= min_bounty",
+                        name = "bounty_range"),
+    )
 
     program_id: Mapped[UUID] = mapped_column(
         ForeignKey("programs.id",

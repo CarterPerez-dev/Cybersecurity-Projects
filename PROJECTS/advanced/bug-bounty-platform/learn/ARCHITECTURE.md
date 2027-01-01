@@ -128,15 +128,18 @@ A service that cannot do what was asked raises an exception from `backend/app/co
 {"detail": "You are not the owner of this program", "type": "NotProgramOwner"}
 ```
 
+Errors that no service raises have the same shape, such as a missing token, an address that does not exist, or a rate limit of the app. There is a handler for each kind. Only nginx answers with a page of its own when it turns a request away or gets no answer from the backend.
+
 | Status | Meaning |
 |--------|---------|
 | 401 | Not signed in, or the token is no longer valid |
 | 403 | Signed in, but not allowed |
 | 404 | Not there, or not for you to know |
-| 409 | In conflict with something that exists: a taken address or slug, the last admin, another request that was faster |
+| 409 | In conflict with something that exists: a taken address or slug, the last admin, a report that is closed, another request that was faster |
 | 422 | The input breaks a rule. For a malformed field, `detail` is a list that names each field |
 | 429 | Too many requests |
-| 500 | A mistake in the app. The log has the details, the response does not |
+| 500 | Something broke in the app. The log has the reason under the ID in `X-Correlation-ID`, the response only has the ID |
+| 503 | The database is gone, hangs or takes no connection. The app is not at fault, and trying again later helps. The log has one line for the request, `database_unavailable` with the reason |
 
 ### Modules
 
@@ -257,22 +260,72 @@ export const usePrograms = (
 }
 ```
 
-- The page gets `data`, `isLoading` and `error` and needs no state of its own
+- The page gets `data`, `error` and `refetch` and needs no state of its own
 - Two components that ask for the same key share one request and one copy
-- The copy is shown at once and loaded again when the page opens or the window gets the focus back
-- A mutation marks the queries it has made obsolete, and they load again
+- The copy is shown at once. It is loaded again when the page opens, when its tab comes into view again, when the browser is back online, and after every change made in the same tab. In between, nothing tells the page what others have saved
+- After every change all copies count as out of date, whatever they are about. A deleted program takes its reports along, the admin panel changes what everybody sees, and a new, moved or deleted entry changes what is on the other pages of a list. What is on the screen is loaded again at once, the rest when a page needs it
+- The `mutationCache` in `frontend/src/core/api/query.config.ts` does that for every hook that sends a change, so a new hook cannot forget it. It does the same after a failure. The answer can get lost after the server has stored the change, and a refusal often means that the page is out of date
+- First it stops the requests that are still under way, also those of a page that was left. The server can have answered them before the change, and on a slow line their old values would arrive after the new ones and take their place
+- The hook puts what was changed into the copy, so the page shows it without waiting. It leaves out the rest of the answer, because that can be older than the copy
+- A deletion throws away all copies that are not on the screen. A page shows such a copy until the new one is there, and for a report to a deleted program there is no new one
 - TypeScript types are gone when the code runs. `isValidProgramList` compares the answer with a zod schema, so a change in the API fails here with a clear message and not somewhere in a page
+
+**When loading fails,** the page depends on whether it has a copy:
+
+| | A copy is there | Nothing is there |
+|---|---|---|
+| Shown | The copy. A toast says that it could not be loaded again, one for all copies that fail for the same reason | `LoadError` from `frontend/src/core/app/load-error.tsx`: what is missing, why, and a button to try again |
+| Forms | Stay open with what was typed | |
+
+A 404 is called "not found", and so is a 422, which the API gives for an address that it does not take. Some addresses are not even asked for. Behind `/v1/reports/inbox` the API has a list and no report, so `useReport` only asks for an ID, and `useProgram` only for a slug that a program can have. The page says "not found" to all others.
+
+`frontend/src/core/api/query.config.ts` decides what is worth another attempt: no answer at all, or one from a broken server, is asked for up to three more times. Everything else would be the same a second later. The 503 of the backend is shown at once, with its sentence that trying again later helps. The backend has already waited for the database by then, and with three more attempts the page would say "Loading..." for half a minute.
 
 **The browser owns the rest,** and Zustand stores in `frontend/src/core/lib` hold it:
 
 | Store | Holds | Survives a reload |
 |-------|-------|-------------------|
 | `auth.store.ts` | Who is signed in | The user, but not the access token |
-| `program.form.store.ts` | Draft of a new program | Yes, until it is sent, the user logs out, or somebody else logs in |
+| `program.form.store.ts` | Draft of a new program. For each existing one, the texts that were changed and the form for a new asset | Yes, until it is sent, the user logs out, or somebody else logs in |
+| `report.form.store.ts` | Drafts of new reports, one for each program, what was changed in sent ones, and drafts of comments, one for each page | The same |
 | `auth.form.store.ts` | Email typed into login and sign-up | Yes |
 | `shell.ui.store.ts` | Whether the sidebar is collapsed, or open on a phone | Only collapsed |
 
 The access token stays in memory on purpose. What is in `localStorage` can be read by every script on the page, and it stays there after the tab is closed.
+
+A draft is in `localStorage` for the opposite reason. A long report is an hour of work, and it should outlive a session that ends in the meantime. That is why a logout has to clear it. Each tab has its own copy of a store and writes all of it, so `share.between.tabs.ts` makes a tab read what the others have written. Otherwise the last one to write would drop their drafts.
+
+A comment belongs to a page and not only to a report. The company can open a report on two pages, and only `/company/reports/:id` has the checkbox for internal notes. With one draft for both, a note could be sent as a comment from the page that does not show the difference.
+
+The user in `auth.store.ts` comes from the server, so that is a copy as well. The login brings it along, and the store keeps it, because the first page after a reload has to know the role before anything is loaded. Later an admin can change the name or the role, or the same user changes the name in another browser. So `Shell` in `frontend/src/core/app/shell.tsx`, the frame of every page behind the login, loads the user with `useCurrentUser` at the same moments as all other copies, and writes what has arrived into the store. Every page has the new name then, and somebody who has become an admin sees the admin panel in the menu.
+
+After a reload, `Shell` waits until the page has an access token again. A page with public data alone, such as the list of programs, never needs one, and it is better not to refresh the session for nothing. Each refresh token works only once. So the client sends the refresh with `keepalive`, and the browser finishes it even if the page is loaded again before the answer is there. Otherwise the old token would be used up, and the browser would never get the new one. What remains is a page that loads faster than that answer arrives: it still sends the old token, and the user has to log in again. The settings do not wait, because their form starts with the name.
+
+**Forms that stay open hold only what somebody has changed.** The details of a program, its rewards, the triage of a report, the edit of a report and the name in the settings work like this. The page shows the copy from the server for all other fields. Such a form can be open for days, and somebody else can save the same field in the meantime, or the same user in another browser. So `frontend/src/core/lib/edits.ts` keeps each edit together with its base: the value that the copy had when the edit was made, and when that copy was loaded:
+
+- An edit counts as long as newer copies still have that value. Once a newer copy has another one, the form shows it, leaves it alone and says which field it is. Say that an owner picks "Active" without saving, and an admin closes the program. When the owner comes back to the tab, the page says "Closed", and saving another field does not reopen the program
+- It stays like that on the open page if somebody goes back to the old value. Otherwise the edit would count again without a word, and the next save would send it. What is typed after that is a new edit, with the value on the page as its base
+- Until the page has a newer copy, the last one to save wins. An owner who keeps the tab in view and saves "Active" after that does reopen the program. The API cannot know that this owner has never seen "Closed"
+- A text that was overtaken is not lost. It stays below its field, which is read-only until the author uses or discards it
+- Saving sends the changes alone, so all other fields stay as others have saved them. Only the rewards go as a whole list, because the API replaces all tiers of a program at once. What somebody else has saved there since the page was loaded last is gone then
+- With the answer, the form forgets what it has sent. What was typed after that is newer, and it stays. The one exception is a status that cannot follow the one that was just saved. The form shows the status in force then, and says so
+- The server can have the new value before its answer arrives, and also if the answer never does. So an edit remembers what was sent for it, or the form would take its own save for one of somebody else. Once a copy has that value, or the answer is there, it is the base of the edit, and somebody who goes back to the value from before has made a change like any other
+- A value that the server has refused is not expected any more. If the answer was lost, the next copy that is loaded decides. A value that it does not have counts as not stored, and if it is there later, it counts as saved by somebody else
+- It is the same for what somebody types on a change by others while a save is under way. The answer does not say which of the two the server has stored last, so the next copy decides
+- A copy that is older than the base says nothing about an edit. Another tab can have such a copy. The page itself has one for a moment after a slow answer, when the hook puts a value into the copy that others have replaced already
+- From the press of Save on, a field shows what the server stores: a name without the spaces around it, 99.50 for 99.5, and 0 for a minimum that was left blank
+
+The changed texts and the form for a new asset are in a store. The edit page of a program names what is not saved yet, so that nobody overlooks a text from an earlier visit. The status, the visibility, the response time, the rewards, the triage and the name in the settings are a few short fields. They are only in the page, because after a reload it should show what is in force.
+
+What was overtaken is not in the store either. All tabs share the edits there, but each of them loads its own copies, and an edit still counts in a tab that has not loaded the other value yet. So every page remembers it for itself. After a reload, a text that was overtaken is an unsaved change like any other if the old value is back by then.
+
+The copy and the form have to change in one step. TanStack Query would tell the page about the new copy a moment later than the form forgets its text, and the old text would flash up in between. That is why `query.config.ts` lets it use `queueMicrotask`, as React does for a store.
+
+**A dialog belongs to one row.** The admin panel edits and deletes in dialogs, with `frontend/src/core/app/modal.tsx` as their frame. Each dialog is a component with a mutation of its own, and the ID of its row is its `key`. React makes a new component for another key, so nothing that was typed for one account ends up in the next one. TanStack Query does not call the `onSuccess` of a `mutate` call whose component is gone, so a late answer closes no other dialog.
+
+A dialog starts with the values of its row, and a save sends the fields that differ from them. If the answer is lost, nobody knows what is stored in the fields that were sent. So `useKnownFields` in `frontend/src/core/lib/changed.fields.ts` takes them out of the comparison, and the next save sends them again, whatever is in them. Say that an admin raises a bounty from 500 to 750, gets no answer although it is stored, and goes back to 500. Compared with the row, nothing has changed. Nothing would be sent, the page would say that the report was updated, and 750 would stay.
+
+**A report, a comment or an asset can be there twice.** If a change is sent twice, the result is the same. If one of these is sent twice, there are two of them, and a report cannot be deleted. So when the answer is lost, the form keeps the text, and a sentence above the button says where to look before it is sent again. Comments and assets are on the same page, which loads them again after the failure. The page for a new report looks into the latest reports of the user, and links to one with the same title to the same program. A second program is no danger, because the API refuses a slug that is taken.
 
 ### API Client
 
@@ -283,7 +336,7 @@ The access token stays in memory on purpose. What is in `localStorage` can be re
 
 If the refresh gets a 401 as well, the session is over. The client marks the user as signed out and reloads the page, `ProtectedRoute` sends the visitor to the login page, and login leads back to where they were.
 
-A session that expires is not a logout. The store still knows who was signed in, so that `login` can compare: the same user finds the draft of a program again, and anybody else gets an empty form.
+A session that expires is not a logout. The store still knows who was signed in, so that `login` can compare: the same user finds every draft again, and anybody else gets empty forms.
 
 Several requests can fail at the same moment. They wait for one refresh together, because each refresh token works only once. Tabs take turns for the same reason.
 
@@ -301,6 +354,8 @@ Several requests can fail at the same moment. They wait for one refresh together
 The folders in `routes/` are named after the addresses to make them easy to find. The router does not look at them, so a new page needs an entry in this list.
 
 `lazy` makes the build put each page into a file of its own. A visitor of the landing page does not download the admin panel.
+
+Between the frame with the menu and its pages is a route without a path. If a page crashes, `PageError`, the `errorElement` of that route, takes its place and the menu keeps working. The router forgets the error as soon as another page is opened.
 
 Pages for signed-in users are children of `ProtectedRoute`, and the admin pages ask it for the admin role. That is for convenience and not for security: whoever changes the code in their browser can open every page. The data comes from the API, and the API checks each request itself.
 
@@ -363,7 +418,7 @@ services:
 - **Required secrets:** Compose refuses to start while `SECRET_KEY` or one of the passwords is blank. `just setup` generates all three
 - **Each password is written once:** `DATABASE_URL` and `REDIS_URL` are built from the values in `.env`
 
-`dev.compose.yml` is a separate project with containers and volumes of its own. It mounts the source code, reloads both sides when a file changes, and publishes the ports of the database and Redis on 127.0.0.1 for your tools.
+`dev.compose.yml` is a separate project with containers and volumes of its own. It mounts the source code and reloads both sides when a file changes. All its ports are on 127.0.0.1, those of the database and Redis for your tools. The site is on port 8420 behind nginx, as in production, and on port 3420 directly from Vite, which passes `/api` on to the backend by itself.
 
 ### Reaching It from Outside
 
@@ -433,7 +488,7 @@ USER nginx
 }
 ```
 
-`status` is `degraded` as soon as one of the two cannot be reached, otherwise it is `healthy`. The answer is a 200 in both cases, so a monitor has to read it. The health checks of the containers use `/health`, because each of them should say whether this container works, and not the ones behind it.
+`status` is `degraded` as soon as one of the two fails or needs more than 5 seconds, otherwise it is `healthy`. Both are asked at the same time. The answer is a 200 in both cases, so a monitor has to read it. It does not say what went wrong, because everybody can ask. The log does, as `health_check_failed` with the component and the reason. The health checks of the containers use `/health`, because each of them should say whether this container works, and not the ones behind it.
 
 ---
 
@@ -450,11 +505,20 @@ Opening a database connection is slow, so every worker keeps a pool of open ones
 ```bash
 DB_POOL_SIZE=15          # Connections that stay open
 DB_MAX_OVERFLOW=5        # More of them for a short time
-DB_POOL_TIMEOUT=30       # Seconds to wait for a free one
 DB_POOL_RECYCLE=1800     # Seconds after which one is replaced
 ```
 
-Every worker process has its own pool. Production runs 4 workers, so they open at most 4 x (15 + 5) = 80 connections. PostgreSQL accepts 100 by default and refuses the next one, which turns the request behind it into a 500 error. Keep workers x (pool size + overflow) below that limit. A request that finds the pool empty then waits for its turn.
+Every worker process has its own pool. Production runs 4 workers, so they open at most 4 x (15 + 5) = 80 connections. PostgreSQL accepts 100 by default and refuses the next one, which turns the request behind it into a 503 error. Keep workers x (pool size + overflow) below that limit. A request that finds the pool empty then waits for its turn.
+
+**No request waits forever.** A database that refuses connections fails at once. One that hangs is worse, because every request then waits for it, until no connection is left for anybody. That is why each step has a deadline in `backend/app/core/constants.py`:
+
+| Step | Seconds |
+|------|---------|
+| Opening a connection | 5 |
+| Waiting for a free one in the pool | 10 |
+| One statement | 10 |
+
+They are constants and not settings, because they belong together with a number in another place: nginx gives up after 30 seconds. The app has to be faster, so that the visitor reads that the database does not answer, and the log has the reason.
 
 ### Queries
 

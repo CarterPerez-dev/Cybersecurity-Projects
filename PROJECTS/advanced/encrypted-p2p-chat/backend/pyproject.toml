@@ -18,6 +18,7 @@ dependencies = [
     "pydantic>=2.12.4",
     "pydantic-settings>=2.12.0",
     "webauthn>=2.7.0",
+    "cryptography>=46.0.3",
     "surrealdb>=1.0.6,<2",
     "slowapi>=0.1.9",
 ]
@@ -28,7 +29,6 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "aiosqlite>=0.20.0",
     "cbor2>=5.6.0",
-    "cryptography>=46.0.3",
     "httpx>=0.28.1",
     "ruff>=0.8.0",
     "mypy>=1.9.0",
@@ -137,7 +137,7 @@ disable_error_code = ["arg-type"]
 
 [tool.pylint.main]
 py-version = "3.13"
-jobs = 4
+jobs = 1
 load-plugins = [
     "pylint_mongoengine",
     "pylint_pydantic",

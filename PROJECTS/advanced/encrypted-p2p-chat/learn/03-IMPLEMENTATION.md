@@ -23,6 +23,7 @@ backend/
       redis_manager.py           # Redis: sessions, challenges
       rate_limit.py              # The slowapi limiter
       throttle.py                # Slows down a socket that talks too much
+      outage.py                  # Ends the wait for a database that is away
       exceptions.py              # Custom exception hierarchy
       exception_handlers.py      # FastAPI exception-to-HTTP mappings
       enums.py                   # Presence, room types, roles
@@ -63,18 +64,21 @@ frontend/
       message-store.ts           # Message text, saved with the ratchet that opened it
       people-store.ts            # Who belongs to a room, a username, and an account
     websocket/
-      websocket-manager.ts       # WS connection, reconnect, heartbeat, send queue
+      websocket-manager.ts       # WS connection, reconnect, heartbeat, what is unanswered
       message-handlers.ts        # Dispatch incoming WS messages
     services/
       auth.service.ts            # WebAuthn browser API calls, sign-out
-      chat.service.ts            # Starts and stops everything a chat needs
-      message.service.ts         # Send, receive, confirm, retry, history
+      chat.service.ts            # Starts, catches up, and stops what a chat needs
+      message.service.ts         # Send, receive, confirm, retry, discard, history
       room.service.ts            # Load rooms, open a conversation, check who is in it
+      sending.ts                 # Which messages are being sent, in any tab
       session.service.ts         # Who is signed in, clears the memory when that ends
+      tabs.ts                    # What one tab tells the others
     stores/
       auth.store.ts              # Current user, and which passkey opened which account
-      messages.store.ts          # Message list per room, sorted by time
-      rooms.store.ts             # Room list, active room, unread counts
+      messages.store.ts          # Messages per room, in the order of the screen
+      rooms.store.ts             # Rooms, and which one is open
+      room-list.store.ts         # The list as of now, with unread counts
       presence.store.ts          # Online status per user
       typing.store.ts            # Typing indicator state
       ui.store.ts                # UI state (sidebar open, modals, toasts)
@@ -83,7 +87,7 @@ frontend/
       Auth/                      # AuthCard, AuthForm, PasskeyButton
       Chat/                      # MessageList, ChatInput, SafetyNumber, etc.
       Layout/                    # AppShell, Sidebar, Header, ConfirmLogout, ProtectedRoute
-      UI/                        # Button, Modal, Input, Tooltip, etc.
+      UI/                        # Button, Modal, Input, Toast, etc.
     pages/
       Chat.tsx                   # Main chat page
       Login.tsx                  # Login page
@@ -104,7 +108,7 @@ frontend/
       base64.ts                  # Base64url helpers
       people.ts                  # Comparing people, possible usernames, names for the screen
       use-store.ts               # Shows a store on the screen
-      validators.ts              # Input validation
+      validators.ts              # What a username and a display name can be
       date.ts                    # Date formatting
     config.ts                    # Frontend constants (URLs, limits, timeouts)
 ```
@@ -187,26 +191,35 @@ export async function generateSignedPreKey(
 
 **What does it not prove?** That the Ed25519 key is Bob's. It came from the same server in the same bundle. The X25519 key that authenticates Bob, through DH2, came from there too. The way to check both is the safety number.
 
-**Who decides when to rotate?** The client. `currentSignedPreKey` in `crypto-service.ts` runs when the app loads and once an hour while it stays open. It deletes private keys that expired more than 30 days ago, returns the newest signed prekey if it is still valid, and makes a new one otherwise:
+**Who decides when to rotate?** The client. `currentSignedPreKey` in `crypto-service.ts` runs when the app loads and once an hour while it stays open. It returns the newest signed prekey if it is still valid, and makes a new one otherwise:
 
 ```typescript
-    const preKeys = await getSignedPreKeys()
-    const retiredBefore = new Date(
-      Date.now() - SIGNED_PREKEY_RETENTION_DAYS * MS_PER_DAY
-    ).toISOString()
-    await deleteSignedPreKeys(
-      preKeys.filter(({ expires_at }) => expires_at < retiredBefore)
-    )
-
-    if (preKeys.length > 0 && preKeys[0].expires_at > new Date().toISOString()) {
-      return preKeys[0]
+    const [newest] = await getSignedPreKeys()
+    if (newest !== undefined && newest.expires_at > new Date().toISOString()) {
+      return newest
     }
     const fresh = await generateSignedPreKey(identity.ed25519_private)
     await saveSignedPreKey(fresh)
     return fresh
 ```
 
-The 30 days are for messages in flight. Alice may have used the old prekey minutes before it was replaced, and Bob may only come online next week. The test "still reads a first message sent before the signed prekey rotated" covers that case.
+**And who deletes the old one?** Not this function, although it looks like the right place. `expires_at` tells Bob's client when to make a new key. It does not mean that nobody uses the old one anymore. While Bob is away, his client cannot replace anything, and the server goes on handing out the expired key. If his client deleted it on his return, it would destroy the one key that his unread messages need. So the time that counts is a different one. When the server has confirmed an upload, `datePreKeysReplacedBy` writes the time into every signed prekey that is not the published one (`replaced_at`). `forgetOldPreKeys` goes by nothing else:
+
+```typescript
+      const longAgo = new Date(endOfRetention()).toISOString()
+      const preKeys = await getSignedPreKeys()
+      await deleteSignedPreKeys(
+        preKeys.filter(
+          ({ replaced_at }) => replaced_at !== undefined && replaced_at < longAgo
+        )
+      )
+```
+
+The 30 days (`SIGNED_PREKEY_RETENTION_DAYS`) are for messages in flight. Alice may have used the old prekey minutes before it was replaced, and Bob may only come online next week. The tests "still reads a first message sent before the signed prekey rotated" and "is kept for 30 days after the server got the next one" cover that.
+
+**Why does it run last?** `loadEverything` in `chat.service.ts` calls it after everything unread in every chat has been opened. A message that has waited on the server for longer than 30 days may need just the key that is due. If anything could not be loaded, nothing is deleted this time.
+
+**Why delete it at all?** Because of forward secrecy. A private key that no longer exists cannot be taken from a stolen laptop. Together with Bob's identity key, it would open the first messages of every session that was started with it, except for those with a one-time prekey.
 
 ### Step 3: Prekey Bundle Assembly
 
@@ -261,6 +274,21 @@ Without the lock, two people who contact Bob at the same moment could both read 
 **Why does a used key stay in the table?** Because a client that did not see the response to its upload sends the same keys again. `_add_one_time_prekeys` ignores every key it has seen before, used or not. If it only looked at unused keys, a spent one would become available again, and two senders would share it.
 
 **What happens if no OPK is available?** The protocol still works. The bundle has `one_time_prekey = None`, and the X3DH sender side computes three DH results instead of four. This gives slightly weaker forward secrecy for the first messages (it relies on the signed prekey not being compromised), but the Double Ratchet provides forward secrecy for all subsequent messages regardless. Bob's client makes this rare. When it loads, and every hour after that, it asks how many of its one-time prekeys are left, and `publishKeys` fills the supply back up to 100 (`DEFAULT_ONE_TIME_PREKEY_COUNT`) when fewer than 50 remain.
+
+**How does the client know whether an upload arrived?** It asks. `GET /encryption/keys` names both identity keys, the signed prekey, and its signature, and `publishKeys` compares all four with its own. If one of them differs, it uploads them again.
+
+**And what does the server check?** That the keys in an upload fit together. `store_client_keys` in `prekey_service.py` begins with this:
+
+```python
+        if not _is_signed(
+                identity_key_ed25519,
+                signed_prekey,
+                signed_prekey_signature,
+        ):
+            raise InvalidDataError("The signature does not fit the signed prekey")
+```
+
+Alice's client checks the signature as well, and that is the check that protects her, because it does not depend on the server. This one is for Bob. Without it, a broken client could publish a bundle that every contact refuses, and Bob would only notice that nobody writes to him.
 
 **What does the hourly check do differently?** It looks before it uploads. `maintainKeys` in `crypto-service.ts` runs on a timer set by `startChat` (`KEY_UPKEEP_INTERVAL`):
 
@@ -750,7 +778,7 @@ The skip mechanism is `skipMessageKeys`:
 
 **MAX_SKIP_MESSAGE_KEYS = 1000** (`types/encryption.ts`). If an attacker sends a message claiming `message_number: 999999999`, the receiver would need to compute 999999999 HMAC operations to derive all the intermediate keys. That is a denial-of-service attack. The limit of 1000 means the receiver will reject any message that would require skipping more than 1000 positions.
 
-Large gaps have an ordinary cause here, too. The history loads the newest 50 messages first, so somebody who comes back to 300 unread messages skips 250 keys at once and uses them up while scrolling back. That is what the limit has to leave room for.
+Large gaps have an ordinary cause here, too. The app opens what was missed in the background, from the oldest message to the newest. But the history loads the newest 50 messages first, so somebody who comes back to 300 unread messages and goes straight to that chat skips 250 keys at once, and uses them up when the rest is opened. That is what the limit has to leave room for.
 
 **And after a longer absence?** Then the limit refuses genuine messages. It cannot tell a friend who wrote a lot from an attacker who made up a number, and it should not try. But unlike every other failure, this one has a remedy, which is why it has an error type of its own, `TooFarAheadError`. When a tag does not verify, opening other messages first does not help. When a message is too far ahead, it does. `catchUp` in `message.service.ts` does that before a page of history is shown:
 
@@ -805,6 +833,19 @@ A stored unreadable message has a second use. It proves that a search has alread
 ```
 
 Whoever asks during a run gets one more run after it, and everyone who asks in the meantime shares that one. The test "opens what arrives while it is still catching up" has three messages arrive at once, and they cost one extra request between them.
+
+**What if the reader scrolls back while this is going on?** Then an older page is on its way as well. It continues where the loaded history begins (`oldestLoaded`). But if more than a page was missed, the history begins anew with the newest page, and the place moves. A page that continues from the place before would leave out everything in between, without a word. So `loadOlderMessages` looks once more before it shows anything, and asks again if the place has moved:
+
+```typescript
+  const messages = await openPage(roomId, page)
+  if (oldestLoaded.get(roomId) !== before) {
+    await loadOlderMessages(roomId)
+    return
+  }
+  continueHistoryWith(roomId, page, messages)
+```
+
+The test "has no hole if somebody goes back while it catches up (%i turns later)" does exactly that and then compares the whole history. Waiting in the queue would be simpler, but then an older page that never arrives would keep the newest one from being loaded. The test "shows what was missed, even if an older page never arrives" stands for that.
 
 **And if the server says that is too fast?** A long absence means many requests in a row, more than nginx allows in production. It answers those that come too fast with 429. That is not a failure, only a request to slow down. So `request` in `frontend/src/lib/api-client.ts` sends everything that only reads (`GET`) through `withPatience`:
 
@@ -955,8 +996,16 @@ The endpoint is `websocket_endpoint` in `backend/app/api/websocket.py`:
 
     await websocket.accept()
     token = websocket.cookies.get(SESSION_COOKIE_NAME, "")
-    async with async_session_maker() as session:
-        user = await user_for_session(session, token)
+    try:
+        async with answered_in_time(), async_session_maker() as session:
+            user = await user_for_session(session, token)
+    except DatabaseUnavailableError as exc:
+        logger.error("Could not check the session of a new socket: %s", exc)
+        await websocket.close(
+            code = WS_CLOSE_TRY_AGAIN_LATER,
+            reason = exc.public_message,
+        )
+        return
     if user is None:
         await websocket.close(
             code = WS_CLOSE_UNAUTHENTICATED,
@@ -968,6 +1017,8 @@ The endpoint is `websocket_endpoint` in `backend/app/api/websocket.py`:
 **Why check the Origin?** A browser sends cookies along with a WebSocket request from any page, and CORS does not apply. Without this check, a page on another site could connect with your session and receive your messages and act in your name. The name for this attack is cross-site WebSocket hijacking. A browser always sends the true origin, so comparing it is enough.
 
 **Why accept before checking the session?** So that the client learns the reason. The close code of a connection that was never accepted does not reach JavaScript. `websocket-manager.ts` needs to tell 4401 ("sign in again") apart from a network problem ("try again in a second").
+
+**Why is a database that is away not the same as no session?** Because 4401 signs somebody out. Whoever kept the chat open through an outage would find the login page afterwards, although the session is still good. 1013 says "try again later", and the client treats it like a lost connection. "When a Database Is Away" in `02-ARCHITECTURE.md` says where the limits are.
 
 Accepted sockets are registered by `connect` in `backend/app/core/websocket_manager.py`, which says no when the user has too many:
 
@@ -984,7 +1035,7 @@ Accepted sockets are registered by `connect` in `backend/app/core/websocket_mana
 
 **Why per-user connection lists?** A user might have the chat open in several tabs. Each tab creates its own WebSocket connection. The `connections` dict maps a user id to a list, so when a message arrives for a user, it gets sent to all of their open connections.
 
-**Why max 5?** `WS_MAX_CONNECTIONS_PER_USER = 5` (from `config.py`). Without a limit, a malicious client could open thousands of WebSocket connections and exhaust server memory. The specific number is configurable via environment variable. A client that hits the limit stops trying, because it knows from the error code that reconnecting will not help.
+**Why max 5?** `WS_MAX_CONNECTIONS_PER_USER = 5` (from `config.py`). Without a limit, a malicious client could open thousands of WebSocket connections and exhaust server memory. The specific number is configurable via environment variable. A client that hits the limit knows from the error code that trying again in a second will not help. It waits 30 seconds, because one of the five may have ended by then.
 
 **Why heartbeat?** Two reasons. A connection with no traffic gets cut by proxies, so something has to be sent now and then. And a socket outlives the moment it was authorized. `keep_alive` looks the session up again every 30 seconds and closes the socket when it has expired or the account was deactivated. Signing out does not wait for that. `logout` closes the sockets of that session at once.
 
@@ -1139,16 +1190,31 @@ If senders cleaned up as well, two pieces of code would race to remove the same 
 
 `announce` asks `presence_of` what is left. The user only goes offline when the last connection is removed. If they still have another tab open, it keeps working, and they are shown as online or away depending on that tab.
 
+**What if all tabs close at once?** That happens whenever somebody closes a browser. There is one `announce` for each tab, and the first one still finds the others open. Each has to wait for SurrealDB, whose answers can overtake each other. If the first one came last, everybody would go on seeing somebody online who has just left. So the announcements about one user take turns, in `_announce` in `backend/app/services/presence_service.py`:
+
+```python
+        async with self._announcing[user_id]:
+            status = connection_manager.presence_of(user_id)
+            presence = await surreal_db.set_presence(str(user_id), status)
+            contacts = await surreal_db.get_contact_ids(str(user_id))
+```
+
+Whoever is last in line looks last, finds no tab at all, and has the last word.
+
 ### Refusing Out Loud
 
 `route_message` in `backend/app/services/websocket_service.py` answers every message it does not accept:
 
 ```python
         try:
-            await self._dispatch(connection, kind, message)
+            async with pause, answered_in_time():
+                await self._dispatch(connection, kind, message)
         except RejectedMessageError as refusal:
             logger.warning("Refused a message from %s: %s", connection.user_id, refusal)
             connection.send_error(refusal.code, refusal.reason, temp_id)
+        except DatabaseUnavailableError as exc:
+            logger.error("Failed on a message from %s: %s", connection.user_id, exc)
+            connection.send_error("processing_error", exc.public_message, temp_id)
         except Exception:
             logger.exception("Failed on a message from %s", connection.user_id)
             connection.send_error(
@@ -1158,7 +1224,7 @@ If senders cleaned up as well, two pieces of code would race to remove the same 
             )
 ```
 
-The `temp_id` tells the client which message this is about. In a chat, silence is the worst possible error message: the sender sees their text on the screen and believes it was delivered.
+The `temp_id` tells the client which message this is about. In a chat, silence is the worst possible error message: the sender sees their text on the screen and believes it was delivered. The line with `pause` and `answered_in_time` is for a database that is away, see "A Database That Does Not Answer".
 
 ---
 
@@ -1169,34 +1235,44 @@ The `temp_id` tells the client which message this is about. In a chat, silence i
 From `create_message` in `backend/app/core/surreal_manager.py`:
 
 ```python
-        now = datetime.now(UTC).isoformat()
-        record = _new_record("messages")
-        content = {
-            **message.model_dump(
-                mode = "json",
-                exclude = {"sender_identity",
-                           "recipient_identity"},
-            ),
-            "sender_id":
-            sender_id,
-            "sender_username":
-            sender_username,
-            "created_at":
-            now,
-        }
+            now = datetime.now(UTC).isoformat()
+            record = _new_record("messages")
+            content = {
+                **message.model_dump(
+                    mode = "json",
+                    exclude = {"sender_identity",
+                               "recipient_identity"},
+                ),
+                "sender_id":
+                sender_id,
+                "sender_username":
+                sender_username,
+                "created_at":
+                now,
+            }
 ```
 
 The server stores encrypted data without any decryption capability. The `ciphertext`, `nonce`, and `header` fields arrive as text from the client and get stored as-is. What the server adds is what it knows for certain: who sent the message (from the session, not from the message) and when. The message and the new time of its room are written in one transaction.
 
 Two fields are left out on purpose. `sender_identity` and `recipient_identity` are there for a check that happens before this function is called (see "When a Contact Has New Keys"). Once the message has passed it, nobody needs them again, so they are not kept.
 
-The function first looks for a message with the same sender and `temp_id`, and returns that one if it exists. A client whose connection broke before the confirmation arrived can repeat the message without creating a second copy.
+**What if the same message arrives twice?** That is normal, because a client repeats every message that it has no confirmation for (see "WebSocket Disconnection"). So `_send_message` starts with `confirm_again` in `message_service.py`. It looks for a message with the same sender and `temp_id`, and if there is one, confirms it once more and does nothing else. Only two attempts at the same moment both get past this. For them, SurrealDB has a unique index, `one_message_per_attempt`. The second attempt fails there, and `create_message` answers with what the first one stored:
+
+```python
+            except DatabaseError:
+                stored = await self.find_attempt(sender_id, message.temp_id)
+                if stored is None:
+                    raise
+                return stored
+```
+
+**Why is there a lock around all of this?** Two people who chat write at the same moment sooner or later. Both transactions change the record of their room, and SurrealDB lets only one of them through. The other gets an error, and its sender would see it as "THE SERVER COULD NOT PROCESS THAT MESSAGE". SurrealDB repeats a single statement after such a conflict, but not a transaction. So `_storing_in_room` holds a lock for each room, and only messages for the same room wait for each other. The test "two people can write to each other at the same moment" covers this.
 
 This is the correct E2E approach. Many "encrypted" chat systems encrypt on the server side, which means the server has the keys and could decrypt everything. Here, the encryption happens in `crypto-service.ts` in the browser, and the server is a dumb relay.
 
 ### Conversation Initialization
 
-`encrypt` in `frontend/src/crypto/crypto-service.ts` looks for a record of the contact. If there is none, it calls `meetPeer`:
+Before anything is encrypted, `sealFor` in `frontend/src/crypto/crypto-service.ts` needs the record of the contact, which comes from `reachablePeer`. If there is none, `meetPeer` makes one:
 
 ```typescript
     const bundle = await api.encryption.getPrekeyBundle(peer.user_id)
@@ -1222,6 +1298,20 @@ This is the correct E2E approach. Many "encrypted" chat systems encrypt on the s
 This is the bridge between key exchange and ongoing encryption: fetch the bundle, perform X3DH, initialize the Double Ratchet with the result, and keep the handshake so that it can be sent along.
 
 **Why does every message carry the handshake?** Bob needs it to create his side of the session, and the first message might be lost or arrive late. So Alice attaches it to every message until she can read one from Bob. At that point he evidently has the session, and `openWithSession` sets `handshake` to `null`. The Double Ratchet specification recommends this pattern.
+
+**And if Bob does not answer for weeks?** The handshake keeps naming the signed prekey from the bundle, and Bob's browser deletes that one 30 days after the server got the next. So an unanswered session must not be older than that. The rest of `reachablePeer` takes care of it:
+
+```typescript
+    const isUnanswered = known.sessions[0].handshake !== null
+    if (!isUnanswered || known.identity_seen_at > endOfRetention()) return known
+
+    const renewed = await meet(account, known.sessions)
+    return isSameIdentity(renewed.sessions[0], known.sessions[0])
+      ? renewed
+      : known
+```
+
+`meet` calls `meetPeer`, and "A Database That Does Not Answer" explains what else it does. `identity_seen_at` is the date of the bundle here, since nothing has come from Bob yet. Once it is 30 days old, the next message starts a new session with the prekeys of today. That may only happen if they belong to the same identity. If they do not, Alice has to be warned before anything goes to the new keys. So the message is encrypted for the old ones, the server refuses it, and everything else happens as in "When a Contact Has New Keys".
 
 On Bob's side, `answerHandshake` loads the private keys the handshake names, runs `receiveX3DH` with the name the sender has in this chat, then `initializeRatchetReceiver`, and returns a session. It refuses when the signed prekey is not in this browser ("This device does not have the key it was sent to") and when the one-time prekey is gone ("One-time prekey was already used"). A handshake that never had a one-time prekey passes both checks a second time. Another place stops that one, see "Opening a Message Exactly Once".
 
@@ -1302,8 +1392,8 @@ A message can reach the same browser several times: every open tab gets it, and 
           peer !== null && !isSameIdentity(peer.sessions[0], opened.session),
       }
 
-      await storeReceivedMessage(message, updated, opened.answered)
       this.reportIdentityChange(peer, updated)
+      await storeReceivedMessage(message, updated, opened.answered)
       return message
 ```
 
@@ -1340,18 +1430,179 @@ A message Alice sends gets answers: it was stored, it was refused, it was read. 
 So every change to a stored message goes through `updateStoredMessage` in `message-store.ts`. It gets a function that looks at the message and returns the changed one, or `null` to leave it alone. Reading, deciding, and writing are one transaction, and IndexedDB lets such transactions take turns. This is how `confirm` in `message.service.ts` uses it:
 
 ```typescript
-  const confirmed = await updateStoredMessage(tempId, (pending) =>
-    isMine(roomId, pending) && UNCONFIRMED.has(pending.status)
-      ? { ...pending, ...onServer, status: 'sent' }
-      : null
-  )
+  const confirmed =
+    (await updateStoredMessage(tempId, (pending) =>
+      isMine(roomId, pending) && UNCONFIRMED.has(pending.status)
+        ? { ...pending, ...onServer, temp_id: tempId, status: 'sent' }
+        : null
+    )) ?? (await confirmedByAnotherTab(roomId, tempId, onServer.id))
+  if (confirmed !== null) replaceMessage(tempId, confirmed)
 ```
 
-The first confirmation gives the message its real id. The second one finds nothing under the temporary id anymore, and nothing happens. If the new id already belongs to another message, `updateStoredMessage` leaves both alone. `setStatus` works the same way: a status only changes if it still is the one the caller saw. That is why a message goes out once, however often somebody presses TRY AGAIN.
+The first confirmation gives the message its real id. The temporary one stays with it as `temp_id`, because other messages may have noted it (see "Keeping the Place"). If the real id already belongs to another message, `updateStoredMessage` leaves both alone. Any other confirmation finds nothing under the temporary id anymore, and that is where it gets interesting.
+
+**What if there is nothing left to confirm?** Then the message has been confirmed before, and usually another tab was faster. The server answers every tab of Alice, and all of them share one database. The first tab to handle the answer renames the message there. In the others, the same message still stands on the screen under its temporary id, with a clock next to it. "Nothing to do" would be the wrong conclusion, because the clock would stay until the next reload, and perhaps in the very tab in which Alice is typing. So `confirmedByAnotherTab` looks the message up under its new id, and the tab shows what it finds. It insists that the temporary id is really gone and that the message is one of Alice's own in this room. Otherwise a server could pass off a message that is still waiting as one that she sent before.
+
+Read receipts have the same trap. `acknowledgeRead` accepts a message that is stored as `sent` or as `read`:
+
+```typescript
+  const read = await updateStoredMessage(messageId, (stored) =>
+    isMine(roomId, stored) && CONFIRMED.has(stored.status)
+      ? { ...stored, status: 'read' }
+      : null
+  )
+  if (read !== null) setMessageStatus(roomId, messageId, 'read')
+```
+
+`read` looks like a message that needs no change. But all it says is that some tab has written that down, and not that this one has shown it. The rule for both cases is short. What is stored belongs to all tabs, the screen belongs to one, and an answer has to reach both. The group "a chat that is open in two tabs" in `message.service.test.ts` gives the answers to two tabs, one after the other and at the same moment.
+
+### Is Anybody Still Sending This?
+
+Alice writes a message without a connection and closes the tab. It is stored as `sending`, and nobody is ever going to send it. The next tab should offer TRY AGAIN. But the same status can also mean that another tab is about to send it, and then a button would be wrong.
+
+A clock cannot tell these two apart. "Everything older than this tab was left behind" is wrong as soon as an older tab is still at it, and it overlooks the message of a newer tab that crashed. What tells them apart is whether the tab that sends is still alive, and the browser knows that. A tab takes a lock named after the message before it stores it, and holds the lock until there is an answer. This is `beginSending` in `sending.ts`:
+
+```typescript
+    const hold = (lock: Lock | null): Promise<void> | undefined => {
+      resolve(lock !== null)
+      if (lock === null) return undefined
+      return new Promise((finish) => sending.set(tempId, finish))
+    }
+    navigator.locks
+      .request(lockOf(tempId), { ifAvailable: true }, hold)
+      .catch(reject)
+```
+
+A Web Lock is held for as long as the promise that the callback returns is not settled. This one stays open until `endSending` calls `finish`, when the message has been confirmed, refused, or given up. A tab that closes or crashes never gets that far, and does not have to. The browser frees its locks.
+
+When a tab shows a message as `sending` that it is not sending itself, `watch` asks for the same lock, without `ifAvailable`. So it waits in line, however long that takes. It gets the lock when the other tab is done or gone. If the message still says `sending` then, nobody is left who would send it, and it is marked as not sent. If it does not, the tab shows what became of it.
+
+**Why does `retryMessage` not wait in line?** Because a click is not a promise for later. With `ifAvailable`, whoever comes first gets the lock and sends the message, and every other click, in this tab or in another one, finds the lock taken and does nothing. That is why a message goes out once, however often somebody presses the button. If the others waited, one of them would get its turn when the message was refused, and send it again, although nobody has asked for that since.
+
+**What if one tab discards a message while another one sends it?** Then the message would reach Bob and be gone from Alice's history. So `discardMessage` takes the same lock before it deletes anything. If somebody else has it, the tab only shows what became of the message.
+
+**What if many messages were not sent?** Then Alice has a button for all of them. It is tempting to send them in one go and to look at the answers later. But what was wrong with the first is usually wrong with all the others, too. During an outage, every press would use up a key of the ratchet for each of them, and Bob's ratchet skips no more than 1,000 (`MAX_SKIP_MESSAGE_KEYS`). With 40 messages, 26 presses would be enough, and Bob could not read anything from Alice any more. So `retryFailedMessages` in `message.service.ts` sends the next message only when the one before has arrived:
+
+```typescript
+  const failed = getMessages(roomId).filter(({ status }) => status === 'failed')
+  const seal = sealIn(roomId)
+  for (const message of failed) {
+    await sendAgain(message, seal)
+    const unsent = await onceNobodySends(message.id, () =>
+      getStoredMessage(message.id)
+    )
+    if (unsent !== null) return
+  }
+```
+
+`onceNobodySends` is the same lock once more, and this time waiting in line is right. Whoever gets it knows that there was an answer, also if another tab has sent the message. If the message is still stored under its temporary id, it has not arrived, and the rest waits for the next press. So one press costs one key, and one of the 60 messages a minute that the server allows, however many are waiting. What `seal` is for is explained in "When a Contact Has New Keys".
+
+### Counting What Nobody Has Read
+
+The list of chats comes with the number of unread messages in each. New messages come over the WebSocket. So it is tempting to take the number from the list and to add one for every message that arrives.
+
+That goes wrong as soon as the two overtake each other. A list that was made after a message has counted it already, and if the message arrives later, it is counted twice. A list that was made before the message and arrives after it puts the old number back, and the new message has no badge at all.
+
+That is why a room in `rooms.store.ts` is a statement with a date: of the messages up to `updated_at`, `unread_count` are unread. Nobody adds one to it when a message arrives. `asOfNow` in `room-list.store.ts` works out what the screen shows:
+
+```typescript
+function withNews(room: Room, news: Message[]): Room {
+  const unread = fromPeer(room, news).filter(({ status }) => status !== 'read')
+  return {
+    ...room,
+    unread_count: room.unread_count + unread.length,
+    updated_at: news.at(-1)?.created_at ?? room.updated_at,
+  }
+}
+
+function asOfNow(room: Room, messages: Message[]): Room {
+  return withNews(room, later(room, messages))
+}
+```
+
+`later` only takes messages that are newer than the statement, so none is counted by both, whichever comes first. The server keeps to the same date. `get_unread_counts` in `surreal_manager.py` leaves out a message that was stored after the rooms were looked up.
+
+**What happens when somebody reads the chat?** The statement is replaced by a new one: up to this date, only so many are still unread (`lowerUnreadCount`). Usually that is none. But a chat shows one page at a time, and what is further back has been on nobody's screen. So `markRoomRead` in `message.service.ts` first saves that everything on the screen was read, and then `countWhatIsLeft` counts what is still unread in this browser:
+
+```typescript
+  if ($rooms.get()[roomId]?.unread_count === 0) return 0
+  if (!isCaughtUp(roomId)) return undefined
+
+  const stored = await getStoredMessages(roomId)
+  return stored
+    .filter(({ status }) => status === 'delivered')
+    .filter(({ created_at }) => created_at <= until).length
+```
+
+**Why does it sometimes not know?** Because it can only count what is here. After a new connection, the list comes first, and then the unread messages of one chat after the other. `loadRooms` notes in `$upToDate` which rooms are behind, and `openUnreadMessages` takes a room off when it is done. If you open a chat before that, its messages are marked as read at once, but the number stays the one from the list. It is tempting to subtract what was just read. But the list may count messages whose receipts were still on their way, and nobody would ever notice, because each number would be made from the one before. A number that is counted from what is stored cannot drag such a mistake along.
+
+The status `delivered` leaves out what cannot be read. Such a message stays unread on the server for good, and nobody can do anything about it. So it is counted until the chat is opened, and not until somebody has scrolled back to it.
+
+Of two statements about a room, the one with the later date counts (`latest` in `rooms.store.ts`), so an answer that was overtaken cannot bring the badge back.
+
+**What about messages that arrive while the chat is closed?** They are in memory, and `asOfNow` counts them there. When somebody opens the chat for the first time, `show` leaves only the newest page of them in memory. Before that, `countBefore` adds the others to the statement of the room, or 70 of 120 messages would vanish from the number without having been seen.
+
+**And if the server is wrong?** It counts a message for as long as the receipt has not arrived, although it was read here. So when everything is loaded, `openUnreadMessages` calls `countAgain`, which counts what is stored in this browser and takes the lower number.
+
+The test "counts once after %s, %s, %s and %s" has four things arrive in every order there is: the list, the history, the message itself, and the confirmation of what you answered. That makes 24 orders, and each of them runs twice, with a list that has counted the message and with one that has not.
+
+### What the Tabs Tell Each Other
+
+Most of what happens in a chat comes from the server, and the server answers every tab. Three things it does not pass on. When Alice starts a chat, it tells Bob, and the answer goes only to the tab that asked. When she writes in a sixth tab, it turns that tab away and never sees the message. When she reads a chat, the receipt goes to Bob. Without help, her other tabs would not list the new chat, would not know that something is waiting for TRY AGAIN, and would keep a badge for what she has read.
+
+So a tab tells the others, over a `BroadcastChannel` in `tabs.ts`. There is not much to say, because all of them share one database:
+
+```typescript
+export type TabNews =
+  | { type: 'changed'; room_id: string }
+  | { type: 'read'; room_id: string; until?: string; unread_count?: number }
+```
+
+`openRoomWith` says `changed` for a chat that was started, `transmit` for every message that it is about to send, and `discardMessage` for one that is gone. `markRoomRead` says `read`, and so does `openUnreadMessages` after it has repeated a lost receipt. In the other tabs, `followOtherTab` in `message.service.ts` acts on it:
+
+```typescript
+  if (news.type === 'read') {
+    const { room_id, until, unread_count = 0 } = news
+    if (until !== undefined) await takeOverNumber(room_id, until, unread_count)
+    else await takeOverWhatWasRead(room_id)
+    return
+  }
+  await onceRoomsAreLoaded()
+  if ($rooms.get()[news.room_id] === undefined) await findRoom(news.room_id)
+  if (shownSince.has(news.room_id)) await showStored(news.room_id)
+```
+
+**Why does it wait for the rooms?** A tab that is still loading may hear of a chat that is missing in the list on its way. Doing nothing would be wrong, because nobody says it twice. So it waits until the list is there, and looks for the chat if it is not in it.
+
+**Why does `read` have a date?** Because the tab that reads may know less than the others. Suppose its connection is down, and a new message has only reached the other tab. That one must not lose the badge for a message that nobody has seen. The date comes from `completeUntil` in `room-list.store.ts`:
+
+```typescript
+  const { hasList, roomIds } = $upToDate.get()
+  if (room === undefined || !hasList) return undefined
+  if (room.unread_count > 0 && !roomIds.has(roomId)) return undefined
+```
+
+After every new connection, the tab may have missed something and not know it yet. So `$upToDate` in `rooms.store.ts` records what it has asked for since then: the list of rooms, and the newest page of which rooms. Without the list, there is no date. If the list counts something in the chat, there is none without the page, either. A message that arrives live in the meantime proves nothing, because the one before it may still be missing. As long as there is no date, `markRoomRead` does nothing at all. The page is on its way, and what is on the screen is marked as read once it is there. If Alice looks away before that, all of it stays unread, in every tab.
+
+An answer to something that was asked before the connection does not count, because it may be older than the gap. Each connection begins a new record (`outdateEverything`), and `loadRooms` and `loadNewestPage` make their note in the one that they found when they asked.
+
+**Why does it have a number as well?** Because the date alone would say that everything before it was read, and older pages may still be waiting. Only the tab in which the chat is open knows what has been on the screen. The others take over its number, so all of them show the same. As long as that tab does not know the number itself, its news has neither a number nor a date. The same goes for a repeated receipt. It says that one message was read, and nothing about those before it.
+
+**What if there is no date, or the list of the other tab is newer?** An earlier statement does not replace a later one. But some of the messages that the later one counts have just been read, and nobody has said how many. So `takeOverNumber` has `countAgain` find out from what is stored. If there is no date at all, the tab also looks up which of the messages that it has received were read in the meantime (`takeOverWhatWasRead`). A tab that is behind leaves its number alone and counts when it has caught up.
+
+**Why does counting again ask nobody and tell nobody?** The tab that has read something saves it before it says so. So the other one finds all it needs in the database that they share, and it would be a waste to ask the server after every message that somebody reads. And if it reported what it has found, the first tab would count again as well and report that back, and so on, as fast as they can count. News must not cause news.
+
+**Why does nobody tell that a message failed?** Because the other tabs find that out by themselves. They have heard that it is being sent, so they show it with a clock, and `watch` waits for its lock. That also works if the tab that was sending it cannot say anything anymore.
+
+**Why does `markRoomRead` speak last?** The same message arrives in all tabs, and a tab that is not showing the chat counts it as unread. So the reading tab saves first that it was read and tells the others then. A tab that opens the message later finds it read and does not count it. One that has counted it already hears `read` and takes the badge away.
+
+The receipts wait until everything is saved, too, and then leave together with the news. Suppose Alice closes the tab while it is still saving. If each message were acknowledged on its own, the server would know that she has read half of them, and her other tabs would never hear of it. This way both still count all of them. What was saved by then gets its receipt with the next connection, like any other that was lost.
+
+**Why not use the channel for new keys?** That one, in the next section, carries the id of a contact, and everything that arrives on it becomes a warning. A warning that comes with every message is one that nobody reads.
 
 ### When a Contact Has New Keys
 
-`encrypt` returns two identity keys along with every ciphertext: the one it was encrypted with (`sender_identity`) and the one it was encrypted for (`recipient_identity`). `_send_message` in `backend/app/services/websocket_service.py` compares both with what the two people are publishing right now:
+Every ciphertext leaves `crypto-service.ts` together with two identity keys: the one it was encrypted with (`sender_identity`) and the one it was encrypted for (`recipient_identity`). `_send_message` in `backend/app/services/websocket_service.py` compares both with what the two people are publishing right now:
 
 ```python
         if published.get(connection.user_id) != message.sender_identity:
@@ -1369,7 +1620,8 @@ The first confirmation gives the message its real id. The second one finds nothi
 The second error is the one about the contact. `rejectMessage` in `frontend/src/services/message.service.ts` handles it:
 
 ```typescript
-  await setStatus(message, 'failed')
+  const message = await markAsNotSent(tempId)
+  if (message === null) return
 
   const recipient = peerIn(message.room_id)
   if (code === 'stale_identity' && recipient !== null) {
@@ -1381,7 +1633,37 @@ The second error is the one about the contact. `rejectMessage` in `frontend/src/
 
 **Why not send it again right away?** Everything needed is there: the text, the session, the connection. What is missing is a reason to trust the new keys. They came from the server, and so did the claim that the old ones are gone. A server that wants to read a message could refuse it, answer with keys of its own, and wait for the client to be helpful. So this function stops one step short, and leaves that step to the person who can judge it. "When a Contact Gets New Keys" in `01-CONCEPTS.md` has the real-world debate about this.
 
-**Why does it pass the refused identity?** Several messages can be on their way when a contact's keys change, and each of them is refused. `renewSession` compares the identity that was refused with the current one, and does nothing if a session with a newer identity is already there. So there is one new session and one warning, however many messages come back.
+**What about messages that are still waiting for their turn?** They could make the same mistake a moment later. Suppose twelve messages were not sent, and Alice presses TRY AGAIN for all of them. The first is refused, `renewSession` puts Bob's new keys in front, and the next of the twelve would simply use them. But Alice pressed the button before she could see the warning. So a press only counts for the keys that Bob has at that moment, and `sealFor` in `crypto-service.ts` notes which ones those are:
+
+```typescript
+  sealFor(to: Person): Seal {
+    const meet = this.meetingWith(to)
+    const record = getPeer(to.user_id)
+    record.catch(() => undefined)
+    let keys: PublicIdentity | undefined
+
+    return async (text) => {
+      const account = await this.requireAccount()
+      keys ??= (await record)?.sessions[0]
+
+      return await this.exclusively(account, to.user_id, async () => {
+        const peer = await this.reachablePeer(account, to.user_id, meet)
+        const [session, ...older] = peer.sessions
+        keys ??= session
+        if (!isSameIdentity(keys, session)) return null
+```
+
+The function that it returns encrypts for these keys or not at all. If it answers `null`, `transmit` in `message.service.ts` marks the message as not sent. It does so without a word, because the warning about the new keys is on the screen. Whatever Alice sends goes this way, a new message as well as one or all of those that failed.
+
+**Why does `sealFor` not wait for the keys?** Because Alice's text is not saved yet at that moment. `sealFor` only begins to read Bob's record, and `sendMessage` goes on to save the text and show it. If the browser cannot read the record, for example because its storage is damaged, the function that `sealFor` has returned fails. By then the text is on the screen, and it says NOT SENT. If `sealFor` failed itself, the text would be gone. The line with `catch` is there because nobody is waiting for the record yet when the reading fails, and the browser reports an error that nobody waits for as one that the code has overlooked.
+
+**Why are the keys compared under the lock?** Because a message may have to wait for it. `renewSession` holds the lock while it fetches the new bundle. Somebody who compares before that still sees the old keys, and encrypts for the new ones when it is their turn.
+
+**Why does the warning come before the new keys are saved?** Because a press counts for the keys that it finds in IndexedDB, and saving takes a few milliseconds. If the warning came after that, somebody could press in between, find the new keys, and send to them without having seen anything. So both `renewSession` and `open` call `reportIdentityChange` first. A press in that moment still finds the old keys, and the message is held back.
+
+**And if Alice has no keys of Bob yet?** Then there is nothing to compare with. The first keys that she gets for him are the right ones (`keys ??= session`), and everything else that belongs to the same press has to go to them as well.
+
+**Why does `rejectMessage` pass on the refused identity?** Several messages can be on their way when a contact's keys change, and each of them is refused. `renewSession` compares the identity that was refused with the current one, and does nothing if a session with a newer identity is already there. So there is one new session and one warning, however many messages come back.
 
 **How does the warning reach every tab?** A message is opened by whichever tab gets the lock first, so that is the only tab that sees the identity change. You may be looking at another one. That is why the tabs of an account share a `BroadcastChannel`, opened by `listenToOtherTabs`:
 
@@ -1393,13 +1675,15 @@ The second error is the one about the contact. `rejectMessage` in `frontend/src/
 
 `reportIdentityChange` calls the listener in its own tab and posts the contact's id on the channel for the others. A channel does not deliver a message back to the tab that sent it, so nobody is warned twice.
 
+**What if Bob's keys change again while the warning is still there?** `showToast` shows the same text only once at a time, so the second change would look like nothing. But Alice may have compared the number after the first one, and it is a different number now. So `announceIdentityChange` in `chat.service.ts` takes the earlier warning away first, and she sees the new one come in.
+
 **And what is the first error for?** It is about you and not about your contact. Suppose Bob opened his account on a laptop and then writes from the browser at his desk, whose keys the server no longer publishes. Alice could read that message. But the server accepts her answer only if it is encrypted for the laptop, so the browser Bob is sitting at could never read it. The server stops this conversation before it starts. The app tells Bob that he signed in on another browser, and his message is marked as not sent. `rejectMessage` leaves the session alone in this case, because there is nothing wrong with it. When Bob reloads the page, `loadAccount` publishes the keys of this browser again, and TRY AGAIN works.
 
 ### Who Is on the Other End
 
 Every key in this project belongs to a user id, and which user id belongs to a room is something the client hears from the server. If the server put a different one into Bob's room, the client would find no record for it, run X3DH with the new keys, and send. A first contact brings no warning, so nobody would notice.
 
-That is why every room has to pass `isTrusted` in `frontend/src/services/room.service.ts` before the app gets to see it, whether it comes with the list (`loadRooms`), from starting a conversation (`openRoomWith`), or as a `room_created` event:
+That is why every room has to pass `isTrusted` in `frontend/src/services/room.service.ts` before the app gets to see it, whether it comes with the list (`loadRooms`), because of a message or another tab (`findRoom`), from starting a conversation (`openRoomWith`), or as a `room_created` event:
 
 ```typescript
   if (!isUsername(peer.username)) {
@@ -1478,7 +1762,7 @@ The passkey is a good anchor, because the server cannot replace it. The browser 
 
 ### What the Screen Must Not Change
 
-The objects in the stores are not only there to be shown. When Alice sends a message, `transmit` looks up the recipient in the same room object that the header displays. Whoever changes that object changes who the message is encrypted for.
+The objects in the stores are not only there to be shown. When Alice sends a message, `sealIn` in `message.service.ts` looks up the recipient in the same room object that the header displays. Whoever changes that object changes who the message is encrypted for.
 
 Code for the screen changes objects more easily than one might expect. A popular way to update a screen is to merge the new value into the old one, so that only the parts that differ are drawn again. In SolidJS, `reconcile` does that. Now let the old value be Bob's room and the new one Carol's. The merge writes Carol's name and user id into the object that is still Bob's room for everybody else. As long as Carol's chat is open, nothing looks wrong. Back in Bob's chat, the header says Carol, and the next message is encrypted for her. An honest server refuses it, because Carol is not in this room. A dishonest one hands it to her. `isTrusted` is no help here. It checks what the server says, and the server has not said anything wrong.
 
@@ -1493,7 +1777,73 @@ export function useStore<T>(store: ReadableAtom<T>): Accessor<T> {
 }
 ```
 
-The rule behind it is simple. The stores own their objects, and nobody changes one in place. An update makes a new object, as `updateRoom` in `rooms.store.ts` does, and the screen only reads. The test "keeps every chat with its own person, whichever is on the screen" switches between two chats and checks afterwards that each room still has its own person.
+The rule behind it is simple. The stores own their objects, and nobody changes one in place. An update makes a new object, as `lowerUnreadCount` in `room-list.store.ts` does, and the screen only reads. The test "keeps every chat with its own person, whichever is on the screen" switches between two chats and checks afterwards that each room still has its own person.
+
+### Keeping the Place
+
+Bob scrolls back to what Alice wrote last week. While he reads, an older page arrives above him and a new message below him, and he may turn his phone. The lines in front of him must not move.
+
+The scroll position alone cannot do that, because it counts pixels from the top, and the top is what changes. So `MessageList.tsx` holds on to a message. `findPlaces` notes where the topmost one in sight stands. `distanceTo` looks for the same message later, and says how far the list has to scroll to have it there again:
+
+```typescript
+  const rememberPlaces = (distance = 0): void => {
+    if (containerRef === undefined || autoScroll()) return
+    places = findPlaces(containerRef, distance)
+  }
+
+  const keepPlace = (place: Place | undefined, topFor: TopFor): void => {
+    if (containerRef === undefined) return
+    if (autoScroll()) {
+      containerRef.scrollTop = containerRef.scrollHeight
+      scrolledTo = containerRef.scrollTop
+      return
+    }
+    const distance = distanceTo(place, containerRef, topFor)
+    rememberPlaces(distance)
+    if (Math.abs(distance) >= ONE_PIXEL) containerRef.scrollTop += distance
+  }
+
+  createComputed(on(messages, () => rememberPlaces()))
+  createEffect(on(messages, () => keepPlace(places?.topmostArrived, withSameEnd)))
+```
+
+SolidJS runs a computed before it changes the page, and an effect afterwards. The browser draws nothing in between, so nobody sees the jump.
+
+**Which message can it hold on to?** When messages change, one that has arrived. A message that failed can be sent again or discarded, and then it stands somewhere else or is gone, and the place with it. So `topmostArrived` passes over it and is the next one below.
+
+**Why its end and not its top?** Because the message can get lower. The name of the sender only stands above the first of several messages in a row. When older ones arrive, the topmost message may not be the first anymore, and its name goes. If its top stayed where it was, everything below would move up by one line. `withSameEnd` prevents that.
+
+**What if the list itself changes its size?** On a phone that is turned, the messages get narrower and higher, and nothing announces that. A `ResizeObserver` calls `keepPlace` when it has happened. By then it is too late to look where Bob was. That is why `handleScroll` remembers the place as well, whenever he moves. This time no message goes away, so the topmost one will do, sent or not (`topmost`). But a distance in pixels is of no use, because the message itself has another height. So `withSameShareAbove` keeps the share. If a third of the message was above the edge, a third of it is there again. If it begins below the edge, it begins at the same distance from it.
+
+**Why does `keepPlace` remember the place again before it scrolls?** Because after a change, another message may be the topmost one, and because the list cannot always scroll as far as it should. Suppose a message fails that stood at the end. It moves up, and for a moment the end of the list is too near to make up for that. Then the line about it appears below the list and makes it smaller, and now there is enough to scroll. The place has to be the one that Bob was at, and not the one where the list got stuck. So `findPlaces` measures from where the edge belongs, and not from where it is.
+
+**How does the list know that Bob is still at the end?** `handleScroll` looks how far the end is away, every time the browser reports that the list was scrolled. But the browser also reports it when `keepPlace` did the scrolling, and a moment late. If a message fails, a line appears below the list and takes 50 pixels from it, and by the time of the report the end is that much further away. Bob would lose the end of the chat without having touched anything. That is what `scrolledTo` is for. A report about the very place where the list has put itself does not come from him.
+
+**Where does a message go that was not sent?** One that is being sent stands below everything else, because that is where it will be once it is confirmed (`inOrder` in `messages.store.ts`). It is tempting to leave one that failed there as well, where its button to try again is in sight. But everything newer would then appear above it, and one long message that failed would hide every answer. So it goes back to where it was written. As long as something was not sent, `UnsentNotice.tsx` shows a line above the message field that says how many messages that are. Its button calls `retryFailedMessages`, which sends one after the other, the oldest first, so they arrive in the order in which they were written.
+
+**How does it know where it was written?** Not by its time. All the others have theirs from the server, and a message that never got there only has that of the clock in this computer. If the clock is ten minutes ahead, the message would be newer than everything that arrives in the next ten minutes, and still stand at the end. So `sendMessage` also notes the date of the newest message that is there (`written_after`), which is one of the server, and the message stands right behind that one, whatever the clock says. The bubble still shows the time of the clock. For the day above it, `dateFor` in `MessageList.tsx` makes sure that it fits between those of its neighbors.
+
+**What if the message before it had not arrived yet, either?** Alice writes "shall we meet?" and right after that "at eight". The first one is still on its way, so it has no date of the server that the second could note. If the first arrives and the second fails, the second would stand above it, and the chat would read the wrong way round. So `placeAtTheEnd` in `message.service.ts` also notes the ids of everything that stands below the newest arrived message, and the ids that are noted there (`written_behind`). `placeAmong` in `messages.store.ts` looks up what has become of them:
+
+```typescript
+  const before = messages.filter(({ id, temp_id = id }) =>
+    written_behind.includes(temp_id)
+  )
+  return {
+    message,
+    isAtTheEnd: [message, ...before].some(isBeingSent),
+    date: before
+      .filter((other) => !isUnconfirmed(other))
+      .map((arrived) => arrived.created_at)
+      .reduce((a, b) => (byDate(a, b) > 0 ? a : b), written_after),
+  }
+```
+
+As long as something before it is being sent, the message stands at the end with it. After that, the latest date of all that has arrived counts. So what was written in a row moves as one, also when Alice sends all of it again and only a part arrives. It would be possible to write the new date into the second message when the first one arrives. But then it would matter which tab hears of that, whether it is closed in the middle, and whether the second one has failed already. This way, every tab finds the same order in what is stored.
+
+**Why does a page appear all at once?** `openPage` in `message.service.ts` opens and checks all 50 messages first, and only then does `mergeMessages` put them on the screen, in one go. Every change of the list sorts it, groups it by day, and lays it out again. Fifty changes instead of one would freeze a long chat for seconds. The price is that some time passes between opening the first message and showing it, and a receipt may arrive meanwhile. That is why `mergeMessages` leaves a message on the screen alone unless the copy is further on its way (`isFurther`). A page that took a while cannot turn `read` back into `sent`.
+
+**Why does the spinner lie over the list and not in it?** Inside, it would push all messages down. The browser corrects that by scrolling, and to the code that listens for scrolling, this looks like the reader. Near the top it would ask for the next page, the spinner would come and go again, and so on.
 
 ### Signing Out
 
@@ -1574,11 +1924,11 @@ Here is what happens when Alice types "Hello Bob" and it reaches Bob's screen. E
 
 **1. Alice types "Hello Bob".** The `ChatInput` component reports that she is typing, and when she presses Enter, it passes the text up to `Chat.tsx`, which calls `sendMessage` in `message.service.ts`.
 
-**2. The message appears immediately.** `sendMessage` creates a message with a temporary id (`temp-` and a random UUID) and the status `sending`, saves it to IndexedDB, and adds it to the store. Alice sees her text with a clock next to it. Saving first means that her own words are safe even if everything after this fails. She could not get them back otherwise, because she cannot decrypt what she encrypts for Bob.
+**2. The message appears immediately.** `sendMessage` creates a message with a temporary id (`temp-` and a random UUID) and the status `sending`. It finds out who the other person in the room is, and has `sealFor` in `crypto-service.ts` look up which keys Bob has at this moment. It does not wait for the result. It takes the lock that says that this tab is sending the message, saves it to IndexedDB, and adds it to the store. Alice sees her text with a clock next to it. Saving first means that her own words are safe even if everything after this fails. She could not get them back otherwise, because she cannot decrypt what she encrypts for Bob.
 
-**3. crypto-service.ts `encrypt`.** `transmit` finds out who the other person in the room is and calls `cryptoService.encrypt`. It takes the lock for Bob, so no other tab can move this ratchet now.
+**3. Take the lock for Bob.** `transmit` tells her other tabs that there is something new in this chat, and hands the text to the function that `sealFor` has returned. That one waits for the lock, so no other tab can move this ratchet now.
 
-**4. Load the session from IndexedDB.** `getPeer` loads Bob's record and `deserializeRatchetState` rebuilds the ratchet of the first session, including its `CryptoKey` objects. If there is no record at all, `meetPeer` runs the full X3DH flow: fetch Bob's prekey bundle, perform X3DH, and initialize the sending ratchet.
+**4. Load the session from IndexedDB.** `getPeer` loads Bob's record. If he has other keys than in step 2, it all ends here, and the message is marked as not sent. Otherwise `deserializeRatchetState` rebuilds the ratchet of the first session, including its `CryptoKey` objects. If there is no record at all, `meetPeer` runs the full X3DH flow: fetch Bob's prekey bundle, perform X3DH, and initialize the sending ratchet.
 
 **5. double-ratchet.ts `encryptMessage`: advance chain key via HMAC.** `deriveMessageKey` computes two values:
    - `messageKey = HMAC-SHA-256(chainKey, 0x01)`, the key that will encrypt this specific message
@@ -1586,7 +1936,7 @@ Here is what happens when Alice types "Hello Bob" and it reaches Bob's screen. E
 
 **6. primitives.ts `aesGcmEncrypt` with message key.** The 32-byte `messageKey` is imported as an AES-GCM key. "Hello Bob" is 9 bytes of UTF-8. A 12-byte random nonce is generated. The associated data is 176 bytes of public identity keys, two of Alice's and two of Bob's, then the handshake of this session as a JSON array, and then the header fields as another one. AES-GCM produces 9 bytes of encrypted data + 16 bytes of authentication tag = 25 bytes.
 
-**7. Save, then return.** The state now holds `nextChainKey`, the message key is forgotten, and `savePeer` writes the advanced ratchet to IndexedDB. Only then does `encrypt` return `ciphertext` (34 characters), `nonce` (16 characters), the `header` as a JSON string, and the two public keys the message was encrypted with and for, `sender_identity` and `recipient_identity`. Nobody can read the message with any of this. That takes the message key.
+**7. Save, then return.** The state now holds `nextChainKey`, the message key is forgotten, and `savePeer` writes the advanced ratchet to IndexedDB. Only then does `transmit` get `ciphertext` (34 characters), `nonce` (16 characters), the `header` as a JSON string, Bob's user id, and the two public keys the message was encrypted with and for, `sender_identity` and `recipient_identity`. Nobody can read the message with any of this. That takes the message key.
 
 **8. WebSocket sends JSON payload.** `transmit` hands it to `wsManager.send`:
 
@@ -1604,15 +1954,15 @@ Here is what happens when Alice types "Hello Bob" and it reaches Bob's screen. E
 }
 ```
 
-If the WebSocket is not connected, the message waits in the manager's `unsent` list and is sent when the connection is restored.
+The manager also puts the message on its list `unanswered` and keeps it there until step 12. If the WebSocket is not connected, or breaks before the confirmation is back, the message goes out with the next connection.
 
 **9. websocket.py receives.** The loop in `_listen` reads the text, parses the JSON, and passes the result to `websocket_service.route_message`. At this point the server has the encrypted blob. It cannot decrypt it. It does not have the message key, the chain key, or any ratchet state.
 
-**10. websocket_service.py validates.** The type `encrypted_message` selects the `SendMessageWS` schema, which checks every field and its length, and then `_send_message`. It counts the message against Alice's 60 per minute, checks that both she and Bob are in the room, and compares `sender_identity` and `recipient_identity` with the identity keys the two of them have published.
+**10. websocket_service.py validates.** The type `encrypted_message` selects the `SendMessageWS` schema, which checks every field and its length, and then `_send_message`. It makes sure that this is not a repeat of a message it has already stored, counts the message against Alice's 60 per minute, checks that both she and Bob are in the room, and compares `sender_identity` and `recipient_identity` with the identity keys the two of them have published.
 
 **11. message_service.py stores.** `send` calls `surreal_db.create_message`, which writes the ciphertext, the sender, and the time to SurrealDB. The server stores the encrypted blob verbatim. No decryption. No key access.
 
-**12. Alice gets her confirmation.** A `message_sent` message with the `temp_id` and the real message id goes to all of Alice's sockets. `confirmMessage` checks that this is a message of her own that is still waiting, and gives it the real id, first in IndexedDB and then on the screen. The clock turns into a check mark.
+**12. Alice gets her confirmation.** A `message_sent` message with the `temp_id` and the real message id goes to all of Alice's sockets. The manager takes the message off its list, and `confirmMessage` checks that this is a message of her own that is still waiting, and gives it the real id, first in IndexedDB and then on the screen. The clock turns into a check mark. If she has several tabs open, the first one does this for all of them, and the others find the message under its real id and show it, whichever of them she wrote it in.
 
 **13. SurrealDB live query fires.** As soon as the record is created, SurrealDB pushes it to the live query. This is a push, not a pull. There is no polling interval.
 
@@ -1628,7 +1978,7 @@ If the WebSocket is not connected, the message waits in the manager's `unsent` l
 
 **19. Save everything at once.** `TextDecoder` turns the bytes into "Hello Bob". `storeReceivedMessage` writes the text and the advanced ratchet in one transaction. If this message started the session, the same transaction deletes the one-time prekey and records that the handshake has been answered. From here on, the text comes from IndexedDB, and the key that opened it no longer exists anywhere.
 
-**20. Bob sees "Hello Bob".** `mergeMessages` adds it to the store, and the SolidJS component renders it. If Bob is looking at the room, `markRoomRead` sends a `receipt`. The server records the time, tells Alice, and her check mark turns into a green double check. How long did the journey take?
+**20. Bob sees "Hello Bob".** `mergeMessages` adds it to the store, and the SolidJS component renders it. If Bob is looking at the room, `markRoomRead` saves that he has read it, tells his other tabs, and sends a `receipt`. The server records the time, tells Alice, and her check mark turns into a green double check. How long did the journey take?
    - Well under 1ms for each encryption or decryption
    - A few small writes to disk: IndexedDB in both browsers, and SurrealDB on the server
    - Two trips over the network, from Alice to the server and from the server to Bob, which usually take longer than everything else together
@@ -1641,11 +1991,13 @@ The plaintext "Hello Bob" existed on Alice's device and on Bob's device, in memo
 
 ### Encryption Failures
 
-When encryption fails (no keys published yet, no connection to fetch a bundle, unreadable storage), `transmit` in `message.service.ts` catches the error, marks the message as `failed`, and shows a toast. The message stays on the screen with a "NOT SENT. TRY AGAIN" button, and `retryMessage` starts over. Nothing was sent, so the server never knew. A message that the server refused ends up in the same state through `rejectMessage`, whatever the reason was.
+When encryption fails (no keys published yet, no connection to fetch a bundle, unreadable storage), `transmit` in `message.service.ts` catches the error, marks the message as `failed`, and shows a toast, with the reason if the server has given one. The message stays on the screen with a "NOT SENT. TRY AGAIN" button, and `retryMessage` starts over. The button DISCARD next to it takes the message away, from every tab and from IndexedDB (`discardMessage`). Nothing was sent, so the server never knew. A message that the server refused ends up in the same state through `rejectMessage`, whatever the reason was. So does one that the connection has given up (`markAsNotSent`, see "WebSocket Disconnection").
+
+If the browser cannot even store the text, because the disk is full for example, `sendMessage` returns `false` and nothing is sent. A message that is only on the screen would be gone with the next reload. So `ChatInput` puts the text back into the line, in front of what was typed since, and a toast says what is wrong.
 
 When decryption fails, `openOrMark` gives the message the status `unreadable` and the text "THIS MESSAGE CANNOT BE READ ON THIS DEVICE". It is not saved. The next time the history is loaded, the client tries again, and a message that was only damaged on its way will open. One that was merely too far ahead does not have to wait for that: `openOrMark` says so (`isTooFarAhead`), and `receiveMessage` loads the open room again right away. If it is still too far ahead once everything before it has been tried, `catchUp` does save it as unreadable, because nothing that could help is left. `mergeMessages` never lets an unreadable copy replace a readable one.
 
-An unreadable message is never acknowledged either. A read receipt turns into a green double check on the other side, and that would claim that somebody has read what nobody could. The price is that the message keeps counting as unread on the server, so the badge is back after every start.
+An unreadable message is never acknowledged either. A read receipt turns into a green double check on the other side, and that would claim that somebody has read what nobody could. The price is that the message keeps counting as unread on the server, so the badge is back with every new connection.
 
 ### Database Transaction Failures
 
@@ -1676,6 +2028,99 @@ A lock in memory only works inside one process. That is why the unique index `on
 
 SurrealDB needs more care. Its SDK returns a failed statement as an ordinary result, so a query that failed would look like a query that found nothing. `_run` in `surreal_manager.py` checks the status of every statement and raises `DatabaseError`.
 
+### A Database That Does Not Answer
+
+An `except` only helps against an error, and a database that hangs raises none. It takes the question and says nothing. So everything that a request asks for has a limit, `answered_in_time` in `backend/app/core/outage.py`:
+
+```python
+    try:
+        async with asyncio.timeout(DATABASE_REQUEST_TIMEOUT_SECONDS) as limit:
+            yield
+    except TimeoutError as exc:
+        reason = "No answer in time" if limit.expired() else f"PostgreSQL: {exc!r}"
+        raise DatabaseUnavailableError(reason) from exc
+    except (RedisConnectionError, RedisTimeoutError) as exc:
+        raise DatabaseUnavailableError(f"Redis: {exc}") from exc
+    except (OSError, OperationalError, PoolTimeoutError) as exc:
+        raise DatabaseUnavailableError(f"PostgreSQL: {exc!r}") from exc
+    except DBAPIError as exc:
+        if not exc.connection_invalidated:
+            raise
+        raise DatabaseUnavailableError(f"PostgreSQL: {exc!r}") from exc
+```
+
+The second half translates. Every driver has its own errors for a server that is gone. Here they all become one, which `exception_handlers.py` turns into a 503. An error that says something about the question and not about the server, such as an `IntegrityError`, passes through untouched. If it became a 503 as well, a mistake in the code would look like an outage, and nobody would look for it.
+
+**Why does each step have a limit of its own as well?** The one around the request could do the job alone, but it does not know who kept it waiting. The drivers and `_query` give up after 5 seconds, before the 10 of the request are over, and their errors have a name. So the log says `Redis: Timeout reading from redis:6379`, and somebody knows where to look.
+
+**Where does it start?** In front of the route. `create_app` in `factory.py` hands it to the three routers that ask a database, as a dependency:
+
+```python
+    in_time = [Depends(give_up_in_time, scope = "function")]
+```
+
+The scope matters. A dependency with a `yield` normally ends after the answer has been sent. Then the limit would go on while the answer travels, and cut it off for somebody with a slow connection. `function` ends it when the route is done. The test `test_the_limit_is_over_before_the_answer_is_sent` writes down what happens in which order.
+
+**What if everybody needs the connection to SurrealDB at once?** There is only one, and after it was lost, the next request makes a new one. If every request made its own, a hundred of them would knock at a server that is just starting up. So `connect` in `surreal_manager.py` starts one attempt, and everybody waits for it:
+
+```python
+        if self._connecting is None or self._connecting.done():
+            self._connecting = asyncio.create_task(self._open())
+            self._connecting.add_done_callback(_take_note)
+        attempt = self._connecting
+        await asyncio.wait([attempt])
+        return attempt.result()
+```
+
+The attempt is a task and not just a call, because whoever started it may be the first to leave. `/health` waits for 2.5 seconds and no longer. If the attempt were part of its own waiting, it would end with it, for all the others as well. `asyncio.wait` only watches a task, so somebody who stops watching does not stop the task.
+
+**What about the messages that wait behind the first one?** Those of one socket are handled one after the other. A limit of 5 seconds for each of them sounds fine until somebody has written ten. So after a failure, nothing is asked for a moment. `Pause` in `backend/app/core/outage.py` keeps track of that:
+
+```python
+        now = asyncio.get_running_loop().time
+        if now() < self._over_at:
+            raise DatabaseUnavailableError(f"{self._reason}, a moment ago")
+        try:
+            yield
+        except DatabaseUnavailableError as exc:
+            self._over_at = now() + DATABASE_PAUSE_SECONDS
+            self._reason = exc.message
+            raise
+```
+
+Half a second is enough to refuse everything that has piled up, and short enough that nobody notices it once the database is back.
+
+**Where does the pause belong?** It sounds precise to put one right in front of each database. But before a chat message gets to PostgreSQL, it asks SurrealDB two questions. If PostgreSQL hangs and SurrealDB is only slow, the half second is over by then, and each message waits for its own 5 seconds after all. So `route_message` in `websocket_service.py` puts a single pause around everything that a chat message asks:
+
+```python
+        is_chat_message = kind == WS_MESSAGE_TYPE_ENCRYPTED
+        pause = self._chat_pause.respected() if is_chat_message else nullcontext()
+        try:
+            async with pause, answered_in_time():
+                await self._dispatch(connection, kind, message)
+```
+
+It does not matter which database was away. What waits behind the message is refused before its first question, and also before it is counted for the limit of 60 a minute. The pause is around the 10 seconds as well, because a message that ran into them has failed like any other. Typing notices and receipts only need SurrealDB and go on while PostgreSQL is away. For them, `_query` in `surreal_manager.py` has a pause in front of every query.
+
+**Do HTTP requests need one, too?** They only wait for each other in one place, and that is in the browser. Each first message to a new contact needs the prekey bundle, and asks for it under a lock, one after the other. A pause on the server would come too late for them. The next request is only sent when the answer to the one before is there, and if that takes longer than half a second, each message waits for its own 5 seconds after all. So `meetingWith` in `crypto-service.ts` does it without a clock:
+
+```typescript
+    const knownFailure = this.failures.get(peer.user_id)
+
+    return async (account, olderSessions) => {
+      const failure = this.failures.get(peer.user_id)
+      if (failure !== undefined && failure !== knownFailure) throw failure.reason
+      try {
+        return await this.meetPeer(account, peer, olderSessions)
+      } catch (reason) {
+        this.failures.set(peer.user_id, { reason })
+        throw reason
+      }
+    }
+```
+
+Like `sealFor`, it is called when Alice presses the button, and returns a function for later. If that function finds a failure that was not there at the press, the message was already waiting when it happened, and gets the same answer. A message that is written after that knows the failure and asks again. `renewSession` uses the same function, because several messages can be refused at the same time. And all of this only matters as long as there is no session. If Bob has written in the meantime, there is one, and whatever was waiting can leave.
+
 ### WebSocket Disconnection
 
 When a WebSocket disconnects (user closes the tab, network drops), `WebSocketDisconnect` ends the loop in `_listen`. The `finally` blocks of `_serve` and `websocket_endpoint` always run. Together they:
@@ -1683,15 +2128,32 @@ When a WebSocket disconnects (user closes the tab, network drops), `WebSocketDis
 - Remove the connection from the user's list
 - Record what is left of the user's presence and tell their contacts: online or away if another tab is open, offline if not
 
-On the client, `handleClose` in `websocket-manager.ts` reconnects after 1 second, then 2, 4, and so on up to 30. After every successful connection, `refresh` in `chat.service.ts` loads the rooms and the open conversation again, so whatever was missed is caught up.
+On the client, `handleClose` in `websocket-manager.ts` reconnects after 1 second, then 2, 4, and so on up to 30. A connection can break at any moment, also between a message and its confirmation, so the client never knows what the other side still got. It handles each kind of thing differently:
+
+- **Messages are sent again.** Each one stays on the list `unanswered` until a `message_sent` or an `error` names its `temp_id`. `handleOpen` sends whatever is left on it, in the same order and exactly as it was the first time. Encrypting the text once more would use up a message key for nothing. If the server had stored the message already, it recognizes the `temp_id` and only confirms it again.
+- **Receipts are compared.** A list in memory would be gone when the tab closes, and then nobody would send them. But the server knows which ones it has. If it still counts a message as unread that is stored as `read` here, the receipt got lost, and `repeatLostReceipts` in `message.service.ts` sends another one. That also works days later, in a different tab. It depends on the order in `markRoomRead`, which saves first and sends then. A tab that closes in between leaves a receipt that can be repeated. The other way around, it would leave a message that is read on the server and not here, and nobody would ever look for that.
+- **Typing and presence are dropped.** Both are old news by the time the connection is back. `announcePresence` in `chat.service.ts` says what is true then.
+- **What others wrote is fetched.** `loadEverything` in the same file loads the rooms and then opens everything unread, in the open conversation first. Unread messages that were opened before are not loaded again (`loadUnread` in `message.service.ts`).
+
+**When does the pause start over?** Not when a connection opens. The server accepts a socket before it looks for the session (see "Connection Management"). While PostgreSQL or Redis is down, every attempt therefore succeeds and is lost again a moment later. If that counted as a success, every open tab would come back once a second for as long as the outage lasts. So `failedAttempts` only returns to zero in `handleMessage`, with the first thing that the server says. Usually that is who among your contacts is online, right after the connection was made. If you have no contacts, it is the first heartbeat.
+
+**What if one of these requests fails?** The socket may be fine, so no new connection will come along to start over. That is why `chat.service.ts` tries all of it again by itself, after a pause that doubles each time. It says so once and not at every attempt, and repeats what the server gave as a reason (`withReason` in `types/api.ts`). Something else is a failure that belongs to what you have just done. If you open a chat and its messages cannot be loaded, `recoverFrom` says so every time, however long the server has been away. Until the first page is there, the chat says LOADING MESSAGES. NO MESSAGES YET would be a claim that nobody has checked.
+
+**What if the connection is fine, but the server is not?** Then it answers with an `error`. If that names a message, the message is marked as not sent. If it names none, nobody knows what was lost. It may have been a receipt, and then the sender would never see that the message was read. So `makeUpForLoss` in `chat.service.ts` does what follows a failed request: after a pause, everything is loaded again, which repeats the receipts that the server does not have. The first pause takes a second. If the next loss comes within a minute, the pause doubles, up to 30 seconds. Suppose the disk of the server is full. Everything can be read, and nothing can be written, so each receipt that is repeated fails again. Without a growing pause, every open tab would load everything once a second for as long as that lasts. And each time, the error would come up on the screen of somebody who has not touched anything. So only the first loss in a row is shown (`isLosingThings`), and the next one after a minute without any. A message that is refused is always shown, because that one names what was lost.
+
+**And when does the client give up?** When the chat page is left, when the session has ended (4401), and when the server answers `max_connections`. `disconnect` then reports everything that is still on the list through `onNotSent`, and the chat shows NOT SENT. TRY AGAIN. A message that says `sending` while nobody is trying anymore would be worse than one that failed. After `max_connections`, only the messages are given up and not the connection. The tab goes on trying every 30 seconds, and at once with the next message you write, because another connection may have ended in the meantime. "WebSocket Layer" in `02-ARCHITECTURE.md` explains why that is not always a tab you closed.
 
 ---
 
 ## Testing Strategy
 
-`just test` runs both suites: 171 tests in 10 files for the client, and 124 in 11 files for the backend. Neither needs a running database. Two of the backend tests need a PostgreSQL server and are skipped without one. `just test-databases` runs those as well.
+`just test` runs both suites: 692 tests in 29 files for the client, and 236 in 13 files for the backend. Neither needs a running database. Four of the backend tests need a PostgreSQL server and are skipped without one. `just test-databases` runs those as well.
+
+A test is only worth something if it fails when the code is wrong, and that is easy to try. Take out the line that a test is about, run it, and put the line back. If the test stays green, it is testing something else.
 
 ### Unit Tests
+
+**The primitives** (`frontend/src/crypto/primitives.test.ts`). For every algorithm, an example from the document that defines it. A wrapper with a mistake in it would still understand itself, so checking that everything decrypts again is not enough. Each example also runs with bytes that lie in the middle of a larger buffer. Whoever passes on `bytes.buffer` encrypts and signs everything around them as well, and nothing complains.
 
 **X3DH key agreement** (`frontend/src/crypto/x3dh.test.ts`). Generate keys for Alice and Bob, run `initiateX3DH` as Alice and `receiveX3DH` as Bob, and compare. Both sides must get the same shared key, with and without a one-time prekey, and the same associated data, which begins with all four public keys, the initiator's first. The negative cases matter just as much: a different sender identity must lead to a different secret, a bundle whose prekey or signature was swapped must be refused, and a handshake with any key in it spelled differently, or with another name on either side, must lead to the same secret but to different associated data.
 
@@ -1707,33 +2169,71 @@ On the client, `handleClose` in `websocket-manager.ts` reconnects after 1 second
 
 **The pace of a socket** (`backend/tests/test_throttle.py`). `Throttle` never looks at a clock. The caller tells it what time it is, so the tests can hand it any time they like, and an hour's pause takes no time at all. A burst is free, then the rate is steady, and a pause earns the burst back but never more than that.
 
-**Waiting for the server** (`frontend/src/lib/api-client.test.ts`). Everything the client only reads, whether history, rooms, or keys, waits and asks again when it was too fast, and gives up after a while. A refused change and any other failure are reported at once. Fake timers make the waiting instant here, too.
+**Asking the server** (`frontend/src/lib/api-client.test.ts`). The address says which messages are wanted. Everything the client only reads, whether history, rooms, or keys, waits and asks again when it was too fast, and gives up after a while. A refused change and any other failure are reported at once. A failure without an explanation is called by its status, such as "HTTP 502: Bad Gateway". HTTP/2 has no words for a status, and then it is just "HTTP 502". Fake timers make the waiting instant here, too.
+
+**What counts as a message** (`frontend/src/types/guards.test.ts`). There is a complete sample of everything the server can send. Each field is taken out once and replaced by nonsense once, and `isWSMessage` has to notice it every time.
 
 **Stored messages** (`frontend/src/crypto/message-store.test.ts`). What has to hold in IndexedDB, whoever asks. A received message is not written over another one, and nothing else is saved in that case either. A message only moves to a new id if that id is free. Five changes at the same moment all count, because each of them sees what the one before it did.
 
 **Stores on the screen** (`frontend/src/lib/use-store.test.ts`). Two chats are opened in turn, and each of them keeps its own person. A component that is gone has let go of its store.
 
+**The order of a chat** (`frontend/src/stores/messages.store.test.ts`). A few messages are put into the store in every order there is, because nobody can say which of them comes first, from the server, from another tab, or from IndexedDB. The chat has to look the same every time. One that was not sent has to stand right behind the message that was there before it, with a clock that is a year ahead and with one that is a year behind, and also if that message was still being sent and arrives later than others.
+
 **Display names** (`frontend/src/lib/validators.test.ts`, and `backend/tests/test_api.py` for the server). The form and the server go through the same list, so that they agree on what a name is. Names from many languages are fine. "Bob (@bob)", a line break, and a character that turns the writing direction around are not.
+
+**Dates** (`frontend/src/lib/date.test.ts`). The clock stands still in the middle of a month, and `formatMessageDate` has to find the right name for days before and after it.
+
+### Component Tests
+
+Files that end in `.test.tsx` render a real component. The tests run in Node, which has no page to render into, so each of these files asks for happy-dom, a page in memory, with the comment `// @vitest-environment happy-dom`.
+
+**Typing** (`frontend/src/components/Chat/ChatInput.test.tsx`). The notices of one person go into the typing store of the other, half a second late, on a clock that the test moves. Only together do the two halves show whether they fit. The input repeats its notice every two seconds, and the store forgets one after five. Somebody who types for ten seconds has to be visible the whole time, however fast they type.
+
+**Finding somebody** (`frontend/src/components/Chat/UserSearch.test.tsx`). The test decides when the server answers which query. The answer for "alice" that comes after the one for "bob" must not put Alice under the name Bob, because one click later the chat would be with the wrong person. A search that finds nobody says so.
+
+**Empty lists** (`MessageList.test.tsx` and `Sidebar.test.tsx` next to their components). As long as the server has not answered, both say that they are loading. That there are no messages, or no conversations, is only said once it is known.
+
+**Reading back** (`MessageList.test.tsx`). A page in memory has no layout, so the test makes one up: every message is 100 pixels high, and the list shows 500 of them. That is enough to say exactly what stands where. Messages are added above and below the reader, one that failed is sent again or discarded, and the one they hold on to changes or is taken away. Everything in sight has to stay in its place. Somebody at the end has to stay there, also below a message that failed and is higher than the list, and when a line below the list takes some of its room. When the phone is turned, every message gets another height, and the reader still has to be at the same one, sent or not, also after turning it back. Scrolling up asks for more, and does so again after that has failed.
+
+**The chat page** (`frontend/src/pages/Chat.test.tsx`). A button that works is of little use if nothing is connected to it, and no test of a single component would notice. Here the whole page is rendered, and only the functions behind it are replaced. Opening a chat, scrolling up, sending, trying again, and discarding each have to call the right one, and each has to say so when it fails, with the reason that the server gives. The line above the field has to count what was not sent, and to be gone when nothing is left. No chat may wait for the older messages of another one. A toast has to keep off the message field, but only while somebody can write in it. Without an open chat, or under a dialog, it would otherwise lie on a button.
+
+**Addresses** (`frontend/src/App.test.tsx`). An address without a page gets the 404 page, also one like `/%E0%A4`, which cannot be decoded. The component `<A>` of the router decodes the current address to find out whether it leads to where you already are, and fails on such a one. So the way home from the 404 page is a plain link.
+
+**Starting a chat, signing in, and the passkey button** (`NewConversation.test.tsx`, `ProtectedRoute.test.tsx`, and `PasskeyButton.test.tsx` next to their components). A failure says what went wrong and does not contradict the warning beside it. After signing in, `?redirect=` only leads to addresses of this app. If the router could not decode the part after the `#`, it leads to the chat. The button names no way of unlocking a device that it cannot know about.
 
 ### Integration Tests
 
-**Whole conversations** (`frontend/src/crypto/crypto-service.test.ts`). Several people with several tabs, each with its own instance of the crypto service on an in-memory IndexedDB, talking through a small stand-in for the key server. This is where the awkward situations are covered: both people write first at the same moment, twelve messages are encrypted at once, two tabs take turns, the same message reaches several tabs, a contact comes back with new keys, a late message from the old keys arrives after the new ones, a contact returns to a browser they used before, and the warning about new keys reaches a tab that did not read the message. The server plays the attacker here as well. It swaps only the signing key, writes a key of its own into a handshake, delivers a first message twice, with its key unchanged or in disguise, hands out the keys of the wrong person, or passes off what a stranger wrote as the contact's, and the test checks that somebody notices. One more test makes sure that the browser is asked to keep the database, and that a refusal does no harm.
+**Whole conversations** (`frontend/src/crypto/crypto-service.test.ts`). Several people with several tabs, each with its own instance of the crypto service on an in-memory IndexedDB, talking through a small stand-in for the key server. This is where the awkward situations are covered: both people write first at the same moment, twelve messages are encrypted at once, two tabs take turns, the same message reaches several tabs, a contact comes back with new keys, a text that was meant for the old keys gets its turn only then, a late message from the old keys arrives after the new ones, a contact returns to a browser they used before, and the warning about new keys reaches a tab that did not read the message. When the key server does not answer, whatever was waiting for the keys of a contact has to fail after a single request, and the next message has to ask again. The clock can jump, so the tests also show how long a key lives. Somebody who was away for 400 days still reads what a new contact wrote to them. The server plays the attacker here as well. It swaps only the signing key, writes a key of its own into a handshake, delivers a first message twice, with its key unchanged or in disguise, hands out the keys of the wrong person, or passes off what a stranger wrote as the contact's, and the test checks that somebody notices. One more test makes sure that the browser is asked to keep the database, and that a refusal does no harm.
 
-**Sending and receiving** (`frontend/src/services/message.service.test.ts`). What happens to a message around the encryption: it shows up at once, survives a reload that missed the confirmation, is marked as failed when it could not be sent, and does not go to new keys of a contact until you try again. The history never has a hole in it, and the newest page opens even after more messages than the ratchet may skip, along with whatever arrives while it is loading. Neither broken messages, nor a page you wrote yourself, nor messages from another browser of the contact hide what was missed before them, and made-up numbers send the search through the history only once. A group of its own covers a server that lies about ids, senders, names, and rooms, also with several answers at the same moment.
+**Sending and receiving** (`frontend/src/services/message.service.test.ts`, with the stand-ins for the server and the socket in `message.service.stand-ins.ts`). What happens to a message around the encryption: it shows up at once, survives a reload that missed the confirmation, is marked as failed when it could not be sent, and does not go to new keys of a contact until you try again. One that failed goes back to where it was written, and a discarded one is gone for good. The history never has a hole in it, and the newest page opens even after more messages than the ratchet may skip, along with whatever arrives while it is loading. When a connection comes back and nothing was missed, nothing leaves the screen, also in a chat that was empty when it was opened, and in one that was read without the server. Neither broken messages, nor a page you wrote yourself, nor messages from another browser of the contact hide what was missed before them, and made-up numbers send the search through the history only once. What was missed is opened from the first message to the last without being marked as read, and a receipt that never reached the server is sent again. If more than a page is unread, the number only drops by what was on the screen, in every tab. A list that was made while receipts were on their way counts too much, and nothing of that may stay. The pages that the client asks for are counted, so loading what is already there would be noticed. So are the steps in which a page gets to the screen. A receipt arrives at every moment of loading, one after the other, and must never be taken back. One group opens the same chat in two tabs and gives them the answers in either order, lets them hear from each other, or closes one of them in the middle of sending. Another one covers a server that lies about ids, senders, names, and rooms, also with several answers at the same moment.
 
-**Who a chat belongs to** (`frontend/src/services/room.service.test.ts`). The same person is no reason for a warning, visit after visit. A room or a username that is given to somebody else closes the chat, and so does a contact who suddenly has another username. A chat with a username that no account can have does not open at all. The other chats stay open, and nothing is remembered from a refused answer.
+**One press** (`frontend/src/services/message.service.one-press.test.ts`). Here the encryption, the storage, and the locks are real, for Alice as well as for Bob, and the test plays the server. Several messages were not sent, and Alice presses once for all of them. Each may only leave when the one before has arrived, and the first that does not arrive ends it. Then the test looks into the headers, where the numbers show that a press has used up one key and not one for each message. In the middle of it, Bob gets new keys, either because the server refuses a message or because he writes with them. Nothing may go to these keys before Alice presses again, not even a single message that only waited for the lock. Three messages that she wrote in a row have to stay in that order when only the first arrives, whether the others fail before or after that. The test looks at the screen after every change, and at the end also in a tab that is opened later. And if the browser cannot read Bob's keys, the text still has to be there.
+
+**The connection** (`frontend/src/websocket/websocket-manager.test.ts`, and `message-handlers.test.ts` for what arrives). The socket is a stand-in that the test cuts off between a message and its confirmation. The same message has to go out again with the next connection, and with every one after that until there is an answer. When nothing will be sent anymore, each message that is still waiting is reported. A tab that is turned away ten times in a row is connected as soon as there is room, and has said only once that there was none. The pause between two attempts grows until the server has said something, also if every connection opens before it is lost.
+
+**Catching up** (`frontend/src/services/chat.service.test.ts`). Everything around `chat.service.ts` is replaced by functions that write down that they were called, because here the order is what matters: keys, rooms, the open conversation, the others, and only then the old prekeys. If one step fails, the last one must not run, and all of it is tried again. The same happens when the server reports an error and nobody knows which message it is about. As long as that goes on, the pause before it grows, and it is not said again. A second outage is announced like the first one, and somebody who opens a chat in the middle of one is always told that it could not be loaded. A page that is left gives its connection up, and gets a new one if the browser brings the page back. New keys of a contact bring a warning, and if they change once more, another one takes its place.
+
+**Signing in and out** (`frontend/src/services/auth.service.test.ts`). After signing out, the keys and messages are gone from IndexedDB, also when the server is away. Another account in the same browser keeps everything. If the browser cannot delete them, nobody is told that they were signed out.
+
+**Who a chat belongs to** (`frontend/src/services/room.service.test.ts`). The same person is no reason for a warning, visit after visit. A room or a username that is given to somebody else closes the chat, and so does a contact who suddenly has another username. A chat with a username that no account can have does not open at all. The other chats stay open, and nothing is remembered from a refused answer. The file also covers a list that is out of date when it arrives. It must not lose a message that came in meanwhile, bring back the badge for one that was read, or replace a later list.
 
 **Who is signed in** (`frontend/src/services/session.service.test.ts`). The same passkey leads to the same account every time, and two people can share a browser. Another user id or username is refused at sign-in, and so is a username that is not the one that was typed. After a reload, a different answer ends the session with a warning. A new account under a known username is let in, and the warning about it comes once. A session that ran out ends quietly, and a missing connection ends nothing. Once a session is over, in this tab or in another one, no rooms, messages, or keys are left in memory, and history that arrives late is not kept.
 
-**The API** (`backend/tests/test_api.py`). The whole application on in-memory databases. Every private route is called with a forged session and must answer 401. One user tries to publish keys for another and fails. An outsider cannot tell a real room from a made-up one.
+**The API** (`backend/tests/test_api.py`, and `test_session_auth.py` for the cookie). The whole application without a database server. Every private route is called with a forged session and must answer 401, and a token that was copied before its owner signed out is worthless afterwards. One user tries to publish keys for another and fails. An outsider cannot tell a real room from a made-up one. Every limited route is called until it refuses, and must still answer somebody at another address. Production describes its API to nobody.
 
-**The WebSocket** (`backend/tests/test_websocket.py`). The real endpoint with a scripted socket: wrong origin, missing session, every reason for a refusal, garbage input, presence across several tabs, typing, receipts, the connection limit, and a session that ends while the socket is open. Three clients misbehave on purpose: one stops reading, one reads too slowly, and one never stops talking. A scripted message feed checks that a replay neither skips a message nor delivers one twice.
+**The fixtures** (`backend/tests/test_fixtures.py`). In PostgreSQL, every session has a connection of its own. SQLite in memory only exists as long as one connection is open, so it is tempting to let all sessions share that one. Then a session that ends rolls back what another one has not committed yet, and a test fails now and then for a reason that production does not have. That is why the tests use a file, and why there is a test for it. Another one makes sure that a lock from one test does not get in the way of the next.
 
-**Rooms and history** (`backend/tests/test_surreal_manager.py`). Runs on the SurrealDB engine that is built into the SDK: pages without gaps, one copy per attempt, one room for two people who open it at the same moment, and nothing stored about a message beyond what it takes to deliver it.
+**The WebSocket** (`backend/tests/test_websocket.py`). The real endpoint with a scripted socket: wrong origin, missing session, every reason for a refusal, garbage input, presence across several tabs, typing, receipts, a message that is sent twice, a `temp_id` that somebody else has used, the connection limit and the place that a closed socket leaves, and a session that ends while the socket is open. A message that is sent while a database is away has to be refused, and stored once when it is sent again, also if it was stored the first time and only the answer got lost. Those that wait behind it are refused without another question to any database, and do not count for the limit per minute. The test counts the questions, and its pause is longer than the test itself, so it does not depend on a clock. Whoever comes, leaves, or looks away while SurrealDB is gone has to be known to the others afterwards, and somebody who closes all tabs at once has to be offline. Three clients misbehave on purpose: one stops reading, one reads too slowly, and one never stops talking. A scripted message feed checks that a replay neither skips a message nor delivers one twice.
 
-**Concurrency** (`backend/tests/test_prekey_locking.py`). Row locks cannot be tested on SQLite. `just test-databases` runs the suite against the PostgreSQL and SurrealDB of the running dev stack, and there twenty simultaneous requests must get twenty different one-time prekeys.
+**Rooms and history** (`backend/tests/test_surreal_manager.py`). Runs on the SurrealDB engine that is built into the SDK: pages without gaps, one copy per attempt, one room for two people who open it at the same moment, two messages in one room at the same moment, and nothing stored about a message beyond what it takes to deliver it. Everybody who waits for a connection shares one attempt, and it leaves nothing behind when it fails or nobody wants it anymore.
 
-**Migrations** (`backend/tests/test_migrations.py`). Runs the migrations on an empty database and compares the result with the models. Forgetting a migration fails the test.
+**A database that is away** (`backend/tests/test_outages.py`). A stand-in that raises an error would only show that the code expects what its author expected. So the app keeps its real drivers here, and `tests/outages.py` sends them to another port. One of them accepts every connection and never answers, and at the other one nobody listens. Each route that needs a database has to answer with the same 503, and the log has to name the right one, without a traceback. The opposite is tested as well: a mistake must not be taken for an outage. No test measures how long something takes. An answer that never comes would end the test instead.
+
+**Publishing keys** (`backend/tests/test_prekey_service.py`). `tests/client_keys.py` signs prekeys like a browser does. A signature that does not fit is refused and changes nothing, and a new signing key always comes with its own signature.
+
+**Concurrency** (`backend/tests/test_prekey_locking.py`). Row locks cannot be tested on SQLite. `just test-databases` runs the suite against the PostgreSQL and SurrealDB of the running dev stack, and there twenty simultaneous requests must get twenty different one-time prekeys, and twenty simultaneous uploads must leave one signed prekey in use.
+
+**Migrations** (`backend/tests/test_migrations.py`). Runs the migrations on an empty database and compares the result with the models. Forgetting a migration fails the test. Another one puts an account with its keys into the first version and checks that it survives the way up and down.
 
 ---
 
@@ -1801,7 +2301,7 @@ And remember that a signature is only as good as the key that verifies it. Compa
 
 **Cause:** The client treats "the recipient has new keys" as a technical detail and encrypts the text again for whatever keys the server names. A malicious server can use that to have any message handed to it.
 
-**Fix:** Mark the message as not sent, show the warning, and let the sender decide, as `rejectMessage` does. Convenience is a good argument everywhere except where the other side is the one you are protecting yourself from.
+**Fix:** Mark the message as not sent, show the warning, and let the sender decide, as `rejectMessage` does. A decision only counts for the keys that were there when it was made, or the next message in line goes to the new ones without anybody having asked for it (`sealFor`). Convenience is a good argument everywhere except where the other side is the one you are protecting yourself from.
 
 ### Pitfall 8: Writing to Sockets From a Shared Loop
 
@@ -1819,11 +2319,11 @@ The codebase follows a strict layering that separates concerns and minimizes the
 
 - **Protocol logic in `frontend/src/crypto/x3dh.ts` and `double-ratchet.ts`** (never in the UI or the services). These two files have zero knowledge of HTTP, WebSocket, or databases. They take bytes in and return bytes out. This makes them independently testable: you can call `generateIdentityKeyPair` in a test file and verify the output without setting up a browser database or a server. It also makes them reusable: if you wanted to use the same X3DH implementation in a CLI tool, you could import them without pulling in any web dependencies.
 
-- **One file that knows how it all fits together.** `crypto-service.ts` is the only place that combines the protocol with storage and the key server. The rest of the app knows `initialize`, `encrypt`, `open`, `renewSession`, `maintainKeys`, `getSafetyNumber`, `onIdentityChange`, `close`, and `erase`, and never touches a private key.
+- **One file that knows how it all fits together.** `crypto-service.ts` is the only place that combines the protocol with storage and the key server. The rest of the app knows `initialize`, `sealFor`, `open`, `renewSession`, `maintainKeys`, `forgetOldPreKeys`, `getSafetyNumber`, `onIdentityChange`, `close`, and `erase`, and never touches a private key.
 
 - **Business logic in `backend/app/services/`** (never in the routes). The services receive an `AsyncSession` as a parameter where they need one, and decide who may do what. All SurrealDB queries are in one file, `surreal_manager.py`, so a change to the data layout has one place to go.
 
-- **Schemas for ALL boundaries.** Every message a client can send over the socket has a schema in `schemas/websocket.py` (`SendMessageWS`, `SetTypingWS`, `SetPresenceWS`, `MarkReadWS`), and so does everything the server sends. HTTP request bodies have one too, in `schemas/auth.py`, `schemas/rooms.py`, or next to their route (`ClientKeysUpload` in `api/encryption.py`). This provides runtime validation: if a client sends a malformed payload (missing fields, wrong types, oversized strings), Pydantic rejects it before the data reaches service logic. For example, `ENCRYPTED_CONTENT_MAX_LENGTH = 50000` in `config.py` caps the ciphertext field length. The frontend checks in the other direction with `isWSMessage` in `types/guards.ts`, because TypeScript types say nothing about what a server really sends.
+- **Schemas for ALL boundaries.** Every message a client can send over the socket has a schema in `schemas/websocket.py` (`SendMessageWS`, `SetTypingWS`, `SetPresenceWS`, `MarkReadWS`), and so does everything the server sends. HTTP request bodies have one too, in `schemas/auth.py`, `schemas/rooms.py`, or next to their route (`ClientKeysUpload` in `api/encryption.py`). This provides runtime validation: if a client sends a malformed payload (missing fields, wrong types, oversized strings), Pydantic rejects it before the data reaches service logic. For example, `ENCRYPTED_CONTENT_MAX_LENGTH = 50000` in `config.py` caps the ciphertext field length. The frontend checks in the other direction with `isWSMessage` in `types/guards.ts`, because TypeScript types say nothing about what a server really sends. The table in that file has to name every field of every message, or it does not compile.
 
 - **Module-level singletons for shared managers.** At the bottom of `backend/app/core/websocket_manager.py`: `connection_manager = ConnectionManager()`. The same goes for `redis_manager`, `surreal_db`, and the services. They are safe to share across the process because everything runs in a single event loop, and `connections` is only changed between two `await`s.
 
@@ -1851,13 +2351,15 @@ The codebase follows a strict layering that separates concerns and minimizes the
 
 - **slowapi:** Rate limiting as a decorator on a route. It counts in memory, which fits a single process.
 
-There is no library for message encryption in this list, because the backend does not encrypt. The `cryptography` package is installed, since py_webauthn verifies passkey signatures with it, and the software passkey in the tests uses it too.
+- **cryptography:** Checks the signature on every signed prekey that is uploaded (`_is_signed` in `prekey_service.py`). py_webauthn verifies passkeys with it as well, and the tests sign with it, as a passkey and as a browser that publishes keys.
+
+There is no library for message encryption in this list, because the backend does not encrypt. The one above only ever gets public keys here.
 
 ### Frontend
 
 - **WebCrypto API (built-in):** Browser-native cryptographic primitives. No npm dependencies for crypto means no supply chain risk from third-party packages in the most security-critical code of the application. A malicious update to an npm crypto package could steal private keys or weaken encryption. With WebCrypto, the crypto implementation is part of the browser itself, updated through the browser's own security process. `subtle.generateKey`, `subtle.deriveBits`, `subtle.encrypt`, `subtle.decrypt`, `subtle.sign`, `subtle.verify`, and `subtle.digest` cover every operation needed for X25519, Ed25519, AES-GCM, HKDF, HMAC, and SHA-512. The implementations run in native code, which is both faster and more resistant to timing attacks than JavaScript implementations. WebCrypto also enforces key usage restrictions at the API level (a key imported for "encrypt" cannot be used for "decrypt"), providing defense in depth.
 
-- **IndexedDB, Web Locks, and BroadcastChannel (built-in):** Storage with transactions, a lock that all tabs share, and a way for one tab to tell the others something. The first two are what makes the ratchet safe in a browser. The third carries the warning about new keys. All of them are used directly, through about a hundred lines in `database.ts` and a handful in `crypto-service.ts`.
+- **IndexedDB, Web Locks, and BroadcastChannel (built-in):** Storage with transactions, a lock that all tabs share, and a way for one tab to tell the others something. The first two are what makes the ratchet safe in a browser, and a lock also says whether a message is still being sent. The third carries the warning about new keys, and the news about chats. All of them are used directly, through about a hundred lines in `database.ts` and a handful each in `crypto-service.ts` and `sending.ts`.
 
 - **nanostores:** A minimal state management library. For a chat application, the state management needs are straightforward: "who is online," "what messages are in this room," "is the user typing," "which room is selected." Nanostores provides reactive `atom` (single value), `map` (keyed values), and `computed` (derived value) stores, and `useStore` in `lib/use-store.ts` brings them to the screen. `$connectionStatus` in `websocket-manager.ts` and `$activeRoomMessages` in `messages.store.ts` demonstrate the pattern. Unlike Redux (which requires actions, reducers, and middleware for async operations), nanostores is just get/set/subscribe. The simplicity is the point: fewer abstractions means fewer places for bugs to hide.
 

@@ -6,13 +6,14 @@ Errors of the app, each with its HTTP status
 
 A service raises one of these and leaves the answer to the handler in
 factory.py, which sends the message and the name of the class. Whatever
-else an exception holds, such as extra or field, is not sent. A 429
-comes from slowapi, which raises a RateLimitExceeded of its own.
+else an exception holds, such as extra or field, is not sent. A 429 is
+raised by slowapi, and a 404 for an unknown path by the framework.
 
 Key exports:
   BaseAppException - parent of all, with status 500 by default
   ResourceNotFound, ConflictError, ValidationError - 404, 409 and 422
   AuthenticationError, PermissionDenied - 401 and 403
+  DatabaseUnavailable - 503, while PostgreSQL does not answer
 
 Connects to:
   factory.py - answers with the status of the exception
@@ -70,6 +71,18 @@ class ConflictError(BaseAppException):
                     Any] | None = None,
     ) -> None:
         super().__init__(message = message, status_code = 409, extra = extra)
+
+
+class DatabaseUnavailable(BaseAppException):
+    """
+    Raised when PostgreSQL is gone, hangs or takes no connection
+    """
+    def __init__(self, extra: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message = "The database does not answer, please try again later",
+            status_code = 503,
+            extra = extra,
+        )
 
 
 class ValidationError(BaseAppException):
@@ -134,21 +147,6 @@ class PermissionDenied(BaseAppException):
     ) -> None:
         super().__init__(message = message, status_code = 403, extra = extra)
         self.required_permission = required_permission
-
-
-class RateLimitExceeded(BaseAppException):
-    """
-    Error with status 420 that nothing raises, the limiter uses the one of slowapi
-    """
-    def __init__(
-        self,
-        message: str = "Calm down a little bit...",
-        retry_after: int | None = None,
-        extra: dict[str,
-                    Any] | None = None,
-    ) -> None:
-        super().__init__(message = message, status_code = 420, extra = extra)
-        self.retry_after = retry_after
 
 
 class UserNotFound(ResourceNotFound):
@@ -283,6 +281,17 @@ class NotReportOwner(PermissionDenied):
     def __init__(self, extra: dict[str, Any] | None = None) -> None:
         super().__init__(
             message = "You are not the owner of this report",
+            extra = extra
+        )
+
+
+class ReportClosed(ConflictError):
+    """
+    Raised when the text of a report should change after the company has decided about it
+    """
+    def __init__(self, extra: dict[str, Any] | None = None) -> None:
+        super().__init__(
+            message = "This report is closed, its text can no longer be changed",
             extra = extra
         )
 

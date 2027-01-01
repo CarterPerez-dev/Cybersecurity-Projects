@@ -6,14 +6,16 @@
 //
 // The room that was active last comes first. Each row has the display name, the
 // username and the number of unread messages. Above the list stand the total of
-// unread messages and a button for a new chat.
+// unread messages and a button for a new chat. An empty list says that there are
+// no conversations only once the server has answered.
 //
 // Key components:
 //   Sidebar - Takes onSelect, which is called after a room was picked
 //
 // Connects to:
 //   AppShell.tsx - renders it, and closes it on small screens in onSelect
-//   rooms.store.ts - $roomList, $totalUnreadCount and setActiveRoom()
+//   room-list.store.ts - the rooms in their order, and what is unread in them
+//   rooms.store.ts - whether they are loaded, and setActiveRoom()
 //   ui.store.ts - openModal() for a new chat
 //   Avatar.tsx, Badge.tsx, IconButton.tsx - what it is built from
 // ===================
@@ -24,6 +26,7 @@ import { useStore } from '../../lib/use-store'
 import {
   $activeRoomId,
   $roomList,
+  $roomsLoaded,
   $totalUnreadCount,
   getOtherParticipant,
   openModal,
@@ -39,6 +42,7 @@ interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): JSX.Element {
   const sortedRooms = useStore($roomList)
+  const isLoaded = useStore($roomsLoaded)
   const activeRoomId = useStore($activeRoomId)
   const totalUnread = useStore($totalUnreadCount)
 
@@ -128,7 +132,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         </Index>
         <Show when={sortedRooms().length === 0}>
           <div class="p-4 text-center">
-            <p class="font-pixel text-[8px] text-gray">NO CONVERSATIONS YET</p>
+            <p class="font-pixel text-[8px] text-gray">
+              {isLoaded() ? 'NO CONVERSATIONS YET' : 'LOADING CONVERSATIONS'}
+            </p>
           </div>
         </Show>
       </div>

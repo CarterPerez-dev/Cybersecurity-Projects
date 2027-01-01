@@ -46,17 +46,17 @@ The Signal Protocol is now the reference design for encrypted messaging. Signal 
 
 - **SolidJS reactive frontend with TypeScript.** The frontend uses SolidJS, a reactive UI framework with fine-grained reactivity (no virtual DOM). State management uses Nanostores, with `@nanostores/persistent` for localStorage persistence and a small hook, `useStore` in `lib/use-store.ts`, that brings the stores to the screen. Routing uses `@solidjs/router`. REST calls go through a small fetch wrapper in `lib/api-client.ts`, and the results land in the stores. A `@tanstack/solid-query` provider is mounted in `index.tsx`, but no component uses it yet. The component structure is organized into domain folders: `Auth` (AuthCard, AuthForm, PasskeyButton), `Chat` (ChatHeader, ChatInput, MessageList, MessageBubble, NewConversation, UserSearch, SafetyNumber, TypingIndicator, OnlineStatus, EncryptionBadge, and others), `Layout` (AppShell, Header, Sidebar, ProtectedRoute, ConfirmLogout), and `UI` (Avatar, Badge, Button, Input, Modal, Spinner, Toast, and others). Styling uses Tailwind CSS v4 via the Vite plugin.
 
-- **WebSocket real-time messaging.** Messages are delivered in real time over WebSocket connections. The backend's `websocket_manager.py` keeps every user's open sockets in memory. The frontend's `websocket/websocket-manager.ts` manages connection lifecycle, reconnection with growing pauses, and heartbeats. Message types include encrypted messages, confirmations, typing indicators, presence updates, read receipts, new rooms, and errors. The WebSocket carries ciphertext between each browser and the server; the server stores and forwards it without being able to decrypt it. The server sends a heartbeat on every connection (default every 30 seconds) and uses it to check that the session is still valid. Each user can have up to 5 concurrent connections (for multiple tabs), and each connection has a queue of its own, so a client that stops reading holds up nobody else. One that never stops talking is slowed down.
+- **WebSocket real-time messaging.** Messages are delivered in real time over WebSocket connections. The backend's `websocket_manager.py` keeps every user's open sockets in memory. The frontend's `websocket/websocket-manager.ts` manages connection lifecycle, reconnection with growing pauses, heartbeats, and the messages that the server has not confirmed yet. Message types include encrypted messages, confirmations, typing indicators, presence updates, read receipts, new rooms, and errors. The WebSocket carries ciphertext between each browser and the server; the server stores and forwards it without being able to decrypt it. The server sends a heartbeat on every connection (default every 30 seconds) and uses it to check that the session is still valid. Each user can have up to 5 concurrent connections (for multiple tabs), and each connection has a queue of its own, so a client that stops reading holds up nobody else. One that never stops talking is slowed down.
 
-- **Multi-database architecture: PostgreSQL, SurrealDB, Redis.** The project uses three databases, each chosen for a specific access pattern. PostgreSQL (via `asyncpg` and SQLModel) stores user profiles, WebAuthn credentials, and **public** key material (identity public keys, signed prekeys with their signatures, one-time prekeys). No private key ever lives server-side. SurrealDB stores real-time chat data: messages (ciphertext only), rooms, who is in them, and presence. Its live query feature pushes each new message to the server the moment it is stored, without polling. Redis stores short-lived state: pending registrations and sign-in challenges (10 minutes) and session tokens (`session:<token>` holding a user id, 24 hours). Each database has its own module (`models/Base.py` for PostgreSQL, `surreal_manager.py` for SurrealDB, `redis_manager.py` for Redis).
+- **Multi-database architecture: PostgreSQL, SurrealDB, Redis.** The project uses three databases, each chosen for a specific access pattern. PostgreSQL (via `asyncpg` and SQLModel) stores user profiles, WebAuthn credentials, and **public** key material (identity public keys, signed prekeys with their signatures, one-time prekeys). No private key ever lives server-side. SurrealDB stores real-time chat data: messages, rooms, who is in them, and presence. The text of a message is ciphertext, but who sent it to whom and when is stored in the clear. Its live query feature pushes each new message to the server the moment it is stored, without polling. Redis stores short-lived state: pending registrations and sign-in challenges (10 minutes) and session tokens (`session:<token>` holding a user id, 24 hours). Each database has its own module (`models/Base.py` for PostgreSQL, `surreal_manager.py` for SurrealDB, `redis_manager.py` for Redis).
 
 - **Docker containerization with nginx reverse proxy.** The entire application runs in Docker containers orchestrated by Docker Compose. The development compose file (`dev.compose.yml`) defines six services: PostgreSQL 18 Alpine, SurrealDB 4, Redis 8 Alpine, the FastAPI backend, the Vite dev server for the frontend, and nginx as a reverse proxy. The production file (`compose.yml`) has five, because there the site is built once and served by nginx itself. Each database has health checks to ensure the backend only starts after its dependencies are ready. nginx puts everything on one origin: `/api` goes to the backend, `/ws` is the WebSocket, and everything else is the site. Every page of an origin can read what the browser has stored for it, so the production nginx sandboxes whatever comes from the backend. There are separate Dockerfiles for development (with hot-reload via volume mounts) and production (with optimized builds) in `conf/docker/dev/` and `conf/docker/prod/`.
 
 ### Security Engineering
 
-- **A server that cannot read what it stores.** The server in this application could not read messages even if it wanted to. Private keys are generated on client devices (`generateIdentityKeyPair` in `frontend/src/crypto/x3dh.ts`) and stored in the browser's IndexedDB (`frontend/src/crypto/key-store.ts`). The server stores only public keys (`store_client_keys` in `backend/app/services/prekey_service.py`, whose tables have no column for a private key) and ciphertext in SurrealDB. When Alice sends a message to Bob, `encrypt` in `crypto-service.ts` runs the Double Ratchet locally and hands the ciphertext to the WebSocket. On the server, `send` in `message_service.py` stores it as it came. There is no decryption code on the backend at all. The associated data ties each ciphertext to the two people, their keys, and its header, so a compromised server cannot move a message into another conversation, or give it another number in this one, without breaking authentication. The date is not part of that. The server can still hold a message back or deliver it with a different time.
+- **A server that cannot read the messages it stores.** The server in this application could not read messages even if it wanted to, but it knows who writes to whom and when. Private keys are generated on client devices (`generateIdentityKeyPair` in `frontend/src/crypto/x3dh.ts`) and stored in the browser's IndexedDB (`frontend/src/crypto/key-store.ts`). Of the keys, the server only gets the public halves (`store_client_keys` in `backend/app/services/prekey_service.py`, whose tables have no column for a private key). When Alice sends a message to Bob, the Double Ratchet runs in her browser (`sealFor` in `crypto-service.ts`), and only the ciphertext goes over the WebSocket. On the server, `send` in `message_service.py` stores it as it came, next to the sender, the recipient, the room, the time, and the header with the message number. There is no decryption code on the backend at all. The associated data ties each ciphertext to the two people, their keys, and its header, so a compromised server cannot move a message into another conversation, or give it another number in this one, without breaking authentication. The date is not part of that. The server can still hold a message back or deliver it with a different time.
 
-- **Key rotation and lifecycle management.** Cryptographic keys in this system have defined lifecycles, all driven by the client. `publishKeys` in `crypto-service.ts` checks them when the app loads and once an hour while it stays open. One-time prekeys are single-use: when a sender fetches Bob's bundle, the chosen one is marked `is_used` on the server (so it is never handed out twice), and its private half is deleted from Bob's browser in the same transaction that saves the first message opened with it. The client keeps the server's supply topped up to 100 and refills it when fewer than 50 are left. Signed prekeys rotate after 48 hours, and the private half of an old one is kept for 30 more days so that a delayed first message can still be opened. Identity keys do not rotate. They last until the browser's copy is gone, for example because you signed out. Ratchet state exists once per session with a contact, advances with every message, and is saved to IndexedDB with every encrypt and decrypt. Keys for messages that were skipped (out-of-order delivery) are part of that saved state, capped at `MAX_CACHED_MESSAGE_KEYS`.
+- **Key rotation and lifecycle management.** Cryptographic keys in this system have defined lifecycles, all driven by the client. `publishKeys` in `crypto-service.ts` checks them when the app loads and once an hour while it stays open. One-time prekeys are single-use: when a sender fetches Bob's bundle, the chosen one is marked `is_used` on the server (so it is never handed out twice), and its private half is deleted from Bob's browser in the same transaction that saves the first message opened with it. The client keeps the server's supply topped up to 100 and refills it when fewer than 50 are left. Signed prekeys rotate after 48 hours. That takes the client too, so the server hands out the last one for as long as you stay away, and its private half stays in your browser however long that is. It is deleted 30 days after the server got the next one, and only when everything unread has been opened, because a first message may still need it. Identity keys do not rotate. They last until the browser's copy is gone, for example because you signed out. Ratchet state exists once per session with a contact, advances with every message, and is saved to IndexedDB with every encrypt and decrypt. Keys for messages that were skipped (out-of-order delivery) are part of that saved state, capped at `MAX_CACHED_MESSAGE_KEYS`.
 
 - **Threat modeling for messaging applications.** Building this project exposes you to the specific threat model that the Signal Protocol is designed to address. The primary threats include: a compromised server attempting to read or modify messages (mitigated by E2E encryption and associated data binding), an attacker who steals a user's current session keys (mitigated by forward secrecy from the symmetric ratchet), an attacker who fully compromises a device and then loses access (mitigated by post-compromise security from the DH ratchet), a man-in-the-middle attempting to substitute public keys (detected by comparing safety numbers), a server that hands out one contact's keys as another's (both usernames are part of the associated data), a server that puts somebody else behind a chat you know, or turns you into somebody else (the browser remembers who it was, and closes the chat or ends the session), and a server that has run out of one-time prekeys or withholds them (the three base DH computations still protect the session). Understanding which threats each mechanism addresses is the core of cryptographic protocol design.
 
@@ -174,6 +174,7 @@ encrypted-p2p-chat/
 |   |   |   |-- redis_manager.py              # Redis client: sessions and challenges
 |   |   |   |-- rate_limit.py                 # The slowapi limiter
 |   |   |   |-- throttle.py                   # Slows down a socket that talks too much
+|   |   |   |-- outage.py                     # Ends the wait for a database that is away
 |   |   |   |-- enums.py                      # Presence, room types, roles
 |   |   |   |-- exceptions.py                 # Domain-specific exception classes
 |   |   |   +-- exception_handlers.py         # Maps exceptions to HTTP responses
@@ -205,12 +206,16 @@ encrypted-p2p-chat/
 |   |   +-- main.py                           # Uvicorn entry point
 |   |
 |   |-- tests/                                # pytest test suite
-|   |   |-- conftest.py                       # The whole app on in-memory stores
+|   |   |-- conftest.py                       # The whole app without its three databases
 |   |   |-- authenticator.py                  # A software passkey with real signatures
-|   |   |-- test_api.py                       # REST routes and who may use them
+|   |   |-- client_keys.py                    # The public keys of a client, really signed
+|   |   |-- outages.py                        # Takes a database away while the app runs
+|   |   |-- test_api.py                       # REST routes, who may use them, and how often
 |   |   |-- test_auth_service.py              # User creation and lookup
 |   |   |-- test_config.py                    # What production refuses to start with
+|   |   |-- test_fixtures.py                  # The stores of the tests behave like the real ones
 |   |   |-- test_migrations.py                # Migrations match the models
+|   |   |-- test_outages.py                   # What the app says while a database is away
 |   |   |-- test_passkeys.py                  # Origin, user verification, counter, backup flags
 |   |   |-- test_prekey_locking.py            # Prekeys under concurrent requests (PostgreSQL)
 |   |   |-- test_prekey_service.py            # Prekeys are handed out once
@@ -222,7 +227,8 @@ encrypted-p2p-chat/
 |   |-- alembic/                              # Database migrations
 |   |   |-- env.py                            # Alembic environment configuration
 |   |   +-- versions/
-|   |       +-- 0001_initial.py               # Users, passkeys, public keys
+|   |       |-- 0001_initial.py               # Users, passkeys, public keys
+|   |       +-- 0002_drop_unread_columns.py   # Takes out three columns that nothing read
 |   +-- pyproject.toml                        # uv dependencies and tool configuration
 |
 |-- frontend/
@@ -238,23 +244,26 @@ encrypted-p2p-chat/
 |   |   |   |-- key-store.ts                  # Identity, prekeys, contacts with their sessions
 |   |   |   |-- message-store.ts              # Message text, saved with the ratchet that opened it
 |   |   |   |-- people-store.ts               # Who belongs to a room, a username, and an account
-|   |   |   +-- *.test.ts                     # X3DH, ratchet, stored messages, whole conversations
+|   |   |   +-- *.test.ts                     # Primitives, X3DH, ratchet, stored messages, whole conversations
 |   |   |
 |   |   |-- pages/                            # Route-level page components
 |   |   |   |-- Home.tsx                      # Landing page
 |   |   |   |-- Login.tsx                     # Passkey login
 |   |   |   |-- Register.tsx                  # Passkey registration
 |   |   |   |-- Chat.tsx                      # Main chat interface
+|   |   |   |-- Chat.test.tsx                 # What each button and each failure leads to
 |   |   |   +-- NotFound.tsx                  # 404 page
 |   |   |
 |   |   |-- components/
 |   |   |   |-- Auth/                         # Authentication components
 |   |   |   |   |-- AuthCard.tsx              # Card container for auth forms
 |   |   |   |   |-- AuthForm.tsx              # Username/display name input form
-|   |   |   |   +-- PasskeyButton.tsx         # Starts the passkey ceremony
+|   |   |   |   |-- PasskeyButton.tsx         # Starts the passkey ceremony
+|   |   |   |   +-- *.test.tsx                # What the button says about the device
 |   |   |   |-- Chat/                         # Chat interface components
 |   |   |   |   |-- ChatHeader.tsx            # Contact name and username, presence, verify button
 |   |   |   |   |-- ChatInput.tsx             # Message composition, typing events
+|   |   |   |   |-- UnsentNotice.tsx          # How many messages were not sent, above the field
 |   |   |   |   |-- MessageList.tsx           # Scrollable message history
 |   |   |   |   |-- MessageBubble.tsx         # One message with its status
 |   |   |   |   |-- SafetyNumber.tsx          # The safety number dialog
@@ -263,50 +272,57 @@ encrypted-p2p-chat/
 |   |   |   |   |-- TypingIndicator.tsx       # "alice IS TYPING"
 |   |   |   |   |-- OnlineStatus.tsx          # Online/away/offline indicator
 |   |   |   |   |-- EncryptionBadge.tsx       # The lock label
-|   |   |   |   |-- ConversationList.tsx      # A richer room list, not mounted yet
-|   |   |   |   +-- ConversationItem.tsx      # Its rows
+|   |   |   |   +-- *.test.tsx                # Typing, the search, starting a chat, reading back
 |   |   |   |-- Layout/                       # Page layout components
 |   |   |   |   |-- AppShell.tsx              # Main app layout wrapper
 |   |   |   |   |-- Header.tsx                # Top bar: menu, search, who you are, sign out
 |   |   |   |   |-- Sidebar.tsx               # Room list with unread counts
 |   |   |   |   |-- ConfirmLogout.tsx         # Says what signing out erases
-|   |   |   |   +-- ProtectedRoute.tsx        # Auth-gated route wrappers
+|   |   |   |   |-- ProtectedRoute.tsx        # Auth-gated route wrappers
+|   |   |   |   +-- *.test.tsx                # An empty list, and where a redirect may lead
 |   |   |   +-- UI/                           # Reusable UI primitives
 |   |   |       |-- Avatar.tsx                # User avatar display
 |   |   |       |-- Badge.tsx                 # Status badge component
 |   |   |       |-- Button.tsx                # Button with variants
-|   |   |       |-- Dropdown.tsx              # Dropdown menu
 |   |   |       |-- IconButton.tsx            # Icon-only button
 |   |   |       |-- Input.tsx                 # Text input field
 |   |   |       |-- Modal.tsx                 # Dialog overlay
-|   |   |       |-- Skeleton.tsx              # Loading placeholder
 |   |   |       |-- Spinner.tsx               # Loading spinner
-|   |   |       |-- TextArea.tsx              # Multiline text input
-|   |   |       |-- Toast.tsx                 # Notification toast
-|   |   |       +-- Tooltip.tsx               # Hover tooltip
+|   |   |       +-- Toast.tsx                 # Notification toast
 |   |   |
 |   |   |-- services/                         # What the app does, between UI, crypto, and server
 |   |   |   |-- auth.service.ts               # Register, sign in, sign out and erase
-|   |   |   |-- chat.service.ts               # Starts and stops everything a chat needs
-|   |   |   |-- message.service.ts            # Send, receive, confirm, retry, history
+|   |   |   |-- auth.service.test.ts          # Signing out erases, also without the server
+|   |   |   |-- chat.service.ts               # Starts, catches up, and stops what a chat needs
+|   |   |   |-- chat.service.test.ts          # In which order, and what happens if it fails
+|   |   |   |-- message.service.ts            # Send, receive, confirm, retry, discard, history
 |   |   |   |-- message.service.test.ts       # What happens to a message, step by step
+|   |   |   |-- message.service.stand-ins.ts  # The server, socket and keys that it runs with
+|   |   |   |-- message.service.one-press.test.ts  # What one press sends, and for which keys
 |   |   |   |-- room.service.ts               # Load rooms, open a conversation, check who is in it
-|   |   |   |-- room.service.test.ts          # A chat that is given to somebody else
+|   |   |   |-- room.service.test.ts          # A chat that is given to somebody else, lists that come late
+|   |   |   |-- sending.ts                    # Which messages are being sent, in any tab
 |   |   |   |-- session.service.ts            # Who is signed in, clears the memory when that ends
-|   |   |   +-- session.service.test.ts       # Signing in, coming back, and the end of a session
+|   |   |   |-- session.service.test.ts       # Signing in, coming back, and the end of a session
+|   |   |   |-- tabs.ts                       # What one tab tells the others
+|   |   |   +-- tabs.test.ts                  # Who hears it, and who does not
 |   |   |
 |   |   |-- stores/                           # Nanostores state management
 |   |   |   |-- auth.store.ts                 # Current user, and which passkey opened which account
-|   |   |   |-- rooms.store.ts                # Room list, active room, unread counts
-|   |   |   |-- messages.store.ts             # Messages per room, sorted by time
+|   |   |   |-- rooms.store.ts                # Rooms, and which one is open
+|   |   |   |-- room-list.store.ts            # The list as of now, with unread counts
+|   |   |   |-- messages.store.ts             # Messages per room, in the order of the screen
+|   |   |   |-- messages.store.test.ts        # The same order, whatever arrives first
 |   |   |   |-- presence.store.ts             # Who is online
 |   |   |   |-- typing.store.ts               # Who is typing, with a timeout
 |   |   |   |-- settings.store.ts             # User preferences (no screen uses them yet)
 |   |   |   +-- ui.store.ts                   # UI state (modals, sidebar, toasts)
 |   |   |
 |   |   |-- websocket/                        # WebSocket client
-|   |   |   |-- websocket-manager.ts          # Connection lifecycle, reconnection, send queue
-|   |   |   +-- message-handlers.ts           # Incoming message type dispatch
+|   |   |   |-- websocket-manager.ts          # Connects again, and repeats what is unconfirmed
+|   |   |   |-- websocket-manager.test.ts     # No message is lost with a connection
+|   |   |   |-- message-handlers.ts           # Incoming message type dispatch
+|   |   |   +-- message-handlers.test.ts      # What each type leads to
 |   |   |
 |   |   |-- lib/                              # Shared utilities
 |   |   |   |-- api-client.ts                 # HTTP client wrapper (fetch-based)
@@ -315,9 +331,10 @@ encrypted-p2p-chat/
 |   |   |   |-- people.ts                     # Comparing people, possible usernames, names for the screen
 |   |   |   |-- use-store.ts                  # Shows a store on the screen
 |   |   |   |-- use-store.test.ts             # Every chat keeps its own person
-|   |   |   |-- validators.ts                 # Input validation functions
+|   |   |   |-- validators.ts                 # What a username and a display name can be
 |   |   |   |-- validators.test.ts            # What a display name can be
-|   |   |   +-- date.ts                       # Date formatting utilities
+|   |   |   |-- date.ts                       # Date formatting utilities
+|   |   |   +-- date.test.ts                  # Today, yesterday, and a day to come
 |   |   |
 |   |   |-- types/                            # TypeScript type definitions
 |   |   |   |-- encryption.ts                 # Crypto types and the protocol constants
@@ -326,9 +343,11 @@ encrypted-p2p-chat/
 |   |   |   |-- websocket.ts                  # WebSocket message types
 |   |   |   |-- api.ts                        # API error type
 |   |   |   |-- components.ts                 # Component prop types
-|   |   |   +-- guards.ts                     # Runtime checks for incoming messages
+|   |   |   |-- guards.ts                     # Runtime checks for incoming messages
+|   |   |   +-- guards.test.ts                # Every field of every message counts
 |   |   |
 |   |   |-- App.tsx                           # Routes
+|   |   |-- App.test.tsx                      # Addresses that lead to no page
 |   |   |-- config.ts                         # URLs, limits, timeouts
 |   |   |-- index.tsx                         # Application entry point
 |   |   +-- index.css                         # Global styles and Tailwind imports
@@ -429,7 +448,7 @@ The following diagram shows how data flows through the system during an encrypte
 Key points:
 
 1. **Plaintext never leaves the browser.** Encryption happens before the message reaches the WebSocket. The readable copy of your history lives in your own browser's IndexedDB.
-2. **The server sees only ciphertext.** It stores and forwards encrypted blobs. It cannot decrypt them.
+2. **The server cannot read messages, but it knows who writes to whom and when.** It stores and forwards encrypted blobs. With each of them it keeps the sender, the recipient, the room, the times of sending and reading, and the header with the message number and the prekeys used.
 3. **Private keys live in IndexedDB.** They are generated by the WebCrypto API and stored client-side. The server stores only public keys.
 4. **Three databases serve distinct purposes.** PostgreSQL handles accounts and public keys, SurrealDB stores messages and announces new ones, and Redis handles short-lived state like challenges and sessions.
 
@@ -458,11 +477,14 @@ It checks its own settings first and exits with a reason, which you can read in 
 **Registration or login fails with an origin error:**
 WebAuthn requires either `localhost` or a valid HTTPS origin, and the server accepts exactly one: the value of `RP_ORIGIN`, compared as a whole (scheme + host + port). Open the app at `http://localhost:38180` in production or `http://localhost:38181` in development. `http://127.0.0.1:38181` and the Vite port `http://localhost:34343` are different origins, and there both the passkey and the WebSocket are refused. To use the app from another device, put it behind an https proxy or tunnel and set `RP_ID` and `RP_ORIGIN` to that address. Safari does not send the production session cookie to plain `http://localhost`, so use the development stack or another browser there.
 
+**"THE SERVER CANNOT REACH ONE OF ITS DATABASES RIGHT NOW":**
+PostgreSQL, SurrealDB, or Redis is stopped, or it does not answer. The page does not say which one. `http://localhost:38180/api/health` does (38181 in development), and so does `just logs backend`. There is no need to reload the page, because it goes on trying until your chats are there. A message that you write in the meantime is shown as not sent. A line above the message field counts those of the open chat, and TRY AGAIN in that line sends them one after the other once the server is well again. If one of them is refused, the rest waits for the next press. To give one up, press DISCARD in the message itself. "When a Database Is Away" in `02-ARCHITECTURE.md` explains how long the server waits, and why.
+
 **"THE MESSAGE COULD NOT BE ENCRYPTED" when writing to someone:**
-A new account has no encryption keys until the chat page has loaded once: `initialize` in `crypto-service.ts` creates them and publishes the public halves with `POST /encryption/keys`. Until then, asking for that person's prekey bundle returns a 400 "User has not uploaded keys yet". Ask them to open the chat. If it happens to an account that is open right now, check its browser console. Common causes include IndexedDB being blocked, or a browser too old for X25519 and Ed25519 in WebCrypto. The upload is tried again every time the connection comes back until it has worked once.
+If the server has given a reason, it stands in front. A new account has no encryption keys until the chat page has loaded once: `initialize` in `crypto-service.ts` creates them and publishes the public halves with `POST /encryption/keys`. Until then, asking for that person's prekey bundle returns a 400, and the reason is "USER HAS NOT UPLOADED KEYS YET". Ask them to open the chat. If it happens to an account that is open right now, check its browser console. Common causes include IndexedDB being blocked, or a browser too old for X25519 and Ed25519 in WebCrypto. The upload is tried again every time the connection comes back until it has worked once.
 
 **"THIS MESSAGE CANNOT BE READ ON THIS DEVICE":**
-The keys for that message are not in this browser. That is expected after you sign out (which erases them), after you clear site data, or when the message was sent to another browser you used. A browser can also clear a site's data by itself. The app asks it not to, but the browser decides. One that says no may do it when the disk is nearly full, and Safari also when you have not used the site for seven days of browsing. The server cannot help, because it only has ciphertext. The chat may also show up as unread again after every start. Such a message is never acknowledged, because a read receipt would tell the sender that you have read it.
+The keys for that message are not in this browser. That is expected after you sign out (which erases them), after you clear site data, or when the message was sent to another browser you used. A browser can also clear a site's data by itself. The app asks it not to, but the browser decides. One that says no may do it when the disk is nearly full, and Safari also when you have not used the site for seven days of browsing. The server cannot help, because it has no key for the message either. The chat may also show up as unread again with every new connection. Such a message is never acknowledged, because a read receipt would tell the sender that you have read it.
 
 **"CHAT CLOSED. THE SERVER SAYS THAT ... IS SOMEONE ELSE NOW":**
 The server names somebody else as the other person of a chat, or as the owner of a username, than it did the first time, or it gives a contact another username. The warning says who was there before. Accounts are never renamed or deleted here, so an honest server does not do that. The chat is not listed for as long as this lasts, and nothing can be sent there by accident. Reach the person some other way and find out what is going on. When the server names the right person again, the chat is back with its history.
@@ -480,10 +502,10 @@ The passkey you picked belongs to another username than the one you typed. Most 
 You registered again under a username this browser knows from before. That happens when the server has lost its accounts, for example after `just dev-reset`. The new account has nothing from the old one, neither keys nor chats nor contacts, so compare safety numbers again. If you did not expect the old account to be gone, find out why first. A dishonest server could ask you to register again just to make your browser start over.
 
 **"SAFETY NUMBER CHANGED":**
-Your contact has new identity keys. Usually they signed out and in again, or switched browsers. It is also exactly what an attack by the server would look like, so compare the new number before you send anything sensitive. If a message of yours was on its way at that moment, it is marked as not sent and stays with you. It goes to the new keys when you press TRY AGAIN, and not before.
+Your contact has new identity keys. Usually they signed out and in again, or switched browsers. It is also exactly what an attack by the server would look like, so compare the new number before you send anything sensitive. If the warning goes and comes in again, the keys have changed once more, and the number has to be compared again. Messages of yours that were on their way or still waiting at that moment are marked as not sent and stay with you. They go to the new keys when you press TRY AGAIN, and not before.
 
 **"SENT WITH OTHER KEYS THAN THIS CONTACT WAS USING. ASK THEM IN PERSON IF THEY WROTE THIS":**
-Your browser compares the keys of every message with the ones your contact was using until then. There are three ordinary reasons for a difference. They have just signed in on another browser, and this is the first message from there. Or they wrote it in a browser they have left since, and it arrived after you had heard from the new one. Or you were away while they changed browsers, and you are scrolling up to what they wrote before. The newest page is opened first, so everything before the change comes late, and all of it is marked. A message that the server made up would look the same, and the app cannot tell them apart. Comparing safety numbers only answers the first case, because the number covers the keys your contact is using now. For the others, ask them.
+Your browser compares the keys of every message with the ones your contact was using until then. There are three ordinary reasons for a difference. They have just signed in on another browser, and this is the first message from there. Or they wrote it in a browser they have left since, and it arrived after you had heard from the new one. Or you were away while they changed browsers, and you opened the chat before the app had caught up. Its newest page is then opened first, so what they wrote before the change comes late, and all of it is marked. A message that the server made up would look the same, and the app cannot tell them apart. Comparing safety numbers only answers the first case, because the number covers the keys your contact is using now. For the others, ask them.
 
 **"YOU SIGNED IN ON ANOTHER BROWSER. RELOAD TO CHAT FROM THIS ONE":**
 An account is active in one browser, the one that loaded the chat last. This browser still has its own keys, but the server gives your contacts those of the other one, so an answer would go there. Reload the page to make this browser the active one again, then press TRY AGAIN on your message. The other browser will show the same notice when you next write from there.
@@ -492,7 +514,7 @@ An account is active in one browser, the one that loaded the chat last. This bro
 The backend container applies migrations every time it starts, before it accepts requests. After changing a model, write a migration with `just migration "what changed"` and apply it with `just migrate`. `just migration-check` tells you whether the models and the migrations disagree. If you need to start fresh, `just dev-reset` will give you a clean database.
 
 **Frontend WebSocket disconnects:**
-The WebSocket client has automatic reconnection built in, waiting 1 second at first and up to 30 seconds after repeated failures. If it never connects, look at the `/ws` request in the browser's network tab. A 403 means the page's origin is not the one in `RP_ORIGIN`. A 429 means that your address already has 20 connections open, which is the most the production nginx allows. A connection that opens and closes with code 4401 means the session has ended, and the app sends you to the login page. Messages you write while the connection is down wait in the tab and go out when it returns. If the tab closes first, they are shown as not sent, with a button to try again. The very first message to someone cannot wait, because it needs their keys from the server.
+The WebSocket client has automatic reconnection built in, waiting 1 second at first and up to 30 seconds after repeated failures. If it never connects, look at the `/ws` request in the browser's network tab. A 403 means the page's origin is not the one in `RP_ORIGIN`. A 429 means that your address already has 20 connections open, which is the most the production nginx allows. A connection that opens and closes with code 4401 means the session has ended, and the app sends you to the login page. One that closes with 1013 means that PostgreSQL or Redis is away, so the server cannot look the session up, and the app tries again. A message waits in the tab until the server has confirmed it. What you write while the connection is down, or what got lost together with it, goes out when it returns, and the server stores it only once. If the tab closes first, the message is shown as not sent, and can be sent again or discarded. The same goes for one from a sixth tab, because an account can have five connections. Such a tab says so once, tries again every 30 seconds, and is connected as soon as there is room. The same notice can appear with fewer tabs after your network has changed, because for up to 40 seconds the server still counts the connections that broke off. The very first message to someone cannot wait, because it needs their keys from the server.
 
 ## Related Projects
 

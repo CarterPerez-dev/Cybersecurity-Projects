@@ -12,12 +12,19 @@ export {
   isPlatformAuthenticatorAvailable,
   isWebAuthnSupported,
 } from './auth.service'
-export { startChat, stopChat } from './chat.service'
 export {
+  recoverFrom,
+  reportFailure,
+  startChat,
+  stopChat,
+} from './chat.service'
+export {
+  discardMessage,
   loadLatestMessages,
   loadOlderMessages,
+  retryFailedMessages,
   retryMessage,
   sendMessage,
 } from './message.service'
-export { openRoomWith } from './room.service'
+export { openRoomWith, UntrustedRoomError } from './room.service'
 export { resumeSession } from './session.service'

@@ -143,6 +143,7 @@ class Report(Base, UUIDMixin, TimestampMixin):
         ForeignKey("reports.id",
                    ondelete = "SET NULL"),
         default = None,
+        index = True,
     )
 
     triaged_at: Mapped[datetime | None] = mapped_column(
@@ -245,18 +246,4 @@ class Report(Base, UUIDMixin, TimestampMixin):
             ReportStatus.NEW,
             ReportStatus.TRIAGING,
             ReportStatus.NEEDS_MORE_INFO,
-        )
-
-    @property
-    def is_closed(self) -> bool:
-        """
-        Check if the company has decided about the report, the opposite of is_open
-        """
-        return self.status in (
-            ReportStatus.ACCEPTED,
-            ReportStatus.DUPLICATE,
-            ReportStatus.INFORMATIVE,
-            ReportStatus.NOT_APPLICABLE,
-            ReportStatus.RESOLVED,
-            ReportStatus.DISCLOSED,
         )

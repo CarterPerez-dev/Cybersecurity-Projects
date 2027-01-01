@@ -5,19 +5,30 @@
 // Frame around the pages behind the login: sidebar, header and content
 //
 // Every account can own programs, so everybody sees the section Company. The
-// section Admin is for admins. A new page needs a title in getPageTitle, or the
-// header calls it Dashboard. A page that crashes shows its error in the frame.
-// The error stays when another page is opened, because nothing resets it.
+// section Admin is for admins. The Shell is around every page behind the login, so
+// it loads the signed-in user as well and puts what has arrived into the store. A
+// name or a role that was changed somewhere else gets to all pages that way. It waits
+// until the page has an access token. A page with public data alone needs none, and a
+// reload in the middle of a refresh ends the session. A new page needs a title in
+// getPageTitle, or the header calls it Dashboard. PageLoading is shown until the file
+// of the first page has arrived, and PageError in place of a page that crashed or
+// whose file is gone. Its button reloads the document, because the router asks for
+// the file of a page only once.
+//
+// Key components:
+//   Shell - the frame with the menu
+//   PageLoading, PageError - what is shown where a page would be
 //
 // Connects to:
-//   routers.tsx - puts it around the pages
+//   routers.tsx - puts it around the pages, and shows the other two
 //   shell.ui.store.ts - knows if the sidebar is open or collapsed
-//   auth.store.ts - the user, and whether it is an admin
+//   auth.store.ts - the user, whether it is an admin, and the access token
+//   useUsers.ts - useCurrentUser loads the user
 //   useAuth.ts - useLogout, for the button in the sidebar
+//   load-error.tsx - says what went wrong with a page
 // ===================
 
-import { Suspense } from 'react'
-import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
+import { useEffect } from 'react'
 import {
   LuBuilding2,
   LuChartNetwork,
@@ -32,10 +43,17 @@ import {
   LuTarget,
   LuUsers,
 } from 'react-icons/lu'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { useLogout } from '@/api/hooks'
+import {
+  Link,
+  NavLink,
+  Outlet,
+  useLocation,
+  useRouteError,
+} from 'react-router-dom'
+import { useCurrentUser, useLogout } from '@/api/hooks'
 import { ROUTES } from '@/config'
-import { useIsAdmin, useUIStore, useUser } from '@/core/lib'
+import { useAuthStore, useIsAdmin, useUIStore, useUser } from '@/core/lib'
+import { LoadError } from './load-error'
 import styles from './shell.module.scss'
 
 const NAV_ITEMS = [
@@ -57,17 +75,17 @@ const ADMIN_NAV_ITEMS = [
   { path: ROUTES.ADMIN.REPORTS, label: 'Reports', icon: LuFileText },
 ]
 
-function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
-  const message = error instanceof Error ? error.message : String(error)
+export function PageError(): React.ReactElement {
   return (
-    <div className={styles.error}>
-      <h2>Something went wrong</h2>
-      <pre>{message}</pre>
-    </div>
+    <LoadError
+      subject="this page"
+      error={useRouteError()}
+      onRetry={() => window.location.reload()}
+    />
   )
 }
 
-function ShellLoading(): React.ReactElement {
+export function PageLoading(): React.ReactElement {
   return <div className={styles.loading}>Loading...</div>
 }
 
@@ -111,6 +129,13 @@ export function Shell(): React.ReactElement {
   const { mutate: logout } = useLogout()
   const isAdmin = useIsAdmin()
   const user = useUser()
+  const updateUser = useAuthStore((s) => s.updateUser)
+  const hasAccessToken = useAuthStore((s) => s.accessToken !== null)
+  const { data: loadedUser } = useCurrentUser(hasAccessToken)
+
+  useEffect(() => {
+    if (loadedUser) updateUser(loadedUser)
+  }, [loadedUser, updateUser])
 
   const pageTitle = getPageTitle(location.pathname, isAdmin)
   const avatarLetter =
@@ -229,11 +254,7 @@ export function Shell(): React.ReactElement {
         </header>
 
         <main className={styles.content}>
-          <ErrorBoundary FallbackComponent={ShellErrorFallback}>
-            <Suspense fallback={<ShellLoading />}>
-              <Outlet />
-            </Suspense>
-          </ErrorBoundary>
+          <Outlet />
         </main>
       </div>
     </div>

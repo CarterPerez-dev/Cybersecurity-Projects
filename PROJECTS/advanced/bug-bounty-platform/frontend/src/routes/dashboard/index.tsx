@@ -5,8 +5,8 @@
 // First page after the login: numbers, latest reports and shortcuts
 //
 // All of it is about reports that the user has sent. The ones to programs of
-// their own are in the inbox. If a request fails, the numbers are 0 and the
-// list says that there are no reports yet.
+// their own are in the inbox. If a request fails, its part of the page says so
+// and offers to try again, and the rest of the page stays usable.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
@@ -14,7 +14,8 @@
 //
 // Connects to:
 //   useReports.ts - useReportStats, and useMyReports for the latest five
-//   auth.store.ts - useUser has the name for the greeting
+//   auth.store.ts, money.ts - the name for the greeting, and formatMoney
+//   load-error.tsx - shown in place of a part that could not be loaded
 //   reports/[id]/index.tsx - opens when a report is clicked
 //   routers.tsx - loads the page for signed-in users
 // ===================
@@ -27,17 +28,9 @@ import {
   SEVERITY_LABELS,
 } from '@/api/types'
 import { ROUTES } from '@/config'
-import { useUser } from '@/core/lib'
+import { LoadError } from '@/core/app/load-error'
+import { formatMoney, useUser } from '@/core/lib'
 import styles from './dashboard.module.scss'
-
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
-}
 
 function formatDate(dateString: string): string {
   return new Intl.DateTimeFormat('en-US', {
@@ -47,17 +40,25 @@ function formatDate(dateString: string): string {
 }
 
 function StatsGrid(): React.ReactElement {
-  const { data: stats, isLoading } = useReportStats()
+  const { data: stats, error, refetch } = useReportStats()
 
-  if (isLoading) {
-    return <div className={styles.statsLoading}>Loading stats...</div>
+  if (!stats) {
+    return (
+      <div className={styles.statsMissing}>
+        {error ? (
+          <LoadError subject="stats" error={error} onRetry={refetch} />
+        ) : (
+          'Loading stats...'
+        )}
+      </div>
+    )
   }
 
   const statItems = [
-    { label: 'Total Reports', value: stats?.total_reports ?? 0 },
-    { label: 'Accepted', value: stats?.accepted_reports ?? 0 },
-    { label: 'Total Earned', value: formatCurrency(stats?.total_earned ?? 0) },
-    { label: 'Reputation', value: stats?.reputation_score ?? 0 },
+    { label: 'Total Reports', value: stats.total_reports },
+    { label: 'Accepted', value: stats.accepted_reports },
+    { label: 'Total Earned', value: formatMoney(stats.total_earned) },
+    { label: 'Reputation', value: stats.reputation_score },
   ]
 
   return (
@@ -73,13 +74,17 @@ function StatsGrid(): React.ReactElement {
 }
 
 function RecentReports(): React.ReactElement {
-  const { data, isLoading } = useMyReports(1, 5)
+  const { data, error, refetch } = useMyReports(1, 5)
 
-  if (isLoading) {
-    return <div className={styles.reportsLoading}>Loading reports...</div>
+  if (!data) {
+    return error ? (
+      <LoadError subject="reports" error={error} onRetry={refetch} />
+    ) : (
+      <div className={styles.reportsLoading}>Loading reports...</div>
+    )
   }
 
-  const reports = data?.items ?? []
+  const reports = data.items
 
   if (reports.length === 0) {
     return (

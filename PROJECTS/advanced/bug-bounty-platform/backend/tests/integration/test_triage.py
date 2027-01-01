@@ -10,6 +10,7 @@ changes a rule there has to change it here as well.
 Tests:
   Statuses follow the workflow, and a stage is stamped when first reached
   A duplicate links to an original report of the same program
+  A CVSS score is sent as a JSON number
   Bounties and points count for accepted, resolved and disclosed reports
   The statistics of a user and the user list for admins give the same score
   The researcher cannot triage their own report, strangers are not tried
@@ -189,6 +190,33 @@ async def test_other_fields_can_change_without_a_new_status(
     assert response.status_code == 200
     assert response.json()["cwe_id"] == "CWE-79"
     assert response.json()["disclosed_at"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("score", [0, 9.8, 10])
+async def test_score_is_a_number_for_whoever_reads_the_report(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    test_user: User,
+    owner: User,
+    program: Program,
+    score: float,
+):
+    """
+    The database stores a decimal, which JSON would show as text without a rule for it
+    """
+    report = await ReportFactory.create(db_session, program, test_user)
+
+    await triage(client, owner, report.id, cvss_score = score)
+    detail = await client.get(
+        f"{URL_REPORTS}/{report.id}",
+        headers = bearer(test_user),
+    )
+    listed = await client.get(URL_REPORTS, headers = bearer(test_user))
+
+    scores = [detail.json()["cvss_score"], listed.json()["items"][0]["cvss_score"]]
+    assert scores == [score, score]
+    assert {type(value) for value in scores} == {float}
 
 
 @pytest.mark.asyncio

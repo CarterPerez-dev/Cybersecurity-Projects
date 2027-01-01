@@ -31,7 +31,6 @@ from app.config import (
     AAGUID_MAX_LENGTH,
     ATTESTATION_TYPE_MAX_LENGTH,
     CREDENTIAL_ID_MAX_LENGTH,
-    DISPLAY_NAME_MAX_LENGTH,
     PUBLIC_KEY_MAX_LENGTH,
     TRANSPORT_MAX_LENGTH,
 )
@@ -69,10 +68,6 @@ class Credential(BaseDBModel, table = True):
     user_id: UUID = Field(foreign_key = "users.id", nullable = False, index = True)
     user: "User" = Relationship(back_populates = "credentials")
 
-    device_name: str | None = Field(
-        default = None,
-        max_length = DISPLAY_NAME_MAX_LENGTH
-    )
     last_used_at: datetime | None = Field(
         default = None,
         sa_type = DateTime(timezone = True),

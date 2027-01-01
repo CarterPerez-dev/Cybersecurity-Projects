@@ -10,7 +10,7 @@ the new one, or end in a ConflictError that says to try again.
 
 Tests:
   Sign-ups, slugs, deletions and deadlocks end in a conflict, bugs do not
-  Reward tiers, triage and edits wait for the first one to finish
+  Reward tiers, assets, triage and edits wait for the first one to finish
   Two reports cannot duplicate, and two admins cannot demote each other
 
 Connects to:
@@ -34,19 +34,27 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from admin.schemas import AdminReportUpdate
 from admin.service import AdminService
-from config import ReportStatus, Severity, UserRole
+from config import PROGRAM_ASSETS_MAX, ReportStatus, Severity, UserRole
 from conftest import ProgramFactory, ReportFactory, UserFactory
 from core.database import sessionmanager
 from core.exceptions import (
     ConflictError,
     InvalidStatusTransition,
     NotAnOriginalReport,
+    ReportClosed,
     ReportNotFound,
+    TooManyAssets,
 )
 from factory import create_app
+from program.Asset import Asset
 from program.Program import Program
 from program.repository import ProgramRepository
-from program.schemas import ProgramCreate, ProgramUpdate, RewardTierCreate
+from program.schemas import (
+    AssetCreate,
+    ProgramCreate,
+    ProgramUpdate,
+    RewardTierCreate,
+)
 from program.service import ProgramService
 from report.Report import Report
 from report.schemas import ReportCreate, ReportTriageUpdate, ReportUpdate
@@ -317,6 +325,38 @@ async def test_last_of_two_simultaneous_reward_saves_wins(
 
 
 @pytest.mark.asyncio
+async def test_two_simultaneous_assets_do_not_both_get_the_last_place(
+    owner: User,
+    program: Program,
+    connection: AsyncConnection,
+):
+    """
+    The second one waits until the first one is counted
+    """
+    async def fill_all_places_but_one(session: AsyncSession) -> None:
+        session.add_all(
+            Asset(program_id = program.id,
+                  identifier = f"{number}.example.com")
+            for number in range(PROGRAM_ASSETS_MAX - 1)
+        )
+
+    def add(identifier: str) -> Operation:
+        data = AssetCreate(identifier = identifier)
+        return lambda session: ProgramService(session).add_asset(
+            owner,
+            program.id,
+            data,)
+
+    await run(fill_all_places_but_one)
+
+    with pytest.raises(TooManyAssets):
+        await overlap(add("first.example"), add("second.example"), connection)
+
+    stored = await connection.scalar(text("SELECT count(*) FROM assets"))
+    assert stored == PROGRAM_ASSETS_MAX
+
+
+@pytest.mark.asyncio
 async def test_second_of_two_simultaneous_triage_steps_follows_the_first(
     owner: User,
     submit: Callable[...,
@@ -357,7 +397,7 @@ async def test_report_that_is_being_closed_cannot_be_edited(
     report = await submit(ReportStatus.TRIAGING)
     change = ReportUpdate(title = "Something else")
 
-    with pytest.raises(ReportNotFound):
+    with pytest.raises(ReportClosed):
         await overlap(
             triage(owner,
                    report,

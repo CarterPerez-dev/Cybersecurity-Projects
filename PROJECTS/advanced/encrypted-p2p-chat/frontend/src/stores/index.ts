@@ -7,6 +7,7 @@
 export * from './auth.store'
 export * from './messages.store'
 export * from './presence.store'
+export * from './room-list.store'
 export * from './rooms.store'
 export * from './settings.store'
 export * from './typing.store'

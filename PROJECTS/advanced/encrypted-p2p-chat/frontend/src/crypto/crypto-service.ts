@@ -4,11 +4,18 @@
 //
 // Encrypts and opens messages, and looks after the keys of an account
 //
-// The rest of the app asks this service and never touches a private key. There
-// can be several sessions with one contact, and answers go out with the one
-// that the contact is using. An opened message is saved together with its
-// session, and it is marked if it came with other keys than the contact was
-// using. When a contact gets new keys, every open tab is told.
+// The rest of the app asks this service and never touches a private key. There can
+// be several sessions with one contact, and answers go out with the one that the
+// contact is using. An opened message is saved together with its session. When a
+// contact gets new keys, every open tab is told.
+//
+// Nothing is encrypted for keys that somebody could not know about when they pressed
+// send. So sealFor() is called at that moment, and returns a function that encrypts
+// for the keys of then and for no others. Only one message at a time asks the server
+// for missing keys. If that fails, everything that was waiting by then fails with it.
+//
+// A signed prekey is kept for 30 days after the server got the next one, and a
+// session that the contact has not answered for 30 days is replaced.
 //
 // Key exports:
 //   cryptoService - The instance that the app shares
@@ -26,11 +33,12 @@ import type {
   FullMessageHeader,
   IdentityKeyPair,
   Message,
-  OutgoingCiphertext,
   PeerRecord,
   PeerSession,
   Person,
+  PublicIdentity,
   PublishedKeys,
+  Seal,
   SignedPreKey,
   WireMessage,
   X3DHHeader,
@@ -94,10 +102,23 @@ interface OpenedMessage {
   answered: X3DHHeader | null
 }
 
+interface Failure {
+  reason: unknown
+}
+
+type Meeting = (
+  account: Account,
+  olderSessions?: PeerSession[]
+) => Promise<PeerRecord>
+
 type IdentityChangeListener = (peerId: string) => void
 
 function mostRecent(sessions: PeerSession[]): PeerSession[] {
   return sessions.slice(0, MAX_SESSIONS_PER_PEER)
+}
+
+function endOfRetention(): number {
+  return Date.now() - SIGNED_PREKEY_RETENTION_DAYS * MS_PER_DAY
 }
 
 class CryptoService {
@@ -105,6 +126,7 @@ class CryptoService {
   private account: Promise<Account> | null = null
   private otherTabs: BroadcastChannel | null = null
   private identityChanged: IdentityChangeListener = () => undefined
+  private readonly failures = new Map<string, Failure>()
 
   onIdentityChange(listener: IdentityChangeListener): void {
     this.identityChanged = listener
@@ -143,39 +165,50 @@ class CryptoService {
     await eraseAccount(userId)
   }
 
-  async encrypt(to: Person, text: string): Promise<OutgoingCiphertext> {
-    const account = await this.requireAccount()
+  sealFor(to: Person): Seal {
+    const meet = this.meetingWith(to)
+    const record = getPeer(to.user_id)
+    record.catch(() => undefined)
+    let keys: PublicIdentity | undefined
 
-    return await this.exclusively(account, to.user_id, async () => {
-      const peer =
-        (await getPeer(to.user_id)) ?? (await this.meetPeer(account, to))
-      const [session, ...older] = peer.sessions
-      const ratchet = await deserializeRatchetState(session.ratchet)
-      const { ciphertext, nonce, header } = await encryptMessage(
-        ratchet,
-        new TextEncoder().encode(text)
-      )
+    return async (text) => {
+      const account = await this.requireAccount()
+      keys ??= (await record)?.sessions[0]
 
-      await savePeer({
-        ...peer,
-        sessions: [
-          { ...session, ratchet: await serializeRatchetState(ratchet) },
-          ...older,
-        ],
+      return await this.exclusively(account, to.user_id, async () => {
+        const peer = await this.reachablePeer(account, to.user_id, meet)
+        const [session, ...older] = peer.sessions
+        keys ??= session
+        if (!isSameIdentity(keys, session)) return null
+
+        const ratchet = await deserializeRatchetState(session.ratchet)
+        const { ciphertext, nonce, header } = await encryptMessage(
+          ratchet,
+          new TextEncoder().encode(text)
+        )
+
+        await savePeer({
+          ...peer,
+          sessions: [
+            { ...session, ratchet: await serializeRatchetState(ratchet) },
+            ...older,
+          ],
+        })
+
+        const fullHeader: FullMessageHeader = {
+          ratchet: header,
+          x3dh: session.handshake ?? undefined,
+        }
+        return {
+          ciphertext: bytesToBase64(ciphertext),
+          nonce: bytesToBase64(nonce),
+          header: JSON.stringify(fullHeader),
+          sender_identity: account.identity.x25519_public,
+          recipient_id: to.user_id,
+          recipient_identity: session.identity_key,
+        }
       })
-
-      const fullHeader: FullMessageHeader = {
-        ratchet: header,
-        x3dh: session.handshake ?? undefined,
-      }
-      return {
-        ciphertext: bytesToBase64(ciphertext),
-        nonce: bytesToBase64(nonce),
-        header: JSON.stringify(fullHeader),
-        sender_identity: account.identity.x25519_public,
-        recipient_identity: session.identity_key,
-      }
-    })
+    }
   }
 
   async open(sealed: Message, wire: WireMessage): Promise<Message> {
@@ -209,8 +242,8 @@ class CryptoService {
           peer !== null && !isSameIdentity(peer.sessions[0], opened.session),
       }
 
-      await storeReceivedMessage(message, updated, opened.answered)
       this.reportIdentityChange(peer, updated)
+      await storeReceivedMessage(message, updated, opened.answered)
       return message
     })
   }
@@ -252,15 +285,16 @@ class CryptoService {
   }
 
   async renewSession(peer: Person, refusedIdentity: string): Promise<void> {
+    const meet = this.meetingWith(peer)
     const account = await this.requireAccount()
 
     await this.exclusively(account, peer.user_id, async () => {
       const previous = await getPeer(peer.user_id)
       if (previous?.sessions[0].identity_key !== refusedIdentity) return
 
-      const renewed = await this.meetPeer(account, peer, previous.sessions)
-      await savePeer(renewed)
+      const renewed = await meet(account, previous.sessions)
       this.reportIdentityChange(previous, renewed)
+      await savePeer(renewed)
     })
   }
 
@@ -283,6 +317,20 @@ class CryptoService {
       if (published.identity_key === account.identity.x25519_public) {
         await this.publishKeys(account.identity, published)
       }
+    })
+  }
+
+  async forgetOldPreKeys(): Promise<void> {
+    const account = await this.requireAccount()
+
+    await this.exclusively(account, 'account', async () => {
+      const longAgo = new Date(endOfRetention()).toISOString()
+      const preKeys = await getSignedPreKeys()
+      await deleteSignedPreKeys(
+        preKeys.filter(
+          ({ replaced_at }) => replaced_at !== undefined && replaced_at < longAgo
+        )
+      )
     })
   }
 
@@ -319,20 +367,23 @@ class CryptoService {
   private async currentSignedPreKey(
     identity: IdentityKeyPair
   ): Promise<SignedPreKey> {
-    const preKeys = await getSignedPreKeys()
-    const retiredBefore = new Date(
-      Date.now() - SIGNED_PREKEY_RETENTION_DAYS * MS_PER_DAY
-    ).toISOString()
-    await deleteSignedPreKeys(
-      preKeys.filter(({ expires_at }) => expires_at < retiredBefore)
-    )
-
-    if (preKeys.length > 0 && preKeys[0].expires_at > new Date().toISOString()) {
-      return preKeys[0]
+    const [newest] = await getSignedPreKeys()
+    if (newest !== undefined && newest.expires_at > new Date().toISOString()) {
+      return newest
     }
     const fresh = await generateSignedPreKey(identity.ed25519_private)
     await saveSignedPreKey(fresh)
     return fresh
+  }
+
+  private async datePreKeysReplacedBy(published: SignedPreKey): Promise<void> {
+    const replaced_at = new Date().toISOString()
+    for (const preKey of await getSignedPreKeys()) {
+      const isHandedOut = preKey.public_key === published.public_key
+      if (!isHandedOut && preKey.replaced_at === undefined) {
+        await saveSignedPreKey({ ...preKey, replaced_at })
+      }
+    }
   }
 
   private async publishKeys(
@@ -349,13 +400,16 @@ class CryptoService {
     let current = published
     if (
       current.identity_key !== upload.identity_key ||
-      current.signed_prekey !== upload.signed_prekey
+      current.identity_key_ed25519 !== upload.identity_key_ed25519 ||
+      current.signed_prekey !== upload.signed_prekey ||
+      current.signed_prekey_signature !== upload.signed_prekey_signature
     ) {
       current = await api.encryption.uploadKeys({
         ...upload,
         one_time_prekeys: [],
       })
     }
+    await this.datePreKeysReplacedBy(signedPreKey)
 
     if (current.one_time_prekeys_left < MIN_ONE_TIME_PREKEY_COUNT) {
       const fresh = await generateOneTimePreKeys(
@@ -366,6 +420,38 @@ class CryptoService {
         ...upload,
         one_time_prekeys: fresh.map(({ public_key }) => public_key),
       })
+    }
+  }
+
+  private async reachablePeer(
+    account: Account,
+    peerId: string,
+    meet: Meeting
+  ): Promise<PeerRecord> {
+    const known = await getPeer(peerId)
+    if (known === null) return await meet(account)
+
+    const isUnanswered = known.sessions[0].handshake !== null
+    if (!isUnanswered || known.identity_seen_at > endOfRetention()) return known
+
+    const renewed = await meet(account, known.sessions)
+    return isSameIdentity(renewed.sessions[0], known.sessions[0])
+      ? renewed
+      : known
+  }
+
+  private meetingWith(peer: Person): Meeting {
+    const knownFailure = this.failures.get(peer.user_id)
+
+    return async (account, olderSessions) => {
+      const failure = this.failures.get(peer.user_id)
+      if (failure !== undefined && failure !== knownFailure) throw failure.reason
+      try {
+        return await this.meetPeer(account, peer, olderSessions)
+      } catch (reason) {
+        this.failures.set(peer.user_id, { reason })
+        throw reason
+      }
     }
   }
 

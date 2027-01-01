@@ -5,21 +5,26 @@
 // Admin page that lists all programs and can edit or delete each of them
 //
 // Only the status and the visibility can be edited here, the rest is up to the
-// company. Saving sends both, also the one that was not changed. The reports to
-// a program are deleted together with it.
+// company. Saving sends the one that was changed, so the other stays as the
+// company has set it in the meantime. If the answer is lost, the next save sends it
+// again, because nobody knows if it is stored. The reports to a program are deleted
+// together with it.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
+//   EditProgram, DeleteProgram - the dialogs, each with its own mutation
 //
 // Connects to:
 //   useAdmin.ts - loads the list page by page and sends the changes
+//   changed.fields.ts - finds the fields that a save has to send
 //   admin.types.ts - AdminProgramResponse, one row with its company
-//   program.types.ts - STATUS_LABELS for the filter, the table and the form
+//   program.types.ts - STATUS_LABELS and VISIBILITY_LABELS
+//   modal.tsx, load-error.tsx - the frame of a dialog, and a list that is missing
 //   routers.tsx - loads the page for admins
 // ===================
 
 import { useState } from 'react'
-import { LuPencil, LuTrash2, LuX } from 'react-icons/lu'
+import { LuPencil, LuTrash2 } from 'react-icons/lu'
 import {
   useAdminDeleteProgram,
   useAdminPrograms,
@@ -28,10 +33,14 @@ import {
 import {
   type AdminProgramResponse,
   type ProgramStatus,
-  ProgramVisibility,
+  type ProgramVisibility,
   STATUS_LABELS,
+  VISIBILITY_LABELS,
 } from '@/api/types'
 import { PAGINATION } from '@/config'
+import { LoadError } from '@/core/app/load-error'
+import { Modal } from '@/core/app/modal'
+import { changedFields, useKnownFields } from '@/core/lib'
 import styles from './programs.module.scss'
 
 type ModalState =
@@ -39,36 +48,127 @@ type ModalState =
   | { type: 'edit'; program: AdminProgramResponse }
   | { type: 'delete'; program: AdminProgramResponse }
 
+interface ProgramDialogProps {
+  program: AdminProgramResponse
+  onClose: () => void
+}
+
+function EditProgram({
+  program,
+  onClose,
+}: ProgramDialogProps): React.ReactElement {
+  const updateProgram = useAdminUpdateProgram()
+  const { known, forgetUnlessRefused } = useKnownFields(program)
+
+  const handleUpdate = (formData: FormData): void => {
+    const edited = {
+      status: formData.get('status') as ProgramStatus,
+      visibility: formData.get('visibility') as ProgramVisibility,
+    }
+
+    const data = changedFields(edited, known)
+    updateProgram.mutate(
+      { id: program.id, data },
+      { onSuccess: onClose, onError: forgetUnlessRefused(data) }
+    )
+  }
+
+  return (
+    <Modal
+      title="Edit Program"
+      submitLabel="Save"
+      pendingLabel="Saving..."
+      isPending={updateProgram.isPending}
+      onSubmit={handleUpdate}
+      onClose={onClose}
+    >
+      <div className={styles.programLabel}>
+        {program.name}
+        <span className={styles.programSubLabel}>
+          by {program.company_name ?? program.company_email}
+        </span>
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editStatus">
+          Status
+        </label>
+        <select
+          id="editStatus"
+          name="status"
+          className={styles.select}
+          defaultValue={program.status}
+        >
+          {Object.entries(STATUS_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor="editVisibility">
+          Visibility
+        </label>
+        <select
+          id="editVisibility"
+          name="visibility"
+          className={styles.select}
+          defaultValue={program.visibility}
+        >
+          {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+    </Modal>
+  )
+}
+
+function DeleteProgram({
+  program,
+  onClose,
+}: ProgramDialogProps): React.ReactElement {
+  const deleteProgram = useAdminDeleteProgram()
+
+  return (
+    <Modal
+      title="Delete Program"
+      submitLabel="Delete"
+      pendingLabel="Deleting..."
+      isPending={deleteProgram.isPending}
+      isDeletion
+      onSubmit={() => deleteProgram.mutate(program.id, { onSuccess: onClose })}
+      onClose={onClose}
+    >
+      <p className={styles.deleteText}>
+        Are you sure you want to delete{' '}
+        <span className={styles.deleteName}>{program.name}</span>? This will
+        permanently remove the program and all associated data.
+      </p>
+    </Modal>
+  )
+}
+
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [modal, setModal] = useState<ModalState>({ type: 'closed' })
 
-  const { data, isLoading, error } = useAdminPrograms({
+  const { data, error, refetch } = useAdminPrograms({
     page,
     size: PAGINATION.DEFAULT_SIZE,
     status: statusFilter || undefined,
   })
-  const updateProgram = useAdminUpdateProgram()
-  const deleteProgram = useAdminDeleteProgram()
 
-  const handleUpdate = (programId: string, formData: FormData): void => {
-    const status = formData.get('status') as ProgramStatus
-    const visibility = formData.get('visibility') as ProgramVisibility
+  const closeModal = (): void => setModal({ type: 'closed' })
 
-    updateProgram.mutate(
-      { id: programId, data: { status, visibility } },
-      { onSuccess: () => setModal({ type: 'closed' }) }
-    )
-  }
-
-  const handleDelete = (programId: string): void => {
-    deleteProgram.mutate(programId, {
-      onSuccess: () => setModal({ type: 'closed' }),
-    })
-  }
-
-  const totalPages = data ? Math.ceil(data.total / PAGINATION.DEFAULT_SIZE) : 0
+  const totalPages = Math.max(
+    Math.ceil((data?.total ?? 0) / PAGINATION.DEFAULT_SIZE),
+    PAGINATION.DEFAULT_PAGE
+  )
+  if (data && page > totalPages) setPage(totalPages)
 
   return (
     <div className={styles.page}>
@@ -102,13 +202,14 @@ export function Component(): React.ReactElement {
         </div>
 
         <div className={styles.tableBody}>
-          {isLoading && <div className={styles.loading}>Loading...</div>}
+          {!data &&
+            (error ? (
+              <LoadError subject="programs" error={error} onRetry={refetch} />
+            ) : (
+              <div className={styles.loading}>Loading...</div>
+            ))}
 
-          {error && !data && (
-            <div className={styles.error}>Failed to load programs</div>
-          )}
-
-          {!isLoading && data?.items.length === 0 && (
+          {data?.items.length === 0 && (
             <div className={styles.empty}>No programs found</div>
           )}
 
@@ -136,7 +237,9 @@ export function Component(): React.ReactElement {
                 </span>
               </div>
               <div className={styles.tableCell} data-label="Visibility">
-                <span className={styles.visibility}>{program.visibility}</span>
+                <span className={styles.visibility}>
+                  {VISIBILITY_LABELS[program.visibility]}
+                </span>
               </div>
               <div className={styles.tableCell} data-label="Reports">
                 <span className={styles.reportCount}>{program.report_count}</span>
@@ -191,139 +294,18 @@ export function Component(): React.ReactElement {
       </div>
 
       {modal.type === 'edit' && (
-        <div className={styles.modal}>
-          <button
-            type="button"
-            className={styles.modalOverlay}
-            onClick={() => setModal({ type: 'closed' })}
-            onKeyDown={(e) => e.key === 'Escape' && setModal({ type: 'closed' })}
-            aria-label="Close modal"
-          />
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Edit Program</h2>
-              <button
-                type="button"
-                className={styles.modalClose}
-                onClick={() => setModal({ type: 'closed' })}
-              >
-                <LuX />
-              </button>
-            </div>
-            <form
-              className={styles.form}
-              onSubmit={(e) => {
-                e.preventDefault()
-                handleUpdate(modal.program.id, new FormData(e.currentTarget))
-              }}
-            >
-              <div className={styles.programLabel}>
-                {modal.program.name}
-                <span className={styles.programSubLabel}>
-                  by {modal.program.company_name ?? modal.program.company_email}
-                </span>
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editStatus">
-                  Status
-                </label>
-                <select
-                  id="editStatus"
-                  name="status"
-                  className={styles.select}
-                  defaultValue={modal.program.status}
-                >
-                  {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="editVisibility">
-                  Visibility
-                </label>
-                <select
-                  id="editVisibility"
-                  name="visibility"
-                  className={styles.select}
-                  defaultValue={modal.program.visibility}
-                >
-                  <option value={ProgramVisibility.PUBLIC}>Public</option>
-                  <option value={ProgramVisibility.PRIVATE}>Private</option>
-                  <option value={ProgramVisibility.INVITE_ONLY}>
-                    Invite Only
-                  </option>
-                </select>
-              </div>
-              <div className={styles.formActions}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  onClick={() => setModal({ type: 'closed' })}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className={styles.submitBtn}
-                  disabled={updateProgram.isPending}
-                >
-                  {updateProgram.isPending ? 'Saving...' : 'Save'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <EditProgram
+          key={modal.program.id}
+          program={modal.program}
+          onClose={closeModal}
+        />
       )}
-
       {modal.type === 'delete' && (
-        <div className={styles.modal}>
-          <button
-            type="button"
-            className={styles.modalOverlay}
-            onClick={() => setModal({ type: 'closed' })}
-            onKeyDown={(e) => e.key === 'Escape' && setModal({ type: 'closed' })}
-            aria-label="Close modal"
-          />
-          <div className={styles.modalContent}>
-            <div className={styles.modalHeader}>
-              <h2 className={styles.modalTitle}>Delete Program</h2>
-              <button
-                type="button"
-                className={styles.modalClose}
-                onClick={() => setModal({ type: 'closed' })}
-              >
-                <LuX />
-              </button>
-            </div>
-            <div className={styles.deleteConfirm}>
-              <p className={styles.deleteText}>
-                Are you sure you want to delete{' '}
-                <span className={styles.deleteName}>{modal.program.name}</span>?
-                This will permanently remove the program and all associated data.
-              </p>
-              <div className={styles.formActions}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  onClick={() => setModal({ type: 'closed' })}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className={styles.deleteBtn}
-                  onClick={() => handleDelete(modal.program.id)}
-                  disabled={deleteProgram.isPending}
-                >
-                  {deleteProgram.isPending ? 'Deleting...' : 'Delete'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <DeleteProgram
+          key={modal.program.id}
+          program={modal.program}
+          onClose={closeModal}
+        />
       )}
     </div>
   )

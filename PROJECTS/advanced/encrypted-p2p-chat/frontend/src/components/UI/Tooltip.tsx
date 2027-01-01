@@ -63,6 +63,7 @@ export function Tooltip(props: TooltipProps): JSX.Element {
   })
 
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: it only watches the element that it wraps
     <span
       class="relative inline-block"
       role="presentation"

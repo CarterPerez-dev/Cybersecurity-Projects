@@ -5,11 +5,10 @@ test_input_validation.py
 Tests for input that the API refuses with a 422
 
 Each request has a value that the app can read and has no use for, such as
-page 10**20, NaN as a password or null as a name. LIST_URLS is kept by
-hand, so a new route with page numbers has to be added there.
+NaN as a password or null as a name. Page numbers without an end are in
+test_pagination.py.
 
 Tests:
-  Page numbers end where a PostgreSQL integer ends
   The answer names the broken rule and does not repeat a password
   Slugs that no program can have are refused, and so is the name of a route
   null clears a field only if the field can be empty
@@ -24,7 +23,6 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import UserRole
 from conftest import ProgramFactory, ReportFactory, UserFactory, bearer
 from program.Program import Program
 from program.routes import router as program_router
@@ -35,20 +33,6 @@ from user.User import User
 URL_USERS = "/v1/users"
 URL_PROGRAMS = "/v1/programs"
 URL_REPORTS = "/v1/reports"
-
-PASSWORD = "ValidPass123"
-
-LIST_URLS = [
-    "/v1/programs",
-    "/v1/programs/mine",
-    "/v1/reports",
-    "/v1/reports/inbox",
-    "/v1/reports/program/{program_id}",
-    "/v1/reports/{report_id}/comments",
-    "/v1/admin/programs",
-    "/v1/admin/reports",
-    "/v1/admin/users",
-]
 
 NOT_JSON = ["NaN", "Infinity", "-Infinity", "1e400", r'"\ud800"']
 
@@ -79,34 +63,6 @@ async def report(
     Open report by the standard test user
     """
     return await ReportFactory.create(db_session, program, test_user)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("url", LIST_URLS)
-async def test_page_number_has_an_end(
-    client: AsyncClient,
-    db_session: AsyncSession,
-    test_user: User,
-    url: str,
-):
-    """
-    Pages after the last one are empty, up to a number the database can still skip to
-    """
-    admin = await UserFactory.create(db_session, role = UserRole.ADMIN)
-    program = await ProgramFactory.create(db_session, admin)
-    report = await ReportFactory.create(db_session, program, test_user)
-    url = url.format(program_id = program.id, report_id = report.id)
-
-    answers = {}
-    for page in (2**31 - 1, 2**31, 10**18, 10**20):
-        response = await client.get(
-            url,
-            headers = bearer(admin),
-            params = {"page": page},
-        )
-        answers[page] = response.status_code
-
-    assert answers == {2**31 - 1: 200, 2**31: 422, 10**18: 422, 10**20: 422}
 
 
 @pytest.mark.asyncio

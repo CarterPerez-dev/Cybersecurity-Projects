@@ -14,6 +14,7 @@ Key exports:
 
 Connects to:
   repository.py - queries for reports and comments
+  program/service.py - require_visible and require_owner
   program/repository.py - loads and locks the program of a report
   exceptions.py - the errors that a refused request gets
   dependencies.py - creates the service for a route
@@ -31,11 +32,14 @@ from core.exceptions import (
     NotProgramOwner,
     NotReportOwner,
     ProgramNotActive,
-    ProgramNotFound,
+    ReportClosed,
     ReportNotFound,
 )
+from program.Program import Program
 from program.repository import ProgramRepository
+from program.service import require_owner, require_visible
 from user.User import User
+from .Report import Report
 from .schemas import (
     CommentCreate,
     CommentListResponse,
@@ -62,6 +66,25 @@ class ReportService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
+    async def require_side(
+        self,
+        user: User,
+        report: Report | None,
+        report_id: UUID,
+    ) -> tuple[Report,
+               Program]:
+        """
+        Return the report with its program if the user has sent it or owns the program
+        """
+        if report is not None:
+            program = await ProgramRepository.get_by_id(self.session, report.program_id)
+            if program is not None and user.id in (
+                    report.researcher_id,
+                    program.company_id,
+            ):
+                return report, program
+        raise ReportNotFound(str(report_id))
+
     async def submit_report(
         self,
         user: User,
@@ -70,13 +93,12 @@ class ReportService:
         """
         Submit a new vulnerability report
         """
-        program = await ProgramRepository.get_by_id(
-            self.session,
-            report_data.program_id
+        program = require_visible(
+            await ProgramRepository.get_by_id(self.session,
+                                              report_data.program_id),
+            user,
+            str(report_data.program_id),
         )
-        if not program or not program.is_visible_to(user):
-            raise ProgramNotFound(str(report_data.program_id))
-
         if not program.is_active:
             raise ProgramNotActive()
 
@@ -103,18 +125,11 @@ class ReportService:
         """
         Get report by ID with details
         """
-        report = await ReportRepository.get_by_id_with_details(self.session, report_id)
-        if not report:
-            raise ReportNotFound(str(report_id))
-
-        program = await ProgramRepository.get_by_id(self.session, report.program_id)
-
-        is_researcher = report.researcher_id == user.id
-        is_program_owner = program and program.company_id == user.id
-
-        if not is_researcher and not is_program_owner:
-            raise ReportNotFound(str(report_id))
-
+        report, _ = await self.require_side(
+            user,
+            await ReportRepository.get_by_id_with_details(self.session, report_id),
+            report_id,
+        )
         return ReportDetailResponse.model_validate(report)
 
     async def list_my_reports(
@@ -152,12 +167,12 @@ class ReportService:
         """
         List reports for a program (program owner only)
         """
-        program = await ProgramRepository.get_by_id(self.session, program_id)
-        if not program:
-            raise ProgramNotFound(str(program_id))
-
-        if program.company_id != user.id:
-            raise NotProgramOwner()
+        require_owner(
+            await ProgramRepository.get_by_id(self.session,
+                                              program_id),
+            user,
+            program_id,
+        )
 
         skip = (page - 1) * size
         reports = await ReportRepository.get_by_program(
@@ -212,15 +227,16 @@ class ReportService:
         """
         Update report (researcher only, only if still open)
         """
-        report = await ReportRepository.lock(self.session, report_id)
-        if not report:
-            raise ReportNotFound(str(report_id))
-
+        report, _ = await self.require_side(
+            user,
+            await ReportRepository.lock(self.session, report_id),
+            report_id,
+        )
         if report.researcher_id != user.id:
             raise NotReportOwner()
 
         if not report.is_open:
-            raise ReportNotFound(str(report_id))
+            raise ReportClosed()
 
         update_dict = report_data.model_dump(exclude_unset = True)
         updated = await ReportRepository.update(
@@ -242,15 +258,12 @@ class ReportService:
         The program is locked too, because a rule about duplicates concerns two of its
         reports. Lock it first, a deletion takes the program before its reports as well
         """
-        report = await ReportRepository.get_by_id(self.session, report_id)
-        if not report:
-            raise ReportNotFound(str(report_id))
+        found = await ReportRepository.get_by_id(self.session, report_id)
+        if found is not None:
+            await ProgramRepository.lock(self.session, found.program_id)
+            found = await ReportRepository.lock(self.session, report_id)
 
-        program = await ProgramRepository.lock(self.session, report.program_id)
-        report = await ReportRepository.lock(self.session, report_id)
-        if not program or not report:
-            raise ReportNotFound(str(report_id))
-
+        report, program = await self.require_side(user, found, report_id)
         if program.company_id != user.id:
             raise NotProgramOwner()
 
@@ -286,27 +299,18 @@ class ReportService:
         """
         Add comment to a report
         """
-        report = await ReportRepository.get_by_id(self.session, report_id)
-        if not report:
-            raise ReportNotFound(str(report_id))
-
-        program = await ProgramRepository.get_by_id(self.session, report.program_id)
-
-        is_researcher = report.researcher_id == user.id
-        is_program_owner = program and program.company_id == user.id
-
-        if not is_researcher and not is_program_owner:
-            raise ReportNotFound(str(report_id))
-
-        if comment_data.is_internal and not is_program_owner:
-            comment_data.is_internal = False
+        _, program = await self.require_side(
+            user,
+            await ReportRepository.get_by_id(self.session, report_id),
+            report_id,
+        )
 
         comment = await CommentRepository.create(
             self.session,
             report_id = report_id,
             author_id = user.id,
             content = comment_data.content,
-            is_internal = comment_data.is_internal,
+            is_internal = comment_data.is_internal and program.company_id == user.id,
         )
         return CommentResponse.model_validate(comment)
 
@@ -319,17 +323,12 @@ class ReportService:
         """
         List comments for a report, newest first
         """
-        report = await ReportRepository.get_by_id(self.session, report_id)
-        if not report:
-            raise ReportNotFound(str(report_id))
-
-        program = await ProgramRepository.get_by_id(self.session, report.program_id)
-
-        is_researcher = report.researcher_id == user.id
-        is_program_owner = bool(program and program.company_id == user.id)
-
-        if not is_researcher and not is_program_owner:
-            raise ReportNotFound(str(report_id))
+        _, program = await self.require_side(
+            user,
+            await ReportRepository.get_by_id(self.session, report_id),
+            report_id,
+        )
+        is_program_owner = program.company_id == user.id
 
         comments = await CommentRepository.get_by_report(
             self.session,

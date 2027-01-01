@@ -35,6 +35,8 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """
     Process environment of a production container with nothing optional set
     """
+    for name in Settings.model_fields.keys() - {"DATABASE_URL"}:
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("SECRET_KEY", secrets.token_hex(32))
     return monkeypatch

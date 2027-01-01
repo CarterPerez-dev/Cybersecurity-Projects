@@ -6,19 +6,22 @@ Builds the FastAPI application
 
 create_app puts together CORS, correlation IDs, the default rate limit,
 the handlers that turn errors into JSON, and the routers of all modules.
-Logging and the database engines are set up when the app starts. The
-paths of the modules begin with /v1, because nginx takes /api off before
-it passes a request on.
+Every error has the shape of ErrorDetail, whoever raised it. Only a
+malformed request gets a list, with one entry for each field. Logging and
+the database engine are set up when the app starts. The paths of the
+modules begin with /v1, because nginx takes /api off before it passes a
+request on.
 
 Connects to:
   __main__.py - calls create_app for the server
   correlation.py, rate_limit.py - middleware, and the limit for every route
   exceptions.py - answers a BaseAppException with its status and message
+  error_schemas.py - documents the shape that error_response builds
   database.py, logging.py - set up in lifespan
   health_routes.py, routes.py of each module - the routers
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
 from fastapi import (
@@ -30,12 +33,13 @@ from fastapi import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from starlette.exceptions import HTTPException
 
 from config import (
     settings,
     API_PREFIX,
+    CORRELATION_ID_HEADER,
     PYDANTIC_MESSAGE_PREFIX,
 )
 from core.database import sessionmanager
@@ -95,6 +99,26 @@ OPENAPI_TAGS = [
 ]
 
 
+def error_response(
+    status_code: int,
+    detail: str,
+    error_type: str,
+    headers: Mapping[str,
+                     str] | None = None,
+) -> JSONResponse:
+    """
+    Build the answer for an error the way ErrorDetail documents it
+    """
+    return JSONResponse(
+        status_code = status_code,
+        content = {
+            "detail": detail,
+            "type": error_type,
+        },
+        headers = headers,
+    )
+
+
 def create_app() -> FastAPI:
     """
     Application factory
@@ -129,9 +153,6 @@ def create_app() -> FastAPI:
         allow_headers = settings.CORS_ALLOW_HEADERS,
     )
 
-    app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
     @app.exception_handler(BaseAppException)
     async def app_exception_handler(
         request: Request,
@@ -140,12 +161,54 @@ def create_app() -> FastAPI:
         """
         Turn an exception of the app into a JSON response with its status
         """
-        return JSONResponse(
-            status_code = exc.status_code,
-            content = {
-                "detail": exc.message,
-                "type": exc.__class__.__name__,
-            },
+        return error_response(exc.status_code, exc.message, exc.__class__.__name__)
+
+    @app.exception_handler(HTTPException)
+    async def http_exception_handler(
+        request: Request,
+        exc: HTTPException,
+    ) -> JSONResponse:
+        """
+        Give the errors of the framework, such as a missing token, the same shape
+        """
+        return error_response(
+            exc.status_code,
+            exc.detail,
+            exc.__class__.__name__,
+            exc.headers,
+        )
+
+    @app.exception_handler(RateLimitExceeded)
+    async def rate_limit_exception_handler(
+        request: Request,
+        exc: RateLimitExceeded,
+    ) -> JSONResponse:
+        """
+        Name the limit that was reached, and tell in the headers how long it lasts
+        """
+        response = error_response(
+            exc.status_code,
+            f"Rate limit exceeded: {exc.detail}",
+            exc.__class__.__name__,
+        )
+        limiter.add_headers(request, response)
+        return response
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(
+        request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        """
+        Keep the reason to the log, and return the ID under which it is found there
+
+        This answer passes no middleware, so the ID has to be added here
+        """
+        return error_response(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Internal server error",
+            "InternalServerError",
+            {CORRELATION_ID_HEADER: request.state.correlation_id},
         )
 
     @app.exception_handler(RequestValidationError)

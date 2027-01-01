@@ -3,7 +3,7 @@
 // register.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   position: relative;
@@ -108,10 +108,6 @@
     outline: none;
     border-color: $border-strong;
   }
-
-  &[aria-invalid='true'] {
-    border-color: $error-default;
-  }
 }
 
 .inputWrapper {
@@ -147,11 +143,6 @@
 .hint {
   font-size: $font-size-xs;
   color: $text-light;
-}
-
-.error {
-  font-size: $font-size-xs;
-  color: $error-default;
 }
 
 .submit {

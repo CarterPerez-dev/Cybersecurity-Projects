@@ -3,7 +3,7 @@
 // new.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -86,14 +86,8 @@
     border-color: $border-strong;
   }
 
-  &::-webkit-outer-spin-button,
-  &::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-
-  &[type='number'] {
-    -moz-appearance: textfield;
+  &[aria-invalid='true'] {
+    border-color: $error-default;
   }
 }
 

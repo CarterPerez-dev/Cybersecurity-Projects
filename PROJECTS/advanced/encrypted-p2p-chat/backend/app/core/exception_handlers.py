@@ -6,7 +6,9 @@ Turns exceptions into JSON responses with the right status code
 
 Each type of exception has a handler that logs it and answers with its message.
 For a DatabaseError the client only reads "Internal server error", and the
-details stay in the log. Requests that come too fast get their 429 here as well.
+details stay in the log. If a database is away, the client gets a 503 that says
+so, and the log says which one it is. Requests that come too fast get their 429
+here as well.
 
 Key exports:
   register_exception_handlers - Adds all handlers to an app
@@ -24,11 +26,11 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 
 from app.core.exceptions import (
-    AuthenticationError,
     ChallengeExpiredError,
     CredentialNotFoundError,
     CredentialVerificationError,
     DatabaseError,
+    DatabaseUnavailableError,
     InvalidDataError,
     UserExistsError,
     UserInactiveError,
@@ -139,17 +141,17 @@ async def database_error_handler(request: Request, exc: DatabaseError) -> JSONRe
     )
 
 
-async def authentication_error_handler(
+async def database_unavailable_handler(
     request: Request,
-    exc: AuthenticationError
+    exc: DatabaseUnavailableError
 ) -> JSONResponse:
     """
-    Handle AuthenticationError exceptions
+    Handle DatabaseUnavailableError exceptions
     """
-    logger.warning("Authentication error on %s: %s", request.url, exc.message)
+    logger.error("Database unavailable on %s: %s", request.url, exc.message)
     return JSONResponse(
-        status_code = status.HTTP_401_UNAUTHORIZED,
-        content = {"detail": exc.message},
+        status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+        content = {"detail": exc.public_message},
     )
 
 
@@ -199,6 +201,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     )
     app.add_exception_handler(ChallengeExpiredError, challenge_expired_handler)
     app.add_exception_handler(DatabaseError, database_error_handler)
-    app.add_exception_handler(AuthenticationError, authentication_error_handler)
+    app.add_exception_handler(
+        DatabaseUnavailableError,
+        database_unavailable_handler,
+    )
     app.add_exception_handler(InvalidDataError, invalid_data_handler)
     app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)

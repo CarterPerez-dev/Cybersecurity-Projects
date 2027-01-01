@@ -63,8 +63,8 @@ FastAPI creates what a route needs and hands it over. `Depends()` says how:
 ```python
 # backend/app/core/database.py
 async def get_db_session() -> AsyncIterator[AsyncSession]:
-    async with sessionmanager.session() as session:  # Commits at the end, or rolls back
-        yield session
+    async with explain_outage(), sessionmanager.session() as session:
+        yield session  # Commits after the route, or rolls back
 
 # backend/app/core/dependencies.py
 DBSession = Annotated[AsyncSession, Depends(get_db_session, scope = "function")]
@@ -90,7 +90,7 @@ async def get_user(
 2. `get_user_service` needs a `DBSession`, so FastAPI calls `get_db_session` first
 3. `CurrentUser` needs a session as well and gets the same one
 4. The route runs with everything it asked for
-5. FastAPI runs the code after `yield` when the route has returned, which commits the transaction
+5. FastAPI runs the code after `yield` when the route has returned, which commits the transaction. If the database is lost at any point, `explain_outage` turns that into a [503](./ARCHITECTURE.md#errors)
 
 **Why `scope = "function"`?** By default FastAPI runs the code after `yield` once the response has been sent. The client would get its 201 before the `COMMIT`. Its next request might not find the new row yet, and if the `COMMIT` failed, the data would be lost although the client was told otherwise. With the function scope the transaction ends first, and a failure becomes an error response.
 
@@ -245,10 +245,11 @@ class ReportService:
         self.session = session
 
     async def submit_report(self, user: User, report_data: ReportCreate) -> ReportResponse:
-        program = await ProgramRepository.get_by_id(self.session, report_data.program_id)
-        if not program or not program.is_visible_to(user):
-            raise ProgramNotFound(str(report_data.program_id))
-
+        program = require_visible(
+            await ProgramRepository.get_by_id(self.session, report_data.program_id),
+            user,
+            str(report_data.program_id),
+        )
         if not program.is_active:
             raise ProgramNotActive()
 
@@ -265,7 +266,7 @@ class ReportService:
         return ReportResponse.model_validate(report)
 ```
 
-The service holds the rules: the program must be visible, must be active, and must belong to somebody else. It uses two repositories and knows nothing about HTTP. `ProgramNotActive` is a Python exception. The exception handler in `backend/app/factory.py` turns it into a response.
+The service holds the rules: the program must be visible, must be active, and must belong to somebody else. `require_visible` raises the error of the first rule itself, because every route that takes a program needs it. The service uses two repositories and knows nothing about HTTP. `ProgramNotActive` is a Python exception. The exception handler in `backend/app/factory.py` turns it into a response.
 
 ```python
 # 3. Repository: backend/app/report/repository.py
@@ -310,8 +311,9 @@ def create_app() -> FastAPI:
     app.add_middleware(CorrelationIdMiddleware)
     app.add_middleware(CORSMiddleware, allow_origins = settings.CORS_ORIGINS, ...)
 
-    app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    @app.exception_handler(BaseAppException)
+    async def app_exception_handler(request: Request, exc: BaseAppException) -> JSONResponse:
+        return error_response(exc.status_code, exc.message, exc.__class__.__name__)
     ...
     app.include_router(auth_router, prefix = API_PREFIX)
     app.include_router(user_router, prefix = API_PREFIX)
@@ -470,11 +472,15 @@ if (!isAuthenticated) {
 
 The store does not know that there are pages, and the client does not know which of them need a login. Otherwise both would have to change with every new page.
 
-**TanStack Query does the same for data from the API.** Several components can use the query `['programs', 'mine', ...]`. A mutation says that it is out of date, and all of them get the new data:
+**TanStack Query does the same for data from the API.** Several components can use the query `['programs', 'mine', ...]`. After every change, this function in `frontend/src/core/api/query.config.ts` says that all data is out of date, and each component on the page gets the new one for the queries it uses:
 
 ```typescript
-queryClient.invalidateQueries({ queryKey: programQueries.mine(1, 20) })
+const loadAgain = (): void => {
+  if (useAuthStore.getState().isAuthenticated) queryClient.invalidateQueries()
+}
 ```
+
+The hook that has sent the change does not know which components these are.
 
 **The backend has no events.** Submitting a report has one consequence, a new row, and the service creates it directly. The pattern would pay off as soon as there are more: an email to the company, a message in a chat, a line in an audit log.
 

@@ -20,7 +20,7 @@
 
 ## What It Does
 
-- X3DH key agreement and the Double Ratchet, written in TypeScript on the browser's own WebCrypto, so the server only ever holds public keys and ciphertext
+- X3DH key agreement and the Double Ratchet, written in TypeScript on the browser's own WebCrypto. The server cannot read messages, but it knows who writes to whom and when
 - Forward secrecy, break-in recovery, and messages that still open when they arrive late or out of order
 - Passkey sign-in (WebAuthn) that always asks for a PIN or biometric, with no passwords anywhere
 - Safety numbers that two people can compare. When a contact's keys change, you are warned, and a message that was on its way is held back until you send it again. A message sent with other keys than the contact was using is marked, and a chat closes if the server puts somebody else behind it

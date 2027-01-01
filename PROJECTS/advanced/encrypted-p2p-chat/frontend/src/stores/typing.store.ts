@@ -16,14 +16,14 @@
 //   message-handlers.ts - passes on the notices of the other person
 //   TypingIndicator.tsx - shows the names
 //   rooms.store.ts - $activeRoomId
+//   config.ts - TYPING_TIMEOUT, longer than the pause between two notices
 //   session.service.ts - empties it when a session ends
 // ===================
 
 import { computed, map } from 'nanostores'
+import { TYPING_TIMEOUT } from '../config'
 import type { TypingState } from '../types'
 import { $activeRoomId } from './rooms.store'
-
-const TYPING_TIMEOUT_MS = 5000
 
 export const $typingByRoom = map<Record<string, TypingState[]>>({})
 
@@ -70,44 +70,13 @@ export function setUserTyping(
     $typingByRoom.setKey(roomId, [...filteredTyping, typingState])
 
     const timeout = setTimeout(() => {
-      removeUserTyping(roomId, userId)
-    }, TYPING_TIMEOUT_MS)
+      setUserTyping(roomId, userId, username, false)
+    }, TYPING_TIMEOUT)
 
     typingTimeouts.set(timeoutKey, timeout)
   } else {
     $typingByRoom.setKey(roomId, filteredTyping)
   }
-}
-
-export function removeUserTyping(roomId: string, userId: string): void {
-  const timeoutKey = getTimeoutKey(roomId, userId)
-  const existingTimeout = typingTimeouts.get(timeoutKey)
-
-  if (existingTimeout !== undefined) {
-    clearTimeout(existingTimeout)
-    typingTimeouts.delete(timeoutKey)
-  }
-
-  const currentTyping = $typingByRoom.get()[roomId] ?? []
-  $typingByRoom.setKey(
-    roomId,
-    currentTyping.filter((t) => t.user_id !== userId)
-  )
-}
-
-export function clearRoomTyping(roomId: string): void {
-  const currentTyping = $typingByRoom.get()[roomId] ?? []
-
-  for (const typing of currentTyping) {
-    const timeoutKey = getTimeoutKey(roomId, typing.user_id)
-    const timeout = typingTimeouts.get(timeoutKey)
-    if (timeout !== undefined) {
-      clearTimeout(timeout)
-      typingTimeouts.delete(timeoutKey)
-    }
-  }
-
-  $typingByRoom.setKey(roomId, [])
 }
 
 export function clearAllTyping(): void {
@@ -116,13 +85,4 @@ export function clearAllTyping(): void {
   }
   typingTimeouts.clear()
   $typingByRoom.set({})
-}
-
-export function getTypingUsers(roomId: string): TypingState[] {
-  return $typingByRoom.get()[roomId] ?? []
-}
-
-export function isAnyoneTyping(roomId: string): boolean {
-  const typing = $typingByRoom.get()[roomId]
-  return typing !== undefined && typing.length > 0
 }

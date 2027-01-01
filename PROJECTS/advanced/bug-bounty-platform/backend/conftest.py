@@ -6,13 +6,17 @@ Test configuration, fixtures, and factories
 
 The app runs on SQLite in memory, and every test is rolled back. All
 sessions of a test share one connection, so a request sees rows that were
-only flushed. DATABASE_URL and SECRET_KEY are set above the imports,
-because config.py reads them when it is imported.
+only flushed. Users with the same password share one hash, because Argon2
+is slow on purpose. DATABASE_URL and SECRET_KEY are set above the imports,
+because config.py reads them when it is imported. REDIS_URL is blank, so
+that nothing is counted in the Redis of a stack that runs next to the tests.
 
 Key exports:
   UserFactory, ProgramFactory, ReportFactory, RefreshTokenFactory - test data
   client, proxied_client - the app over HTTP, the second as if through nginx
+  strict_client - gets the 500 of an unhandled error, not the error itself
   db_session, bearer - a database session, and headers that sign a user in
+  ROOT_PATH - what nginx takes off a path, and uvicorn is told by a flag
 
 Connects to:
   factory.py, database.py, rate_limit.py - set up anew for each test
@@ -30,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent / "app"))
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost/test")
 os.environ.setdefault("SECRET_KEY", secrets.token_hex(32))
+os.environ["REDIS_URL"] = ""
 
 import hashlib
 from datetime import (
@@ -37,7 +42,7 @@ from datetime import (
     datetime,
     timedelta,
 )
-from typing import Any
+from typing import Any, ClassVar
 from uuid import uuid4
 from collections.abc import AsyncIterator
 
@@ -63,7 +68,6 @@ from core.security import (
     create_access_token,
 )
 from config import (
-    ROOT_PATH,
     ProgramStatus,
     ProgramVisibility,
     UserRole,
@@ -80,6 +84,8 @@ from report.Report import Report
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+ROOT_PATH = "/api"
 
 
 @pytest_asyncio.fixture(scope = "session", loop_scope = "session")
@@ -175,6 +181,19 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 
 
 @pytest.fixture
+async def strict_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    """
+    Client that gets the 500 a server would send, not the exception behind it
+    """
+    async with AsyncClient(
+            transport = ASGITransport(app = app,
+                                      raise_app_exceptions = False),
+            base_url = "http://test",
+    ) as ac:
+        yield ac
+
+
+@pytest.fixture
 async def proxied_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     """
     Client on the far side of nginx, with the proxy trust compose configures
@@ -223,6 +242,7 @@ class UserFactory:
     Factory for creating test users
     """
     _counter = 0
+    _hashes: ClassVar[dict[str, str]] = {}
 
     @classmethod
     async def create(
@@ -240,10 +260,12 @@ class UserFactory:
         Store a user, with an address of its own if none is given
         """
         cls._counter += 1
+        if password not in cls._hashes:
+            cls._hashes[password] = await hash_password(password)
 
         user = User(
             email = email or f"user{cls._counter}@test.com",
-            hashed_password = await hash_password(password),
+            hashed_password = cls._hashes[password],
             full_name = full_name or f"Test User {cls._counter}",
             role = role,
             is_active = is_active,

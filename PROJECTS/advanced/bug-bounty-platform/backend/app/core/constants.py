@@ -6,12 +6,15 @@ Fixed values that no environment variable can change
 
 Models and request schemas take their maximum lengths from the same
 names. The SQLSTATE codes, the largest integer and the message prefix
-belong to PostgreSQL and Pydantic and have to match them. The frontend
-keeps its own copy of the password, report and asset limits in config.ts.
+belong to PostgreSQL and Pydantic and have to match them. A request that
+waits for the database has to give up before nginx does, after 30
+seconds. The frontend keeps copies of the limits and of the rules for a
+slug, and test_frontend_limits.py compares them.
 
 Connects to:
   config.py - passes all but PROGRAM_SLUG_PATTERN on to other modules
   field_types.py - imports from here, because config.py imports field_types.py
+  nginx.prod.conf, prod.nginx - proxy_read_timeout, and the size of a body
 """
 
 EMAIL_MAX_LENGTH = 320
@@ -31,19 +34,25 @@ IP_ADDRESS_MAX_LENGTH = 45
 
 API_VERSION = "v1"
 API_PREFIX = f"/{API_VERSION}"
-ROOT_PATH = "/api"
+
+CORRELATION_ID_HEADER = "X-Correlation-ID"
 
 PYDANTIC_MESSAGE_PREFIX = "Value error, "
 
 REDIS_TIMEOUT_SECONDS = 1
+REDIS_RETRY_SECONDS = 5
+DATABASE_CONNECT_TIMEOUT_SECONDS = 5
+DATABASE_POOL_TIMEOUT_SECONDS = 10
+DATABASE_STATEMENT_TIMEOUT_SECONDS = 10
+HEALTH_CHECK_TIMEOUT_SECONDS = 5
 
 INTEGER_MAX = 2_147_483_647
 SQLSTATE_DEADLOCK_DETECTED = "40P01"
 SQLSTATE_FOREIGN_KEY_VIOLATION = "23503"
 SQLSTATE_UNIQUE_VIOLATION = "23505"
+SQLSTATES_WITHOUT_CONNECTION = ("08", "28", "53300", "57P")
 
 COMPANY_NAME_MAX_LENGTH = 255
-BIO_MAX_LENGTH = 2000
 WEBSITE_MAX_LENGTH = 500
 
 PROGRAM_NAME_MAX_LENGTH = 255
@@ -54,6 +63,10 @@ PROGRAM_DESCRIPTION_MAX_LENGTH = 10000
 PROGRAM_EXCERPT_LENGTH = 300
 PROGRAM_RULES_MAX_LENGTH = 50000
 PROGRAM_ASSETS_MAX = 200
+
+RESPONSE_SLA_HOURS_DEFAULT = 72
+RESPONSE_SLA_HOURS_MIN = 1
+RESPONSE_SLA_HOURS_MAX = 720
 
 ASSET_IDENTIFIER_MAX_LENGTH = 500
 ASSET_DESCRIPTION_MAX_LENGTH = 2000

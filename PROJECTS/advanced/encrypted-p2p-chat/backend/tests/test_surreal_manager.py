@@ -11,31 +11,53 @@ from a scripted connection.
 Tests:
   A failed statement raises an error and is not mistaken for an empty result
   A room is created with both seats or not at all, and only once for two people
-  The history has no gaps or repeats between two pages
-  A message that is sent again is stored once
+  The history has no gaps or repeats between two pages, and can be limited to
+    what somebody has not read yet
+  A message that is sent again, later or at the same moment, is stored once
   Only the recipient can mark a message as read, and only once
   Deleting a room takes its messages and seats with it
   The feed replays what it missed, and ends when the connection drops
+  Whoever waits for a connection shares one attempt, and the next one takes a
+    moment to come
+  An attempt leaves nothing behind when it fails or is no longer wanted
+  A sign-in or a query without an answer is given up, but not the making of an
+    index
 
 Connects to:
   surreal_manager.py - the class under test
   conftest.py - surreal, which opens an empty database for each test
+  outages.py - takes SurrealDB away
 """
 
 import asyncio
+import gc
+import weakref
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 
+from app.core import outage, surreal_manager
 from app.core.enums import PresenceStatus
-from app.core.exceptions import DatabaseError
-from app.core.surreal_manager import SurrealDBManager, surreal_db
+from app.core.exceptions import DatabaseError, DatabaseUnavailableError
+from app.core.surreal_manager import (
+    SurrealDBManager,
+    open_connection,
+    surreal_db,
+)
 from app.schemas.surreal import MessageResponse
 from app.schemas.websocket import SendMessageWS
+from tests.outages import (
+    A_MOMENT,
+    LONGER_THAN_ANY_TEST,
+    WAYS_TO_BE_AWAY,
+    database_away,
+    no_answer,
+)
 
 
 pytestmark = pytest.mark.usefixtures("surreal")
@@ -127,6 +149,25 @@ async def test_history_pages_backwards_without_gaps_or_repeats() -> None:
     assert [message.id for message in (*newest, *older)] == sent[::-1]
 
 
+async def test_unread_history_has_only_what_this_reader_has_not_read() -> None:
+    room = await surreal_db.create_room(ALICE, BOB)
+    elsewhere = await surreal_db.create_room(CAROL, BOB)
+    to_bob = [(await _message(room.id, ALICE, BOB)).id for _ in range(4)]
+    await _message(room.id, BOB, ALICE)
+    await _message(elsewhere.id, CAROL, BOB)
+    await surreal_db.mark_read(to_bob[1], BOB)
+
+    newest = await surreal_db.get_room_messages(room.id, limit = 2, unread_by = BOB)
+    older = await surreal_db.get_room_messages(
+        room.id,
+        before = newest[-1].created_at,
+        unread_by = BOB,
+    )
+
+    assert [message.id for message in newest] == [to_bob[3], to_bob[2]]
+    assert [message.id for message in older] == [to_bob[0]]
+
+
 async def test_repeating_an_attempt_stores_the_message_once() -> None:
     room = await surreal_db.create_room(ALICE, BOB)
     first = await _message(room.id, ALICE, BOB, temp_id = "temp-1")
@@ -138,6 +179,47 @@ async def test_repeating_an_attempt_stores_the_message_once() -> None:
     assert repeated.id == first.id
     assert [message.id for message in stored] == [from_bob.id, first.id]
     assert stored[-1].temp_id == "temp-1"
+
+
+async def test_two_copies_of_an_attempt_at_once_store_the_message_once() -> None:
+    room = await surreal_db.create_room(ALICE, BOB)
+
+    copies = await asyncio.gather(
+        *(_message(room.id,
+                   ALICE,
+                   BOB,
+                   temp_id = "temp-1") for _ in range(5))
+    )
+
+    [stored] = await surreal_db.get_room_messages(room.id)
+    assert {copy.id for copy in copies} == {stored.id}
+
+
+async def test_two_people_can_write_to_each_other_at_the_same_moment() -> None:
+    room = await surreal_db.create_room(ALICE, BOB)
+
+    sent = await asyncio.gather(
+        *(
+            _message(room.id,
+                     sender,
+                     recipient)
+            for sender, recipient in ((ALICE, BOB), (BOB, ALICE)) * 10
+        )
+    )
+
+    stored = await surreal_db.get_room_messages(room.id)
+    assert {message.id for message in stored} == {message.id for message in sent}
+    assert len(stored) == 20
+
+
+async def test_an_attempt_that_cannot_be_stored_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    room = await surreal_db.create_room(ALICE, BOB)
+    monkeypatch.setattr(surreal_manager, "CREATE_MESSAGE", "THROW 'disk full'")
+
+    with pytest.raises(DatabaseError, match = "disk full"):
+        await _message(room.id, ALICE, BOB)
 
 
 async def test_nothing_is_kept_about_a_message_beyond_what_delivers_it() -> None:
@@ -162,17 +244,18 @@ async def test_a_new_message_moves_its_room_to_the_top() -> None:
 async def test_only_the_recipient_can_mark_a_message_read_and_only_once() -> None:
     room = await surreal_db.create_room(ALICE, BOB)
     message = await _message(room.id, ALICE, BOB)
+    rooms = await surreal_db.get_rooms([room.id])
 
     assert await surreal_db.mark_read(message.id, ALICE) is None
     assert await surreal_db.mark_read(message.id, MALLORY) is None
-    assert await surreal_db.get_unread_counts(BOB) == {room.id: 1}
+    assert await surreal_db.get_unread_counts(BOB, rooms) == {room.id: 1}
 
     read = await surreal_db.mark_read(message.id, BOB)
 
     assert read is not None
     assert read.read_at is not None
     assert await surreal_db.mark_read(message.id, BOB) is None
-    assert await surreal_db.get_unread_counts(BOB) == {}
+    assert await surreal_db.get_unread_counts(BOB, rooms) == {}
 
 
 async def test_deleting_a_room_takes_everything_in_it() -> None:
@@ -282,5 +365,167 @@ async def test_a_dead_connection_is_replaced_before_the_next_query() -> None:
     manager.db = SimpleNamespace(recv_task = finished)
 
     assert await manager.is_healthy()
+    assert manager.is_connected
+    await manager.disconnect()
+
+
+@pytest.fixture
+def attempts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """
+    The addresses at which SurrealDB was looked for
+    """
+    addresses: list[str] = []
+
+    def look_at(address: str) -> Any:
+        addresses.append(address)
+        return open_connection(address)
+
+    monkeypatch.setattr(surreal_manager, "open_connection", look_at)
+    return addresses
+
+
+async def _ask(times: int) -> list[Any]:
+    """
+    Ask for something several times at once, and collect answers and errors
+    """
+    return await asyncio.gather(
+        *(surreal_db.get_presence({ALICE}) for _ in range(times)),
+        return_exceptions = True,
+    )
+
+
+@pytest.mark.parametrize("way", WAYS_TO_BE_AWAY)
+async def test_everybody_who_waits_shares_one_attempt_to_connect(
+    attempts: list[str],
+    way: str,
+) -> None:
+    async with database_away("surrealdb", way):
+        failures = await _ask(5)
+
+    assert [type(failure) for failure in failures] == [DatabaseUnavailableError] * 5
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize(
+    ("pause",
+     "expected"),
+    [(LONGER_THAN_ANY_TEST,
+      1),
+     (0.0,
+      3)],
+)
+async def test_it_is_tried_again_only_after_a_pause(
+    attempts: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pause: float,
+    expected: int,
+) -> None:
+    monkeypatch.setattr(outage, "DATABASE_PAUSE_SECONDS", pause)
+
+    async with database_away("surrealdb", "is gone"):
+        failures = [await _ask(1) for _ in range(3)]
+
+    assert [type(failure) for [failure] in failures] == [DatabaseUnavailableError] * 3
+    assert len(attempts) == expected
+
+
+async def test_a_query_without_an_answer_is_given_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = SurrealDBManager()
+    manager.db = ScriptedConnection(stored = [])
+    monkeypatch.setattr(manager.db, "query_raw", no_answer)
+    monkeypatch.setattr(surreal_manager, "DATABASE_STEP_TIMEOUT_SECONDS", A_MOMENT)
+
+    async with asyncio.timeout(LONGER_THAN_ANY_TEST):
+        with pytest.raises(DatabaseUnavailableError):
+            await manager.get_presence({ALICE})
+
+    assert manager.is_connected
+
+
+async def test_a_connection_that_is_lost_during_a_query_counts_as_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def lose_track_of_the_query(sql: str, params: dict[str, Any]) -> None:
+        raise KeyError("id of the query")
+
+    manager = SurrealDBManager()
+    manager.db = ScriptedConnection(stored = [])
+    monkeypatch.setattr(manager.db, "query_raw", lose_track_of_the_query)
+
+    with pytest.raises(DatabaseUnavailableError, match = "SurrealDB"):
+        await manager.get_presence({ALICE})
+
+
+async def test_a_sign_in_without_an_answer_is_given_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = open_connection("ws://127.0.0.1")
+    monkeypatch.setattr(connection, "connect", AsyncMock())
+    monkeypatch.setattr(connection, "signin", no_answer)
+    monkeypatch.setattr(surreal_manager, "open_connection", lambda _: connection)
+    monkeypatch.setattr(surreal_manager, "DATABASE_STEP_TIMEOUT_SECONDS", A_MOMENT)
+
+    async with asyncio.timeout(LONGER_THAN_ANY_TEST):
+        with pytest.raises(DatabaseUnavailableError):
+            await SurrealDBManager().connect()
+
+
+async def test_an_attempt_that_nobody_waits_for_any_more_fails_quietly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with (
+            asyncio.timeout(LONGER_THAN_ANY_TEST),
+            database_away("surrealdb",
+                          "hangs"),
+    ):
+        asking = asyncio.create_task(_ask(1))
+        while surreal_db._connecting is None:
+            await asyncio.sleep(0)
+        attempt = weakref.ref(surreal_db._connecting)
+        asking.cancel()
+        await asyncio.wait([asking, surreal_db._connecting])
+        del asking
+
+        await _ask(1)
+        while attempt() is not None:
+            gc.collect()
+            await asyncio.sleep(0)
+
+    assert "never retrieved" not in caplog.text
+
+
+async def test_disconnecting_ends_an_attempt_to_connect() -> None:
+    tasks_before = asyncio.all_tasks()
+    async with database_away("surrealdb", "hangs"):
+        asking = asyncio.create_task(_ask(1))
+        while surreal_db._connecting is None:
+            await asyncio.sleep(0)
+        attempt = surreal_db._connecting
+
+        await surreal_db.disconnect()
+        await asyncio.wait([asking, attempt])
+
+    assert attempt.cancelled()
+    assert asyncio.all_tasks() == tasks_before
+
+
+async def test_making_an_index_may_take_longer_than_a_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = SurrealDBManager()
+    run = manager._run
+
+    async def take_long(db: Any, sql: str, params: dict[str, Any]) -> Any:
+        if sql == surreal_manager.SCHEMA:
+            await asyncio.sleep(1.5)
+        return await run(db, sql, params)
+
+    monkeypatch.setattr(manager, "_run", take_long)
+    monkeypatch.setattr(surreal_manager, "DATABASE_STEP_TIMEOUT_SECONDS", 1.0)
+
+    await manager.connect()
+
     assert manager.is_connected
     await manager.disconnect()

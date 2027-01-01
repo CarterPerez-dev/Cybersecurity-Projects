@@ -2,32 +2,55 @@
 // AngelaMos | 2026
 // index.tsx
 //
-// Page on which a researcher reads and discusses a report
+// Page on which a researcher reads, edits and discusses a report
 //
-// Only comments can be added here. The API also lets a researcher edit a report
-// while it is open, but no page uses useUpdateReport yet. Every error is shown
-// as Report not found, also one that has another cause.
+// The researcher can edit the text until the company has decided. The edits are in
+// the store, and the form is open as long as the report has some there, so it is
+// still open after a reload or a login. They are only what was changed here. The
+// same researcher can save a text from another browser in the meantime. As soon as
+// the page has loaded it, it is shown and stays, and the one that was typed here
+// waits next to it, also after a save. An overtaken severity does not wait. A
+// report that has been loaded stays on the page if it cannot be loaded again, and
+// so does a comment in its form.
 //
 // Key components:
 //   Component - the page, under the name that lazy routes of the router expect
-//   ReportContent, Sidebar - the texts with the comments, and the details
+//   ReportText, EditReport - the texts, or the form in their place
+//   Sidebar - the details of the triage
 //
 // Connects to:
-//   useReports.ts - useReport loads the report
-//   comments.tsx - the comments, here without a checkbox for internal notes
+//   useReports.ts - useReport loads the report, useUpdateReport saves an edit
+//   report.form.store.ts - keeps the edits
+//   edits.ts, changed.fields.ts - what the form shows, and what is sent
+//   auth.store.ts - useUser, to know if the reader has written the report
+//   report-form.tsx, comments.tsx - the form, and the comments below the report
+//   load-error.tsx - says why there is nothing to show
 //   reports/index.tsx - the list that links here, and that the back link opens
 //   routers.tsx - loads the page for signed-in users
 // ===================
 
 import { Link, useParams } from 'react-router-dom'
-import { useReport } from '@/api/hooks'
+import { useReport, useUpdateReport } from '@/api/hooks'
 import {
+  isOpenStatus,
   REPORT_STATUS_LABELS,
   type ReportDetail,
+  type ReportUpdate,
   SEVERITY_LABELS,
 } from '@/api/types'
 import { ROUTES } from '@/config'
 import { Comments } from '@/core/app/comments'
+import { LoadError } from '@/core/app/load-error'
+import { ReportForm } from '@/core/app/report-form'
+import {
+  changedFields,
+  type Edits,
+  formatMoney,
+  type ReportDraft,
+  useEdits,
+  useReportFormStore,
+  useUser,
+} from '@/core/lib'
 import styles from './detail.module.scss'
 
 function formatDate(dateString: string): string {
@@ -40,18 +63,29 @@ function formatDate(dateString: string): string {
   }).format(new Date(dateString))
 }
 
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
+function toDraft(report: ReportDetail): ReportDraft {
+  return {
+    title: report.title,
+    description: report.description,
+    stepsToReproduce: report.steps_to_reproduce ?? '',
+    impact: report.impact ?? '',
+    severity: report.severity_submitted,
+  }
 }
 
-function ReportContent({ report }: { report: ReportDetail }): React.ReactElement {
+function toUpdate(draft: ReportDraft): ReportUpdate {
+  return {
+    title: draft.title.trim(),
+    description: draft.description.trim(),
+    steps_to_reproduce: draft.stepsToReproduce.trim() || null,
+    impact: draft.impact.trim() || null,
+    severity_submitted: draft.severity,
+  }
+}
+
+function ReportText({ report }: { report: ReportDetail }): React.ReactElement {
   return (
-    <div className={styles.content}>
+    <>
       <section className={styles.section}>
         <h2 className={styles.sectionTitle}>Description</h2>
         <div className={styles.prose}>{report.description}</div>
@@ -70,11 +104,57 @@ function ReportContent({ report }: { report: ReportDetail }): React.ReactElement
           <div className={styles.prose}>{report.impact}</div>
         </section>
       )}
+    </>
+  )
+}
 
-      <section className={styles.section}>
-        <Comments key={report.id} report={report} />
-      </section>
-    </div>
+function EditReport({
+  report,
+  loadedAt,
+  edits,
+}: {
+  report: ReportDetail
+  loadedAt: number
+  edits: Edits<ReportDraft>
+}): React.ReactElement {
+  const updateReport = useUpdateReport()
+  const { setEdits, changeEdits, closeIfSaved } = useReportFormStore()
+
+  const saved = toDraft(report)
+  const { values, unsaved, overtaken, edit, send } = useEdits({
+    saved,
+    loadedAt,
+    edits,
+    changeEdits: (change) => changeEdits(report.id, change),
+  })
+
+  const handleSave = async (): Promise<void> => {
+    const data = changedFields(toUpdate(values), toUpdate(saved))
+    const stored = toDraft({ ...report, ...data })
+    const answer = updateReport.mutateAsync({ id: report.id, data })
+    if (await send(stored, answer, ['severity'])) closeIfSaved(report.id)
+  }
+
+  const handleCancel = (): void => {
+    if (unsaved.length === 0 || confirm('Discard your changes to this report?')) {
+      setEdits(report.id, undefined)
+    }
+  }
+
+  return (
+    <section className={styles.section}>
+      <h2 className={styles.sectionTitle}>Edit Report</h2>
+      <ReportForm
+        draft={values}
+        overtaken={overtaken}
+        isPending={updateReport.isPending}
+        submitLabel="Save Changes"
+        pendingLabel="Saving..."
+        onChange={edit}
+        onSubmit={handleSave}
+        onCancel={handleCancel}
+      />
+    </section>
   )
 }
 
@@ -131,7 +211,7 @@ function Sidebar({ report }: { report: ReportDetail }): React.ReactElement {
           <div className={styles.infoRow}>
             <span className={styles.infoLabel}>Bounty</span>
             <span className={styles.bounty}>
-              {formatCurrency(report.bounty_amount)}
+              {formatMoney(report.bounty_amount)}
             </span>
           </div>
         )}
@@ -176,27 +256,31 @@ function Sidebar({ report }: { report: ReportDetail }): React.ReactElement {
 
 export function Component(): React.ReactElement {
   const { id } = useParams<{ id: string }>()
-  const { data: report, isLoading, error } = useReport(id ?? '')
+  const user = useUser()
+  const {
+    data: report,
+    dataUpdatedAt: loadedAt,
+    error,
+    refetch,
+  } = useReport(id ?? '')
+  const { edits: allEdits, setEdits } = useReportFormStore()
 
-  if (isLoading) {
+  if (!report) {
     return (
       <div className={styles.page}>
         <div className={styles.container}>
-          <div className={styles.loading}>Loading report...</div>
+          {error ? (
+            <LoadError subject="report" error={error} onRetry={refetch} />
+          ) : (
+            <div className={styles.loading}>Loading report...</div>
+          )}
         </div>
       </div>
     )
   }
 
-  if (error || !report) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.container}>
-          <div className={styles.error}>Report not found</div>
-        </div>
-      </div>
-    )
-  }
+  const edits = allEdits[report.id]
+  const canEdit = report.researcher_id === user?.id && isOpenStatus(report.status)
 
   return (
     <div className={styles.page}>
@@ -205,11 +289,36 @@ export function Component(): React.ReactElement {
           <Link to={ROUTES.REPORTS.LIST} className={styles.backLink}>
             Back to My Reports
           </Link>
-          <h1 className={styles.title}>{report.title}</h1>
+          <div className={styles.titleRow}>
+            <h1 className={styles.title}>{report.title}</h1>
+            {canEdit && !edits && (
+              <button
+                type="button"
+                onClick={() => setEdits(report.id, {})}
+                className={styles.editBtn}
+              >
+                Edit Report
+              </button>
+            )}
+          </div>
         </div>
 
         <div className={styles.layout}>
-          <ReportContent report={report} />
+          <div className={styles.content}>
+            {edits ? (
+              <EditReport
+                key={report.id}
+                report={report}
+                loadedAt={loadedAt}
+                edits={edits}
+              />
+            ) : (
+              <ReportText report={report} />
+            )}
+            <section className={styles.section}>
+              <Comments key={report.id} report={report} />
+            </section>
+          </div>
           <Sidebar report={report} />
         </div>
       </div>

@@ -3,7 +3,7 @@
 // triage.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   min-height: calc(100vh - 56px);
@@ -148,6 +148,10 @@
     outline: none;
     border-color: $border-strong;
   }
+
+  &[aria-invalid='true'] {
+    border-color: $error-default;
+  }
 }
 
 .triageBtn {
@@ -208,6 +212,18 @@
 .infoValue {
   font-size: $font-size-sm;
   color: $text-default;
+}
+
+.originalLink {
+  font-size: $font-size-sm;
+  color: $accent-orange;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  @include transition-fast;
+
+  @include hover {
+    filter: brightness(1.2);
+  }
 }
 
 .status {
@@ -302,12 +318,5 @@
   @include flex-center;
   padding: $space-12;
   color: $text-muted;
-  font-size: $font-size-sm;
-}
-
-.error {
-  @include flex-center;
-  padding: $space-12;
-  color: $error-default;
   font-size: $font-size-sm;
 }

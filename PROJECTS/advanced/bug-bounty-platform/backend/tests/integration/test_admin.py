@@ -6,11 +6,13 @@ Tests for managing accounts as an admin
 
 They call the routes under /v1/admin/users. The list of users is in
 test_users.py, and the rules for the last admin are in test_last_admin.py.
+A role of a newer version needs a real server, see postgres/test_roles.py.
 
 Tests:
   An admin can create, read, change and delete an account
   Other users get a 403 for creating, changing and deleting
   An unknown ID is answered with a 404, a taken address with a 409
+  Nobody can be given the role unknown
 
 Connects to:
   admin/routes.py - the routes under test
@@ -264,3 +266,32 @@ async def test_admin_delete_user_non_admin_forbidden(
     )
 
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_nobody_can_be_given_the_role_unknown(
+    client: AsyncClient,
+    test_user: User,
+    admin_auth_headers: dict[str,
+                             str],
+):
+    """
+    It is what the app reads for a role of a newer version, and not a role of its own
+    """
+    created = await client.post(
+        URL_ADMIN_USERS,
+        headers = admin_auth_headers,
+        json = {
+            "email": "someone@test.com",
+            "password": "ValidPass123",
+            "role": "unknown",
+        },
+    )
+    changed = await client.patch(
+        url_admin_user_by_id(str(test_user.id)),
+        headers = admin_auth_headers,
+        json = {"role": "unknown"},
+    )
+
+    assert created.status_code == 422
+    assert changed.status_code == 422

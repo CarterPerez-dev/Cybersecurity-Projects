@@ -6,13 +6,13 @@ Database model of an account
 
 Researchers, companies and admins share one table. Every access token
 carries the token_version of its user, so raising it ends all of them at
-once. Refresh tokens carry none and have to be revoked separately. The
-properties can_submit_reports, can_create_program and
-is_verified_company are not used by any route or service.
+once. Refresh tokens carry none and have to be revoked together with it,
+which end_all_sessions does.
 
 Connects to:
   RefreshToken.py, Program.py, Report.py - deleted together with the account
   repository.py - queries for accounts
+  auth/repository.py - end_all_sessions raises token_version
   core/dependencies.py - compares token_version and checks the role
 """
 
@@ -114,30 +114,3 @@ class User(Base, UUIDMixin, TimestampMixin):
         passive_deletes = True,
         lazy = "raise",
     )
-
-    def increment_token_version(self) -> None:
-        """
-        Invalidate all access tokens of this user, but no refresh token
-        """
-        self.token_version += 1
-
-    @property
-    def is_verified_company(self) -> bool:
-        """
-        Check if user has the company role, whatever is_verified says
-        """
-        return self.role == UserRole.COMPANY
-
-    @property
-    def can_submit_reports(self) -> bool:
-        """
-        Check if user has a role that this version of the app knows
-        """
-        return self.role != UserRole.UNKNOWN
-
-    @property
-    def can_create_program(self) -> bool:
-        """
-        Check if user has a role that this version of the app knows
-        """
-        return self.role != UserRole.UNKNOWN

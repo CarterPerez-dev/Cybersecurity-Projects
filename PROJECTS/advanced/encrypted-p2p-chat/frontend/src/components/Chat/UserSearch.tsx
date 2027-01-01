@@ -5,22 +5,27 @@
 // Search field for people, with the matches in a list below it
 //
 // Asks the server 300 ms after the last change, and only for two characters or
-// more. Picking somebody hands them to onSelect and empties the field. People in
-// excludeIds are left out.
+// more. An answer only counts if the field still says what was asked. If nobody
+// fits, the list says so. Picking somebody hands them to onSelect and empties the
+// field. People in excludeIds are left out.
 //
 // Key components:
 //   UserSearch - Takes onSelect, and optionally excludeIds and placeholder
 //
 // Connects to:
 //   api-client.ts - api.users.search()
-//   config.ts - USER_SEARCH_MIN_LENGTH and USER_SEARCH_DEFAULT_LIMIT
+//   config.ts - the shortest query, the pause before asking, and how many matches
 //   NewConversation.tsx - keeps the person that was picked
 //   Input.tsx, Spinner.tsx - the field, and the sign that it is searching
 // ===================
 
 import type { JSX } from 'solid-js'
 import { createSignal, For, onCleanup, Show } from 'solid-js'
-import { USER_SEARCH_DEFAULT_LIMIT, USER_SEARCH_MIN_LENGTH } from '../../config'
+import {
+  USER_SEARCH_DEFAULT_LIMIT,
+  USER_SEARCH_DELAY,
+  USER_SEARCH_MIN_LENGTH,
+} from '../../config'
 import { api } from '../../lib/api-client'
 import type { User } from '../../types'
 import { Input } from '../UI/Input'
@@ -39,54 +44,47 @@ interface SearchResult {
   error: string | null
 }
 
+const SEARCHING: SearchResult = { users: [], loading: true, error: null }
+
+async function findUsers(query: string): Promise<SearchResult> {
+  try {
+    const limit = USER_SEARCH_DEFAULT_LIMIT
+    const { users } = await api.users.search({ query, limit })
+    return { users, loading: false, error: null }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Search failed'
+    return { users: [], loading: false, error: reason.toUpperCase() }
+  }
+}
+
 export function UserSearch(props: UserSearchProps): JSX.Element {
   const [query, setQuery] = createSignal('')
-  const [result, setResult] = createSignal<SearchResult>({
-    users: [],
-    loading: false,
-    error: null,
-  })
+  const [result, setResult] = createSignal(SEARCHING)
   const [isFocused, setIsFocused] = createSignal(false)
 
   let searchTimeout: ReturnType<typeof setTimeout> | undefined
 
+  const isSearchable = (): boolean =>
+    query().trim().length >= USER_SEARCH_MIN_LENGTH
+
   const handleInput = (value: string): void => {
     setQuery(value)
-
-    if (searchTimeout !== undefined) {
-      clearTimeout(searchTimeout)
+    setResult(SEARCHING)
+    clearTimeout(searchTimeout)
+    if (isSearchable()) {
+      searchTimeout = setTimeout(() => void searchUsers(), USER_SEARCH_DELAY)
     }
-
-    if (value.trim().length < USER_SEARCH_MIN_LENGTH) {
-      setResult({ users: [], loading: false, error: null })
-      return
-    }
-
-    setResult((prev) => ({ ...prev, loading: true }))
-
-    searchTimeout = setTimeout(() => {
-      void searchUsers(value.trim())
-    }, 300)
   }
 
-  const searchUsers = async (searchQuery: string): Promise<void> => {
-    try {
-      const response = await api.users.search({
-        query: searchQuery,
-        limit: USER_SEARCH_DEFAULT_LIMIT,
-      })
-      setResult({ users: response.users, loading: false, error: null })
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Search failed'
-      setResult({ users: [], loading: false, error: errorMessage })
-    }
+  const searchUsers = async (): Promise<void> => {
+    const asked = query().trim()
+    const found = await findUsers(asked)
+    if (asked === query().trim()) setResult(found)
   }
 
   const handleSelect = (user: User): void => {
     props.onSelect(user)
     setQuery('')
-    setResult({ users: [], loading: false, error: null })
     setIsFocused(false)
   }
 
@@ -95,18 +93,7 @@ export function UserSearch(props: UserSearchProps): JSX.Element {
     return result().users.filter((u) => !excludeSet.has(u.id))
   }
 
-  const showResults = (): boolean => {
-    return (
-      isFocused() &&
-      (result().loading || filteredUsers().length > 0 || result().error !== null)
-    )
-  }
-
-  onCleanup(() => {
-    if (searchTimeout !== undefined) {
-      clearTimeout(searchTimeout)
-    }
-  })
+  onCleanup(() => clearTimeout(searchTimeout))
 
   return (
     <div class={`relative ${props.class ?? ''}`}>
@@ -121,7 +108,7 @@ export function UserSearch(props: UserSearchProps): JSX.Element {
         leftIcon={<SearchIcon />}
       />
 
-      <Show when={showResults()}>
+      <Show when={isFocused() && isSearchable()}>
         <div class="absolute top-full left-0 right-0 mt-1 bg-black border-2 border-orange max-h-64 overflow-y-auto scrollbar-pixel z-50">
           <Show when={result().loading}>
             <div class="flex items-center justify-center py-4">
@@ -138,7 +125,16 @@ export function UserSearch(props: UserSearchProps): JSX.Element {
           </Show>
 
           <Show when={!result().loading && !result().error}>
-            <For each={filteredUsers()}>
+            <For
+              each={filteredUsers()}
+              fallback={
+                <div class="p-3">
+                  <span class="font-pixel text-[10px] text-gray">
+                    NO USERS FOUND
+                  </span>
+                </div>
+              }
+            >
               {(user) => (
                 <button
                   type="button"
@@ -161,19 +157,6 @@ export function UserSearch(props: UserSearchProps): JSX.Element {
                 </button>
               )}
             </For>
-          </Show>
-
-          <Show
-            when={
-              !result().loading &&
-              !result().error &&
-              filteredUsers().length === 0 &&
-              query().length >= USER_SEARCH_MIN_LENGTH
-            }
-          >
-            <div class="p-3">
-              <span class="font-pixel text-[10px] text-gray">NO USERS FOUND</span>
-            </div>
           </Show>
         </div>
       </Show>

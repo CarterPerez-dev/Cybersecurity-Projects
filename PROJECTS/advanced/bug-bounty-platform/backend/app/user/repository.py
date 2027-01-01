@@ -4,9 +4,9 @@ repository.py
 
 Queries for accounts
 
-update_password also raises the token version, which ends the access
-tokens of the user. Refresh tokens are in auth/repository.py, and a
-caller that wants to end them too has to do it there.
+update_password stores a new hash and ends no session. A caller that
+wants to end the sessions of a user calls end_all_sessions in
+auth/repository.py.
 
 Key exports:
   UserRepository - accounts by address, ID and role
@@ -128,24 +128,9 @@ class UserRepository(BaseRepository[User]):
         hashed_password: str,
     ) -> User:
         """
-        Update user password and increment token version
+        Store a new password hash, which ends no session of the user
         """
         user.hashed_password = hashed_password
-        user.increment_token_version()
-        await session.flush()
-        await session.refresh(user)
-        return user
-
-    @classmethod
-    async def increment_token_version(
-        cls,
-        session: AsyncSession,
-        user: User,
-    ) -> User:
-        """
-        Invalidate all access tokens of a user, but no refresh token
-        """
-        user.increment_token_version()
         await session.flush()
         await session.refresh(user)
         return user
