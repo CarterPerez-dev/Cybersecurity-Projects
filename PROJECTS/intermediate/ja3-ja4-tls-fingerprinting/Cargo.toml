@@ -18,7 +18,7 @@ tlsfp-core = { path = "crates/tlsfp-core" }
 tlsfp-intel = { path = "crates/tlsfp-intel" }
 
 winnow = "0.7"
-md-5 = "0.10"
+md-5 = "0.11"
 sha2 = "0.11"
 hex = "0.4"
 smallvec = "1"
