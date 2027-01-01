@@ -6,9 +6,10 @@
 //
 // The toolbar shows a rule count and a button to open the RuleForm panel.
 // RuleCard expands on click to show the raw conditions JSON and buttons to
-// test or delete the rule. Test results show events evaluated and alert count.
-// RuleForm pre-fills the conditions textarea from CONDITION_TEMPLATES when the
-// rule type changes. RuleForm is an internal helper component.
+// test or delete the rule. Test results show events evaluated and alert count,
+// and whether the test ran out of time before the newest events. RuleForm
+// pre-fills the conditions textarea from CONDITION_TEMPLATES when the rule type
+// changes. RuleForm is an internal helper component.
 //
 // Key components:
 //   Component - lazy-loaded rules page; displayName "Rules"
@@ -16,6 +17,7 @@
 // Connects to:
 //   useRules.ts - rule list, create, delete, and test mutations
 //   rule.types.ts - CorrelationRule type
+//   page-state.tsx - Failure
 // ===================
 
 import { useCallback, useState } from 'react'
@@ -23,17 +25,18 @@ import { LuFlaskConical, LuPlus, LuTrash2, LuX } from 'react-icons/lu'
 import { toast } from 'sonner'
 import { useCreateRule, useDeleteRule, useRules, useTestRule } from '@/api/hooks'
 import type { CorrelationRule } from '@/api/types'
+import { Failure } from '@/core/app/page-state'
 import styles from './rules.module.scss'
 
 export function Component(): React.ReactElement {
-  const { data: rules, isLoading } = useRules()
+  const { data: rules, error, isPending, isLoadingError, refetch } = useRules()
   const [showForm, setShowForm] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   return (
     <div className={styles.page}>
       <div className={styles.toolbar}>
-        <span className={styles.count}>{rules?.length ?? 0} rules</span>
+        <span className={styles.count}>{rules && `${rules.length} rules`}</span>
         <button
           type="button"
           className={styles.createBtn}
@@ -47,14 +50,20 @@ export function Component(): React.ReactElement {
       {showForm && <RuleForm onClose={() => setShowForm(false)} />}
 
       <div className={styles.list}>
-        {isLoading ? (
+        {isPending ? (
           Array.from({ length: 3 }, (_, i) => (
             <div key={`skel-${i}`} className={styles.cardSkeleton} />
           ))
-        ) : rules?.length === 0 ? (
+        ) : isLoadingError ? (
+          <Failure
+            title="The rules could not be loaded"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : rules.length === 0 ? (
           <div className={styles.empty}>No correlation rules configured</div>
         ) : (
-          rules?.map((rule) => (
+          rules.map((rule) => (
             <RuleCard
               key={rule.id}
               rule={rule}
@@ -140,6 +149,11 @@ function RuleCard({
               <span className={styles.testStat}>
                 {testRule.data.alerts_would_fire} alerts would fire
               </span>
+              {!testRule.data.is_complete && (
+                <span className={styles.testStat}>
+                  The test ran out of time before the newest events
+                </span>
+              )}
             </div>
           )}
         </div>

@@ -20,7 +20,11 @@ server raises an OSError of its own and has to get it back.
 If Redis cannot be used, the connection is refused or closed,
 which makes the dashboard show it and try again later
 
+Alerts contain addresses, paths, and queries. Only the
+dashboard gets them, and programs that have the API key
+
 Connects to:
+  deps.py            - require_dashboard_or_api_key
   core/alerts        - ALERTS_CHANNEL constant
   core/redis_manager - redis_manager.client
 """
@@ -29,11 +33,12 @@ import asyncio
 import logging
 from contextlib import suppress
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from redis.asyncio.client import PubSub
 from redis.exceptions import RedisError
 from starlette.websockets import WebSocketState
 
+from app.api.deps import require_dashboard_or_api_key
 from app.core.alerts import ALERTS_CHANNEL
 from app.core.redis_manager import redis_manager
 
@@ -45,7 +50,7 @@ router = APIRouter()
 MESSAGE_WAIT_SECONDS = 1.0
 
 
-@router.websocket("/ws/alerts")
+@router.websocket("/ws/alerts", dependencies = [Depends(require_dashboard_or_api_key)])
 async def ws_alerts(websocket: WebSocket) -> None:
     """
     Stream real time threat alerts to connected WebSocket clients

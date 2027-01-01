@@ -1,6 +1,6 @@
 [project]
 name = "netanal"
-version = "0.2.0"
+version = "0.3.0"
 description = "Network traffic analyzer CLI - capture and analyze packets with protocol distribution, top talkers, and bandwidth visualization"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -122,7 +122,7 @@ ignore_missing_imports = true
 
 [tool.pylint.main]
 py-version = "3.14"
-jobs = 4
+jobs = 1
 load-plugins = []
 persistent = true
 suggestion-mode = true

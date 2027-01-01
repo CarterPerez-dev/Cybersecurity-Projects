@@ -4,21 +4,22 @@
 //
 // State of the form for a new token, and how it becomes a request
 //
-// buildPayload leaves out the fields of the other channel and the settings of
-// the other types. Only the filename stays in, even for a type that has no
-// file. validateForm checks the result with the schema of the request.
-// buildSubmissionState sorts what the backend finds wrong by field.
+// The form keeps what was typed for another type or channel, in case somebody
+// goes back to it. buildPayload leaves that out. validateForm checks the result
+// with the schema of the request. What only the backend can find wrong, such as
+// a webhook on a private address, comes back from there with its field.
 //
 // Key exports:
 //   FormState, INITIAL_FORM - What the form holds, and what it starts with
 //   validateForm, buildPayload - Make the request, or say what is wrong
-//   buildSubmissionState, FieldErrors - Messages of the backend by field
-//   FILE_KIND_TYPES - The types whose artifact has a filename
+//   refusalOf, FieldErrors - What the backend found wrong, by field
+//   DEFAULT_FILENAME - The types whose artifact is a file, and its usual name
 //
 // Connects to:
 //   index.tsx - holds the state and calls these functions
 //   token.ts - has createTokenRequestSchema
 //   errors.ts - ApiError brings the messages of the backend
+//   registry_test.go - compares DEFAULT_FILENAME with the generators
 // ===================
 
 import {
@@ -26,7 +27,6 @@ import {
   createTokenRequestSchema,
   type EnvfileIncludeKey,
   type TokenType,
-  type TypeDescriptor,
 } from '@/api'
 import { ApiError } from '@/core/api'
 
@@ -54,33 +54,22 @@ export const INITIAL_FORM: FormState = {
   envfileIncludeKeys: ['aws', 'stripe', 'db'],
 }
 
-export const FILE_KIND_TYPES = new Set<TokenType>([
-  'docx',
-  'pdf',
-  'kubeconfig',
-  'envfile',
-])
-
-export function descriptorFor(
-  descriptors: TypeDescriptor[],
-  type: TokenType | ''
-): TypeDescriptor | undefined {
-  if (type === '') {
-    return undefined
-  }
-  return descriptors.find((d) => d.type === type)
+export const DEFAULT_FILENAME: Partial<Record<TokenType | '', string>> = {
+  docx: 'Document.docx',
+  pdf: 'Document.pdf',
+  kubeconfig: 'kubeconfig',
+  envfile: '.env',
 }
 
-export function buildPayload(form: FormState): CreateTokenInput {
-  if (form.type === '') {
-    throw new Error('species not selected')
-  }
+export function buildPayload(
+  form: FormState & { type: TokenType }
+): CreateTokenInput {
   const payload: CreateTokenInput = {
     type: form.type,
     memo: form.memo,
     alert_channel: form.alertChannel,
   }
-  if (form.filename.length > 0) {
+  if (form.type in DEFAULT_FILENAME && form.filename.length > 0) {
     payload.filename = form.filename
   }
   if (form.alertChannel === 'telegram') {
@@ -99,56 +88,29 @@ export function buildPayload(form: FormState): CreateTokenInput {
 
 export type FieldErrors = Partial<Record<string, string>>
 
-const BACKEND_TO_FORM_FIELD: Readonly<Record<string, string>> = {
-  type: 'type',
-  memo: 'memo',
-  filename: 'filename',
-  alert_channel: 'alert_channel',
-  telegram_bot: 'telegram_bot',
-  telegram_chat: 'telegram_chat',
-  webhook_url: 'webhook_url',
-  'metadata.destination_url': 'metadata.destination_url',
-  'metadata.include_keys': 'metadata.include_keys',
-}
-
-export function buildSubmissionState(error: unknown): {
-  errors: FieldErrors
-} {
-  if (!(error instanceof ApiError) || !error.fields) {
-    return { errors: { form: 'submission failed — try again' } }
+export function refusalOf(error: Error): FieldErrors {
+  if (!(error instanceof ApiError)) {
+    return { form: 'submission failed, try again' }
   }
-  const errors: FieldErrors = {}
-  for (const [key, value] of Object.entries(error.fields)) {
-    const mapped = BACKEND_TO_FORM_FIELD[key] ?? key
-    errors[mapped] = value
-  }
-  return { errors }
+  return error.answer?.fields ?? { form: error.getUserMessage() }
 }
 
 export function validateForm(form: FormState): {
-  ok: boolean
   errors: FieldErrors
   payload: CreateTokenInput | null
 } {
-  if (form.type === '') {
-    return { ok: false, errors: { type: 'select a species' }, payload: null }
+  const { type } = form
+  if (type === '') {
+    return { errors: { type: 'select a species' }, payload: null }
   }
-  let payload: CreateTokenInput
-  try {
-    payload = buildPayload(form)
-  } catch (_err) {
-    return { ok: false, errors: { type: 'select a species' }, payload: null }
-  }
+  const payload = buildPayload({ ...form, type })
   const parsed = createTokenRequestSchema.safeParse(payload)
   if (parsed.success) {
-    return { ok: true, errors: {}, payload }
+    return { errors: {}, payload }
   }
   const errors: FieldErrors = {}
   for (const issue of parsed.error.issues) {
-    const key = issue.path.join('.') || 'form'
-    if (errors[key] === undefined) {
-      errors[key] = issue.message
-    }
+    errors[issue.path.join('.')] ??= issue.message
   }
-  return { ok: false, errors, payload: null }
+  return { errors, payload: null }
 }

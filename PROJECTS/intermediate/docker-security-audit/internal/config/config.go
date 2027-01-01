@@ -13,7 +13,8 @@ threshold logic lives here as well.
 Without a target, a scan covers the whole host, or only the files when
 there are any. A value that cannot be interpreted is an error. Ignoring
 it would switch off the option it was meant for, and a misspelled
-fail-on severity would let every build pass.
+fail-on severity would let every build pass. Upper case is no mistake,
+neither in a target nor in a severity.
 
 docker ps prints the container web, docker inspect prints it as /web. A
 pattern means the same container in either form.
@@ -22,14 +23,14 @@ Key exports:
   Config - scan options including targets, severity filters, and output
   New - creates Config with sensible defaults
   Config.Validate - rejects unknown targets and severities, malformed
-container name patterns, and include patterns for containers nobody
-looks at
+container name patterns, include patterns for containers nobody looks at,
+and a scan without workers
   Config.NeedsDocker - false when only files are scanned
   Config.MissingContainers - include patterns that match no container
 
 Connects to:
   finding.go - resolves severity strings to Severity values
-  constants.go - reads DefaultWorkerCount and the target names
+  constants.go - reads the worker counts and the target names
   main.go - fields populated from cobra flags
   scanner.go - passed to Scanner on construction
   analyzer/container.go - filters containers by name
@@ -82,8 +83,15 @@ func New() *Config {
 }
 
 func (c *Config) Validate() error {
+	if c.Workers < 1 {
+		return fmt.Errorf(
+			"--workers %d: choose a number from 1 to %d",
+			c.Workers,
+			MaxWorkers,
+		)
+	}
 	for _, target := range c.Targets {
-		if !slices.Contains(targetNames, target) {
+		if !slices.Contains(targetNames, normalize(target)) {
 			return unknownValue("--target", target, targetNames)
 		}
 	}
@@ -134,12 +142,13 @@ func (c *Config) ShouldScanContainers() bool {
 	return c.includesTarget(TargetContainers)
 }
 
-func (c *Config) ShouldScanContainer(names []string) bool {
-	if matchesAny(c.ExcludeContainers, names) {
-		return false
-	}
+func (c *Config) IncludesContainer(names []string) bool {
 	return len(c.IncludeContainers) == 0 ||
 		matchesAny(c.IncludeContainers, names)
+}
+
+func (c *Config) ExcludesContainer(names []string) bool {
+	return matchesAny(c.ExcludeContainers, names)
 }
 
 func (c *Config) MissingContainers(names []string) []string {
@@ -172,8 +181,14 @@ func (c *Config) ShouldScanImages() bool {
 
 func (c *Config) includesTarget(target string) bool {
 	return c.NeedsDocker() && (len(c.Targets) == 0 ||
-		slices.Contains(c.Targets, TargetAll) ||
-		slices.Contains(c.Targets, target))
+		slices.ContainsFunc(c.Targets, func(requested string) bool {
+			requested = normalize(requested)
+			return requested == TargetAll || requested == target
+		}))
+}
+
+func normalize(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 func (c *Config) GetFailOnSeverity() (finding.Severity, bool) {

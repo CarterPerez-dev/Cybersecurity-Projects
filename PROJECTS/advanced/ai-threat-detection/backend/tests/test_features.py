@@ -454,11 +454,14 @@ async def test_aggregator_unique_uas(aggregator) -> None:
 @pytest.mark.asyncio
 async def test_aggregator_ttl_set(aggregator) -> None:
     """
-    The Redis key with a client's requests has a TTL of 900 seconds at most
+    Every one of the seven Redis keys of a client has a TTL of 900 seconds at
+    most, so nothing of a client that has left stays for ever
     """
     await _record(aggregator, ip = "5.5.5.5")
-    ttl = await aggregator._redis.ttl("ip:5.5.5.5:requests")
-    assert 0 < ttl <= 900
+    keys = await aggregator._redis.keys("ip:5.5.5.5:*")
+    lifetimes = [await aggregator._redis.ttl(key) for key in keys]
+    assert len(lifetimes) == 7
+    assert all(0 < ttl <= 900 for ttl in lifetimes)
 
 
 @pytest.mark.asyncio

@@ -5,12 +5,10 @@ repo.go
 SQL for the DShield lists
 
 PutSnapshot stores a list as JSON, under the time of the poll and the kind of
-the list. LatestByKind returns the newest lists of one kind. Only the tests call
-it so far.
+the list. Nothing in the backend reads the lists again.
 
 Key exports:
-  Repo, NewRepo - Reads and writes dshield_snapshots
-  Snapshot - A stored list
+  Repo, NewRepo - Writes dshield_snapshots
 
 Connects to:
   collector.go - stores the lists of each poll
@@ -27,12 +25,6 @@ import (
 
 	"github.com/jmoiron/sqlx"
 )
-
-type Snapshot struct {
-	TS      time.Time       `db:"ts"`
-	Kind    string          `db:"kind"`
-	Payload json.RawMessage `db:"payload"`
-}
 
 type Repo struct {
 	db *sqlx.DB
@@ -56,20 +48,4 @@ func (r *Repo) PutSnapshot(
 		return fmt.Errorf("put dshield snapshot %s: %w", kind, err)
 	}
 	return nil
-}
-
-func (r *Repo) LatestByKind(
-	ctx context.Context,
-	kind string,
-	limit int,
-) ([]Snapshot, error) {
-	var rows []Snapshot
-	err := r.db.SelectContext(ctx, &rows, `
-		SELECT ts, kind, payload FROM dshield_snapshots
-		 WHERE kind = $1
-		 ORDER BY ts DESC LIMIT $2`, kind, limit)
-	if err != nil {
-		return nil, fmt.Errorf("latest dshield by kind: %w", err)
-	}
-	return rows, nil
 }

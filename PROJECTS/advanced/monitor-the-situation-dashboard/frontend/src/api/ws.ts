@@ -40,7 +40,6 @@ export interface BackoffConfig {
 
 export interface CreateDashboardWSOpts {
   driver: () => WSDriver
-  topics: string[]
   onEvent?: (ev: WSEvent) => void
   onReconnect?: () => void
   backoff?: BackoffConfig

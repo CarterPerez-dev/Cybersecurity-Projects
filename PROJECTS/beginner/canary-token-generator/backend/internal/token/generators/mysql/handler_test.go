@@ -4,13 +4,17 @@ handler_test.go
 
 Tests for whole logins, over real connections on 127.0.0.1
 
-The token lookup and the event recorder are fakes.
+The token lookup and the event recorder are fakes. The two tests about a slow
+database use pipes, because they run on the fake clock of testing/synctest.
 
 Tests:
   The greeting comes first and does not mention the canary
   The connection number goes up by one, from a random start
   root, an unknown token and a failed lookup are refused without an event
   The refusal says whether a password was sent
+  The refusal does not wait for the database, and nobody waits for one that
+    hangs
+  A login during an outage is looked up again later, and has its own time
   A login that has begun is still recorded after the signal to stop
   The event has the address without a zone, the user name, flags and charset
 
@@ -31,16 +35,19 @@ import (
 	"io"
 	"net"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/mysql"
 )
+
+const largerThanAGreeting = 1024
 
 func closeQuietly(t *testing.T, closers ...io.Closer) {
 	t.Helper()
@@ -53,15 +60,18 @@ func closeQuietly(t *testing.T, closers ...io.Closer) {
 
 type fakeTokenLookup struct {
 	tokens map[string]*token.Token
+	takes  time.Duration
 	err    error
-	calls  int32
 }
 
 func (f *fakeTokenLookup) GetByID(
 	ctx context.Context,
 	id string,
 ) (*token.Token, error) {
-	atomic.AddInt32(&f.calls, 1)
+	select {
+	case <-time.After(f.takes):
+	case <-ctx.Done():
+	}
 	if err := errors.Join(ctx.Err(), f.err); err != nil {
 		return nil, err
 	}
@@ -72,22 +82,39 @@ func (f *fakeTokenLookup) GetByID(
 	return tok, nil
 }
 
+type loginForLater struct {
+	tokenID, sourceIP string
+	at                time.Time
+	find              token.FindHit
+}
+
 type fakeEventRecorder struct {
 	mu     sync.Mutex
 	events []*event.Event
-	err    error
+	later  []loginForLater
+	takes  time.Duration
+}
+
+func (f *fakeEventRecorder) RecordLater(
+	tokenID, sourceIP string,
+	at time.Time,
+	find token.FindHit,
+) {
+	f.later = append(f.later, loginForLater{tokenID, sourceIP, at, find})
 }
 
 func (f *fakeEventRecorder) Record(
-	_ context.Context,
+	ctx context.Context,
 	_ *token.Token,
 	evt *event.Event,
 ) error {
+	select {
+	case <-time.After(f.takes):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.err != nil {
-		return f.err
-	}
 	f.events = append(f.events, evt)
 	return nil
 }
@@ -282,6 +309,111 @@ func TestHandleConnection_SaysWhetherAPasswordWasSent(t *testing.T) {
 	require.Contains(t, withoutPassword, "(using password: NO)")
 }
 
+func TestHandleConnection_TheRefusalDoesNotWaitForTheDatabase(t *testing.T) {
+	const (
+		almostTooLate = 9 * time.Second
+		queryTakes    = 4 * time.Second
+	)
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		tok := &token.Token{ID: "mytoken", Type: token.TypeMySQL}
+		rec := &fakeEventRecorder{takes: queryTakes}
+		h := mysql.NewHandler(&fakeTokenLookup{
+			tokens: map[string]*token.Token{"mytoken": tok},
+			takes:  queryTakes,
+		}, rec)
+		done := make(chan struct{})
+		go func() {
+			h.HandleConnection(context.Background(), server)
+			close(done)
+		}()
+		_, err := client.Read(make([]byte, largerThanAGreeting))
+		require.NoError(t, err)
+
+		time.Sleep(almostTooLate)
+		start := time.Now()
+		_, err = client.Write(buildHandshakeResponse41(t, "canary_mytoken"))
+		require.NoError(t, err)
+		reply, err := io.ReadAll(client)
+
+		require.NoError(t, err)
+		require.Contains(
+			t, string(reply), "Access denied for user 'canary_mytoken'",
+		)
+		require.Zero(t, time.Since(start),
+			"whoever compares it with root would see the difference")
+		<-done
+		require.Len(t, rec.snapshot(), 1)
+		require.WithinDuration(t, start, rec.snapshot()[0].TriggeredAt, 0)
+	})
+}
+
+func TestHandleConnection_GivesUpOnADatabaseThatHangs(t *testing.T) {
+	const patience = 5 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		rec := &fakeEventRecorder{}
+		h := mysql.NewHandler(&fakeTokenLookup{takes: time.Hour}, rec)
+		done := make(chan struct{})
+		go func() {
+			h.HandleConnection(context.Background(), server)
+			close(done)
+		}()
+		_, err := client.Read(make([]byte, largerThanAGreeting))
+		require.NoError(t, err)
+		_, err = client.Write(buildHandshakeResponse41(t, "canary_mytoken"))
+		require.NoError(t, err)
+		_, err = io.ReadAll(client)
+		require.NoError(t, err)
+		start := time.Now()
+
+		<-done
+
+		require.Equal(t, patience, time.Since(start),
+			"a connection that waits for longer holds up the shutdown")
+		require.Len(t, rec.later, 1)
+		require.WithinDuration(t, start, rec.later[0].at, 0)
+	})
+}
+
+func TestHandleConnection_ALoginDuringAnOutageIsLookedUpAgain(t *testing.T) {
+	outage := io.ErrUnexpectedEOF
+	lookup := &fakeTokenLookup{
+		tokens: map[string]*token.Token{"mytoken": {ID: "mytoken"}},
+		err:    outage,
+	}
+	rec := &fakeEventRecorder{}
+
+	reply := login(t, mysql.NewHandler(lookup, rec), "canary_mytoken")
+
+	require.Contains(t, reply, "Access denied for user 'canary_mytoken'")
+	require.Len(t, rec.later, 1)
+	later := rec.later[0]
+	require.Equal(t, "mytoken", later.tokenID)
+	require.Equal(t, "127.0.0.1", later.sourceIP)
+	_, _, err := later.find(context.Background())
+	require.ErrorIs(t, err, outage)
+
+	lookup.err = nil
+	tok, evt, err := later.find(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "mytoken", tok.ID)
+	require.Equal(t, "mytoken", evt.TokenID)
+	require.Equal(t, "127.0.0.1", evt.SourceIP)
+	require.Contains(t, string(evt.Extra), `"mysql_username":"canary_mytoken"`)
+}
+
+func TestHandleConnection_ANameThatPostgresRefusesIsNotLookedUpAgain(
+	t *testing.T,
+) {
+	rec := &fakeEventRecorder{}
+	lookup := &fakeTokenLookup{err: &pgconn.PgError{Code: "22021"}}
+
+	login(t, mysql.NewHandler(lookup, rec), "canary_\xff")
+
+	require.Empty(t, rec.later)
+}
+
 func TestHandleConnection_LoginInProgressOutlivesTheShutdownSignal(
 	t *testing.T,
 ) {
@@ -389,9 +521,7 @@ func TestHandleConnection_LinkLocalPeerIsRecordedWithoutItsZone(
 		"Postgres INET refuses an address with a zone")
 }
 
-func TestHandleConnection_EventExtraContainsKubectlEquivalentFields(
-	t *testing.T,
-) {
+func TestHandleConnection_RecordsWhatTheClientSaysAboutItself(t *testing.T) {
 	client, server := newConnPair(t)
 	t.Cleanup(func() { closeQuietly(t, client, server) })
 

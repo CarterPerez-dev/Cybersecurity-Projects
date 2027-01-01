@@ -6,7 +6,10 @@ Tests: finding IDs, titles, and target names
 
 Tests:
   TestFinding_ID - the same issue keeps its ID, and two issues that differ
-only in what they name do not share one
+in any part do not share one
+  TestCollection_Split - every finding is on one side, in the same order
+  TestCollection_WorstFirst - equally severe findings stay in their order,
+and the collection itself is left alone
   TestNew_LongTitle - cut at the limit, but not within a character
   TestTarget_String - IDs as short as docker ps and docker images show them
 
@@ -24,33 +27,82 @@ import (
 )
 
 func TestFinding_ID(t *testing.T) {
-	target := Target{Type: TargetContainer, Name: "web", ID: "abc"}
-	added := func(capability string) *Finding {
-		title := "Critical capability added: " + capability
-		return New("CIS-5.4", title, SeverityCritical, target)
+	type issue struct {
+		rule, title string
+		target      Target
+		location    Location
 	}
-	at := func(line int) *Location {
-		return &Location{Path: "compose.yml", Line: line}
+	idOf := func(i issue) string {
+		return New(i.rule, i.title, SeverityHigh, i.target).
+			WithLocation(&i.location).ID
 	}
 
-	assert.Equal(t, added("SYS_ADMIN").ID, added("SYS_ADMIN").ID)
-	assert.NotEqual(t, added("SYS_ADMIN").ID, added("SYS_PTRACE").ID)
+	original := issue{
+		"CIS-5.4",
+		"Critical capability added: SYS_ADMIN",
+		Target{TargetContainer, "web", "abc"},
+		Location{"compose.yml", 4},
+	}
+	assert.Equal(t, idOf(original), idOf(original))
+
+	for part, change := range map[string]func(i *issue){
+		"rule":           func(i *issue) { i.rule = "CIS-5.5" },
+		"title":          func(i *issue) { i.title += "_PTRACE" },
+		"type of target": func(i *issue) { i.target.Type = TargetImage },
+		"name of target": func(i *issue) { i.target.Name = "db" },
+		"ID of target":   func(i *issue) { i.target.ID = "def" },
+		"path":           func(i *issue) { i.location.Path = "prod.yml" },
+		"line":           func(i *issue) { i.location.Line = 5 },
+	} {
+		other := original
+		change(&other)
+		assert.NotEqual(t, idOf(original), idOf(other), part)
+	}
+}
+
+func titled(severities map[string]Severity, titles ...string) Collection {
+	var findings Collection
+	for _, title := range titles {
+		findings = append(
+			findings,
+			New("X", title, severities[title], Target{}),
+		)
+	}
+	return findings
+}
+
+func titlesOf(findings Collection) []string {
+	var titles []string
+	for _, f := range findings {
+		titles = append(titles, f.Title)
+	}
+	return titles
+}
+
+func TestCollection_Split(t *testing.T) {
+	findings := titled(nil, "a1", "b1", "a2", "b2")
+	startsWithA := func(f *Finding) bool { return f.Title[0] == 'a' }
+
+	wanted, others := findings.Split(startsWithA)
+	assert.Equal(t, []string{"a1", "a2"}, titlesOf(wanted))
+	assert.Equal(t, []string{"b1", "b2"}, titlesOf(others))
+}
+
+func TestCollection_WorstFirst(t *testing.T) {
+	severities := map[string]Severity{
+		"info": SeverityInfo, "low": SeverityLow,
+		"high1": SeverityHigh, "high2": SeverityHigh, "high3": SeverityHigh,
+		"critical": SeverityCritical,
+	}
+	order := []string{"low", "high1", "info", "high2", "critical", "high3"}
+	findings := titled(severities, order...)
 
 	assert.Equal(
 		t,
-		added("SYS_ADMIN").WithLocation(at(4)).ID,
-		added("SYS_ADMIN").WithLocation(at(4)).ID,
+		[]string{"critical", "high1", "high2", "high3", "low", "info"},
+		titlesOf(findings.WorstFirst()),
 	)
-	assert.NotEqual(
-		t,
-		added("SYS_ADMIN").WithLocation(at(4)).ID,
-		added("SYS_ADMIN").WithLocation(at(5)).ID,
-	)
-	assert.NotEqual(
-		t,
-		added("SYS_ADMIN").WithLocation(at(4)).ID,
-		added("SYS_PTRACE").WithLocation(at(4)).ID,
-	)
+	assert.Equal(t, order, titlesOf(findings))
 }
 
 func TestNew_LongTitle(t *testing.T) {

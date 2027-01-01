@@ -119,6 +119,8 @@ func TestTurnstileVerify_FailedChallengeIsABadRequest(t *testing.T) {
 
 			require.Equal(t, http.StatusBadRequest, w.Code)
 			require.Contains(t, w.Body.String(), `"TURNSTILE_FAILED"`)
+			require.Contains(t, w.Body.String(), "do it again",
+				"the form shows this to the visitor")
 		})
 	}
 }
@@ -135,12 +137,10 @@ func TestTurnstileVerify_BrokenCheckIsLoggedAndUnavailable(t *testing.T) {
 		}),
 	)
 	t.Cleanup(refusingTheSecret.Close)
-	unreachable := httptest.NewServer(http.NotFoundHandler())
-	unreachable.Close()
 
 	for name, tc := range map[string]struct{ url, cause string }{
 		"wrong secret": {refusingTheSecret.URL, "invalid-input-secret"},
-		"unreachable":  {unreachable.URL, "call siteverify"},
+		"unreachable":  {"http://127.0.0.1:1", "call siteverify"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer

@@ -2,14 +2,15 @@
 // ©AngelaMos | 2026
 // errors.ts
 //
-// Error of a failed request, with its code and a text for the user
+// Error of a failed request, with a detail for us and a text for the user
 //
-// getUserMessage returns the message, which the backend or client.ts has
-// written. The texts in USER_FACING_COPY are only for an error without one. The
+// The message is a line of Axios or of Zod, and only belongs into the console.
+// The user reads what the backend has said. If nothing came from there, or
+// nothing that could be read, there is a text in USER_FACING_COPY. The
 // declaration at the end makes ApiError the error type of TanStack Query.
 //
 // Key exports:
-//   ApiError - The error, which can also have messages for single fields
+//   ApiError - The error, with the answer of the backend if there was one
 //   ApiErrorCode - The codes of the backend, and three that only client.ts sets
 //
 // Connects to:
@@ -17,6 +18,7 @@
 //   query.config.ts - decides by the code whether to try again
 //   form-state.ts - puts the messages under their fields
 //   index.tsx (manage) - looks for the code NOT_FOUND
+//   copy.ts (manage) - has a headline for the codes
 // ===================
 
 export const ApiErrorCode = {
@@ -38,39 +40,43 @@ export const ApiErrorCode = {
 
 export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode]
 
+const UNEXPECTED = 'An unexpected error occurred.'
+
 const USER_FACING_COPY: Partial<Record<string, string>> = {
   [ApiErrorCode.NETWORK_ERROR]:
     'Unable to reach the server. Check your connection.',
-  [ApiErrorCode.PARSE_ERROR]: 'Server response did not match expected shape.',
-  [ApiErrorCode.UNKNOWN_ERROR]: 'An unexpected error occurred.',
+  [ApiErrorCode.PARSE_ERROR]:
+    'The server sent something this page does not understand. Reload the page.',
   [ApiErrorCode.RATE_LIMITED]: 'Too many requests. Wait a moment, then retry.',
   [ApiErrorCode.SERVICE_UNAVAILABLE]:
     'Service is temporarily unavailable. Try again shortly.',
 }
 
+type BackendAnswer = {
+  readonly message: string
+  readonly fields?: Readonly<Record<string, string>>
+}
+
 export class ApiError extends Error {
   readonly code: string
   readonly statusCode: number
-  readonly fields?: Readonly<Record<string, string>>
+  readonly answer?: BackendAnswer
 
   constructor(
     message: string,
     code: string,
     statusCode: number,
-    fields?: Record<string, string>
+    answer?: BackendAnswer
   ) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.statusCode = statusCode
-    this.fields = fields
+    this.answer = answer
   }
 
   getUserMessage(): string {
-    if (this.message.length > 0) {
-      return this.message
-    }
-    return USER_FACING_COPY[this.code] ?? 'An unexpected error occurred.'
+    return this.answer?.message ?? USER_FACING_COPY[this.code] ?? UNEXPECTED
   }
 }
 

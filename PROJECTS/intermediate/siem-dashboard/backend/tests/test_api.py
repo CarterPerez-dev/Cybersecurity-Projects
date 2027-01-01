@@ -5,55 +5,75 @@ test_api.py
 Tests for the HTTP API and for the settings behind it
 
 Most tests send a request through the whole application. A few need none:
-every wait for a database has to end, and settings that are unsafe or
-contradict each other have to be refused.
+settings that are unsafe or contradict each other have to be refused.
+test_accounts.py covers what protects the accounts, and test_outages.py
+what happens without a database.
 
 Tests:
   Accounts - registration, sessions, deactivation, rate limits
-  Failures - JSON errors, /health, databases that hang, unsafe SECRET_KEYs
+  Failures - JSON errors, /health, unsafe or contradicting settings
+  Bodies - what is not JSON, not known, or cannot be stored is refused
   Ingest - times, severity, reserved names, events that are refused
-  Reading - search, pivot, overview, timeline
-  Rules - conditions, updates, and the dry run
+  Reading - search, pivot, overview, timeline, numbers that are too large
+  Alerts - who took one, and when it was closed
+  Rules - conditions, updates, and the dry run with its limits
 
 Connects to:
   config.py - Settings, and the limits the tests compare with
-  extensions.py, rate_limiting.py - the two Redis clients and their limits
+  schemas/common.py - the base of every body and listing
+  rule_ctrl.py - the dry run, its time limit and its lock
   dev.compose.yml - its public SECRET_KEY must not work in production
 """
 
 import json
-import socket
+import tracemalloc
 from datetime import datetime, timedelta, UTC
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
-import redis
 import yaml
 from mongoengine import get_db
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
 from werkzeug.test import TestResponse
 
 from app.config import INSECURE_SECRET_KEY, Settings, settings
-from app.controllers import auth_ctrl
-from app.core.rate_limiting import limiter
-from app.extensions import get_redis, redis_options
+from app.controllers import auth_ctrl, rule_ctrl
+from app.engine.correlation import CorrelationState
+from app.extensions import get_redis
 from app.models.Alert import Alert, AlertStatus
 from app.models.CorrelationRule import CorrelationRule
-from app.models.LogEvent import LogEvent, Severity
+from app.models.LogEvent import LogEvent, Severity, SourceType
+from app.models.ScenarioRun import ScenarioRun
 from app.models.User import User, UserRole
-from tests.conftest import PASSWORD
+from app.schemas.rule import MAX_STEPS
+from tests.conftest import PASSWORD, PASSWORD_HASH
 
 
 UNKNOWN_ID = "0" * 24
+THRESHOLD = {
+    "event_filter": {
+        "event_type": "login_failure"
+    },
+    "threshold": 5,
+    "window_seconds": 60,
+    "group_by": "source_ip",
+}
+RULE = {
+    "name": "Five failures",
+    "rule_type": "threshold",
+    "severity": "high",
+    "mitre_technique": "T1110",
+    "conditions": THRESHOLD,
+}
 
 
 def test_an_account_can_register_and_sign_in(client) -> None:
-    account = {"username": "alice", "email": "alice@example.com", "password": PASSWORD}
-    assert client.post("/v1/auth/register", json = account).status_code == 201
+    account = {"username": "alice", "password": PASSWORD}
+    registration = account | {"email": "alice@example.com"}
+    assert client.post("/v1/auth/register", json = registration).status_code == 201
 
     token = client.post("/v1/auth/login", json = account).get_json()["access_token"]
     me = client.get("/v1/auth/me", headers = {"Authorization": f"Bearer {token}"})
@@ -185,33 +205,6 @@ def test_health_reports_a_database_that_is_down(client, monkeypatch) -> None:
     assert response.get_json() == {"mongo": True, "redis": False}
 
 
-def test_no_request_waits_for_a_database_without_end() -> None:
-    limit = settings.DATABASE_TIMEOUT_SECONDS
-    mongo = get_db().client.options
-    assert (mongo.server_selection_timeout,
-            mongo.timeout) == (
-                limit,
-                settings.MONGO_QUERY_SECONDS,
-            )
-    for user in (get_redis(), limiter.storage.storage):
-        waits = user.connection_pool.connection_kwargs
-        assert waits["socket_connect_timeout"] == waits["socket_timeout"] == limit
-
-
-def test_a_redis_that_hangs_is_asked_once_and_given_up_on(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "DATABASE_TIMEOUT_SECONDS", 0.2)
-    with socket.create_server(("127.0.0.1", 0)) as silent:
-        address, port = silent.getsockname()
-        client = redis.from_url(f"redis://{address}:{port}", **redis_options())
-        with pytest.raises(RedisTimeoutError):
-            client.ping()
-
-        silent.setblocking(False)
-        silent.accept()[0].close()
-        with pytest.raises(BlockingIOError):
-            silent.accept()
-
-
 @pytest.mark.parametrize("setting", ["STREAM_BLOCK_MS", "SSE_BLOCK_MS"])
 def test_a_quiet_stream_has_to_end_before_it_looks_broken(setting: str) -> None:
     limit = int(settings.DATABASE_TIMEOUT_SECONDS * 1000)
@@ -240,6 +233,117 @@ def test_production_refuses_a_key_that_is_public_or_short(key: str) -> None:
     with pytest.raises(ValidationError, match = "SECRET_KEY"):
         Settings(SECRET_KEY = key, DEBUG = False)
     Settings(SECRET_KEY = key, DEBUG = True)
+
+
+def test_the_address_of_mongodb_has_to_name_the_database(monkeypatch) -> None:
+    monkeypatch.setenv("MONGO_DB", "siem")
+    for address in ("mongodb://user:secret@host:27017", "mongodb://host/?tls=true"):
+        with pytest.raises(ValidationError, match = "MONGO_URI") as refused:
+            Settings(DEBUG = True, MONGO_URI = address)
+        assert "MONGO_DB is not read" in str(refused.value)
+        assert "secret" not in str(refused.value)
+
+    connected = get_db().name
+    assert settings.MONGO_URI.endswith(f"/{connected}")
+
+
+BODIES = {
+    "POST auth/register": {
+        "username": "alice",
+        "email": "alice@example.com",
+        "password": PASSWORD
+    },
+    "POST auth/login": {
+        "username": "admin",
+        "password": PASSWORD
+    },
+    "PATCH auth/me": {
+        "current_password": PASSWORD,
+        "username": "renamed"
+    },
+    "PATCH admin/users/{user}/role": {
+        "role": "admin"
+    },
+    "PATCH alerts/{alert}/status": {
+        "status": "resolved",
+        "notes": "the scanner"
+    },
+    "POST rules": RULE,
+    "PATCH rules/{rule}": {
+        "description": "Quiet for a day",
+        "enabled": False
+    },
+    "POST rules/{rule}/test": {
+        "hours": 1
+    },
+    "POST scenarios/start": {
+        "filename": "phishing_c2.yml"
+    },
+    "PUT scenarios/{run}/speed": {
+        "speed": 2
+    },
+}
+
+
+@pytest.fixture(params = list(BODIES))
+def request_with_body(request, client, sign_in, rule) -> tuple[Any, dict[str, Any]]:
+    """
+    A way to send each request that takes a body from a person, and a good body
+    """
+    session = sign_in("admin", UserRole.ADMIN)
+    user = User.create_user("bob", "bob@example.com", PASSWORD_HASH)
+    run = ScenarioRun.request("Test", "phishing_c2.yml")
+    method, path = request.param.split()
+    target = path.format(
+        user = user.id,
+        alert = store_alert().id,
+        rule = rule().id,
+        run = run.id,
+    )
+
+    def send(**body: Any) -> TestResponse:
+        return client.open(  # type: ignore[no-any-return]
+            f"/v1/{target}",
+            method = method,
+            headers = session,
+            **body,
+        )
+
+    return send, BODIES[request.param]
+
+
+def store_alert(**fields: Any) -> Alert:
+    defaults = {"severity": "high", "rule_name": "rule", "title": "rule"}
+    return Alert(rule_id = UNKNOWN_ID, **defaults | fields).save()
+
+
+def test_a_body_that_is_not_json_changes_nothing(request_with_body) -> None:
+    send, body = request_with_body
+    broken = send(data = json.dumps(body)[:-1], content_type = "application/json")
+    assert broken.status_code == 400
+    assert broken.get_json()["message"].startswith("The body is not valid JSON: ")
+
+    unlabelled = send(data = json.dumps(body))
+    assert unlabelled.status_code == 415
+    assert "Content-Type: application/json" in unlabelled.get_json()["message"]
+
+    assert send(json = body).status_code in (200, 201)
+
+
+def test_a_mistyped_name_in_a_body_is_not_ignored(request_with_body) -> None:
+    send, body = request_with_body
+    refused = send(json = body | {"enabeld": False})
+    assert refused.status_code == 422
+    [problem] = refused.get_json()["details"]
+    assert problem["field"] == "enabeld"
+
+
+def test_half_a_character_is_refused_in_every_text(request_with_body) -> None:
+    send, body = request_with_body
+    for name in (name for name, value in body.items() if isinstance(value, str)):
+        refused = send(json = body | {name: f"{body[name]}\ud800"})
+        assert refused.status_code == 422, name
+        assert "not valid Unicode" in refused.text
 
 
 @pytest.mark.parametrize(
@@ -281,10 +385,104 @@ def test_mitre_fields_and_metadata_are_stored(ingest) -> None:
     assert stored["metadata"] == {"sensor": "dmz-1"}
 
 
-def test_a_message_raises_the_severity_of_any_source_type(ingest) -> None:
-    for source_type in ("endpoint", "proxy", "dns", "generic"):
-        stored = ingest(source_type = source_type, message = "Ransomware note found")
-        assert stored["severity"] == "critical", source_type
+@pytest.mark.parametrize("source_type", list(SourceType))
+@pytest.mark.parametrize("event_type", [None, "ids_alert", "login_failure"])
+def test_a_message_raises_the_severity_of_any_event(
+    source_type: str,
+    event_type: str | None,
+    ingest,
+) -> None:
+    stored = ingest(
+        source_type = source_type,
+        event_type = event_type,
+        message = "Ransomware note found",
+    )
+    assert stored["severity"] == "critical"
+
+
+@pytest.mark.parametrize(
+    ("signature",
+     "severity"),
+    [
+        ("ET MALWARE Ransomware C2 Beacon",
+         "critical"),
+        ("ET ATTACK_RESPONSE Possible Reverse Shell",
+         "high"),
+        ("ET POLICY Suspicious inbound traffic",
+         "medium"),
+        ("ET POLICY Policy Violation",
+         "medium"),
+        ("ET INFO Something new",
+         "medium"),
+    ],
+)
+def test_a_signature_raises_the_severity_of_an_ids_alert_and_never_lowers_it(
+    signature: str,
+    severity: str,
+    ingest,
+) -> None:
+    stored = ingest(
+        source_type = "ids",
+        event_type = "ids_alert",
+        signature_name = signature,
+    )
+    assert stored["severity"] == severity
+
+
+@pytest.mark.parametrize(
+    ("event_type",
+     "severity"),
+    [
+        ("privilege_escalation",
+         "critical"),
+        ("data_exfiltration",
+         "critical"),
+        ("reverse_shell",
+         "high"),
+        ("c2_communication",
+         "high"),
+        ("login_failure",
+         "medium"),
+        ("port_scan",
+         "medium"),
+        ("firewall_deny",
+         "medium"),
+        ("ids_alert",
+         "medium"),
+        ("login_success",
+         "info"),
+    ],
+)
+def test_an_event_type_has_a_severity_without_any_text(
+    event_type: str,
+    severity: str,
+    ingest,
+) -> None:
+    assert ingest(source_type = "auth", event_type = event_type)["severity"] == severity
+
+
+def test_a_field_nobody_knows_is_kept_with_the_event(ingest) -> None:
+    stored = ingest(source_type = "auth", sorce_ip = "10.0.0.1")
+    assert stored["raw"]["sorce_ip"] == "10.0.0.1"
+    assert stored["source_ip"] is None
+
+
+def test_an_event_that_is_not_json_is_refused(client) -> None:
+    broken = client.post(
+        "/v1/logs/ingest",
+        data = '{"source_type": ',
+        content_type = "application/json",
+    )
+    unlabelled = client.post("/v1/logs/ingest", data = '{"source_type": "auth"}')
+    assert (broken.status_code, unlabelled.status_code) == (400, 415)
+    assert LogEvent.objects.count() == 0
+
+
+def test_a_log_source_may_send_more_requests_than_a_person(client, analyst) -> None:
+    source = client.post("/v1/logs/ingest", json = {"source_type": "auth"})
+    person = client.get("/v1/logs", headers = analyst)
+    limits = [int(answer.headers["X-RateLimit-Limit"]) for answer in (source, person)]
+    assert limits == [600, 200]
 
 
 @pytest.mark.parametrize(
@@ -444,6 +642,34 @@ def test_search_takes_text_literally(text: str, client, analyst, ingest) -> None
     assert [item["username"] for item in response.get_json()["items"]] == [text]
 
 
+def test_every_event_type_that_exists_is_listed_once(client, analyst, ingest) -> None:
+    for event_type in ("login_failure", "dns_query", "login_failure", "", None):
+        ingest(source_type = "auth", event_type = event_type)
+
+    answer = client.get("/v1/logs/event-types", headers = analyst).get_json()
+    assert answer["event_types"] == ["dns_query", "login_failure"]
+    assert answer["is_complete"]
+
+
+@pytest.mark.parametrize(("limit", "is_complete"), [(2, False), (3, True)])
+def test_a_list_of_event_types_that_was_cut_says_so(
+    limit: int,
+    is_complete: bool,
+    client,
+    analyst,
+    ingest,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "EVENT_TYPES_MAX", limit)
+    names = ["dns_query", "login_failure", "proxy_deny"]
+    for name in reversed(names):
+        ingest(source_type = "auth", event_type = name)
+
+    answer = client.get("/v1/logs/event-types", headers = analyst).get_json()
+    assert answer["event_types"] == names[: limit]
+    assert answer["is_complete"] is is_complete
+
+
 def test_a_pivot_finds_what_events_share_one_page_at_a_time(
     client,
     analyst,
@@ -543,21 +769,79 @@ def test_a_timeline_has_a_maximum_size(query: Any, client, analyst) -> None:
     assert response.status_code == 422
 
 
-THRESHOLD = {
-    "event_filter": {
-        "event_type": "login_failure"
-    },
-    "threshold": 5,
-    "window_seconds": 60,
-    "group_by": "source_ip",
-}
-RULE = {
-    "name": "Five failures",
-    "rule_type": "threshold",
-    "severity": "high",
-    "mitre_technique": "T1110",
-    "conditions": THRESHOLD,
-}
+@pytest.mark.parametrize(
+    "path",
+    [
+        "logs?page={}",
+        "logs?per_page={}",
+        "logs/search?q=x&page={}",
+        "logs/pivot?ip=x&page={}",
+        "alerts?page={}",
+        "admin/users?page={}",
+        "dashboard/timeline?hours={}",
+        "dashboard/timeline?bucket_minutes={}",
+        "dashboard/top-sources?limit={}",
+    ],
+)
+@pytest.mark.parametrize("number", [0, -1, 10**13, 10**18, 10**30])
+def test_a_number_in_an_address_has_limits(
+    path: str,
+    number: int,
+    client,
+    sign_in,
+) -> None:
+    session = sign_in("admin", UserRole.ADMIN)
+    assert client.get(f"/v1/{path.format(1)}", headers = session).status_code == 200
+    answer = client.get(f"/v1/{path.format(number)}", headers = session)
+    assert answer.status_code == 422
+
+
+def test_the_last_page_that_can_be_asked_for_is_an_answer(client, analyst) -> None:
+    query = {"page": settings.MAX_PAGE, "per_page": settings.MAX_PAGE_SIZE}
+    answer = client.get("/v1/logs", query_string = query, headers = analyst)
+    assert answer.status_code == 200
+    assert answer.get_json()["items"] == []
+
+
+def test_an_alert_says_who_took_it_and_when_it_was_closed(client, analyst) -> None:
+    path = f"/v1/alerts/{store_alert().id}"
+
+    def move_to(status: str) -> tuple[Any, Any, Any]:
+        change = {"status": status}
+        moved = client.patch(f"{path}/status", json = change, headers = analyst)
+        assert moved.status_code == 200
+        alert = client.get(path, headers = analyst).get_json()["alert"]
+        return alert["acknowledged_by"], alert["acknowledged_at"], alert["resolved_at"]
+
+    who, taken_at, closed_at = move_to("acknowledged")
+    assert who == "analyst"
+    assert taken_at is not None
+    assert closed_at is None
+
+    *taken, closed_at = move_to("resolved")
+    assert taken == [who, taken_at]
+    assert closed_at is not None
+
+    assert move_to("false_positive") == (who, taken_at, closed_at)
+    assert move_to("investigating") == (who, taken_at, None)
+    assert move_to("new") == (None, None, None)
+
+
+def test_an_alert_shows_the_newest_of_its_many_events(client, analyst) -> None:
+    start = datetime.now(UTC) - timedelta(hours = 1)
+    events = [
+        LogEvent(source_type = "auth",
+                 timestamp = start + timedelta(seconds = second)).save()
+        for second in range(120)
+    ]
+    ids = [event.id for event in events]
+    alert = store_alert(matched_event_ids = ids, matched_event_count = len(ids))
+
+    detail = client.get(f"/v1/alerts/{alert.id}", headers = analyst).get_json()
+
+    shown = [event["id"] for event in detail["matched_events"]]
+    assert shown == [str(event_id) for event_id in reversed(ids[-100 :])]
+    assert detail["alert"]["matched_event_count"] == 120
 
 
 def test_numbers_in_a_rule_are_stored_as_numbers(client, analyst) -> None:
@@ -687,3 +971,297 @@ def test_a_dry_run_works_in_the_time_of_the_events(client, analyst, ingest) -> N
         moment = start + timedelta(hours = 1, seconds = second)
         ingest(**failure, timestamp = moment.isoformat())
     assert alerts() == 1
+
+
+FAILURE = {"event_filter": {"event_type": "login_failure"}}
+LOGIN = {"event_filter": {"event_type": "login_success"}}
+
+
+@pytest.mark.parametrize(
+    ("rule_type",
+     "conditions",
+     "events"),
+    [
+        (
+            "threshold",
+            {
+                "threshold": 1,
+                "window_seconds": 60
+            },
+            [(0,
+              FAILURE),
+             (100,
+              FAILURE),
+             (200,
+              FAILURE)],
+        ),
+        (
+            "sequence",
+            {
+                "steps": [FAILURE | {
+                    "count": 3
+                },
+                          LOGIN],
+                "window_seconds": 600
+            },
+            [(0,
+              FAILURE),
+             (1,
+              FAILURE),
+             (2,
+              FAILURE),
+             (404,
+              LOGIN)],
+        ),
+        (
+            "threshold",
+            {
+                "threshold": 2,
+                "window_seconds": 60
+            },
+            [(0,
+              FAILURE),
+             (5_000,
+              FAILURE),
+             (10,
+              FAILURE)],
+        ),
+    ],
+    ids = [
+        "a cooldown longer than the window",
+        "a window longer than the cooldown",
+        "events stored out of order",
+    ],
+)
+def test_a_dry_run_raises_exactly_the_alert_the_engine_would(
+    rule_type: str,
+    conditions: dict[str,
+                     Any],
+    events: list[tuple[int,
+                       Any]],
+    client,
+    analyst,
+    rule,
+) -> None:
+    start = datetime.now(UTC) - timedelta(hours = 3)
+    for second, kind in events:
+        LogEvent(
+            source_type = "auth",
+            source_ip = "203.0.113.9",
+            timestamp = start + timedelta(seconds = second),
+            **kind["event_filter"],
+        ).save()
+
+    path = f"/v1/rules/{rule(rule_type, **conditions).id}/test"
+    result = client.post(path, headers = analyst).get_json()
+    assert result["events_evaluated"] == len(events)
+    assert result["alerts_would_fire"] == 1
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {
+            "event_filter": {
+                "username": "\ud800"
+            }
+        },
+        {
+            "event_filter": {
+                "user\0name": "root"
+            }
+        },
+        {
+            "event_filter": {
+                "dest_port": 2**70
+            }
+        },
+        {
+            "tresholds": 5
+        },
+    ],
+    ids = ["broken text",
+           "null character",
+           "number",
+           "mistyped name"],
+)
+def test_conditions_nothing_could_be_done_with_are_refused(
+    conditions: dict[str,
+                     Any],
+    client,
+    analyst,
+) -> None:
+    rule = RULE | {"conditions": THRESHOLD | conditions}
+    refused = client.post("/v1/rules", json = rule, headers = analyst)
+    assert refused.status_code == 422
+    assert CorrelationRule.objects.count() == 0
+
+
+@pytest.mark.parametrize(
+    ("second",
+     "problem"),
+    [
+        ({
+            "count": 9_999
+        },
+         None),
+        ({
+            "count": 10_000
+        },
+         "the counts add up to more than 10000"),
+        ({
+            "cuont": 5
+        },
+         "steps.1.cuont: "),
+    ],
+)
+def test_the_steps_of_a_sequence_have_to_fit_into_a_window(
+    second: dict[str,
+                 int],
+    problem: str | None,
+    client,
+    analyst,
+) -> None:
+    event_filter = {"event_filter": {"event_type": "login_failure"}}
+    conditions = {
+        "steps": [event_filter,
+                  event_filter | second],
+        "window_seconds": 60,
+        "group_by": "source_ip",
+    }
+    rule = RULE | {"rule_type": "sequence", "conditions": conditions}
+    answer = client.post("/v1/rules", json = rule, headers = analyst)
+    if problem is None:
+        assert answer.status_code == 201
+    else:
+        assert answer.status_code == 422
+        assert problem in answer.get_json()["details"][0]["message"]
+
+
+def test_a_sequence_cannot_have_more_steps_than_the_engine_can_remember(
+    client,
+    analyst,
+) -> None:
+    for number, status in ((MAX_STEPS, 201), (MAX_STEPS + 1, 422)):
+        conditions = {
+            "steps": [LOGIN] * number,
+            "window_seconds": 60,
+            "group_by": "source_ip",
+        }
+        rule = RULE | {"rule_type": "sequence", "conditions": conditions}
+        answer = client.post("/v1/rules", json = rule, headers = analyst)
+        assert answer.status_code == status
+    [problem] = answer.get_json()["details"]
+    assert f"steps: List should have at most {MAX_STEPS} items" in problem["message"]
+
+
+def test_a_rule_has_a_name_that_fits_into_a_title(client, analyst) -> None:
+    for length, status in ((100, 201), (101, 422)):
+        rule = RULE | {"name": "x" * length}
+        answer = client.post("/v1/rules", json = rule, headers = analyst)
+        assert answer.status_code == status
+
+
+def test_an_update_without_a_change_is_not_a_success(client, analyst, rule) -> None:
+    path = f"/v1/rules/{rule().id}"
+    for body in ({}, {"name": None}):
+        answer = client.patch(path, json = body, headers = analyst)
+        assert answer.status_code == 422
+        assert answer.get_json()["message"] == "No fields to update"
+
+
+@pytest.fixture
+def dry_run(client, analyst, rule):
+    """
+    Test a rule that fires on every event, for groups named by the message
+    """
+    path = f"/v1/rules/{rule(threshold = 1, event_filter = {}, group_by = 'host').id}"
+
+    def _dry_run() -> TestResponse:
+        return client.post(f"{path}/test", headers = analyst)
+
+    return _dry_run
+
+
+def store_events(
+    count: int,
+    message: str = "",
+    apart: timedelta = timedelta(seconds = 1),
+) -> None:
+    first = datetime.now(UTC) - count * apart
+    get_db().log_events.insert_many(
+        {
+            "source_type": "generic",
+            "timestamp": first + number * apart,
+            "raw": {
+                "host": f"host-{number}",
+                "message": message
+            },
+        } for number in range(count)
+    )
+
+
+def test_a_dry_run_does_not_hold_on_to_the_events_it_has_read(
+    dry_run,
+    monkeypatch,
+) -> None:
+    size = 50_000
+    monkeypatch.setattr("app.models.LogEvent.WALK_BATCH", 10, raising = False)
+    store_events(count = 400, message = "x" * size)
+
+    tracemalloc.start()
+    result = dry_run().get_json()
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert result["events_evaluated"] == 400
+    assert peak < 100 * size
+
+
+def test_a_dry_run_forgets_groups_that_are_over(dry_run, monkeypatch) -> None:
+    groups = []
+
+    class Watched(CorrelationState):
+        def record(self, *args: Any) -> None:
+            super().record(*args)
+            groups.append(len(self._groups))
+
+    monkeypatch.setattr(rule_ctrl, "CorrelationState", Watched)
+    store_events(count = 5, apart = timedelta(hours = 1))
+    assert dry_run().get_json()["alerts_would_fire"] == 5
+    assert groups == [1] * 5
+
+
+def test_a_dry_run_that_takes_too_long_says_how_far_it_got(
+    dry_run,
+    monkeypatch,
+) -> None:
+    store_events(count = 3)
+    assert dry_run().get_json()["is_complete"]
+
+    monkeypatch.setattr(settings, "RULE_TEST_SECONDS", 0)
+    stopped = dry_run()
+    assert stopped.status_code == 200
+    assert not stopped.get_json()["is_complete"]
+    assert stopped.get_json()["events_evaluated"] == 0
+
+
+def test_a_dry_run_counts_all_alerts_and_lists_the_first(dry_run, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "RULE_TEST_MAX_ALERTS", 2)
+    store_events(count = 5)
+    result = dry_run().get_json()
+    assert result["alerts_would_fire"] == 5
+    assert [alert["group_value"] for alert in result["alerts"]] == ["host-0", "host-1"]
+
+
+def test_one_dry_run_at_a_time_also_after_one_has_failed(dry_run, monkeypatch) -> None:
+    with rule_ctrl.replay_lock:
+        refused = dry_run()
+    assert refused.status_code == 409
+    assert "being tested" in refused.get_json()["message"]
+
+    store_events(count = 1)
+    with monkeypatch.context() as failure:
+        failure.setattr(rule_ctrl, "evaluate_rule", lambda *_: 1 / 0)
+        assert dry_run().status_code == 500
+    assert dry_run().status_code == 200

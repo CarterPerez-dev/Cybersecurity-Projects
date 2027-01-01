@@ -7,7 +7,8 @@ S() decorator for Pydantic request validation
 Validates incoming request data against a Pydantic model and stores
 the result on flask.g.validated for the controller to read. Supports
 auto (method-driven), query, and body source selection. Raises
-ValidationError with structured field-level detail on failure.
+ValidationError with structured field-level detail on failure. A body
+that is not JSON is refused before that, with a 400 or a 415.
 
 Key exports:
   S - factory returning a decorator; takes a schema class and source param
@@ -18,6 +19,7 @@ Connects to:
 """
 
 import functools
+import json
 from typing import Any, Literal
 from collections.abc import Callable
 
@@ -26,6 +28,8 @@ from pydantic import (
     BaseModel,
     ValidationError as PydanticValidationError,
 )
+from werkzeug.exceptions import BadRequest, UnsupportedMediaType
+
 from app.core.errors import ValidationError, field_errors
 
 
@@ -57,8 +61,7 @@ def _extract_data(
     source: Literal["auto",
                     "query",
                     "body"],
-) -> dict[str,
-          Any]:
+) -> Any:
     """
     Pull raw data from the request based on the declared source
     """
@@ -73,11 +76,16 @@ def _extract_data(
     return {}
 
 
-def _get_body() -> dict[str, Any]:
+def _get_body() -> Any:
     """
-    Extract JSON body from the request or return empty dict
+    Parse the JSON body, where no body at all stands for no fields
     """
-    data = request.get_json(silent = True)
-    if data is None:
+    body = request.get_data()
+    if not body:
         return {}
-    return data  # type: ignore[no-any-return]
+    if not request.is_json:
+        raise UnsupportedMediaType("Send the header Content-Type: application/json")
+    try:
+        return json.loads(body)
+    except ValueError as exc:
+        raise BadRequest(f"The body is not valid JSON: {exc}") from exc

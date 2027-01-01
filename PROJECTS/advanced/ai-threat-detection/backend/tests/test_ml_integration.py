@@ -232,16 +232,17 @@ class TestMLIntegration:
         sessions = async_sessionmaker(db_engine, class_ = AsyncSession)
         async with sessions() as session:
             await save_model_metadata(session, trained_model_dir, 200)
+        dispatcher = AlertDispatcher(redis, sessions)
         pipeline = Pipeline(
             redis_client = redis,
             rule_engine = RuleEngine(),
-            on_result = AlertDispatcher(redis,
-                                        sessions).dispatch,
+            on_result = dispatcher.dispatch,
             inference_engine = InferenceEngine(str(trained_model_dir)),
         )
         await pipeline.start()
         await pipeline.raw_queue.put(SQLI_LINE)
         await pipeline.stop()
+        await dispatcher.stop()
 
         [event] = (await db_client.get("/threats")).json()["items"]
         status = (await db_client.get("/models/status")).json()

@@ -43,6 +43,7 @@ const (
 	defaultDShieldRate   = 2 * time.Second
 	defaultDShieldBudget = 5
 	defaultBreakerWindow = 60 * time.Second
+	maxListBytes         = 1 << 20
 )
 
 type ClientConfig struct {
@@ -110,7 +111,7 @@ func (c *Client) FetchAll(ctx context.Context) ([]SnapshotPayload, error) {
 	out := make([]SnapshotPayload, 0, len(endpoints))
 	for _, ep := range endpoints {
 		var raw json.RawMessage
-		err := c.hx.GetJSON(ctx, ep.Path, nil, &raw)
+		err := c.hx.GetJSON(ctx, ep.Path, nil, maxListBytes, &raw)
 		if err == nil {
 			raw, err = ep.Read(raw)
 		}

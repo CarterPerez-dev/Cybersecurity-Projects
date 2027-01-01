@@ -5,16 +5,21 @@ main.go
 Entry point of the backend, which creates all parts and connects them
 
 run starts the HTTP server, the MySQL decoy if it is enabled, and the loops that
-prune events and renew the GeoIP databases. After SIGINT or SIGTERM it ends them
-and sends the alerts that are still waiting. Redis and Postgres are closed last,
-because the outcome of those alerts goes into them. A shutdown can take 45
-seconds, which is why stop_grace_period in compose.yml is 50.
+prune events and renew the GeoIP databases. It opens the port of the decoy
+before anything else and gives up if it can't, because the form would go on to
+offer tokens that never report a hit. After SIGINT or SIGTERM it ends all of
+them, gives Postgres a last chance to take the hits that it has not taken yet,
+and sends the alerts that are still waiting. The alerts come second, because
+such a hit can bring one more. Redis and Postgres are closed last, because the
+outcome of the alerts goes into them. A shutdown can take 45 seconds, which is
+why stop_grace_period in compose.yml is 50.
 
 Connects to:
   config.go - Load() reads the settings
   server.go - the HTTP server that gets its routes in mountRouter
   service.go (token), service.go (event), service.go (notify) - created here
-  server.go (mysql) - Run() waits for logins to the decoy
+  spool.go - keeps everything that belongs to a hit until it is stored
+  server.go (mysql) - Listen() and Serve() are the decoy
   integration_test.go - builds its stack with the functions below
 */
 
@@ -27,6 +32,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -94,6 +100,11 @@ func run(configPath string) error {
 		return fmt.Errorf("trusted proxy cidrs: %w", err)
 	}
 
+	mysqlListener, err := listenForMySQL(ctx, cfg.MySQL)
+	if err != nil {
+		return err
+	}
+
 	telemetry := initTelemetry(ctx, cfg, logger)
 
 	db, err := core.NewDatabase(ctx, cfg.Database)
@@ -121,16 +132,17 @@ func run(configPath string) error {
 	defer geoCloser()
 
 	whSender := newWebhookSender(cfg)
+	spool := core.NewSpool(logger)
 	notifySvc, eventSvc := buildEventStack(
-		cfg, logger, eventRepo, tokenRepo, rdb, geo, whSender,
+		cfg, logger, eventRepo, tokenRepo, spool, rdb, geo, whSender,
 	)
 	tokenSvc, verifier, healthH, tokenH := buildHTTPDeps(
-		cfg, logger, db, rdb, eventRepo, tokenRepo, eventSvc, whSender,
+		cfg, logger, db, rdb, eventRepo, tokenRepo, spool, eventSvc, whSender,
 	)
 	adminH := admin.NewHandler(tokenRepo, eventRepo, tokenSvc, logger)
 	srv := mountRouter(cfg, logger, rdb, healthH, tokenH, adminH, verifier)
 
-	spawnMySQLListener(ctx, cfg, logger, &wg, tokenSvc, eventSvc)
+	spawnMySQLDecoy(ctx, mysqlListener, &wg, tokenSvc, eventSvc)
 	spawnRetentionLoop(ctx, cfg, &wg, eventSvc)
 
 	errChan := make(chan error, 1)
@@ -145,7 +157,7 @@ func run(configPath string) error {
 
 	serveErr := stopServing(cfg, logger, srv)
 	closeErr := drainAndClose(
-		cfg, logger, &wg, notifySvc, telemetry, rdb, db,
+		cfg, logger, &wg, notifySvc, spool, telemetry, rdb, db,
 	)
 	return errors.Join(serveErr, closeErr)
 }
@@ -157,17 +169,23 @@ func buildHTTPDeps(
 	rdb *core.Redis,
 	eventRepo *event.Repository,
 	tokenRepo *token.Repository,
+	spool *core.Spool,
 	eventSvc *event.Service,
 	whSender *webhook.Sender,
 ) (*token.Service, *turnstile.Verifier, *health.Handler, *token.Handler) {
-	genRegistry := registry.Build(registry.Config{
+	types := registry.Config{
 		BaseURL:         cfg.Canary.BaseURL,
+		MySQLEnabled:    cfg.MySQL.Enabled,
 		MySQLPublicHost: cfg.MySQL.PublicHost,
 		MySQLPublicPort: cfg.MySQL.PublicPort,
-	})
+	}
+	disabled := registry.Disabled(types)
+	for kind, reason := range disabled {
+		logger.Info("token type disabled", "type", kind, "reason", reason)
+	}
 	tokenSvc := token.NewService(
 		tokenRepo,
-		registryAdapter{r: genRegistry},
+		registryAdapter{r: registry.Build(types)},
 		token.ServiceConfig{
 			BaseURL:         cfg.Canary.BaseURL,
 			ManageURL:       cfg.Canary.ManageURL,
@@ -178,18 +196,19 @@ func buildHTTPDeps(
 		turnstile.Config{SecretKey: cfg.Turnstile.SecretKey},
 		rdb.Client,
 	)
-	healthH := health.NewHandler(db, rdb)
+	healthH := health.NewHandler(logger, db, rdb)
 	tokenH := token.NewHandler(
 		tokenSvc,
-		&eventRecorderAdapter{svc: eventSvc},
+		token.Recorder{Events: eventSvc},
 		&fingerprintRecorderAdapter{
 			repo:   eventRepo,
+			spool:  spool,
 			window: cfg.Notify.FingerprintWindow,
 		},
 		eventRepo,
 		eventSvc,
 		logger,
-		cfg.MySQL.Enabled,
+		disabled,
 	)
 	return tokenSvc, verifier, healthH, tokenH
 }
@@ -210,6 +229,7 @@ func buildEventStack(
 	logger *slog.Logger,
 	eventRepo *event.Repository,
 	tokenRepo *token.Repository,
+	spool *core.Spool,
 	rdb *core.Redis,
 	geo geoip.Lookuper,
 	whSender *webhook.Sender,
@@ -222,7 +242,8 @@ func buildEventStack(
 		InitialInterval: cfg.Notify.InitialInterval,
 	})
 
-	notifySvc := notify.NewService(eventRepo,
+	notifySvc := notify.NewService(
+		&statusWriterAdapter{repo: eventRepo, spool: spool},
 		notify.WithLogger(logger),
 		notify.WithSendTimeout(cfg.Notify.SendTimeout),
 	)
@@ -237,6 +258,7 @@ func buildEventStack(
 			DedupTTL: cfg.Notify.DedupTTL,
 			Logger:   logger,
 			GeoIP:    geo,
+			Spool:    spool,
 		},
 	)
 	notifySvc.OnFailure(eventSvc.DeliveryFailed)
@@ -263,28 +285,31 @@ func startGeoIP(
 	}
 }
 
-func spawnMySQLListener(
+func listenForMySQL(
 	ctx context.Context,
-	cfg *config.Config,
-	logger *slog.Logger,
+	cfg config.MySQLConfig,
+) (net.Listener, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	return mysql.Listen(ctx, cfg.Addr)
+}
+
+func spawnMySQLDecoy(
+	ctx context.Context,
+	listener net.Listener,
 	wg *sync.WaitGroup,
 	tokenSvc *token.Service,
 	eventSvc *event.Service,
 ) {
-	if !cfg.MySQL.Enabled {
+	if listener == nil {
 		return
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		handler := mysql.NewHandler(
-			&mysqlTokenLookup{svc: tokenSvc},
-			&eventRecorderAdapter{svc: eventSvc},
-		)
-		if mErr := mysql.Run(ctx, cfg.MySQL.Addr, handler); mErr != nil {
-			logger.Error("mysql server error", "error", mErr)
-		}
-	}()
+	handler := mysql.NewHandler(
+		tokenSvc,
+		token.Recorder{Events: eventSvc},
+	)
+	wg.Go(func() { mysql.Serve(ctx, listener, handler) })
 }
 
 func spawnRetentionLoop(
@@ -327,7 +352,7 @@ func mountRouter(
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logger(logger))
 	r.Use(middleware.Recovery(logger))
-	r.Use(middleware.SecurityHeaders(cfg.App.Environment == "production"))
+	r.Use(middleware.SecurityHeaders(cfg.IsProduction()))
 
 	healthH.RegisterRoutes(r)
 	tokenH.RegisterTriggerRoutes(r)
@@ -339,8 +364,7 @@ func mountRouter(
 				cfg.RateLimit.CreateMinRate,
 				cfg.RateLimit.CreateMinBurst,
 			),
-			KeyFunc:  keyByCreateMin,
-			FailOpen: true,
+			KeyFunc: keyByCreateMin,
 		},
 	).Handler
 	createHour := middleware.NewRateLimiter(
@@ -350,12 +374,12 @@ func mountRouter(
 				cfg.RateLimit.CreateHourRate,
 				cfg.RateLimit.CreateHourBurst,
 			),
-			KeyFunc:  keyByCreateHour,
-			FailOpen: true,
+			KeyFunc: keyByCreateHour,
 		},
 	).Handler
 
 	r.Route("/api", func(api chi.Router) {
+		api.Use(middleware.Deadline(cfg.Server.RequestTimeout))
 		api.Use(middleware.CORS(cfg.CORS))
 		api.Use(
 			middleware.NewRateLimiter(rdb.Client, middleware.RateLimitConfig{
@@ -364,8 +388,7 @@ func mountRouter(
 					cfg.RateLimit.Requests,
 					cfg.RateLimit.Burst,
 				),
-				KeyFunc:  middleware.KeyByIP,
-				FailOpen: true,
+				KeyFunc: middleware.KeyByIP,
 			}).Handler,
 		)
 		api.Get("/tokens/types", tokenH.GetTypes)
@@ -428,6 +451,7 @@ func drainAndClose(
 	logger *slog.Logger,
 	background *sync.WaitGroup,
 	notifySvc *notify.Service,
+	spool *core.Spool,
 	telemetry *core.Telemetry,
 	rdb *core.Redis,
 	db *core.Database,
@@ -435,15 +459,17 @@ func drainAndClose(
 	logger.Info("waiting for background work")
 	background.Wait()
 
-	logger.Info("waiting for in-flight notifications")
-	notifyCtx, notifyCancel := context.WithTimeout(
+	logger.Info("waiting for the last hits and their alerts")
+	lastCtx, lastCancel := context.WithTimeout(
 		context.Background(),
 		cfg.Server.ShutdownTimeout,
 	)
-	defer notifyCancel()
-	if err := notifySvc.Shutdown(notifyCtx); err != nil {
-		logger.Warn("notify shutdown timed out", "error", err)
+	defer lastCancel()
+	spool.Settle(lastCtx)
+	if err := notifySvc.Shutdown(lastCtx); err != nil {
+		logger.Warn("no more time for hits and alerts", "error", err)
 	}
+	spool.Shutdown(lastCtx)
 
 	var errs []error
 	if telemetry != nil {
@@ -487,24 +513,11 @@ func initTelemetry(
 }
 
 func setupLogger(cfg config.LogConfig) *slog.Logger {
-	level := slog.LevelInfo
-	switch cfg.Level {
-	case "debug":
-		level = slog.LevelDebug
-	case "warn":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
+	opts := &slog.HandlerOptions{Level: cfg.Level}
+	if cfg.Format == config.LogFormatJSON {
+		return slog.New(slog.NewJSONHandler(os.Stdout, opts))
 	}
-	opts := &slog.HandlerOptions{Level: level}
-
-	var handler slog.Handler
-	if cfg.Format == "json" {
-		handler = slog.NewJSONHandler(os.Stdout, opts)
-	} else {
-		handler = slog.NewTextHandler(os.Stdout, opts)
-	}
-	return slog.New(handler)
+	return slog.New(slog.NewTextHandler(os.Stdout, opts))
 }
 
 type registryAdapter struct{ r registry.Registry }
@@ -514,20 +527,41 @@ func (a registryAdapter) Get(t token.Type) (token.Generator, bool) {
 	return g, ok
 }
 
-type eventRecorderAdapter struct {
-	svc *event.Service
+type statusWriterAdapter struct {
+	repo  *event.Repository
+	spool *core.Spool
 }
 
-func (a *eventRecorderAdapter) Record(
+func (s *statusWriterAdapter) UpdateNotifyStatus(
 	ctx context.Context,
-	t *token.Token,
 	evt *event.Event,
+	status event.NotifyStatus,
+	sentAt *time.Time,
 ) error {
-	return a.svc.Record(ctx, t.NotifyInfo(), evt)
+	return s.spool.Write(ctx, core.Write{
+		TokenID:  evt.TokenID,
+		SourceIP: evt.SourceIP,
+		What:     "alert is " + string(status),
+		InTurn:   true,
+		Do: func(ctx context.Context) error {
+			return s.repo.UpdateNotifyStatus(ctx, evt, status, sentAt)
+		},
+	})
+}
+
+type fingerprintStore interface {
+	AttachFingerprint(
+		ctx context.Context,
+		tokenID, sourceIP string,
+		fingerprint json.RawMessage,
+		sentAt time.Time,
+		window time.Duration,
+	) error
 }
 
 type fingerprintRecorderAdapter struct {
-	repo   *event.Repository
+	repo   fingerprintStore
+	spool  *core.Spool
 	window time.Duration
 }
 
@@ -536,20 +570,21 @@ func (f *fingerprintRecorderAdapter) AttachFingerprint(
 	tokenID, sourceIP string,
 	fingerprint json.RawMessage,
 ) error {
-	return f.repo.AttachFingerprint(
-		ctx,
-		tokenID,
-		sourceIP,
-		fingerprint,
-		f.window,
-	)
-}
-
-type mysqlTokenLookup struct{ svc *token.Service }
-
-func (m *mysqlTokenLookup) GetByID(
-	ctx context.Context,
-	id string,
-) (*token.Token, error) {
-	return m.svc.GetByID(ctx, id)
+	sentAt := time.Now()
+	return f.spool.Write(ctx, core.Write{
+		TokenID:  tokenID,
+		SourceIP: sourceIP,
+		What:     "fingerprint",
+		InTurn:   true,
+		Do: func(ctx context.Context) error {
+			return f.repo.AttachFingerprint(
+				ctx,
+				tokenID,
+				sourceIP,
+				fingerprint,
+				sentAt,
+				f.window,
+			)
+		},
+	})
 }

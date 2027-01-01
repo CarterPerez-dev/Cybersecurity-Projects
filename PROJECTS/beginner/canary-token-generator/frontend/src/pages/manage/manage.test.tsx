@@ -7,9 +7,11 @@
 // Tests:
 //   A hit counts if its event is missing, and also if the counter missed it
 //   When a request fails the events stay on the screen, except after a 404
+//   If there are none yet, the page says what happened, already while it tries
 //   Another page shows up once it is loaded, and the last click counts
 //   Times are in UTC, and each source of locations is credited once
 //   Deleting is offered on the manage URL, but not on the link in an alert
+//   Nothing of a deleted token stays in the cache
 //
 // Connects to:
 //   index.tsx, event-row.tsx - the code under test
@@ -150,11 +152,13 @@ async function open(
 }
 
 beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
   queryClient.clear()
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
   onlineManager.setOnline(true)
   toast.dismiss()
@@ -353,11 +357,120 @@ describe('turning the page', () => {
 })
 
 describe('the first load', () => {
-  it('shows an error page when it fails', async () => {
-    refuse(429, ApiErrorCode.RATE_LIMITED, 'slow down')
+  const defaults = queryClient.getDefaultOptions()
+
+  function retryAfter(retryDelay: number): void {
+    queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retryDelay },
+    })
+  }
+
+  function answerWith(status: number, data: unknown): void {
+    apiClient.defaults.adapter = async (config) => {
+      const response = { data, status, statusText: '', headers: {}, config }
+      if (status < 400) {
+        return response
+      }
+      throw new AxiosError('for the console', '', config, null, response)
+    }
+  }
+
+  const refusal = (code: string, message: string): unknown => ({
+    success: false,
+    error: { code, message },
+  })
+
+  afterEach(() => queryClient.setDefaultOptions(defaults))
+
+  it.each([
+    [
+      '429 · ARCHIVE',
+      'TOO MANY REQUESTS',
+      'Retry after 9 seconds.',
+      () => answerWith(429, refusal('RATE_LIMITED', 'Retry after 9 seconds.')),
+    ],
+    [
+      '503 · ARCHIVE',
+      'ARCHIVE IS OFFLINE',
+      'the database does not answer',
+      () =>
+        answerWith(
+          503,
+          refusal('SERVICE_UNAVAILABLE', 'the database does not answer')
+        ),
+    ],
+    [
+      '500 · ARCHIVE',
+      MANAGE_COPY.ERROR_HEADLINE,
+      'internal server error',
+      () => answerWith(500, refusal('INTERNAL_ERROR', 'internal server error')),
+    ],
+    [
+      '502 · ARCHIVE',
+      'ARCHIVE IS OFFLINE',
+      'temporarily unavailable',
+      () => answerWith(502, '<html>Bad Gateway</html>'),
+    ],
+    [
+      '200 · ARCHIVE',
+      'CANNOT READ ARCHIVE',
+      'Reload the page',
+      () => answerWith(200, { success: true, data: { token: 'gone' } }),
+    ],
+    [
+      'NO ANSWER · ARCHIVE',
+      'CANNOT REACH ARCHIVE',
+      'Check your connection',
+      () => {
+        apiClient.defaults.adapter = async (config) => {
+          throw new AxiosError('for the console', '', config)
+        }
+      },
+    ],
+  ])('that ends with %s says so: %s', async (index, headline, text, fail) => {
+    retryAfter(0)
+    fail()
     render()
 
-    await eventually(() => expect(page()).toContain(MANAGE_COPY.ERROR_HEADLINE))
+    await eventually(() => expect(page()).toContain(index))
+    expect(page()).toContain(headline)
+    expect(page()).toContain(text)
+    expect(page()).not.toContain('for the console')
+    expect(page()).not.toContain('Invalid input')
+    expect(vi.mocked(console.error).mock.calls.flat().join()).toMatch(
+      /for the console|Invalid input/
+    )
+  })
+
+  it('says what is wrong while it is still trying', async () => {
+    retryAfter(60_000)
+    refuse(503, ApiErrorCode.SERVICE_UNAVAILABLE, 'the database is asleep')
+    render()
+
+    await eventually(() => expect(page()).toContain('the database is asleep'))
+    expect(page()).toContain(MANAGE_COPY.LOADING_AGAIN)
+    expect(page()).not.toContain('ARCHIVE IS OFFLINE')
+  })
+
+  it('can be repeated from the error page', async () => {
+    refuse(429, ApiErrorCode.RATE_LIMITED, 'slow down')
+    render()
+    await eventually(() => expect(page()).toContain('slow down'))
+    let deliver = (): void => undefined
+    const arrival = new Promise<void>((resolve) => {
+      deliver = resolve
+    })
+    apiClient.defaults.adapter = async (config) => {
+      await arrival
+      return reply(config, TOKEN, [EVENT], {})
+    }
+
+    document.querySelector('button')?.click()
+    await eventually(() => expect(page()).toContain(MANAGE_COPY.LOADING))
+    deliver()
+
+    await eventually(() => expect(page()).toContain(EVENT.source_ip))
   })
 })
 
@@ -387,6 +500,30 @@ describe('deleting the token', () => {
     expect(page()).not.toContain(MANAGE_COPY.DELETE_TITLE)
     expect(page()).toContain(MANAGE_COPY.READ_ONLY)
   })
+
+  it('leaves nothing of it in the cache', async () => {
+    const cached = (): unknown[] =>
+      queryClient.getQueriesData({}).map(([, data]) => data)
+    const press = (label: string): void =>
+      [...document.querySelectorAll('button')]
+        .find((button) => button.textContent === label)
+        ?.click()
+    await open(TOKEN, [EVENT])
+    expect(JSON.stringify(cached())).toContain(EVENT.source_ip)
+    apiClient.defaults.adapter = async (config) => ({
+      data: '',
+      status: 204,
+      statusText: '',
+      headers: {},
+      config,
+    })
+
+    press(MANAGE_COPY.DELETE_ARM)
+    await eventually(() => expect(page()).toContain(MANAGE_COPY.DELETE_CANCEL))
+    press(MANAGE_COPY.DELETE_CONFIRM)
+
+    await eventually(() => expect(cached()).toEqual([]))
+  })
 })
 
 describe('the event log', () => {
@@ -398,6 +535,15 @@ describe('the event log', () => {
 
     expect(page()).toContain('198.51.100.4')
     expect(page()).toContain(EVENT.source_ip)
+  })
+
+  it('does not call everything a fingerprint that comes with an event', async () => {
+    await open(TOKEN, [
+      { ...EVENT, extra: { kubectl_path: '/k/abcdefghijkl/api' } },
+    ])
+
+    expect(document.querySelector('summary')?.textContent).toBe('more details')
+    expect(page()).toContain('/k/abcdefghijkl/api')
   })
 
   it('lists what a disabled token recorded without alerting', async () => {

@@ -14,28 +14,36 @@ Tests:
   TestDNSRecord - dataclass construction including MX priority field
   TestDNSResult - default empty state and record population
   TestCreateResolver - timeout, lifetime, and custom nameserver configuration
+  TestParseName - no character of a typed name turns into another one unnoticed
   TestLookup - record values, custom server, and how each kind of failure is reported
   TestReverseLookup - PTR values for IPv4 and IPv6 and failed lookups
   TestTraceDNS - walk from the root, failover, loops, aliases, authority, TCP
   TestBatchLookup - result order, empty list, and the limit on concurrent queries
 
 Connects to:
-  resolver.py - calls create_resolver(), lookup(), reverse_lookup(), trace_dns(), batch_lookup()
+  resolver.py - calls create_resolver(), parse_name(), lookup(), reverse_lookup(), trace_dns(),
+    batch_lookup()
   fake_network.py - scripted servers that the resolver talks to
 """
 
 import errno
+import sys
+import unicodedata
+from contextlib import suppress
 
+import dns.exception
 import dns.flags
 import dns.message
 import dns.rcode
 import dns.rdatatype
+import idna
 import pytest
 
 from dnslookup.resolver import (
     ALL_RECORD_TYPES,
     MAX_CONCURRENT_QUERIES,
     MAX_TRACE_HOPS,
+    TRACE_TIMEOUT,
     DNSRecord,
     DNSResult,
     RecordType,
@@ -43,6 +51,7 @@ from dnslookup.resolver import (
     batch_lookup,
     create_resolver,
     lookup,
+    parse_name,
     reverse_lookup,
     trace_dns,
 )
@@ -84,6 +93,7 @@ NO_NAMESERVER = "# no nameserver is configured on this machine\n"
 NO_SYSTEM_SERVER = "No system DNS server is configured: no nameservers"
 
 EMOJI = "\N{HOT BEVERAGE}"
+EMOJI_OF_UNICODE_17 = "\U0001faea"
 INTERNATIONAL_NAMES = [
     ("faß.example",
      "xn--fa-hia.example."),
@@ -93,26 +103,123 @@ INTERNATIONAL_NAMES = [
      "xn--nxasmm1c.example."),
     ("_dmarc.faß.example",
      "_dmarc.xn--fa-hia.example."),
+    ("_faß.example",
+     "xn--_fa-7ka.example."),
     ("bücher.example",
      "xn--bcher-kva.example."),
+    ("\N{FULLWIDTH LATIN CAPITAL LETTER B}ücher.example",
+     "xn--bcher-kva.example."),
+    ("a\N{MONGOLIAN TODO SOFT HYPHEN}b.example",
+     "xn--ab-h0o.example."),
     (f"{EMOJI}.example",
      "xn--53h.example."),
     (f"{EMOJI}\N{VARIATION SELECTOR-16}.example",
      "xn--53h.example."),
+    (f"{EMOJI_OF_UNICODE_17}.example",
+     "xn--c39h.example."),
+    (
+        "1\N{VARIATION SELECTOR-16}\N{COMBINING ENCLOSING KEYCAP}.example",
+        "xn--1-2sn.example."
+    ),
+    ("I\N{HEAVY BLACK HEART}NY.example",
+     "xn--iny-4r6a.example."),
+    (f"café-{EMOJI}.example",
+     "xn--caf--dpa1128c.example."),
+    (f"FA\N{LATIN CAPITAL LETTER SHARP S}{EMOJI}.example",
+     "xn--fa-hia8129a.example."),
+    (f"faß.{EMOJI}.example",
+     "xn--fa-hia.xn--53h.example."),
+    (f"{EMOJI}\N{CHEROKEE LETTER TSA}.example",
+     "xn--2be924g.example."),
+    (
+        f"\N{HEBREW LETTER ALEF}{EMOJI}\N{HEBREW LETTER ALEF}.example",
+        "xn--4dba698v.example."
+    ),
     ("_dmarc.example.com",
      "_dmarc.example.com."),
 ]
-REFUSED_NAMES = [
-    f"faß{EMOJI}.example",
-    f"faß.{EMOJI}.example",
-    f"FA\N{LATIN CAPITAL LETTER SHARP S}{EMOJI}.example",
-    f"βόλος.{EMOJI}.example",
-    "_faß.example",
-    "a\N{ZERO WIDTH JOINER}b.example",
-    "a\N{ZERO WIDTH NON-JOINER}b.example",
-    "a\N{MONGOLIAN TODO SOFT HYPHEN}b.example",
-    "a\N{RIGHT-TO-LEFT OVERRIDE}b.example",
+NAMES_THAT_WOULD_CHANGE = [
+    (
+        f"{EMOJI}\N{TRADE MARK SIGN}.example",
+        f"'{EMOJI}\N{TRADE MARK SIGN}' would turn into '{EMOJI}tm'"
+    ),
+    ("exam\N{NO-BREAK SPACE}ple.example",
+     r"'exam\xa0ple' would turn into 'exam ple'"),
+    ("½.example",
+     "'½' would turn into '1\N{FRACTION SLASH}2'"),
+    ("-\N{KELVIN SIGN}.example",
+     "'-\N{KELVIN SIGN}' would turn into '-k'"),
+    ("a\N{ZERO WIDTH JOINER}b.example",
+     r"'a\u200db' has an invisible character in it"),
+    (
+        "a\N{ZERO WIDTH NON-JOINER}b.example",
+        r"'a\u200cb' has an invisible character in it"
+    ),
+    ("xn--bücher-kva.example",
+     "'xn--bücher-kva' starts with xn-- and is not encoded"),
+    (f"XN--{EMOJI}.example",
+     f"'XN--{EMOJI}' starts with xn-- and is not encoded"),
 ]
+NAMES_THAT_BROWSERS_REFUSE = [
+    "a\N{RIGHT-TO-LEFT OVERRIDE}b.example",
+    "a\N{HEBREW LETTER ALEF}.example",
+    f"{EMOJI}\N{HEBREW LETTER ALEF}.example",
+    f"{EMOJI}\N{ARABIC LETTER ALEF}.example",
+    f"{EMOJI}\N{ARABIC-INDIC DIGIT ONE}.example",
+    f"\N{COMBINING ACUTE ACCENT}{EMOJI}.example",
+]
+NAMES_WITH_ESCAPE_CODES = [
+    (r"b\252cher.example",
+     r"b\252cher.example."),
+    (r"a\046b\127.ü.example",
+     r"a\.b\127.xn--tda.example."),
+    (r"a\\252.ü.example",
+     r"a\\252.xn--tda.example."),
+    (r"\²a.ü.example",
+     "2a.xn--tda.example."),
+]
+NOT_ASSIGNED = ("Cn", "Co", "Cs")
+FIRST_AFTER_ASCII = 0x80
+CHARACTERS_PER_LABEL = 16
+
+
+def name_on_the_wire(name: str) -> str | None:
+    """
+    Read back the name that a query would hold, unless the typed one is refused
+    """
+    with suppress(dns.exception.DNSException):
+        return parse_name(name).to_unicode(omit_final_dot = True)
+
+    return None
+
+
+def changed_characters(before: str, after: str) -> dict[str, str]:
+    """
+    Find every character that goes out as another one between two texts, and the name it leads to
+    """
+    codes = range(FIRST_AFTER_ASCII, sys.maxunicode + 1)
+    assigned = [
+        char for char in map(chr, codes)
+        if unicodedata.category(char) not in NOT_ASSIGNED
+    ]
+    pending = [
+        "".join(assigned[i : i + CHARACTERS_PER_LABEL])
+        for i in range(0, len(assigned), CHARACTERS_PER_LABEL)
+    ]
+    changed = {}
+    while pending:
+        characters = pending.pop()
+        name = f"{before}{characters}{after}"
+        sent = name_on_the_wire(name)
+        if sent == name:
+            continue
+        if len(characters) > 1:
+            half = len(characters) // 2
+            pending += [characters[: half], characters[half :]]
+        elif sent is not None:
+            changed[characters] = sent
+
+    return changed
 
 
 def unreachable(query: dns.message.Message) -> None:
@@ -266,6 +373,33 @@ class TestCreateResolver:
         assert resolver.lifetime == 20.0
 
 
+class TestParseName:
+    """
+    Tests with every character that a typed name can hold
+    """
+    def test_character_between_letters_is_only_changed_by_idna_2008(self) -> None:
+        """
+        A character that the standard has no form for is sent as it was typed or not at all
+        """
+        for char, sent in changed_characters("a", "b").items():
+            assert sent == idna.decode(idna.encode(f"a{char}b", uts46 = True))
+
+    def test_character_beside_an_emoji_is_not_changed(self) -> None:
+        """
+        Only a capital letter becomes small, and what is no letter anywhere else is none here
+        """
+        for char, sent in changed_characters(EMOJI, EMOJI).items():
+            between_letters = idna.encode(f"a{char}b", uts46 = True)
+            typed = {b"ab": "", b"a.b": "."}.get(between_letters, char)
+            assert sent.lower() == f"{EMOJI}{typed}{EMOJI}".lower()
+
+    def test_at_sign_alone_is_not_the_root(self) -> None:
+        """
+        It stands for the zone in a zone file, and a list of domains can come from one
+        """
+        assert parse_name("@").to_text() == r"\@."
+
+
 class TestLookup:
     """
     Tests for forward DNS lookup
@@ -347,25 +481,58 @@ class TestLookup:
         names = {query.message.question[0].name.to_text() for query in network.queries}
         assert names == {queried}
 
-    @pytest.mark.parametrize("domain", REFUSED_NAMES)
+    @pytest.mark.parametrize(("domain", "reason"), NAMES_THAT_WOULD_CHANGE)
     async def test_name_that_cannot_be_sent_as_typed_is_refused(
+        self,
+        network: FakeNetwork,
+        domain: str,
+        reason: str
+    ) -> None:
+        """
+        The error says what is in the way, and nothing is sent
+        """
+        result = await lookup(domain, [RecordType.A], timeout = 0.01)
+        assert result.errors == [f"IDNA processing exception: {reason}"]
+        assert network.queries == []
+
+    @pytest.mark.parametrize("domain", NAMES_THAT_BROWSERS_REFUSE)
+    async def test_name_that_no_browser_opens_is_refused(
         self,
         network: FakeNetwork,
         domain: str
     ) -> None:
         """
-        The error names the character that is in the way, and nothing is sent
+        A name that would be shown in another order than it is sent is no name to ask for
         """
         result = await lookup(domain, [RecordType.A], timeout = 0.01)
         assert len(result.errors) == 1
         assert result.errors[0].startswith("IDNA processing exception: ")
         assert network.queries == []
 
+    @pytest.mark.parametrize(("domain", "queried"), NAMES_WITH_ESCAPE_CODES)
+    async def test_escape_code_is_the_byte_that_it_names(
+        self,
+        network: FakeNetwork,
+        domain: str,
+        queried: str
+    ) -> None:
+        """
+        A name can be pasted back in as the tool shows it, and other letters do not change that
+        """
+        await lookup(domain, [RecordType.A], timeout = 0.01)
+        names = {query.message.question[0].name.to_text() for query in network.queries}
+        assert names == {queried}
+
     @pytest.mark.parametrize(
         "domain",
-        ["bad..name",
-         r"\999.example",
-         f"{'a' * 64}.example"]
+        [
+            "bad..name",
+            r"\999.example",
+            f"{'a' * 64}.example",
+            rf"b\252cher.{EMOJI}.example",
+            r"a\032\252ü.example",
+            rf"{EMOJI}\\\199.example",
+        ]
     )
     async def test_invalid_name_is_one_error(
         self,
@@ -563,6 +730,7 @@ class TestReverseLookup:
         assert result.domain == address
         assert result.records == [DNSRecord(RecordType.PTR, hostname, 300)]
         assert result.errors == []
+        assert result.query_time_ms > 0
 
     @pytest.mark.parametrize(
         "server",
@@ -611,6 +779,7 @@ class TestReverseLookup:
         network.servers["192.0.2.99"] = answers(RECORDS)
         result = await reverse_lookup("203.0.113.10", nameserver = "192.0.2.99")
         assert [record.value for record in result.records] == ["host.example.com"]
+        assert result.nameserver == "192.0.2.99"
 
     async def test_missing_system_server_is_an_error(
         self,
@@ -716,6 +885,8 @@ class TestTraceDNS:
              "EOF"),
             (replies(authority = SHOP_NS),
              "no usable referral"),
+            (replies(authoritative = False),
+             "no usable referral"),
             (replies(authority = f". {SOA_DATA}"),
              "zone '.'"),
             (
@@ -739,6 +910,7 @@ class TestTraceDNS:
             "unreachable",
             "hangs up",
             "lame",
+            "empty without authority",
             "denies for the root",
             "denies for an unrelated zone",
             "denies for a sibling zone",
@@ -841,6 +1013,7 @@ class TestTraceDNS:
         assert result.error == "www.shop.test exists but has no MX record"
         assert result.final_answer is None
         assert result.hops[-1].server == "ns1.shop.test"
+        assert result.hops[-1].response == "No MX record"
         assert len(network.queries) == 3
 
     def test_zone_below_the_current_one_may_deny(self, network: FakeNetwork) -> None:
@@ -859,6 +1032,34 @@ class TestTraceDNS:
         result = trace_dns("missing.shop.test")
         assert result.error == "missing.shop.test does not exist (NXDOMAIN)"
         assert result.hops[-1].server == "ns1.shop.test"
+        assert result.hops[-1].response == "NXDOMAIN"
+
+    def test_only_the_requested_record_is_the_answer(
+        self,
+        network: FakeNetwork
+    ) -> None:
+        """
+        A server can send records of other names and types along, in any order
+        """
+        network.servers[NS1] = replies(
+            answer = """
+            mail.shop.test. 300 IN A 203.0.113.52
+            www.shop.test. 300 IN TXT "v=spf1 -all"
+            www.shop.test. 300 IN A 203.0.113.51
+            """
+        )
+        assert trace_dns("www.shop.test").final_answer == "203.0.113.51"
+
+    def test_only_nameservers_are_a_referral(self, network: FakeNetwork) -> None:
+        """
+        The registry of a signed zone can send a DS record along, which names no server
+        """
+        network.servers[REGISTRY] = replies(
+            authority = f"shop.test. 300 IN DS 12345 13 2 {'AB' * 32}\n{SHOP_NS}",
+            additional = SHOP_GLUE,
+            authoritative = False,
+        )
+        assert trace_dns("www.shop.test").final_answer == "203.0.113.50"
 
     def test_answer_counts_whatever_comes_with_it(self, network: FakeNetwork) -> None:
         """
@@ -925,22 +1126,46 @@ class TestTraceDNS:
         result = trace_dns("www.shop.test")
         assert result.final_answer == "203.0.113.99"
 
-    def test_alias_loop_ends_with_an_error(self, network: FakeNetwork) -> None:
+    @pytest.mark.parametrize(
+        ("domain",
+         "repeated",
+         "queries"),
+        [
+            ("a.shop.test",
+             "a.shop.test",
+             6),
+            ("www.shop.test",
+             "b.cdn.test",
+             9),
+        ],
+        ids = ["from the start",
+               "further on"],
+    )
+    def test_alias_loop_ends_with_an_error(
+        self,
+        network: FakeNetwork,
+        domain: str,
+        repeated: str,
+        queries: int
+    ) -> None:
         """
         Two aliases that point at each other never produce an answer
         """
         network.servers[NS1] = answers(
-            "a.shop.test. 300 IN CNAME b.cdn.test.",
+            """
+            www.shop.test. 300 IN CNAME b.cdn.test.
+            a.shop.test. 300 IN CNAME b.cdn.test.
+            """,
             authoritative = True
         )
         network.servers[CDN] = answers(
             "b.cdn.test. 300 IN CNAME a.shop.test.",
             authoritative = True
         )
-        result = trace_dns("a.shop.test")
+        result = trace_dns(domain)
         assert result.final_answer is None
-        assert result.error == "CNAME loop: a.shop.test leads back to itself"
-        assert len(network.queries) == 6
+        assert result.error == f"CNAME loop: {repeated} leads back to itself"
+        assert len(network.queries) == queries
 
     def test_endless_alias_chain_is_cut_off(self, network: FakeNetwork) -> None:
         """
@@ -990,6 +1215,28 @@ class TestTraceDNS:
         assert result.hops[0].is_authoritative is authoritative
         assert ("not authoritative" in result.hops[0].response) is not authoritative
 
+    @pytest.mark.parametrize(
+        "authority",
+        [
+            f"parking.example. {SOA_DATA}",
+            SHOP_NS,
+            "www.shop.test. 300 IN NS ns1.www.shop.test."
+        ],
+        ids = ["lame for the zone",
+               "lame without a referral",
+               "referral"],
+    )
+    def test_server_without_an_answer_has_no_authority(
+        self,
+        network: FakeNetwork,
+        authority: str
+    ) -> None:
+        """
+        A server can set the AA bit and still say nothing about the name
+        """
+        network.servers[NS1] = replies(authority = authority)
+        assert not trace_dns("www.shop.test").hops[2].is_authoritative
+
     def test_recursion_is_never_requested(self, network: FakeNetwork) -> None:
         """
         No query of a trace asks the server to recurse on its behalf
@@ -1012,6 +1259,15 @@ class TestTraceDNS:
                                                   "udp",
                                                   "udp",
                                                   "tcp"]
+
+    def test_every_reply_has_a_time_limit(self, network: FakeNetwork) -> None:
+        """
+        A server that has gone silent cannot hold the trace, neither over UDP nor over TCP
+        """
+        network.servers[NS1] = replies(answer = LONG_ANSWER)
+        trace_dns("www.shop.test")
+        assert network.queries[-1].transport == "tcp"
+        assert {query.timeout for query in network.queries} == {TRACE_TIMEOUT}
 
     def test_nameserver_without_glue_is_looked_up_when_reached(
         self,
@@ -1123,7 +1379,7 @@ class TestTraceDNS:
         [
             ("bad..name",
              "A"),
-            ("_faß.example",
+            (f"{EMOJI}\N{TRADE MARK SIGN}.example",
              "A"),
             ("example.com",
              "NOPE"),

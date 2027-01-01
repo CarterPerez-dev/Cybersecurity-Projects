@@ -11,7 +11,7 @@ for two seconds at most.
 Key exports:
   Client, NewClient, ClientConfig - Sends the requests with an API key
   Verdict - The answer about an address
-  ErrUnknownIP - Error for an address that AbuseIPDB does not know
+  ErrUnknownIP - Error for an address that AbuseIPDB does not know or accept
 
 Connects to:
   cached.go - keeps the answers for a week
@@ -23,7 +23,6 @@ package abuseipdb
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,6 +46,7 @@ const (
 	defaultAIDBMaxAgeDays = 90
 
 	defaultAIDBMaxRetry = 2 * time.Second
+	maxAnswerBytes      = 64 << 10
 )
 
 var ErrUnknownIP = errors.New("abuseipdb: unknown ip")
@@ -106,19 +106,16 @@ func (c *Client) Lookup(ctx context.Context, ip string) (Verdict, error) {
 		"ipAddress":    []string{ip},
 		"maxAgeInDays": []string{strconv.Itoa(defaultAIDBMaxAgeDays)},
 	}
-	resp, err := c.hx.Get(ctx, pathV2Check, q)
-	if err != nil {
+	var env checkEnvelope
+	if err := c.hx.GetJSON(
+		ctx, pathV2Check, q, maxAnswerBytes, &env,
+	); err != nil {
 		var se *httpx.StatusError
-		if errors.As(err, &se) && se.Code == http.StatusNotFound {
+		if errors.As(err, &se) && (se.Code == http.StatusNotFound ||
+			se.Code == http.StatusUnprocessableEntity) {
 			return Verdict{}, ErrUnknownIP
 		}
 		return Verdict{}, fmt.Errorf("abuseipdb lookup %s: %w", ip, err)
-	}
-	defer resp.Body.Close()
-
-	var env checkEnvelope
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
-		return Verdict{}, fmt.Errorf("abuseipdb decode: %w", err)
 	}
 	if env.Data.IPAddress == "" {
 		return Verdict{}, ErrUnknownIP

@@ -23,7 +23,6 @@ package greynoise
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,6 +44,7 @@ const (
 	defaultGNRequestTO  = 10 * time.Second
 
 	defaultGNMaxRetry = 2 * time.Second
+	maxAnswerBytes    = 64 << 10
 
 	nameUnknown = "unknown"
 )
@@ -92,19 +92,15 @@ type Verdict struct {
 }
 
 func (c *Client) Lookup(ctx context.Context, ip string) (Verdict, error) {
-	resp, err := c.hx.Get(ctx, pathCommunityLookup+url.PathEscape(ip), nil)
-	if err != nil {
+	var v Verdict
+	if err := c.hx.GetJSON(
+		ctx, pathCommunityLookup+url.PathEscape(ip), nil, maxAnswerBytes, &v,
+	); err != nil {
 		var se *httpx.StatusError
 		if errors.As(err, &se) && se.Code == http.StatusNotFound {
 			return Verdict{}, ErrUnknownIP
 		}
 		return Verdict{}, fmt.Errorf("greynoise lookup %s: %w", ip, err)
-	}
-	defer resp.Body.Close()
-
-	var v Verdict
-	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
-		return Verdict{}, fmt.Errorf("greynoise decode: %w", err)
 	}
 	if v.Name == nameUnknown {
 		v.Name = ""

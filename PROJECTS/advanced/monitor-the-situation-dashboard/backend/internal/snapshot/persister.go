@@ -7,7 +7,8 @@ Writes the last event of every topic to Redis without holding up the event bus
 Save only puts an event aside, and Run writes what is waiting. There is one
 place for each topic, or for each symbol of a price. So while Redis is slow, a
 newer event takes the place of the one before. What Redis refuses stays there
-and is written along with the next event.
+and is written along with the next event. When its context is cancelled, Run
+writes once more, for a second at most.
 
 Key exports:
   Persister, NewPersister - Save() for the bus, Run() for a goroutine
@@ -15,7 +16,9 @@ Key exports:
 Connects to:
   bus.go - calls Save() for every event, through an interface
   store.go - writes to Redis
-  main.go - creates it and runs it next to the collectors
+  redis.go - RedisDeadline() has the second
+  main.go - creates it
+  stages.go - runs it, and stops it after the bus
 */
 
 package snapshot
@@ -23,10 +26,12 @@ package snapshot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"sync"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 )
 
@@ -79,6 +84,10 @@ func (p *Persister) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			lastWrite, cancel := core.RedisDeadline(
+				context.WithoutCancel(ctx))
+			defer cancel()
+			p.writeWaiting(lastWrite)
 			return ctx.Err()
 		case <-p.arrived:
 			p.writeWaiting(ctx)
@@ -94,7 +103,7 @@ func (p *Persister) writeWaiting(ctx context.Context) {
 
 	for at, payload := range batch {
 		if err := p.write(ctx, at, payload); err != nil {
-			if ctx.Err() == nil {
+			if !errors.Is(ctx.Err(), context.Canceled) {
 				p.logger.Error("persist event failed",
 					"err", err, "topic", at.topic)
 			}

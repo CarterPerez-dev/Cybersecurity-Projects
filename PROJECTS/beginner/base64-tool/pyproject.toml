@@ -3,7 +3,7 @@
 
 [project]
 name = "b64tool"
-version = "0.2.0"
+version = "0.3.0"
 description = "Multi-format encoding/decoding CLI with recursive layer detection for security analysis."
 readme = "README.md"
 requires-python = ">=3.14"
@@ -110,7 +110,7 @@ disallow_incomplete_defs = true
 
 [tool.pylint.main]
 py-version = "3.14"
-jobs = 4
+jobs = 1
 persistent = true
 
 [tool.pytest.ini_options]

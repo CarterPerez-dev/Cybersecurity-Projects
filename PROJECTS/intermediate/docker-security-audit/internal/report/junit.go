@@ -7,14 +7,18 @@ JUnit XML reporter for CI/CD pipeline integration
 Groups findings by category into test suites and maps each finding
 to a test case. Findings at or above LOW severity produce failure
 elements, and targets that could not be scanned produce error elements
-in a suite of their own. Produces standard JUnit XML consumable by
-GitLab CI, Jenkins, CircleCI, and most other CI platforms.
+in a suite of their own. What is left out becomes a skipped test in another
+one. The number of findings or containers is in its message and not in its
+name, because CI systems recognize a test by its name. Produces standard
+JUnit XML consumable by GitLab CI, Jenkins, CircleCI, and most other CI
+platforms.
 
 Key exports:
   JUnitReporter - implements Reporter for JUnit XML output
 
 Connects to:
   reporter.go - implements Reporter interface, returned by NewReporter
+  content.go - the listed findings, and what is left out
   finding.go - converts Finding and Collection to XML structures
 */
 
@@ -32,8 +36,7 @@ import (
 )
 
 type JUnitReporter struct {
-	w          io.Writer
-	severities []string
+	w io.Writer
 }
 
 type junitTestSuites struct {
@@ -64,6 +67,7 @@ type junitTestCase struct {
 	Time      float64       `xml:"time,attr"`
 	Failure   *junitFailure `xml:"failure,omitempty"`
 	Error     *junitError   `xml:"error,omitempty"`
+	Skipped   *junitSkipped `xml:"skipped,omitempty"`
 }
 
 type junitFailure struct {
@@ -76,41 +80,42 @@ type junitError struct {
 	Message string `xml:"message,attr"`
 }
 
-func (r *JUnitReporter) Report(
-	findings finding.Collection,
-	failures []error,
-) error {
-	report := r.buildReport(findings, failures)
+type junitSkipped struct {
+	Message string `xml:"message,attr"`
+}
 
+func (r *JUnitReporter) Report(content Content) error {
 	if _, err := fmt.Fprint(r.w, xml.Header); err != nil {
 		return err
 	}
 	enc := xml.NewEncoder(r.w)
 	enc.Indent("", "  ")
+	if err := enc.Encode(r.buildReport(content)); err != nil {
+		return err
+	}
 
-	return enc.Encode(report)
+	_, err := fmt.Fprintln(r.w)
+	return err
 }
 
-func (r *JUnitReporter) buildReport(
-	findings finding.Collection,
-	failures []error,
-) junitTestSuites {
-	grouped := r.groupByCategory(findings)
+func (r *JUnitReporter) buildReport(content Content) junitTestSuites {
+	listed, leftOut := content.list()
+	grouped := r.groupByCategory(listed)
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 
 	var suites []junitTestSuite
-	totalTests := len(failures)
-	totalFailures := 0
-
-	if len(failures) > 0 {
-		suites = append(suites, r.buildErrorSuite(failures, timestamp))
+	if len(content.Failures) > 0 {
+		suites = append(
+			suites,
+			r.buildErrorSuite(content.Failures, timestamp),
+		)
 	}
 
 	for _, category := range slices.Sorted(maps.Keys(grouped)) {
-		suite := r.buildSuite(category, grouped[category], timestamp)
-		suites = append(suites, suite)
-		totalTests += suite.Tests
-		totalFailures += suite.Failures
+		suites = append(
+			suites,
+			r.buildSuite(category, grouped[category], timestamp),
+		)
 	}
 
 	if len(suites) == 0 {
@@ -124,27 +129,32 @@ func (r *JUnitReporter) buildReport(
 			Timestamp: timestamp,
 			TestCases: []junitTestCase{
 				{
-					Name: describeEmptyReport(
+					Name: content.describeEmpty(
 						"All security checks passed",
-						r.severities,
 					),
 					ClassName: "docksec.security",
 					Time:      0.001,
 				},
 			},
 		})
-		totalTests = 1
 	}
 
-	return junitTestSuites{
+	if len(leftOut) > 0 {
+		suites = append(suites, r.buildOmissionSuite(leftOut, timestamp))
+	}
+
+	report := junitTestSuites{
 		Name:      "docksec Security Scan",
-		Tests:     totalTests,
-		Failures:  totalFailures,
-		Errors:    len(failures),
 		Time:      0.001,
 		Timestamp: timestamp,
 		Suites:    suites,
 	}
+	for _, suite := range suites {
+		report.Tests += suite.Tests
+		report.Failures += suite.Failures
+		report.Errors += suite.Errors
+	}
+	return report
 }
 
 func (r *JUnitReporter) buildErrorSuite(
@@ -167,6 +177,32 @@ func (r *JUnitReporter) buildErrorSuite(
 		Failures:  0,
 		Errors:    len(testCases),
 		Skipped:   0,
+		Time:      0.001,
+		Timestamp: timestamp,
+		TestCases: testCases,
+	}
+}
+
+func (r *JUnitReporter) buildOmissionSuite(
+	leftOut []Omission,
+	timestamp string,
+) junitTestSuite {
+	var testCases []junitTestCase
+	for _, omission := range leftOut {
+		testCases = append(testCases, junitTestCase{
+			Name:      omission.reason(),
+			ClassName: "docksec.scan",
+			Time:      0.001,
+			Skipped:   &junitSkipped{Message: omission.amount()},
+		})
+	}
+
+	return junitTestSuite{
+		Name:      "Left Out",
+		Tests:     len(testCases),
+		Failures:  0,
+		Errors:    0,
+		Skipped:   len(testCases),
 		Time:      0.001,
 		Timestamp: timestamp,
 		TestCases: testCases,

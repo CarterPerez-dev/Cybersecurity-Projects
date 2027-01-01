@@ -8,6 +8,10 @@ New, PostgresURL, Redis and RedisURL each start a container of their own and
 remove it after the test, so no two tests share data. Without Docker the tests
 that call them fail.
 
+Docker gives a container one port for IPv4 and another one for IPv6, and the
+library returns the first of them. On IPv6 the same number can belong to the
+container of another test, so localhost would lead to the wrong one.
+
 Key exports:
   New - Database with all migrations applied
   PostgresURL, Connect - Empty database, and a connection to one
@@ -22,6 +26,7 @@ package testdb
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,7 +82,7 @@ func PostgresURL(t *testing.T) string {
 
 	url, err := pg.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
-	return url
+	return overIPv4(url)
 }
 
 func Redis(t *testing.T) *redis.Client {
@@ -100,5 +105,9 @@ func RedisURL(t *testing.T) string {
 
 	url, err := c.ConnectionString(ctx)
 	require.NoError(t, err)
-	return url
+	return overIPv4(url)
+}
+
+func overIPv4(url string) string {
+	return strings.Replace(url, "localhost", "127.0.0.1", 1)
 }

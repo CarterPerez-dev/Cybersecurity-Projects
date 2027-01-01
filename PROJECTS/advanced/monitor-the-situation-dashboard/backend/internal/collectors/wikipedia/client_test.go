@@ -19,6 +19,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -36,8 +37,12 @@ func TestClient_FetchDecodesITNResponse(t *testing.T) {
 	srv := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.Equal(t, "/w/api.php", r.URL.Path)
-			require.Equal(t, "parse", r.URL.Query().Get("action"))
-			require.Equal(t, "Template:In_the_news", r.URL.Query().Get("page"))
+			require.Equal(t, url.Values{
+				"action": {"parse"},
+				"page":   {"Template:In_the_news"},
+				"prop":   {"text|revid"},
+				"format": {"json"},
+			}, r.URL.Query())
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(body)
 		}),
@@ -59,8 +64,14 @@ func fetchEditTime(t *testing.T, answer string) (time.Time, error) {
 	srv := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.Equal(t, "/w/api.php", r.URL.Path)
-			require.Equal(t, "query", r.URL.Query().Get("action"))
-			require.Equal(t, "1393386587", r.URL.Query().Get("revids"))
+			require.Equal(t, url.Values{
+				"action":        {"query"},
+				"revids":        {"1393386587"},
+				"prop":          {"revisions"},
+				"rvprop":        {"timestamp"},
+				"format":        {"json"},
+				"formatversion": {"2"},
+			}, r.URL.Query())
 			_, _ = w.Write([]byte(answer))
 		}),
 	)

@@ -5,7 +5,7 @@ repo_test.go
 Tests for the stored minute bars, with a Postgres in a container
 
 Tests:
-  A second bar for the same minute replaces the first one
+  A later bar for the same minute continues the first one
   MinutesSince returns the minutes of one symbol, the oldest first
 
 Connects to:
@@ -39,32 +39,42 @@ func minuteBar(symbol string, minute time.Time, open int64) coinbase.MinuteBar {
 	}
 }
 
-func TestRepo_UpsertMinuteUpdatesOHLC(t *testing.T) {
+func TestRepo_ALaterBarOfTheSameMinuteContinuesTheFirst(t *testing.T) {
 	repo := coinbase.NewRepo(testdb.New(t))
-	ctx := context.Background()
-
 	minute := time.Now().UTC().Truncate(time.Minute)
-	bar := coinbase.MinuteBar{
-		Symbol:           "ETH-USD",
-		Minute:           minute,
-		Open:             decimal.RequireFromString("2310.00"),
-		High:             decimal.RequireFromString("2315.50"),
-		Low:              decimal.RequireFromString("2308.10"),
-		Close:            decimal.RequireFromString("2312.75"),
-		Volume24hAtClose: decimal.RequireFromString("88.12300000"),
+	for _, step := range []struct{ bar, stored [5]string }{
+		{
+			bar:    [5]string{"2310.5", "2315.5", "2308.1", "2312.75", "88.123"},
+			stored: [5]string{"2310.5", "2315.5", "2308.1", "2312.75", "88.123"},
+		},
+		{
+			bar:    [5]string{"2313", "2314", "2301", "2311.2", "90"},
+			stored: [5]string{"2310.5", "2315.5", "2301", "2311.2", "90"},
+		},
+		{
+			bar:    [5]string{"2311", "2320", "2311", "2319", "91"},
+			stored: [5]string{"2310.5", "2320", "2301", "2319", "91"},
+		},
+	} {
+		values := [5]decimal.Decimal{}
+		for i, value := range step.bar {
+			values[i] = decimal.RequireFromString(value)
+		}
+		require.NoError(t, repo.UpsertMinute(t.Context(), coinbase.MinuteBar{
+			Symbol: "ETH-USD", Minute: minute,
+			Open: values[0], High: values[1], Low: values[2], Close: values[3],
+			Volume24hAtClose: values[4],
+		}))
+
+		bars, err := repo.MinutesSince(t.Context(), "ETH-USD", minute)
+		require.NoError(t, err)
+		require.Len(t, bars, 1)
+		stored := [5]string{
+			bars[0].Open.String(), bars[0].High.String(), bars[0].Low.String(),
+			bars[0].Close.String(), bars[0].Volume24hAtClose.String(),
+		}
+		require.Equal(t, step.stored, stored)
 	}
-	require.NoError(t, repo.UpsertMinute(ctx, bar))
-
-	bar.Close = decimal.RequireFromString("2316.00")
-	bar.High = decimal.RequireFromString("2317.00")
-	require.NoError(t, repo.UpsertMinute(ctx, bar))
-
-	stored, err := repo.MinutesSince(ctx, "ETH-USD", minute)
-	require.NoError(t, err)
-	require.Len(t, stored, 1)
-	require.True(t, stored[0].Close.Equal(bar.Close))
-	require.True(t, stored[0].High.Equal(bar.High))
-	require.True(t, stored[0].Volume24hAtClose.Equal(bar.Volume24hAtClose))
 }
 
 func TestRepo_MinutesSinceListsTheMinutesOfOneSymbolInOrder(t *testing.T) {

@@ -7,9 +7,11 @@ Client for the files in which GDELT lists the news of every quarter of an hour
 NewestFile returns the time in the name of the last file, which can be up to a
 quarter of an hour ahead. CountArticles downloads a file and counts its
 articles, in all and about each theme. The size is limited before and after
-unpacking, because an archive can be far larger inside. GDELT has published one
-with 51 MB (155 MB unpacked), which counts as broken. The files only have themes
-from https://data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT.
+unpacking, because an archive can be far larger inside. The largest one that
+GDELT has published has 51 MB, and 155 MB unpacked, and both limits are about
+twice as high. Only the archive is held in memory, the articles are counted
+while they are unpacked. The files only have themes from
+https://data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT.
 
 Key exports:
   Client, NewClient, ClientConfig - Downloads the files and counts
@@ -57,8 +59,8 @@ const (
 	defaultGDELTTimeout = time.Minute
 
 	maxListBytes     = 4 << 10
-	maxArchiveBytes  = 32 << 20
-	maxUnpackedBytes = 128 << 20
+	maxArchiveBytes  = 96 << 20
+	maxUnpackedBytes = 320 << 20
 
 	maxRowBytes = 1 << 20
 

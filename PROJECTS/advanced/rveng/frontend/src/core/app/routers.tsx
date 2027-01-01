@@ -6,8 +6,8 @@
 //
 // An unknown path shows the list too. The code of a page is loaded when
 // somebody opens it, and React Router renders what the file exports as
-// Component. If the code cannot be loaded, React Router shows an error page of
-// its own, without the frame.
+// Component. A page that breaks or cannot be loaded says so inside of the frame,
+// and leaves the other one alone.
 //
 // Key exports:
 //   router - both pages, inside the frame
@@ -21,23 +21,29 @@
 
 import { createBrowserRouter } from 'react-router-dom'
 import { ROUTES } from '@/config'
-import { Shell } from './shell'
+import { PageError, PageLoading, Shell } from './shell'
 
 export const router = createBrowserRouter([
   {
     element: <Shell />,
     children: [
       {
-        path: ROUTES.HOME,
-        lazy: () => import('@/pages/browser'),
-      },
-      {
-        path: ROUTES.CHALLENGE,
-        lazy: () => import('@/pages/workspace'),
-      },
-      {
-        path: '*',
-        lazy: () => import('@/pages/browser'),
+        hydrateFallbackElement: <PageLoading />,
+        errorElement: <PageError />,
+        children: [
+          {
+            path: ROUTES.HOME,
+            lazy: () => import('@/pages/browser'),
+          },
+          {
+            path: ROUTES.CHALLENGE,
+            lazy: () => import('@/pages/workspace'),
+          },
+          {
+            path: '*',
+            lazy: () => import('@/pages/browser'),
+          },
+        ],
       },
     ],
   },

@@ -10,7 +10,7 @@
 // at the end makes ApiError the default error type of TanStack Query.
 //
 // Key exports:
-//   ApiError, ApiErrorCode - The error, and the six codes that it can have
+//   ApiError, ApiErrorCode - The error, and the seven codes that it can have
 //   transformAxiosError - Makes an ApiError of an error from Axios
 //
 // Connects to:
@@ -28,6 +28,7 @@ export const ApiErrorCode = {
   NOT_FOUND: 'NOT_FOUND',
   RATE_LIMITED: 'RATE_LIMITED',
   SERVER_ERROR: 'SERVER_ERROR',
+  UNAVAILABLE: 'UNAVAILABLE',
   UNKNOWN_ERROR: 'UNKNOWN_ERROR',
 } as const
 
@@ -54,6 +55,8 @@ export class ApiError extends Error {
         'Too many requests. Please wait and try again.',
       [ApiErrorCode.SERVER_ERROR]:
         'Something went wrong. Please try again later.',
+      [ApiErrorCode.UNAVAILABLE]:
+        'The database does not answer right now. The page tries again by itself.',
       [ApiErrorCode.UNKNOWN_ERROR]:
         'An unexpected error occurred. Please try again.',
     }
@@ -81,7 +84,7 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
     429: ApiErrorCode.RATE_LIMITED,
     500: ApiErrorCode.SERVER_ERROR,
     502: ApiErrorCode.SERVER_ERROR,
-    503: ApiErrorCode.SERVER_ERROR,
+    503: ApiErrorCode.UNAVAILABLE,
     504: ApiErrorCode.SERVER_ERROR,
   }
 

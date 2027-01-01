@@ -93,6 +93,11 @@ typecheck: mypy
 test *ARGS:
     uv run pytest "$@"
 
+[linux]
+[group('test')]
+test-live:
+    uv run unshare --user --map-root-user --net bash -c 'ip link set lo up && pytest tests/test_loopback.py'
+
 [group('test')]
 test-cov:
     uv run pytest --cov=netanal --cov-report=term-missing --cov-report=html

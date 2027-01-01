@@ -10,36 +10,45 @@
 // color dot and count.
 //
 // Key components:
-//   SeverityChart - donut + legend panel, accepts SeverityCount[] and isLoading
+//   SeverityChart - donut + legend panel, accepts the severity query
 //
 // Connects to:
-//   dashboard/index.tsx - receives severity data and loading state
+//   dashboard/index.tsx - passes the severity query
 //   theme.ts - SEVERITY_COLORS
 //   config.ts - SEVERITY_LABELS for display strings
+//   page-state.tsx - Failure
 // ===================
 
+import type { UseQueryResult } from '@tanstack/react-query'
 import { Group } from '@visx/group'
 import { ParentSize } from '@visx/responsive'
 import { Pie } from '@visx/shape'
 import type { SeverityCount } from '@/api/types'
 import { SEVERITY_LABELS } from '@/config'
+import { Failure } from '@/core/app/page-state'
 import { SEVERITY_COLORS } from '@/core/charts'
 import styles from './severity-chart.module.scss'
 
 interface SeverityChartProps {
-  data: SeverityCount[] | undefined
-  isLoading: boolean
+  query: UseQueryResult<SeverityCount[], Error>
 }
 
-export function SeverityChart({
-  data,
-  isLoading,
-}: SeverityChartProps): React.ReactElement {
-  if (isLoading || !data) {
+export function SeverityChart({ query }: SeverityChartProps): React.ReactElement {
+  const { data, error, isLoadingError, refetch } = query
+
+  if (!data) {
     return (
       <div className={styles.panel}>
         <h3 className={styles.title}>Severity Breakdown</h3>
-        <div className={styles.skeleton} />
+        {isLoadingError ? (
+          <Failure
+            title="The severities could not be loaded"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : (
+          <div className={styles.skeleton} />
+        )}
       </div>
     )
   }

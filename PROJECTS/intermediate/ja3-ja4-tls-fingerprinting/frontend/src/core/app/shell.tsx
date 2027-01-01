@@ -4,13 +4,14 @@
 //
 // Frame around the scope and the intel page, with tabs, a clock and the ticker
 //
-// An error that a page throws while it renders takes the place of the page. It
-// stays there on the other tab too, until somebody reloads or goes back to the
-// landing page. A failed request does not end up here. The clock shows UTC,
-// while the panels show local time. The coordinates are only decoration.
+// The clock shows UTC, while the panels show local time. The coordinates are only
+// decoration. A failed request does not get to PageError, because the panels show
+// it themselves.
 //
 // Key components:
 //   Shell - Renders the page of the current route in its middle
+//   PageError - In place of a page that breaks or cannot be loaded
+//   PageLoading - Until the code of the first page is there
 //
 // Connects to:
 //   routers.tsx - puts scope and intel inside it
@@ -18,9 +19,8 @@
 //   config.ts - ROUTES has the paths of the tabs
 // ===================
 
-import { Suspense, useEffect, useState } from 'react'
-import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
-import { NavLink, Outlet } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { NavLink, Outlet, useRouteError } from 'react-router-dom'
 import { cx, RegMark, Ticker } from '@/components'
 import { ROUTES } from '@/config'
 import styles from './shell.module.scss'
@@ -65,17 +65,25 @@ function Clock(): React.ReactElement {
   )
 }
 
-function ShellError({ error }: FallbackProps): React.ReactElement {
+export function PageError(): React.ReactElement {
+  const error = useRouteError()
   const message = error instanceof Error ? error.message : String(error)
   return (
     <div className={styles.crash}>
       <span className={styles.crashTag}>signal lost</span>
       <pre className={styles.crashMsg}>{message}</pre>
+      <button
+        type="button"
+        className={styles.reload}
+        onClick={() => window.location.reload()}
+      >
+        Load again
+      </button>
     </div>
   )
 }
 
-function ShellLoading(): React.ReactElement {
+export function PageLoading(): React.ReactElement {
   return <div className={styles.loading}>acquiring</div>
 }
 
@@ -112,11 +120,7 @@ export function Shell(): React.ReactElement {
       </header>
 
       <main className={styles.main}>
-        <ErrorBoundary FallbackComponent={ShellError}>
-          <Suspense fallback={<ShellLoading />}>
-            <Outlet />
-          </Suspense>
-        </ErrorBoundary>
+        <Outlet />
       </main>
 
       <footer className={styles.foot}>

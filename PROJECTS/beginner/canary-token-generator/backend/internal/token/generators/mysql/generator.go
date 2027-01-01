@@ -10,7 +10,7 @@ Hits come in over TCP. Trigger is for HTTP requests and always returns
 ErrHTTPTriggerNotSupported.
 
 Key exports:
-  Generator, New, NewWithAddress - Implements token.Generator for mysql tokens
+  Generator, New - Implements token.Generator for mysql tokens
 
 Connects to:
   registry.go - creates the generator with the public address
@@ -24,36 +24,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators"
 )
 
-const (
-	defaultPublicHost = "localhost"
-	defaultPublicPort = 3306
-	defaultDatabase   = "internal_db"
-
-	connectionStringFmt = "mysql://%s@%s:%d/%s"
-)
+const connectionStringFmt = "mysql://%s@%s/internal_db"
 
 type Generator struct {
-	publicHost string
-	publicPort int
-	database   string
+	publicAddress string
 }
 
-func New() *Generator {
-	return NewWithAddress(defaultPublicHost, defaultPublicPort)
-}
-
-func NewWithAddress(host string, port int) *Generator {
+func New(host string, port int) *Generator {
 	return &Generator{
-		publicHost: host,
-		publicPort: port,
-		database:   defaultDatabase,
+		publicAddress: net.JoinHostPort(host, strconv.Itoa(port)),
 	}
 }
 
@@ -75,17 +63,11 @@ func (g *Generator) Generate(
 	}
 	t.Metadata = newMeta
 
-	connStr := fmt.Sprintf(
-		connectionStringFmt,
-		username,
-		g.publicHost,
-		g.publicPort,
-		g.database,
-	)
-
 	return generators.Artifact{
-		Kind:             generators.KindConnectionString,
-		ConnectionString: connStr,
+		Kind: generators.KindConnectionString,
+		ConnectionString: fmt.Sprintf(
+			connectionStringFmt, username, g.publicAddress,
+		),
 	}, nil
 }
 

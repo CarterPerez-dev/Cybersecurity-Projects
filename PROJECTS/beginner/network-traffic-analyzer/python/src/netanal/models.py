@@ -8,7 +8,8 @@ Defines all shared data structures used across the project. PacketInfo
 is frozen and slotted for efficiency since thousands are created per
 session. CaptureStatistics holds the aggregated view of an entire session
 including protocol distribution, per-endpoint counters, and bandwidth samples.
-Its dropped_packets is None for a pcap file, which does not say what is missing.
+Its dropped_packets is None if nobody knows what is missing. A pcap file does not
+say it, and outside Linux a capture only knows what it has lost itself.
 
 Key exports:
   Protocol - StrEnum of network protocols (TCP, UDP, ICMP, DNS, HTTP, HTTPS, ARP, OTHER)
@@ -27,9 +28,10 @@ Connects to:
   statistics.py - accumulates data into EndpointStats, ConversationStats, CaptureStatistics
   filters.py - imports Protocol for BPF mapping
   capture.py - imports CaptureConfig, CaptureStatistics, PacketInfo
-  output.py - imports CaptureStatistics, PacketInfo, Protocol
+  output.py - imports CaptureStatistics, PacketInfo
   export.py - imports all models but CaptureConfig
-  visualization.py - imports CaptureStatistics, Protocol
+  visualization.py - imports CaptureStatistics
+  main.py - imports CaptureStatistics, PacketInfo, Protocol
   __init__.py - re-exports all models to the public API
 """
 
@@ -218,7 +220,8 @@ class CaptureConfig:
 @dataclass(frozen = True, slots = True)
 class ExportOptions:
     """
-    Options for exporting capture data
+    Options for exporting capture data, where include_statistics is for everything
+    in the statistics but the endpoints and conversations
     """
     include_packets: bool = True
     include_statistics: bool = True

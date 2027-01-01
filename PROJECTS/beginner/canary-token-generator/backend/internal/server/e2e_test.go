@@ -39,15 +39,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/jmoiron/sqlx"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/notify"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testredis"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testutil"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/registry"
@@ -101,16 +100,6 @@ func (a e2eRegistryAdapter) Get(
 	return g, ok
 }
 
-type e2eRecorderAdapter struct{ svc *event.Service }
-
-func (a e2eRecorderAdapter) Record(
-	ctx context.Context,
-	t *token.Token,
-	evt *event.Event,
-) error {
-	return a.svc.Record(ctx, t.NotifyInfo(), evt)
-}
-
 type e2eStack struct {
 	router    chi.Router
 	notifySvc *notify.Service
@@ -124,15 +113,7 @@ func setupE2EStack(t *testing.T) *e2eStack {
 
 	db := sqlx.NewDb(testutil.NewTestDB(t), "pgx")
 
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() {
-		if cErr := rdb.Close(); cErr != nil {
-			t.Logf("redis close: %v", cErr)
-		}
-	})
+	rdb, _ := testredis.Start(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -149,7 +130,7 @@ func setupE2EStack(t *testing.T) *e2eStack {
 	eventSvc := event.NewService(
 		eventRepo,
 		tokenRepo,
-		rdb,
+		rdb.Client,
 		notifySvc,
 		event.ServiceConfig{
 			DedupTTL: e2eDedupTTL,
@@ -158,7 +139,6 @@ func setupE2EStack(t *testing.T) *e2eStack {
 	)
 
 	genReg := registry.Build(registry.Config{
-		BaseURL:         e2eBaseURL,
 		MySQLPublicHost: e2eMySQLPubHost,
 		MySQLPublicPort: e2eMySQLPubPort,
 	})
@@ -173,12 +153,12 @@ func setupE2EStack(t *testing.T) *e2eStack {
 
 	tokenH := token.NewHandler(
 		tokenSvc,
-		e2eRecorderAdapter{svc: eventSvc},
+		token.Recorder{Events: eventSvc},
 		nil,
 		eventRepo,
 		eventSvc,
 		logger,
-		true,
+		nil,
 	)
 
 	r := chi.NewRouter()
@@ -281,14 +261,10 @@ func matchTriggerURLInZip(
 	needle := []byte("/c/" + tokenID)
 	for _, f := range r.File {
 		rc, oErr := f.Open()
-		if oErr != nil {
-			continue
-		}
+		require.NoError(t, oErr)
 		content, rErr := io.ReadAll(rc)
-		_ = rc.Close()
-		if rErr != nil {
-			continue
-		}
+		require.NoError(t, rErr)
+		require.NoError(t, rc.Close())
 		if bytes.Contains(content, needle) {
 			return matchTriggerURL(t, content, tokenID)
 		}
@@ -396,10 +372,9 @@ func TestE2E_AllTokenTypes_CreateTriggerNotifyRecord(t *testing.T) {
 					t,
 					byte('_'),
 					after,
-					"audit finding F2 regression: the byte immediately after "+
-						"the PDF-embedded /c/<id> must not be '_' — otherwise "+
-						"Acrobat fetches /c/<id>____ and the canary silently "+
-						"no-ops on lookup (id=%s, after=%q)",
+					"an underscore after /c/<id> would become part of the "+
+						"token ID in a reader that drops the query string "+
+						"(id=%s, after=%q)",
 					tokenID, after,
 				)
 			}
@@ -419,7 +394,7 @@ func TestE2E_AllTokenTypes_CreateTriggerNotifyRecord(t *testing.T) {
 			require.NotEmpty(t, triggerURL)
 
 			trigReq := httptest.NewRequest(http.MethodGet, triggerURL, nil)
-			trigReq.Header.Set("CF-Connecting-IP", e2eClientIP)
+			testutil.ThroughProxy(t, trigReq, e2eClientIP)
 			trigReq.Header.Set("User-Agent", e2eClientUA)
 			tw := httptest.NewRecorder()
 			st.router.ServeHTTP(tw, trigReq)

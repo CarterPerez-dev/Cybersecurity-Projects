@@ -21,12 +21,14 @@ RUN pacman -Syu --noconfirm --needed curl sudo
 
 # Usually the nearest mirror hands out the packages. Some mirrors turn away the
 # machines of GitHub, and others lag behind when openSUSE publishes new packages.
-# This server has no mirrors, and those that belong to the image do not change
+# This server has no mirrors, and those that belong to the image do not change.
+# zypper ends with 106 if one of its sources was out of reach, such as the one
+# for video codecs, although everything that was asked for is installed
 FROM opensuse/tumbleweed:latest AS suse
 RUN . /etc/os-release \
     && sed -i -e "s#//download\.#//downloadcontentcdn.#" \
         -e "s#\.org/tumbleweed/#.org/history/$VERSION_ID/tumbleweed/#" /etc/zypp/repos.d/*.repo \
-    && zypper --non-interactive install curl gawk shadow sudo
+    && { zypper --non-interactive install curl gawk shadow sudo || [ $? -eq 106 ]; }
 
 FROM alpine:3.23 AS alpine
 RUN apk add --no-cache bash curl shadow sudo

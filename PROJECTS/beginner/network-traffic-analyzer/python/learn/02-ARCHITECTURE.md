@@ -69,10 +69,15 @@ This document breaks down how the system is designed and why certain architectur
 - Responsibilities: Layer dissection, protocol classification, data structure conversion
 - Interfaces: Accepts Scapy Packet objects, returns PacketInfo dataclasses
 
+**Capture File (capture_file.py)**
+- Purpose: Tell a capture that was read to its end from one that breaks off
+- Responsibilities: Following the lengths in front of all records while Scapy reads the file
+- Interfaces: CaptureFile stands between a file or pipe and Scapy's PcapReader, is_complete() has the answer afterwards
+
 **Statistics Collector (statistics.py)**
 - Purpose: Thread-safe aggregation of packet metrics
 - Responsibilities: Counter management, bandwidth sampling, endpoint tracking
-- Interfaces: record_packet() called from consumer thread, get_statistics() for snapshots
+- Interfaces: record_packet() called from consumer thread, get_statistics() for snapshots that no later packet changes
 
 **Filter Builder (filters.py)**
 - Purpose: Type-safe BPF filter expression construction
@@ -102,7 +107,8 @@ Step by step walkthrough of what happens during live capture:
 
 ```
 1. User runs command → capture() in main.py
-   Parses arguments (interface, filter, count, timeout)
+   Parses arguments (interface, filter options, count, timeout)
+   Builds one BPF filter from --protocol, --port, --host, and --filter
    Creates CaptureConfig dataclass, which refuses a count or timeout of 0 or less
 
 2. Config → CaptureEngine.__init__() in capture.py
@@ -131,7 +137,7 @@ Step by step walkthrough of what happens during live capture:
 6. The capture ends: packet count, timeout, Ctrl+C, or SIGTERM
    Ctrl+C: GracefulCapture calls request_stop(), which sets a flag
    CaptureEngine.wait() sees it and stops the sniffer → producer thread exits
-   wait() asks the kernel how many packets it dropped and closes the socket
+   wait() asks the kernel how many packets it dropped (Linux only) and closes the socket
    wait() queues an end marker → consumer finishes the queue, then exits
    Second Ctrl+C: consumer counts the rest of the queue as dropped
    Returns final CaptureStatistics snapshot
@@ -148,10 +154,10 @@ The same flow in code, shortened:
 
 ```python
 # main.py
-def capture(interface, filter_expr, count, timeout, output, verbose):
+def capture(interface, protocol, port, host, filter_expr, count, timeout, output, verbose):
     config = CaptureConfig(
         interface = interface,
-        bpf_filter = filter_expr,
+        bpf_filter = _build_filter(protocol, port, host, filter_expr),
         packet_count = count,
         timeout_seconds = timeout,
     )
@@ -175,11 +181,11 @@ while (packet := self._queue.get()) is not None:
    Calls _analyze_pcap_to_stats(), as stats, export, and chart do
    ↓
 3. analyze_pcap_file() in analyzer.py
-   Opens PcapReader (memory efficient iteration)
+   Opens the file or pipe as a CaptureFile, and PcapReader on top of it
    extract_packet_info() → PacketInfo for each packet
    ↓
-4. is_truncated() in analyzer.py
-   Warns if the file ends in the middle of a packet
+4. CaptureFile.is_complete() in capture_file.py
+   Tells whether the file was read to its end, or main.py prints a warning
    ↓
 5. StatisticsCollector in statistics.py
    start() with the timestamp of the first packet
@@ -194,7 +200,9 @@ while (packet := self._queue.get()) is not None:
 
 The timestamps in step 5 are what makes duration and bandwidth true. A file is read in a fraction of the time it covers, so a collector that looked at the clock would report the speed of your computer and not that of the network.
 
-Step 4 exists because a pcap file does not say how many packets it holds. When a capture is killed or a copy is interrupted, the file just stops, often inside a packet, and a reader that treats this as the normal end reports half the traffic as if it were all of it. `is_truncated()` follows the length stored in front of every record and compares the end it arrives at with the real size of the file. The packets before the cut are still worth reporting, so the result is a warning on stderr and not an error.
+Step 4 exists because a pcap file does not say how many packets it holds. When a capture is killed or a copy is interrupted, the file just stops, often inside a packet, and a reader that treats this as the normal end reports half the traffic as if it were all of it. Scapy does. It also stops without an error at a damaged block, however much follows. The packets before that point are still worth reporting, so the result is a warning on stderr and not an error.
+
+Every record in the file starts with its own length. `CaptureFile` passes the bytes on to Scapy and follows these lengths while it does, so it always knows how many bytes the current record still needs. At the end there must be none missing and nothing left to read. It could look at the file a second time instead and compare its size, but `tcpdump -w - | netanal analyze /dev/stdin` has no second time and no size.
 
 ### Error Flow
 
@@ -272,10 +280,10 @@ There is a flag as well, but it does not end the consumer. A slow callback can n
 Constructs complex objects step by step through a fluent interface. Each method returns self, enabling method chaining. Final build() call produces the result.
 
 **Where we use it:**
-`filters.py` implements FilterBuilder for BPF expressions.
+`filters.py` implements FilterBuilder for BPF expressions. `_build_filter()` in `main.py` turns `--protocol`, `--port`, and `--host` into one filter with it.
 
 **Why we chose it:**
-BPF syntax is error-prone. Users can build type-safe filters with validation at each step rather than error-prone string concatenation.
+BPF syntax is error-prone. The builder validates every value at the step that adds it, and nobody has to concatenate strings.
 
 **Trade-offs:**
 - Pros: Type safety, input validation, readable API, prevents injection

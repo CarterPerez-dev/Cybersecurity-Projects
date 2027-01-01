@@ -10,7 +10,13 @@
  * (/api rewrite and /ws WebSocket passthrough), and adds the
  * API key to requests that carry DASHBOARD_HEADERS, as
  * vigil.conf does in production. The key stays on the server:
- * only VITE_ variables reach the browser. Sets @ path alias
+ * only VITE_ variables reach the browser. CORS is off, because
+ * Vite would otherwise let every page on localhost send that
+ * header. Vite answers to the names of this machine, and to
+ * those in ALLOWED_ORIGINS, but it passes a WebSocket on
+ * whatever the name is. Both routes keep the Host of the
+ * browser. The backend recognizes the dashboard by it and
+ * refuses every other name. Sets @ path alias
  * to src, builds to esnext with oxc minification and hidden
  * sourcemaps in production, and splits vendor chunks into
  * vendor-react (react-dom, react-router), vendor-query
@@ -23,6 +29,12 @@ import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
 import tsconfigPaths from 'vite-tsconfig-paths'
 import { DASHBOARD_HEADERS } from './src/config.ts'
+
+const namesIn = (origins = ''): string[] =>
+  origins
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((origin) => new URL(origin).hostname)
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, path.resolve(import.meta.dirname, '..'), '')
@@ -48,10 +60,11 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       host: '0.0.0.0',
+      allowedHosts: namesIn(env.ALLOWED_ORIGINS),
+      cors: false,
       proxy: {
         '/api': {
           target: apiTarget,
-          changeOrigin: true,
           rewrite: (p) => p.replace(/^\/api/, ''),
           configure: (proxy) => {
             proxy.on('proxyReq', (proxyReq, req) => {
@@ -65,7 +78,6 @@ export default defineConfig(({ mode }) => {
         '/ws': {
           target: apiTarget,
           ws: true,
-          changeOrigin: true,
         },
       },
     },

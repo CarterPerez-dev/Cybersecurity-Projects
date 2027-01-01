@@ -44,12 +44,12 @@ export const ruleTestResultSchema = z.object({
   rule_id: z.string(),
   rule_name: z.string(),
   events_evaluated: z.number(),
+  is_complete: z.boolean(),
   alerts_would_fire: z.number(),
   alerts: z.array(ruleTestAlertSchema),
 })
 
 export type CorrelationRule = z.infer<typeof correlationRuleSchema>
-export type RuleTestAlert = z.infer<typeof ruleTestAlertSchema>
 export type RuleTestResult = z.infer<typeof ruleTestResultSchema>
 
 export interface RuleCreateRequest {
@@ -75,14 +75,4 @@ export interface RuleUpdateRequest {
 
 export interface RuleTestRequest {
   hours?: number
-}
-
-export const isValidCorrelationRule = (
-  data: unknown
-): data is CorrelationRule => {
-  return correlationRuleSchema.safeParse(data).success
-}
-
-export const isValidRuleTestResult = (data: unknown): data is RuleTestResult => {
-  return ruleTestResultSchema.safeParse(data).success
 }

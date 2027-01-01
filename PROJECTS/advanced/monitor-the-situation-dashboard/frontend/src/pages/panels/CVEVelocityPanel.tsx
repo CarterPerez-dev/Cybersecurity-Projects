@@ -20,6 +20,7 @@
 import { useMemo } from 'react'
 import { useCollectorStatus, useCveData, useCveVelocity } from '@/api/hooks'
 import type { CveEvent } from '@/api/types'
+import { useNow } from '@/lib/useNow'
 import styles from './CVEVelocityPanel.module.scss'
 import { Panel } from './Panel'
 import { KPI } from './shared/KPI'
@@ -41,7 +42,7 @@ export function CVEVelocityPanel(): React.ReactElement {
     () => [...items].sort(byExploitLikelihood).slice(0, CVE_ROW_LIMIT),
     [items]
   )
-  const now = Date.now()
+  const now = useNow(MS_PER_MINUTE)
 
   return (
     <Panel

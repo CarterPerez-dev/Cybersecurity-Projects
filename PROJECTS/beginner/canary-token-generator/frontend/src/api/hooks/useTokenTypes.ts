@@ -5,7 +5,7 @@
 // Hook that loads the token types for the form from GET /api/tokens/types
 //
 // The list never counts as old, because the backend only changes it when it
-// starts with another setting for the MySQL decoy.
+// starts with other settings.
 //
 // Connects to:
 //   index.tsx (landing) - passes the list on to the cards

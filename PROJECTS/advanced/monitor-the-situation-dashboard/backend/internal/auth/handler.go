@@ -4,10 +4,12 @@ handler.go
 
 HTTP API for registering, logging in and out, sessions and the own password
 
-Serves /auth. Login, register and refresh answer with an access token and put
-the refresh token into the cookie mts_rt, which scripts cannot read and which
-the browser sends to no path outside of /api/v1/auth. With SecureCookies it
-also needs HTTPS.
+Serves /auth. Login and refresh answer with an access token and put the refresh
+token into the cookie mts_rt, which scripts cannot read and which the browser
+sends to no path outside of /api/v1/auth. The cookie expires together with the
+token. With SecureCookies it also needs HTTPS. A registration only answers with
+the account, so a new user has to log in. If a refresh token is used again
+later, the answer says that its session has been ended.
 
 Connects to:
   service.go - does the work behind every route
@@ -24,7 +26,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
@@ -34,9 +35,8 @@ import (
 )
 
 const (
-	refreshCookieName   = "mts_rt"
-	refreshCookiePath   = "/api/v1/auth"
-	refreshCookieMaxAge = 7 * 24 * time.Hour
+	refreshCookieName = "mts_rt"
+	refreshCookiePath = "/api/v1/auth"
 )
 
 type Handler struct {
@@ -52,17 +52,10 @@ type HandlerConfig struct {
 	SecureCookies    bool
 }
 
-func NewHandler(service *Service, trustedProxyHops int) *Handler {
-	return NewHandlerWithConfig(HandlerConfig{
-		Service:          service,
-		TrustedProxyHops: trustedProxyHops,
-	})
-}
-
 func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 	return &Handler{
 		service:          cfg.Service,
-		validator:        validator.New(validator.WithRequiredStructEnabled()),
+		validator:        core.NewValidator(),
 		trustedProxyHops: cfg.TrustedProxyHops,
 		secureCookies:    cfg.SecureCookies,
 	}
@@ -70,17 +63,16 @@ func NewHandlerWithConfig(cfg HandlerConfig) *Handler {
 
 func (h *Handler) setRefreshCookie(
 	w http.ResponseWriter,
-	token string,
-	expiresAt time.Time,
+	tokens TokenResponse,
 ) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     refreshCookieName,
-		Value:    token,
+		Value:    tokens.RefreshToken,
 		Path:     refreshCookiePath,
 		HttpOnly: true,
 		Secure:   h.secureCookies,
 		SameSite: http.SameSiteStrictMode,
-		Expires:  expiresAt,
+		Expires:  tokens.RefreshExpiresAt,
 	})
 }
 
@@ -136,7 +128,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userAgent := r.UserAgent()
+	userAgent := core.StorableText(r.UserAgent())
 	ipAddress := h.extractIPAddress(r)
 
 	resp, err := h.service.Login(r.Context(), req, userAgent, ipAddress)
@@ -152,11 +144,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setRefreshCookie(
-		w,
-		resp.Tokens.RefreshToken,
-		time.Now().Add(refreshCookieMaxAge),
-	)
+	h.setRefreshCookie(w, resp.Tokens)
 	core.OK(w, resp)
 }
 
@@ -172,10 +160,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userAgent := r.UserAgent()
-	ipAddress := h.extractIPAddress(r)
-
-	resp, err := h.service.Register(r.Context(), req, userAgent, ipAddress)
+	user, err := h.service.Register(r.Context(), req)
 	if err != nil {
 		if errors.Is(err, ErrEmailExists) {
 			core.JSONError(w, core.DuplicateError("email"))
@@ -185,12 +170,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setRefreshCookie(
-		w,
-		resp.Tokens.RefreshToken,
-		time.Now().Add(refreshCookieMaxAge),
-	)
-	core.Created(w, resp)
+	core.Created(w, RegisterResponse{User: *user})
 }
 
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +180,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userAgent := r.UserAgent()
+	userAgent := core.StorableText(r.UserAgent())
 	ipAddress := h.extractIPAddress(r)
 
 	resp, err := h.service.Refresh(
@@ -213,7 +193,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrTokenReuse) {
 			core.JSONError(w, core.NewAppError(
 				core.ErrTokenRevoked,
-				"security alert: token reuse detected, all sessions revoked",
+				"refresh token was used before, its session has been ended",
 				http.StatusUnauthorized,
 				"TOKEN_REUSE_DETECTED",
 			))
@@ -235,39 +215,23 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.setRefreshCookie(
-		w,
-		resp.Tokens.RefreshToken,
-		time.Now().Add(refreshCookieMaxAge),
-	)
+	h.setRefreshCookie(w, resp.Tokens)
 	core.OK(w, resp)
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	userID := middleware.GetUserID(r.Context())
-	if userID == "" {
+	claims := middleware.GetClaims(r.Context())
+	if claims == nil {
 		core.Unauthorized(w, "")
 		return
 	}
 
-	var jti string
-	var expiresAt time.Time
-	if claims := middleware.GetClaims(r.Context()); claims != nil {
-		jti = claims.JTI
-		expiresAt = claims.ExpiresAt
-	}
-
 	if err := h.service.Logout(
 		r.Context(),
+		claims.UserID,
+		claims.SessionID,
 		refreshTokenFromCookie(r),
-		userID,
-		jti,
-		expiresAt,
 	); err != nil {
-		if errors.Is(err, core.ErrForbidden) {
-			core.Forbidden(w, "cannot revoke another user's token")
-			return
-		}
 		core.InternalServerError(w, err)
 		return
 	}
@@ -314,9 +278,9 @@ func (h *Handler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID := chi.URLParam(r, "sessionID")
-	if sessionID == "" {
-		core.BadRequest(w, "session ID required")
+	sessionID, err := core.PathID(r, "sessionID")
+	if err != nil {
+		core.NotFound(w, "session")
 		return
 	}
 
@@ -327,10 +291,6 @@ func (h *Handler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 	); err != nil {
 		if errors.Is(err, core.ErrNotFound) {
 			core.NotFound(w, "session")
-			return
-		}
-		if errors.Is(err, core.ErrForbidden) {
-			core.Forbidden(w, "cannot revoke another user's session")
 			return
 		}
 		core.InternalServerError(w, err)

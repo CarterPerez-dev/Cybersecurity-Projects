@@ -9,7 +9,7 @@ recorded one in which a time, an ID or a magnitude is changed.
 
 Tests:
   New quakes and new magnitudes are announced, each of them once
-  A quake keeps its ID when USGS prefers another one
+  A quake keeps its ID when USGS prefers another one, wherever its ID is listed
   Two quakes that turn out to be one are joined without an event
   A feed that stands still fails the poll, but its quakes are announced
   A quake that cannot be stored fails the poll and holds up no other
@@ -166,10 +166,14 @@ func TestCollector_EmitsNewQuakesAndRevisedMagnitudes(t *testing.T) {
 		emitter.Quakes(t))
 	require.Positive(t, state.successes)
 
-	stored, err := repo.RecentByMag(context.Background(), 5)
+	stored, err := repo.RecentByTime(context.Background(), 5)
 	require.NoError(t, err)
-	require.Len(t, stored, 3)
-	require.InDelta(t, 7.1, stored[0].Mag, 0.0001)
+	magnitudes := map[string]float64{}
+	for _, row := range stored {
+		magnitudes[row.ID] = row.Mag
+	}
+	require.InDeltaMapValues(t,
+		map[string]float64{"a": 7.1, "b": 6.5, "c": 3}, magnitudes, 0.0001)
 }
 
 func TestCollector_AFeedThatStandsStillIsAnErrorButItsQuakesCount(
@@ -242,6 +246,26 @@ func TestCollector_AQuakeKeepsTheIDUnderWhichItIsStored(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stored[2].Payload, &payload))
 	require.Equal(t, first, payload.ID)
 	require.Contains(t, payload.Properties.URL, preferred)
+}
+
+func TestCollector_FindsTheStoredIDWhereverItIsListed(t *testing.T) {
+	renamed := quake("newest", 5)
+	renamed.Properties.IDs = ",new,stored,newest,"
+	fetcher := &fakeFetcher{feeds: []usgs.Feed{
+		feedOf(quake("stored", 5)), feedOf(renamed),
+	}}
+	repo := usgs.NewRepo(testdb.New(t))
+	emitter := &fakeEmitter{}
+	runUntil(t, usgs.CollectorConfig{
+		Fetcher: fetcher, Repo: repo, Emitter: emitter,
+		State: &recordingState{},
+	}, func() bool { return fetcher.Polls() > 3 })
+
+	require.Equal(t, []string{"stored M5"}, emitter.Quakes(t))
+	stored, err := repo.RecentByTime(t.Context(), 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.Equal(t, "stored", stored[0].ID)
 }
 
 func TestCollector_JoinsQuakesThatTurnOutToBeOne(t *testing.T) {

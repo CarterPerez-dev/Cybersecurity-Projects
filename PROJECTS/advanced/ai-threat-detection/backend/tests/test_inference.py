@@ -12,8 +12,9 @@ partial directories, predict returns None when not loaded,
 predict returns ae/rf/if score dicts, AE scores are non-
 negative, RF probabilities are in [0, 1], single-sample
 prediction works, threshold loads from JSON, partial
-model sets (AE only) report not loaded, and version names the
-models that were loaded and not the files that replaced them
+model sets (AE only) and broken files report not loaded, and
+version names the models that were loaded and not the files
+that replaced them
 
 Connects to:
   core/detection/inference - InferenceEngine
@@ -211,6 +212,33 @@ class TestInferenceEngine:
         FeatureScaler.load_json(path).save_json(path, FEATURE_ORDER[::-1])
         engine = InferenceEngine(model_dir = str(model_dir))
         assert not engine.is_loaded
+
+    @pytest.mark.parametrize(
+        "name",
+        ["ae.onnx",
+         "rf.onnx",
+         "if.onnx",
+         "scaler.json",
+         "threshold.json"],
+    )
+    def test_broken_file_costs_all_models(
+        self,
+        name: str,
+        model_dir: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """
+        A file that is only half there raises no error, but is reported, and
+        the engine does not go on with the other ones
+        """
+        content = (model_dir / name).read_bytes()
+        (model_dir / name).write_bytes(content[: len(content) // 2])
+
+        engine = InferenceEngine(model_dir = str(model_dir))
+
+        assert not engine.is_loaded
+        assert engine.predict(np.zeros((1, 35), dtype = np.float32)) is None
+        assert "Failed to load ONNX models" in caplog.text
 
     def test_partial_models_not_loaded(self, tmp_path: Path) -> None:
         """

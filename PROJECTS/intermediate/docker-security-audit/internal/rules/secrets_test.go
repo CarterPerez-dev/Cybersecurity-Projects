@@ -5,8 +5,8 @@ secrets_test.go
 Tests: which text and which variables count as credentials
 
 A false alarm costs as much as a miss: it fails a build that did what the
-tool asks for. Rules are tested in both directions, but most SecretPatterns,
-and most names that only SensitiveEnvNames has, can stop matching unnoticed.
+tool asks for. Rules are tested in both directions. secret_examples_test.go
+has an example for every pattern.
 
 Tests:
   TestDetectSecrets_RoutineText - checksums, UUIDs, user creation, and
@@ -20,8 +20,13 @@ them, and nothing shorter or longer
   TestDetectSecrets_DatabaseURLsWithoutPassword - addresses alone
   TestDetectSecrets_OncePerPattern - several texts, one match per pattern
   TestSecretPatterns_DescriptionsAreUnique - titles are built from them
+  TestSensitiveEnvNames - every listed name, and none that its look alone
+gives away
   TestIsSensitiveEnvName - names that hold a credential
+  TestIsSensitiveEnvName_Suffixes - what may follow the word, and what turns
+the name into a setting
   TestIsSensitiveEnvName_Settings - names that describe one, or look like it
+  TestIsSensitiveEnvName_Identifiers - what anybody may know
   TestMayBeSecret - switches and file names are not credentials
   TestMayBeSecret_Base64LikeAPath - nine in ten keys that start with a slash
   TestMayBeSecret_Addresses - with and without a password or a token
@@ -40,7 +45,9 @@ package rules
 
 import (
 	"encoding/base64"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +112,11 @@ func TestDetectSecrets_Passwords(t *testing.T) {
 		"RUN echo 'machine git.example.com login ci password " +
 			"SuperSecret123' > ~/.netrc",
 		`RUN psql -c "CREATE USER app WITH PASSWORD 'SuperSecret123'"`,
+		"PASSWORD 'SuperSecret123'",
+		"RUN ./backup --passwd SuperSecret123",
+		"RUN ./backup --pwd SuperSecret123",
+		"RUN echo passwd=SuperSecret123 > /etc/app.ini",
+		`RUN echo "pwd: SuperSecret123" > /etc/app.yml`,
 	} {
 		assert.Equal(t, []string{"Password"}, detected(line), line)
 	}
@@ -116,7 +128,7 @@ func TestDetectSecrets_NamedTokens(t *testing.T) {
 	for _, tc := range []struct{ line, want string }{
 		{"X=AKIAIOSFODNN7EXAMPLE ./x", "AWS Access Key ID"},
 		{"PAYPAL_ACCESS_TOKEN=" + paypalToken, "PayPal Access Token"},
-		{"CIRCLE_TOKEN=" + commitHash, "CircleCI Personal API Token"},
+		{"CIRCLE_TOKEN=" + commitHash, "CircleCI API Token"},
 		{"TRAVIS_TOKEN=" + commitHash[:22], "Travis CI API Token"},
 		{"POSTMARK_API_TOKEN=" + uuid, "Postmark Token"},
 		{"-H 'X-Postmark-Server-Token: " + uuid + "'", "Postmark Token"},
@@ -183,6 +195,7 @@ func TestDetectSecrets_DatabaseURLs(t *testing.T) {
 		"amqp":                generic,
 		"amqps":               generic,
 		"mongodb":             generic,
+		"redis":               generic,
 		"mongodb+srv":         "MongoDB Atlas Connection String",
 	} {
 		line := "ENV DSN=" + scheme + "://app:hunter2@db.example.com/app"
@@ -215,9 +228,34 @@ func TestSecretPatterns_DescriptionsAreUnique(t *testing.T) {
 	}
 }
 
+func TestSensitiveEnvNames(t *testing.T) {
+	names := []string{
+		"ALIBABA_CLOUD_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID",
+		"CLOUDINARY_URL", "COCKROACHDB_URL", "CONNECTION_STRING",
+		"DATABASE_URL", "DB_URL", "DISCORD_WEBHOOK", "GITHUB_PAT",
+		"GPG_PRIVATE_KEY", "GPG_SIGNING_KEY", "MONGODB_URI", "MONGODB_URL",
+		"REDIS_URL", "SLACK_WEBHOOK", "SLACK_WEBHOOK_URL",
+		"SUMOLOGIC_ACCESS_ID", "TEAMS_WEBHOOK", "TEAMS_WEBHOOK_URL",
+	}
+	assert.Equal(t, names, slices.Sorted(maps.Keys(SensitiveEnvNames)))
+
+	for _, name := range names {
+		assert.True(t, IsSensitiveEnvName(name), name)
+		assert.True(t, IsSensitiveEnvName(" "+strings.ToLower(name)), name)
+
+		looksLikeOne := credentialName.MatchString(name) &&
+			!settingName.MatchString(name)
+		assert.False(t, looksLikeOne, "%s needs no entry", name)
+	}
+}
+
 func TestIsSensitiveEnvName(t *testing.T) {
 	for _, name := range []string{
 		"PASSWORD", "DB_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYPASSWORD",
+		"PASSWD", "MYSQL_PASSWD", "PASS", "SECRET", "TOKEN", "APIKEY",
+		"PRIVATEKEY", "ACCESSTOKEN", "AUTHTOKEN", "APITOKEN", "ACCESSKEY",
+		"MASTERKEY", "SIGNINGKEY", "DOCKER_AUTH", "AWS_API_KEY",
+		"KEY", "ACCESSTOKEN_PROD",
 		"PGPASSWORD", "spring.datasource.password", "SMTP_PASS",
 		"RABBITMQ_DEFAULT_PASS", "DB_PWD", "APP_KEY", "API_KEY_2",
 		"STRIPE_API_KEY_LIVE", "SECRET_KEY_BASE", "JWT_SECRET",
@@ -235,6 +273,42 @@ func TestIsSensitiveEnvName(t *testing.T) {
 		"GPG_KEY_PASSPHRASE", "WORDPRESS_AUTH_SALT",
 	} {
 		assert.True(t, IsSensitiveEnvName(name), name)
+	}
+}
+
+func TestIsSensitiveEnvName_Suffixes(t *testing.T) {
+	for _, suffix := range []string{
+		"BASE64", "B64", "HEX", "PEM", "JSON", "DATA", "VALUE", "USERS",
+		"SALT", "V2", "OLD", "NEW", "CURRENT", "PREVIOUS", "PRIMARY",
+		"SECONDARY", "PROD", "PRODUCTION", "STAGING", "DEV", "TEST", "LIVE",
+		"2", "PROD_V2_1",
+	} {
+		name := "APP_KEY_" + suffix
+		assert.True(t, IsSensitiveEnvName(name), name)
+		name = "PUBLIC_KEY_" + suffix
+		assert.False(t, IsSensitiveEnvName(name), name)
+	}
+
+	for _, suffix := range []string{
+		"FILE", "PATH", "DIR", "URL", "URI", "ENDPOINT", "REGION", "NAME",
+		"VAR", "PREFIX", "HEADER", "REALM", "ISSUER", "AUDIENCE", "TYPE",
+		"MODE", "METHOD", "ALGORITHM", "POLICY", "PROVIDER", "BACKEND",
+		"ENABLED", "REQUIRED", "LENGTH", "SIZE", "LIMIT", "ROUNDS", "TTL",
+		"TIMEOUT", "LIFETIME", "SECONDS", "MINUTES", "HOURS", "DAYS",
+		"EXPIRY", "EXPIRES_IN",
+	} {
+		name := "PASSWORD_" + suffix
+		assert.False(t, IsSensitiveEnvName(name), name)
+	}
+}
+
+func TestIsSensitiveEnvName_Identifiers(t *testing.T) {
+	for _, name := range []string{
+		"AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "AZURE_CLIENT_ID",
+		"PLAID_CLIENT_ID", "OCI_CLI_USER", "FIREBASE_CLIENT_EMAIL",
+		"GOOGLE_CLIENT_ID", "SENTRY_DSN",
+	} {
+		assert.False(t, IsSensitiveEnvName(name), name)
 	}
 }
 
@@ -262,11 +336,14 @@ func TestIsSensitiveEnvName_Settings(t *testing.T) {
 
 func TestMayBeSecret(t *testing.T) {
 	for _, value := range []string{
-		"", "true", "True", "yes", "no", "on", "off", "0", "1", "none",
-		"null", "~", "enabled", "htpasswd", "/run/secrets/db_password",
+		"", "true", "True", "false", "yes", "no", "on", "off", "0", "1",
+		"none", "null", "~", "enabled", "disabled", "basic", "htpasswd",
+		"/run/secrets/db_password",
 		"/certs/server.key", "./certs/tls.key", "~/.ssh/id_rsa",
 		"/key.json", "certs/es01/es01.key", "/etc/ssl/private/",
 		"/opt/jdk-21.0.5+11/conf/server.key",
+		"server.pem", "server.crt", "client.p12", "client.pfx",
+		"keystore.jks", "password.txt", "SERVER.KEY",
 	} {
 		assert.False(t, MayBeSecret(value), value)
 	}
@@ -311,6 +388,7 @@ func TestMayBeSecret_Base64LikeAPath(t *testing.T) {
 func TestMayBeSecret_Addresses(t *testing.T) {
 	for _, address := range []string{
 		"redis://redis:6379/0",
+		"Redis://redis:6379/0",
 		"postgres://db:5432/app",
 		"postgres://app@db:5432/app?sslmode=require",
 		"postgres://app:@db/app",
@@ -343,8 +421,11 @@ func TestMayBeSecret_Addresses(t *testing.T) {
 		"jdbc:postgresql://db/app?user=app&password=hunter2",
 		"jdbc:sqlserver://db:1433;user=sa;password=hunter2",
 		"jdbc:oracle:thin:scott/tiger@//db:1521/app",
+		"JDBC:ORACLE:THIN:scott/tiger@//db:1521/app",
 		"https://chat.example/hooks/t0ken",
+		"HTTP://chat.example/hooks/t0ken",
 		"https://chat.example?token=t0ken",
+		"https://chat.example/?sig=t0ken",
 		"https://t0ken@chat.example",
 	} {
 		assert.True(t, MayBeSecret(address), address)

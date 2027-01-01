@@ -5,33 +5,42 @@
 // Horizontal bar list ranking the top source IPs by event count
 //
 // Bar width is calculated as a percentage of the highest count in the dataset.
-// Empty and loading states are handled before rendering the bar list.
+// Loading, failed, and empty states are handled before rendering the bar list.
 //
 // Key components:
-//   TopSources - ranked bar list panel, accepts TopSource[] and isLoading
+//   TopSources - ranked bar list panel, accepts the top sources query
 //
 // Connects to:
-//   dashboard/index.tsx - receives top sources data and loading state
+//   dashboard/index.tsx - passes the top sources query
 //   dashboard.types.ts - TopSource type
+//   page-state.tsx - Failure
 // ===================
 
+import type { UseQueryResult } from '@tanstack/react-query'
 import type { TopSource } from '@/api/types'
+import { Failure } from '@/core/app/page-state'
 import styles from './top-sources.module.scss'
 
 interface TopSourcesProps {
-  data: TopSource[] | undefined
-  isLoading: boolean
+  query: UseQueryResult<TopSource[], Error>
 }
 
-export function TopSources({
-  data,
-  isLoading,
-}: TopSourcesProps): React.ReactElement {
-  if (isLoading || !data) {
+export function TopSources({ query }: TopSourcesProps): React.ReactElement {
+  const { data, error, isLoadingError, refetch } = query
+
+  if (!data) {
     return (
       <div className={styles.panel}>
         <h3 className={styles.title}>Top Sources</h3>
-        <div className={styles.skeleton} />
+        {isLoadingError ? (
+          <Failure
+            title="The top sources could not be loaded"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : (
+          <div className={styles.skeleton} />
+        )}
       </div>
     )
   }

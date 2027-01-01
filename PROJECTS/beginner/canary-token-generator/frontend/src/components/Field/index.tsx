@@ -9,7 +9,6 @@
 //
 // Key components:
 //   TextField, TextareaField - The fields of the landing page
-//   SelectField - A third one, which no page uses yet
 //   FieldWrap - Label, hint and error around any field
 //
 // Connects to:
@@ -20,7 +19,6 @@ import type {
   InputHTMLAttributes,
   PropsWithChildren,
   ReactNode,
-  SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'react'
 import { forwardRef, useId } from 'react'
@@ -132,44 +130,6 @@ export const TextareaField = forwardRef<HTMLTextAreaElement, TextareaFieldProps>
           ref={ref}
           className={styles.textarea}
         />
-      </FieldWrap>
-    )
-  }
-)
-
-type SelectFieldProps = Omit<
-  SelectHTMLAttributes<HTMLSelectElement>,
-  'className' | 'id'
-> & {
-  label: ReactNode
-  hint?: ReactNode
-  error?: ReactNode
-  index?: string
-}
-
-export const SelectField = forwardRef<HTMLSelectElement, SelectFieldProps>(
-  function SelectField(props, ref) {
-    const { label, hint, error, index, required, children, ...rest } = props
-    const fallbackId = useId()
-    const id = rest.name ? `f-${rest.name}` : fallbackId
-    return (
-      <FieldWrap
-        label={label}
-        hint={hint}
-        error={error}
-        index={index}
-        required={required}
-        htmlFor={id}
-      >
-        <select
-          {...rest}
-          id={id}
-          required={required}
-          ref={ref}
-          className={styles.select}
-        >
-          {children}
-        </select>
       </FieldWrap>
     )
   }

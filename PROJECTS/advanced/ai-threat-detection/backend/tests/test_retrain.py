@@ -10,7 +10,8 @@ else. A retrain from it has to work, and the models it leaves
 behind must not take ordinary requests from the same clients
 and the same hour for attacks. Also checks what /models/status
 says about a running, a finished, a failed, and a rejected
-retrain, and that only one runs at a time
+retrain, that only one runs at a time, and that the API
+answers from the first moment of a retrain on
 
 Connects to:
   api/models_api         - POST /models/retrain, GET
@@ -21,9 +22,14 @@ Connects to:
 
 import asyncio
 import random
+import sys
 import threading
 from datetime import UTC, datetime, timedelta
+from importlib.abc import Loader, MetaPathFinder
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
+from unittest import mock
 
 import fakeredis.aioredis
 import numpy as np
@@ -38,7 +44,10 @@ from app.core.detection.ensemble import classify_severity
 from app.core.detection.inference import InferenceEngine
 from app.core.detection.rules import RuleEngine
 from app.core.ingestion.pipeline import Pipeline, ScoredRequest
-from ml.orchestrator import TrainingOrchestrator, TrainingResult
+from ml import orchestrator as orchestrator_module
+from ml import synthetic as synthetic_module
+from ml.metadata import save_model_metadata
+from ml.orchestrator import TrainingOrchestrator
 
 
 TUESDAY = datetime(2026, 12, 22, 9, tzinfo = UTC)
@@ -108,6 +117,7 @@ async def _watch(
     for line in lines:
         await pipeline.raw_queue.put(line)
     await pipeline.stop()
+    await dispatcher.stop()
     return results
 
 
@@ -216,6 +226,59 @@ async def test_one_retrain_at_a_time(
     assert second.status_code == 409
 
 
+class HeldUpImport(MetaPathFinder, Loader):
+    """
+    Lets an import begin, waits until the test releases it, and has it fail
+    """
+    def __init__(self, module: str) -> None:
+        self._module = module
+        self.has_begun = threading.Event()
+        self.release = threading.Event()
+        self.was_released = False
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: object,
+        target: object = None,
+    ) -> ModuleSpec | None:
+        """
+        Offer to load this module, and leave the others to Python
+        """
+        return ModuleSpec(fullname, self) if fullname == self._module else None
+
+    def exec_module(self, module: ModuleType) -> None:
+        """
+        Take as long as the code of a large library
+        """
+        self.has_begun.set()
+        self.was_released = self.release.wait(timeout = 10)
+        raise ImportError("stopped by the test")
+
+
+@pytest.mark.usefixtures("model_dir")
+async def test_api_answers_while_the_training_code_is_loading(
+    db_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    That takes seconds in the first retrain of a process, for which neither
+    the pages nor the live alerts can wait
+    """
+    loading = HeldUpImport("ml.orchestrator")
+    monkeypatch.setattr(sys, "meta_path", [loading, *sys.meta_path])
+    monkeypatch.delitem(sys.modules, "ml.orchestrator")
+
+    retrain = asyncio.create_task(db_client.post("/models/retrain"))
+    await asyncio.to_thread(loading.has_begun.wait, 30)
+    health = await db_client.get("/health")
+    loading.release.set()
+    await retrain
+
+    assert health.status_code == 200
+    assert loading.was_released
+
+
 async def test_failed_retrain_is_reported(
     db_client: AsyncClient,
     model_dir: Path,
@@ -237,6 +300,60 @@ async def test_failed_retrain_is_reported(
     assert second.json()["job_id"] != first.json()["job_id"]
 
 
+@pytest.mark.usefixtures("isolated_mlflow")
+async def test_retrain_without_a_verdict_has_failed(
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    model_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A validation that cannot run says nothing about the new models. The status
+    has the reason, and still shows the models in use
+    """
+    model_dir.mkdir()
+    for name in ("ae.onnx", "rf.onnx", "if.onnx"):
+        (model_dir / name).write_bytes(b"in use")
+    await save_model_metadata(db_session, model_dir, training_samples = 100)
+    before = (await db_client.get("/models/status")).json()["active_models"]
+    assert len(before) == 4
+
+    monkeypatch.setattr(synthetic_module, "BASELINE_NORMAL", 120)
+    monkeypatch.setattr(synthetic_module, "BASELINE_ATTACK", 60)
+    broken = mock.Mock(side_effect = RuntimeError("no memory left"))
+    monkeypatch.setattr(orchestrator_module, "validate_ensemble", broken)
+    assert (await db_client.post("/models/retrain")).status_code == 202
+
+    status = (await db_client.get("/models/status")).json()
+    assert status["last_retrain"]["state"] == "failed"
+    assert status["last_retrain"]["passed_gates"] is None
+    assert status["last_retrain"]["error"] == "RuntimeError: no memory left"
+    assert status["active_models"] == before
+    assert {path.read_bytes() for path in model_dir.iterdir()} == {b"in use"}
+
+
+@pytest.mark.usefixtures("model_dir")
+async def test_status_says_that_models_without_a_record_are_in_place(
+    db_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    New models that passed the gates replace the old ones before the database
+    hears of them. If that fails, the old ones are not in use any more
+    """
+    passed = mock.Mock(passed_gates = True, ae_metrics = {"ae_threshold": 0.5})
+    monkeypatch.setattr(TrainingOrchestrator, "run", lambda *_args: passed)
+    refusal = mock.AsyncMock(side_effect = ValueError("value out of range"))
+    monkeypatch.setattr("ml.metadata.save_model_metadata", refusal)
+
+    assert (await db_client.post("/models/retrain")).status_code == 202
+
+    last_retrain = (await db_client.get("/models/status")).json()["last_retrain"]
+    assert last_retrain["state"] == "failed"
+    assert "new models are in place" in last_retrain["error"]
+    assert "value out of range" in last_retrain["error"]
+
+
 @pytest.mark.usefixtures("model_dir")
 async def test_rejected_models_are_not_shown_as_active(
     db_client: AsyncClient,
@@ -246,15 +363,7 @@ async def test_rejected_models_are_not_shown_as_active(
     A retrain whose models fail the quality gates changes nothing but the
     status of the last retrain
     """
-    rejected = TrainingResult(
-        ae_metrics = {"ae_threshold": 0.5},
-        rf_metrics = {},
-        if_metrics = {},
-        ensemble_metrics = None,
-        passed_gates = False,
-        output_dir = Path(),
-        mlflow_run_id = None,
-    )
+    rejected = mock.Mock(passed_gates = False)
     monkeypatch.setattr(TrainingOrchestrator, "run", lambda *_args: rejected)
 
     response = await db_client.post("/models/retrain")

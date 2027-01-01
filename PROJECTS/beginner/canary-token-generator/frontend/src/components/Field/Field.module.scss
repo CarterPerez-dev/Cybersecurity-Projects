@@ -48,8 +48,7 @@
 }
 
 .input,
-.textarea,
-.select {
+.textarea {
   inline-size: 100%;
   padding-block: $space-2-5;
   padding-inline: $space-3;
@@ -82,15 +81,6 @@
   resize: vertical;
   font-family: $font-sans;
   line-height: $line-height-normal;
-}
-
-.select {
-  padding-inline-end: $space-8;
-  background-image: linear-gradient(45deg, transparent 50%, $ink 50%),
-    linear-gradient(135deg, $ink 50%, transparent 50%);
-  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
 }
 
 .hint {

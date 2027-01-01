@@ -7,7 +7,8 @@ Tests: which options a scan accepts and what it looks at by default
 Tests:
   TestValidate_UnknownValues - a typo is an error that names the flag, the
 value, and what it could have been
-  TestValidate_KnownValues - every target, and every severity in any case
+  TestValidate_Workers - a scan needs at least one
+  TestValidate_KnownValues - every target and every severity, in any case
   TestValidate_IncludePatternNeedsContainers - asking for a container in a
 scan that looks at none
   TestShouldScan_Defaults - the whole host, or nothing but the given files
@@ -19,6 +20,7 @@ Connects to:
 package config
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,9 +53,25 @@ func TestValidate_UnknownValues(t *testing.T) {
 	}
 }
 
+func TestValidate_Workers(t *testing.T) {
+	cfg := New()
+	for workers, isValid := range map[int]bool{
+		-5: false, 0: false, 1: true, MaxWorkers: true, MaxWorkers + 1: true,
+	} {
+		cfg.Workers = workers
+		err := cfg.Validate()
+		if isValid {
+			assert.NoError(t, err, "%d workers", workers)
+			continue
+		}
+		want := fmt.Sprintf("--workers %d: choose a number from 1", workers)
+		assert.ErrorContains(t, err, want)
+	}
+}
+
 func TestValidate_KnownValues(t *testing.T) {
 	cfg := New()
-	cfg.Targets = []string{"all", "containers", "daemon", "images"}
+	cfg.Targets = []string{"all", "containers", "Daemon", "IMAGES", " all"}
 	cfg.Severity = []string{"info", "low", "Medium", "HIGH", " critical"}
 	assert.NoError(t, cfg.Validate())
 
@@ -99,6 +117,8 @@ func TestShouldScan_Defaults(t *testing.T) {
 		{"no options", nil, nil, true, true, true},
 		{"files only", nil, []string{"Dockerfile"}, false, false, false},
 		{"one target", []string{"daemon"}, nil, false, true, false},
+		{"upper case", []string{"Daemon"}, nil, false, true, false},
+		{"list with a space", []string{" ALL"}, nil, true, true, true},
 		{
 			"files and a target",
 			[]string{"images"},

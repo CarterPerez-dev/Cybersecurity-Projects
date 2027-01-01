@@ -24,7 +24,7 @@ Add color to the transport and application protocol tables — TCP in blue, UDP 
 
 Display packets/sec alongside the bandwidth graph. The bandwidth graph shows bytes/sec, but packet rate is separately useful — a flood of tiny packets at low bandwidth is a different pattern than a few large transfers.
 
-**What to do:** Add `uint64_t last_p = 0` to `Stats` (alongside `last_b`). In `update_bandwidth()` (`protocolStats.cpp`), compute the new packets per second from `snapshot.total_p - last_p` alongside the existing byte calculation. For pcap files, count the arrivals of every second in `sample_arrivals()`. Frames that were skipped are arrivals of 0 bytes, so decide whether they count. Add the rate to `StatsSnapshot` and display it in `render_header()` or `render_stats()`.
+**What to do:** Add `uint64_t last_p = 0` to `Stats` (alongside `last_b`). In `update_bandwidth()` (`protocolStats.cpp`), compute the new packets per second from `snapshot.total_p - last_p` alongside the existing byte calculation. `finish_bandwidth()` needs the same for the packets after the last full second. For pcap files, count the arrivals of every second in `sample_arrivals()`. Frames that were skipped are arrivals of 0 bytes, so decide whether they count. Add the rate to `StatsSnapshot` and display it in `render_header()` or `render_stats()`.
 
 ---
 

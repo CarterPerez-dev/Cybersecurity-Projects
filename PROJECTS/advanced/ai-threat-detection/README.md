@@ -89,6 +89,8 @@ The first command stops the stack from the quick start. The dashboard is at `htt
 
 If the nginx runs in a Compose stack of its own and logs to a volume, see [certgames.compose.yml](certgames.compose.yml).
 
+**To reach the dashboard through a reverse proxy,** set `ALLOWED_ORIGINS` in `.env` to the address that the browser shows, for example `https://vigil.example.com`, and have the proxy pass the `Host` header on. The dashboard answers to `localhost`, `127.0.0.1`, `[::1]`, and the names in that list. Any other name gets a 421, because it could belong to a website that wants to use the dashboard in your browser. The dashboard has no login, so the proxy needs one.
+
 ## Locations
 
 Countries, cities, and networks come from the free [City Lite](https://db-ip.com/db/download/ip-to-city-lite) and [ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) databases of DB-IP. In both stacks, the backend downloads them at its first start and again when they are more than a month old. If that fails, it goes on with the databases it has, or without locations, and tries again every hour and at the next start. The reason is in its log.
@@ -180,25 +182,35 @@ The retrain endpoint (`POST /models/retrain`) trains on your own traffic:
 
 `GET /models/status` and the Models page show how the last retrain ended, with the error if it failed. Restart the backend to load the new models.
 
+MLflow keeps the history of the trainings on your machine. It would also report each of them to its makers, which this project turns off.
+
 ## API
 
 | Endpoint | Description |
 |----------|-------------|
 | `GET /health` | Health check with pipeline counters |
 | `GET /ready` | Readiness check, 503 without PostgreSQL or Redis. Also says whether the nginx log can be read |
-| `GET /stats` | Threat statistics and severity breakdown. `range` is `1h`, `6h`, `24h` (default), `7d`, or `30d` |
-| `GET /threats` | Paginated threat events, newest request first. Filters are `severity` (`HIGH`, `MEDIUM`, or `LOW`), `source_ip`, `since`, and `until` |
+| `GET /stats` | How many threats were detected, and of the stored ones the severities, the top clients, and the top paths. `range` is `1h`, `6h`, `24h` (default), `7d`, or `30d` |
+| `GET /threats` | Paginated threat events, newest request first. Filters are `severity` (`HIGH` or `MEDIUM`, nothing below is stored), `source_ip`, `since`, and `until` |
 | `GET /threats/{id}` | One threat event |
 | `GET /models/status` | Active models, detection mode, metrics, last retrain |
 | `POST /models/retrain` | Retrain the models on your own traffic |
 | `POST /ingest/batch` | Manual log line ingestion |
 | `WS /ws/alerts` | Real-time threat alert stream |
 
-All endpoints except `/health`, `/ready`, and the WebSocket require the `X-API-Key` header with the `API_KEY` from `.env`. The dashboard works without entering it, because the proxy that serves the dashboard adds the key to the dashboard's own requests. Any other client sends it itself:
+All endpoints except `/health` and `/ready` require the `X-API-Key` header with the `API_KEY` from `.env`. The dashboard works without entering it, because the proxy that serves the dashboard adds the key to the dashboard's own requests. Any other client sends it itself:
 
 ```bash
 curl -H "X-API-Key: changeme-generate-a-real-key" http://localhost:36969/threats
 ```
+
+The key alone is not enough. The backend answers requests to `localhost`, to an IP address, and to the names from `ALLOWED_ORIGINS` in `.env`. Any other name gets a 421, because a website could have pointed it to your machine.
+
+A browser cannot send that header when it opens a WebSocket, so `/ws/alerts` also accepts the dashboard's own page, which it recognizes by its address. Pages of other websites are refused, and so is a dashboard behind a reverse proxy until `ALLOWED_ORIGINS` has its address.
+
+`source_ip` is the beginning of an address, also if it is a complete one, and can be written in any valid way. `203.0.113.7` finds the threats from `203.0.113.77` too, but those from the address itself come first, and `exact` in the answer says how many they are. A text that no address begins with gets a 422 and not an empty list.
+
+While PostgreSQL cannot be reached, everything that needs it answers with a 503, and with a 504 if a query takes longer than 10 seconds. `detail` has the reason. A retrain needs Redis too, and says so in the same way. Detection and live alerts go on meanwhile, and up to 1,000 threats wait in memory to be stored when PostgreSQL is back.
 
 ## Learn
 

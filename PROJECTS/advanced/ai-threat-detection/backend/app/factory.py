@@ -5,21 +5,29 @@ factory.py
 FastAPI application factory with async lifespan managing
 database, Redis, pipeline, and ML model initialization
 
-lifespan creates the async SQLAlchemy engine and session
-factory, applies pending database migrations, connects
-Redis, starts GeoIPService, which waits a moment if it has
-no city database yet, constructs the AlertDispatcher,
-attempts to load the ONNX InferenceEngine (falling back to
-rules-only mode), builds the Pipeline with configured queue
-sizes, batch size, and ensemble weights, starts the LogTailer
-if the nginx log directory exists, and keeps what the
-endpoints read on app.state. On shutdown it stops the tailer,
-pipeline, GeoIP, Redis, and disposes the DB engine.
+lifespan creates the async SQLAlchemy engine and the
+Database with its sessions, applies pending database
+migrations, connects Redis, starts GeoIPService, which waits a
+moment if it has no city database yet, constructs the
+AlertDispatcher, attempts to load the ONNX InferenceEngine
+(falling back to rules-only mode), builds the Pipeline with
+configured queue sizes, batch size, and ensemble weights,
+starts the LogTailer if the nginx log directory exists, and
+keeps what the endpoints read on app.state. The engine tries a
+connection out before anybody gets it (pool_pre_ping), which
+is how the Database notices that PostgreSQL is away. On
+shutdown lifespan stops the tailer, the pipeline, the
+dispatcher, GeoIP, and Redis, and closes the Database, in
+this order: the pipeline still hands events over while it
+stops, and the dispatcher stores the last ones in PostgreSQL
+or counts them in Redis.
 _load_inference_engine lazily imports onnxruntime-backed
 InferenceEngine, returning None if the dependency is missing
 or no models exist. create_app sets up logging, assembles the
-FastAPI instance, and mounts all six API routers (health,
-ingest, threats, stats, models, websocket)
+FastAPI instance, mounts all six API routers (health,
+ingest, threats, stats, models, websocket), and has
+explain_outage answer whoever asks for something that needs
+PostgreSQL or Redis while it is away
 
 Connects to:
   config.py                - settings for all config values
@@ -28,11 +36,14 @@ Connects to:
   core/detection/rules     - RuleEngine
   core/detection/inference - InferenceEngine (optional)
   core/alerts/dispatcher   - AlertDispatcher
+  core/database            - Database, DatabaseOutageError
   core/enrichment/geoip    - GeoIPService
   core/log_config          - configure_logging
   core/migrations          - upgrade_database
-  core/redis_manager       - redis_manager, RedisBreaker
-  api/                     - all route modules
+  core/redis_manager       - redis_manager, RedisBreaker,
+                              RedisUnavailableError
+  api/                     - all route modules,
+                              explain_outage
 """
 
 import logging
@@ -43,17 +54,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.config import settings
 from app.core.alerts.dispatcher import AlertDispatcher
+from app.core.database import Database, DatabaseOutageError
 from app.core.detection.rules import RuleEngine
 from app.core.enrichment.geoip import GeoIPService
 from app.core.ingestion.pipeline import Pipeline
 from app.core.ingestion.tailer import LogTailer
 from app.core.log_config import configure_logging
 from app.core.migrations import upgrade_database
-from app.core.redis_manager import RedisBreaker, redis_manager
+from app.core.redis_manager import (
+    RedisBreaker,
+    RedisUnavailableError,
+    redis_manager,
+)
 
 if TYPE_CHECKING:
     from app.core.detection.inference import InferenceEngine
@@ -70,13 +86,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.startup_time = time.monotonic()
     app.state.pipeline_running = False
 
-    engine = create_async_engine(settings.database_url)
-    app.state.db_engine = engine
-    app.state.session_factory = async_sessionmaker(
-        engine,
-        class_ = AsyncSession,
-        expire_on_commit = False,
-    )
+    engine = create_async_engine(settings.database_url, pool_pre_ping = True)
+    database = Database(engine)
+    app.state.database = database
 
     await upgrade_database(engine)
     logger.info("Database schema is up to date")
@@ -92,7 +104,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     dispatcher = AlertDispatcher(
         redis_client = redis_client,
-        session_factory = app.state.session_factory,
+        session_factory = database.session,
         redis_breaker = redis_breaker,
     )
 
@@ -128,9 +140,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.warning("Log directory %s not found — tailer disabled", log_dir)
 
+    app.state.dispatcher = dispatcher
     app.state.pipeline = pipeline
     app.state.tailer = tailer
-    app.state.geoip = geoip
     app.state.pipeline_running = True
 
     logger.info("AngelusVigil started — pipeline active")
@@ -141,9 +153,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if tailer is not None:
         await tailer.stop()
     await pipeline.stop()
+    await dispatcher.stop()
     await geoip.stop()
     await redis_manager.disconnect()
-    await engine.dispose()
+    await database.close()
 
     logger.info("AngelusVigil shut down cleanly")
 
@@ -193,6 +206,7 @@ def create_app() -> FastAPI:
     app.state.pipeline_running = False
     app.state.retrain_job = None
 
+    from app.api.errors import explain_outage
     from app.api.health import router as health_router
     from app.api.ingest import router as ingest_router
     from app.api.models_api import router as models_router
@@ -206,5 +220,7 @@ def create_app() -> FastAPI:
     app.include_router(stats_router)
     app.include_router(models_router)
     app.include_router(ws_router)
+    for outage in (DatabaseOutageError, RedisUnavailableError):
+        app.add_exception_handler(outage, explain_outage)
 
     return app

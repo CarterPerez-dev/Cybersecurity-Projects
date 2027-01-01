@@ -9,7 +9,7 @@
 // start and speed mutation payloads.
 //
 // Key exports:
-//   scenarioRunSchema, ScenarioRun - active or completed scenario run
+//   scenarioRunSchema, ScenarioRun - active or ended scenario run
 //   playbookInfoSchema, PlaybookInfo - available playbook metadata
 //   ScenarioStartRequest, SpeedRequest - mutation payloads
 //
@@ -51,12 +51,4 @@ export interface ScenarioStartRequest {
 
 export interface SpeedRequest {
   speed: number
-}
-
-export const isValidScenarioRun = (data: unknown): data is ScenarioRun => {
-  return scenarioRunSchema.safeParse(data).success
-}
-
-export const isValidPlaybookInfo = (data: unknown): data is PlaybookInfo => {
-  return playbookInfoSchema.safeParse(data).success
 }

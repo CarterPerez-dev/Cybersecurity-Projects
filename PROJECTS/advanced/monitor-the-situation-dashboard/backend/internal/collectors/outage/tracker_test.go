@@ -85,6 +85,7 @@ func TestTracker_AnnouncesNewOutagesAndTheirEnd(t *testing.T) {
 
 	long := inParaguay("long", started)
 	recent := inParaguay("recent", now.Add(-2*time.Hour))
+	require.Empty(t, announced(long))
 	require.Equal(t, []string{"recent active"}, announced(long, recent))
 	require.Empty(t, announced(long, recent))
 

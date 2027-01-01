@@ -10,7 +10,7 @@ uvicorn's proxy middleware with the addresses that the compose files trust.
 
 Tests:
   compose files, .env.example, justfile - defaults, keys, and recipes
-  nginx configs, api.ts - outlast the time limit of all tests together
+  nginx configs, api.ts - outlast all tests together and a slow database
   login limit - counts clients behind nginx one by one
 
 Connects to:
@@ -189,6 +189,14 @@ class TestJustfile:
         assert set(names) == {read_compose("compose.yml")["name"]}
 
 
+def longest_scan_seconds() -> int:
+    """
+    All tests of a scan, and storing the results on a slow new connection
+    """
+    tests = len(ScanTest) * settings.SCANNER_MAX_SECONDS_PER_TEST
+    return tests + 2 * settings.DATABASE_PATIENCE_SECONDS
+
+
 @pytest.mark.parametrize("config", NGINX_CONFIGS)
 def test_nginx_waits_for_the_longest_scan(config: str) -> None:
     text = (PROJECT / "conf" / "nginx" / config).read_text()
@@ -196,7 +204,7 @@ def test_nginx_waits_for_the_longest_scan(config: str) -> None:
     timeout = re.search(r"proxy_read_timeout (\d+)s;", api_location)
 
     assert timeout is not None
-    assert int(timeout[1]) > len(ScanTest) * settings.SCANNER_MAX_SECONDS_PER_TEST
+    assert int(timeout[1]) > longest_scan_seconds()
 
 
 @pytest.mark.parametrize("config", NGINX_CONFIGS)
@@ -224,8 +232,7 @@ def test_frontend_waits_for_the_longest_scan() -> None:
     timeout = re.search(r"timeout: (\d+)", text)
 
     assert timeout is not None
-    longest_scan = len(ScanTest) * settings.SCANNER_MAX_SECONDS_PER_TEST
-    assert int(timeout[1]) > longest_scan * 1000
+    assert int(timeout[1]) > longest_scan_seconds() * 1000
 
 
 @pytest.mark.usefixtures("client")

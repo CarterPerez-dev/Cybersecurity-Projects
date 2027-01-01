@@ -13,10 +13,14 @@
 # their trainings, and rotated container logs because it
 # writes a line per monitored request), and frontend (Vite
 # production build served via nginx on the host port, which
-# adds the API key to the dashboard's own requests). The
-# healthchecks reach Redis the way the backend does and ask
-# the backend for /ready, which fails without Redis or
-# PostgreSQL and also says whether the nginx log can be read
+# adds the API key to the dashboard's own requests, and only
+# answers under the names of this machine and the ones in
+# ALLOWED_ORIGINS). The healthchecks reach Redis the way the
+# backend does and ask the backend for /ready, which fails
+# without Redis or PostgreSQL and also says whether the nginx
+# log can be read. Docker keeps that answer in the state of the
+# container. A stop gives the backend 60 seconds to score the
+# lines that it has read and to store the attacks among them
 #
 # geoip-updater is a fifth service, for people who have a
 # MaxMind account. It refreshes MaxMind's databases every week,
@@ -98,6 +102,7 @@ services:
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       API_KEY: ${API_KEY:?API_KEY required}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vigil}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-angelusvigil}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       NGINX_LOG_PATH: /var/log/nginx/access.log
@@ -112,6 +117,7 @@ services:
       ENSEMBLE_WEIGHT_RF: ${ENSEMBLE_WEIGHT_RF:-0.40}
       ENSEMBLE_WEIGHT_IF: ${ENSEMBLE_WEIGHT_IF:-0.20}
       AE_THRESHOLD_PERCENTILE: ${AE_THRESHOLD_PERCENTILE:-99.5}
+      TRAINING_THREADS: ${TRAINING_THREADS:-4}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-sqlite:///mlruns/mlflow.db}
     logging:
       driver: json-file
@@ -136,11 +142,12 @@ services:
     networks:
       - vigil_network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/ready"]
+      test: ["CMD", "curl", "-sS", "--fail-with-body", "http://localhost:8000/ready"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 180s
+      start_period: 600s
+    stop_grace_period: 60s
     restart: always
 
   frontend:
@@ -151,6 +158,7 @@ services:
     container_name: vigil-frontend
     environment:
       API_KEY: ${API_KEY:?API_KEY required}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
     ports:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-46969}:80"
     depends_on:

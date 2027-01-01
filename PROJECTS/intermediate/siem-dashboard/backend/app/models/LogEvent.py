@@ -7,7 +7,9 @@ MongoEngine model for ingested log events
 Stores normalized log events from all source types with fields for
 network context, severity, MITRE mappings, and scenario linkage.
 Provides class methods for search, pivot queries, and MongoDB
-aggregation pipelines used by dashboard endpoints.
+aggregation pipelines used by dashboard endpoints. A source can make up
+as many event types as it likes, so the list of them ends after
+EVENT_TYPES_MAX and says whether something is missing.
 
 Key exports:
   LogEvent - main log event document with query and aggregation methods
@@ -16,14 +18,15 @@ Key exports:
 
 Connects to:
   models/Base.py - extends BaseDocument, uses JSONField
-  config.py - reads DEFAULT_PAGE_SIZE, TIMELINE_*, TOP_SOURCES_LIMIT
+  config.py - reads DEFAULT_PAGE_SIZE, EVENT_TYPES_MAX, TIMELINE_*, TOP_SOURCES_LIMIT
   controllers/log_ctrl.py, controllers/dashboard_ctrl.py - query methods
-  controllers/rule_ctrl.py - reads events for rule testing
+  controllers/rule_ctrl.py - walks over stored events to test a rule
   engine/pipeline.py - creates events and publishes their summary
-  engine/correlation.py - rule_fields passed to evaluate_rule
+  engine/correlation.py - passes the rule_fields of an event to every rule
 """
 
 import re
+from collections.abc import Iterator
 from typing import Any
 from datetime import datetime, timedelta, UTC
 from enum import StrEnum
@@ -57,7 +60,10 @@ RULE_FIELDS = (
     "mitre_tactic",
     "mitre_technique",
 )
+STREAM_FIELDS = (*SUMMARY_FIELDS, "timestamp", "scenario_run_id")
+SOURCE_DICTS = ("raw", "metadata", "normalized")
 SEARCH_FIELDS = ("event_type", "source_ip", "dest_ip", "username", "hostname")
+WALK_BATCH = 1_000
 
 DATE_TRUNC_ORIGIN = datetime(2000, 1, 1, tzinfo = UTC)
 
@@ -163,7 +169,8 @@ class LogEvent(BaseDocument):
             "scenario_run_id": str(run_id) if run_id else None,
         }
 
-    def rule_fields(self) -> dict[str, Any]:
+    @staticmethod
+    def rule_fields(event: LogEvent | dict[str, Any]) -> dict[str, Any]:
         """
         Every field a correlation rule can refer to, in one flat dict
 
@@ -171,16 +178,24 @@ class LogEvent(BaseDocument):
         rule can group by a DNS query or a process name as easily as by
         an address
         """
-        stored = {field: getattr(self, field) for field in RULE_FIELDS}
-        return {
-            **self.raw,
-            **self.metadata,
-            **self.normalized,
-            **{
-                k: v
-                for k, v in stored.items() if v is not None
-            },
-        }
+        fields: dict[str, Any] = {}
+        for source in SOURCE_DICTS:
+            if source in event:
+                fields |= event[source]
+        return fields | {name: event[name] for name in RULE_FIELDS if name in event}
+
+    @classmethod
+    def walk(cls, since: datetime) -> Iterator[dict[str, Any]]:
+        """
+        Yield stored events as plain dicts, oldest first, without keeping them
+        """
+        found = cls._get_collection().find(
+            {"timestamp": {
+                "$gte": since
+            }},
+            batch_size = WALK_BATCH,
+        )
+        yield from found.sort("timestamp")
 
     @classmethod
     def search(
@@ -198,6 +213,38 @@ class LogEvent(BaseDocument):
             __raw__ = {"$or": [{field: contains} for field in SEARCH_FIELDS]}
         )
         return cls.paginate(queryset = qs, page = page, per_page = per_page)
+
+    @classmethod
+    def event_types(cls) -> dict[str, Any]:
+        """
+        The first event types in the order of their index, and whether that is all
+        """
+        limit = settings.EVENT_TYPES_MAX
+        pipeline = [
+            {
+                "$match": {
+                    "event_type": {
+                        "$gt": ""
+                    }
+                }
+            },
+            {
+                "$sort": {
+                    "event_type": 1
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$event_type"
+                }
+            },
+            {
+                "$limit": limit + 1
+            },
+        ]
+        found = cls.objects.aggregate(pipeline)  # type: ignore[no-untyped-call]
+        names = sorted(group["_id"] for group in found)
+        return {"event_types": names[: limit], "is_complete": len(names) <= limit}
 
     @classmethod
     def pivot(cls, page: int, per_page: int, **shared: str) -> dict[str, Any]:

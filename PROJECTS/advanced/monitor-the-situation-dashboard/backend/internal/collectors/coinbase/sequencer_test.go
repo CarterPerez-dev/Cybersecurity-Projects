@@ -5,7 +5,7 @@ sequencer_test.go
 Tests for the detection of gaps in the sequence numbers
 
 Tests:
-  The first number is no gap, neither at the start nor after a reset
+  The first number is no gap
   Numbers that follow each other are no gap
   A number that skips others, repeats the last one or goes back is a gap
 
@@ -40,13 +40,6 @@ func TestSequencer_GapTriggersReportSignal(t *testing.T) {
 	require.False(t, s.Observe(50))
 	require.False(t, s.Observe(51))
 	require.True(t, s.Observe(60), "skipping 52-59 must report gap")
-}
-
-func TestSequencer_ResetClearsBaseline(t *testing.T) {
-	s := coinbase.NewSequencer()
-	s.Observe(100)
-	s.Reset()
-	require.False(t, s.Observe(9999))
 }
 
 func TestSequencer_DuplicateSequenceTreatedAsGap(t *testing.T) {

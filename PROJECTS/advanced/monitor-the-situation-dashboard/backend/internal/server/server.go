@@ -15,7 +15,8 @@ Key exports:
 Connects to:
   handler.go (health) - learns from Shutdown() that the server is going down
   config.go - ServerConfig has the address and the timeouts
-  main.go - adds the routes, starts the server and stops it
+  main.go - adds the routes
+  stages.go - starts the server and stops it
 */
 
 package server
@@ -118,8 +119,4 @@ func (s *Server) Shutdown(ctx context.Context, drainDelay time.Duration) error {
 
 	s.logger.Info("HTTP server stopped gracefully")
 	return nil
-}
-
-func (s *Server) Address() string {
-	return s.httpServer.Addr
 }

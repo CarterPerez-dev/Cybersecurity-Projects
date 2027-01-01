@@ -7,8 +7,7 @@ integration_test.go
 Tests for a hit on its way from the request to the alert
 
 setupIntgStack connects the real services without main.go, on a Postgres in a
-container and miniredis, and capturingSender collects the alerts. No trusted
-proxies are set, so CF-Connecting-IP counts as the address of the client.
+container and miniredis, and capturingSender collects the alerts.
 
 Tests:
   Every hit is stored, but only the first of an address in a window alerts
@@ -36,16 +35,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/jmoiron/sqlx"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/geoip"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/notify"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testredis"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testutil"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/registry"
@@ -92,22 +90,13 @@ type intgStack struct {
 	sender    *capturingSender
 	eventRepo *event.Repository
 	tokenRepo *token.Repository
-	mr        *miniredis.Miniredis
+	mr        *testredis.Server
 }
 
 func setupIntgStack(t *testing.T) *intgStack {
 	t.Helper()
 	db := sqlx.NewDb(testutil.NewTestDB(t), "pgx")
-
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() {
-		if cErr := rdb.Close(); cErr != nil {
-			t.Logf("redis close: %v", cErr)
-		}
-	})
+	rdb, mr := setupRedis(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -133,7 +122,6 @@ func setupIntgStack(t *testing.T) *intgStack {
 	)
 
 	genRegistry := registry.Build(registry.Config{
-		BaseURL:         intgBaseURL,
 		MySQLPublicHost: "localhost",
 		MySQLPublicPort: 3306,
 	})
@@ -148,12 +136,12 @@ func setupIntgStack(t *testing.T) *intgStack {
 
 	tokenH := token.NewHandler(
 		tokenSvc,
-		intgRecorderAdapter{svc: eventSvc},
+		token.Recorder{Events: eventSvc},
 		nil,
 		eventRepo,
 		eventSvc,
 		logger,
-		false,
+		nil,
 	)
 
 	r := chi.NewRouter()
@@ -181,16 +169,6 @@ type intgRegistryAdapter struct{ r registry.Registry }
 func (a intgRegistryAdapter) Get(t token.Type) (token.Generator, bool) {
 	g, ok := a.r[t]
 	return g, ok
-}
-
-type intgRecorderAdapter struct{ svc *event.Service }
-
-func (a intgRecorderAdapter) Record(
-	ctx context.Context,
-	t *token.Token,
-	evt *event.Event,
-) error {
-	return a.svc.Record(ctx, t.NotifyInfo(), evt)
 }
 
 func TestIntegration_FullCreateAndTriggerFlow(t *testing.T) {
@@ -236,7 +214,7 @@ func TestIntegration_FullCreateAndTriggerFlow(t *testing.T) {
 
 	for range 2 {
 		trigReq := httptest.NewRequest(http.MethodGet, "/c/"+tokenID, nil)
-		trigReq.Header.Set("CF-Connecting-IP", "203.0.113.99")
+		testutil.ThroughProxy(t, trigReq, "203.0.113.99")
 		trigReq.Header.Set("User-Agent", "IntegrationTest/1.0")
 		tw := httptest.NewRecorder()
 		st.router.ServeHTTP(tw, trigReq)
@@ -263,21 +241,8 @@ func TestIntegration_FullCreateAndTriggerFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list.Events, 2)
 
-	statuses := []event.NotifyStatus{
-		list.Events[0].NotifyStatus,
-		list.Events[1].NotifyStatus,
-	}
-	var sent, deduped int
-	for _, s := range statuses {
-		switch s {
-		case event.NotifySent:
-			sent++
-		case event.NotifyDeduped:
-			deduped++
-		}
-	}
-	require.Equal(t, 1, sent, "first event eventually marked sent")
-	require.Equal(t, 1, deduped, "duplicate event marked deduped")
+	require.Equal(t, event.NotifyDeduped, list.Events[0].NotifyStatus)
+	require.Equal(t, event.NotifySent, list.Events[1].NotifyStatus)
 
 	dedupKey := event.DedupKey(tokenID, "203.0.113.99")
 	val, err := st.mr.Get(dedupKey)
@@ -326,7 +291,7 @@ func TestIntegration_DifferentIPsBothNotify(t *testing.T) {
 	ips := []string{"203.0.113.10", "203.0.113.11", "203.0.113.12"}
 	for _, ip := range ips {
 		trigReq := httptest.NewRequest(http.MethodGet, "/c/"+tokenID, nil)
-		trigReq.Header.Set("CF-Connecting-IP", ip)
+		testutil.ThroughProxy(t, trigReq, ip)
 		tw := httptest.NewRecorder()
 		st.router.ServeHTTP(tw, trigReq)
 		require.Equal(t, http.StatusOK, tw.Code)
@@ -342,11 +307,7 @@ func TestIntegration_DifferentIPsBothNotify(t *testing.T) {
 func TestIntegration_DedupTTLExpiry(t *testing.T) {
 	t.Parallel()
 	db := sqlx.NewDb(testutil.NewTestDB(t), "pgx")
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	rdb, mr := setupRedis(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tokenRepo := token.NewRepository(db)
@@ -444,7 +405,7 @@ func TestIntegration_ManagePageReturnsTokenAndEventsAndSilencedCount(
 
 	for range 3 {
 		trigReq := httptest.NewRequest(http.MethodGet, "/c/"+tokenID, nil)
-		trigReq.Header.Set("CF-Connecting-IP", "203.0.113.50")
+		testutil.ThroughProxy(t, trigReq, "203.0.113.50")
 		tw := httptest.NewRecorder()
 		st.router.ServeHTTP(tw, trigReq)
 		require.Equal(t, http.StatusOK, tw.Code)
@@ -481,17 +442,9 @@ func TestIntegration_ManagePageReturnsTokenAndEventsAndSilencedCount(
 	for _, e := range manageResp.Data.Events {
 		statuses = append(statuses, e.NotifyStatus)
 	}
-	var sent, deduped int
-	for _, s := range statuses {
-		switch s {
-		case event.NotifySent:
-			sent++
-		case event.NotifyDeduped:
-			deduped++
-		}
-	}
-	require.Equal(t, 1, sent)
-	require.Equal(t, 2, deduped)
+	require.Equal(t, []event.NotifyStatus{
+		event.NotifyDeduped, event.NotifyDeduped, event.NotifySent,
+	}, statuses)
 }
 
 func TestIntegration_ManagePageReturns404OnUnknownManageID(t *testing.T) {
@@ -539,7 +492,7 @@ func TestIntegration_ManageDeleteCascadesEvents(t *testing.T) {
 			nil,
 		)
 		ip := "203.0.113." + string(rune('1'+i))
-		trigReq.Header.Set("CF-Connecting-IP", ip)
+		testutil.ThroughProxy(t, trigReq, ip)
 		tw := httptest.NewRecorder()
 		st.router.ServeHTTP(tw, trigReq)
 		require.Equal(t, http.StatusOK, tw.Code)
@@ -578,12 +531,7 @@ func TestIntegration_RetentionLoopPrunes(t *testing.T) {
 	db := sqlx.NewDb(testutil.NewTestDB(t), "pgx")
 	tokenRepo := token.NewRepository(db)
 	eventRepo := event.NewRepository(db)
-
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	rdb, _ := setupRedis(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eventSvc := event.NewService(
@@ -641,11 +589,7 @@ func (s stubLookuper) Lookup(string) geoip.Lookup { return s.result }
 func TestIntegration_GeoEnrichmentPopulatesColumns(t *testing.T) {
 	t.Parallel()
 	db := sqlx.NewDb(testutil.NewTestDB(t), "pgx")
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	rdb, _ := setupRedis(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tokenRepo := token.NewRepository(db)
@@ -718,11 +662,7 @@ func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
 ) {
 	t.Parallel()
 	db := sqlx.NewDb(testutil.NewTestDB(t), "pgx")
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	rdb, _ := setupRedis(t)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tokenRepo := token.NewRepository(db)

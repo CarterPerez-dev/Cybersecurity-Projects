@@ -1009,10 +1009,11 @@ CREATE INDEX ix_test_results_severity ON test_results (severity);
 Database connections are expensive to create. SQLAlchemy maintains a pool:
 
 ```python
-# core/database.py
-engine = create_engine(
-    settings.DATABASE_URL,
+# core/database.py, build_engine
+create_engine(
+    url,
     pool_pre_ping=True,  # Verify connections before use (handles DB restarts)
+    pool_timeout=settings.DATABASE_PATIENCE_SECONDS,  # Wait for a free connection
     echo=settings.DEBUG,  # Log all SQL when DEBUG=True
 )
 ```
@@ -1058,6 +1059,7 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str  # Required, no default
+    DATABASE_PATIENCE_SECONDS: int = 5  # For a connection, and for every answer
 
     # Security - JWT
     SECRET_KEY: str  # Required, refused if it is short or an example value
@@ -1077,7 +1079,7 @@ class Settings(BaseSettings):
     SCANNER_CONNECTION_TIMEOUT: int = 10  # For a single request
 ```
 
-`SCANNER_MAX_SECONDS_PER_TEST` is tied to other files. A scan answers when its last test is done, so four times this value has to stay below the `proxy_read_timeout` of both nginx configs and the `timeout` in `frontend/src/lib/api.ts`, all 180 seconds. `tests/test_deployment.py` checks that.
+`SCANNER_MAX_SECONDS_PER_TEST` is tied to other files. A scan answers when its last test is done and the results are stored, so four times this value plus twice `DATABASE_PATIENCE_SECONDS` has to stay below the `proxy_read_timeout` of both nginx configs and the `timeout` in `frontend/src/lib/api.ts`, all 180 seconds. `tests/test_deployment.py` checks that.
 
 **Why centralized config:**
 - Single source of truth for all constants
@@ -1410,7 +1412,18 @@ if not scan_slots.acquire(blocking=False):
     )
 ```
 
-6. **Scanner errors** - Caught and returned as `status="error"`:
+6. **Outage** (503) - The database is stopped, says nothing, or has no free connection:
+```python
+# core/outage.py
+async def explain_outage(request: Request, error: Exception) -> JSONResponse:
+    reason = " ".join(str(getattr(error, "orig", error)).split())
+    logger.error("%s %s: %s", request.method, request.url.path, reason)
+    return JSONResponse({"detail": DATABASE_IS_AWAY}, status.HTTP_503_SERVICE_UNAVAILABLE)
+```
+
+SQLAlchemy raises an `OperationalError` when the connection is the problem, and a `ProgrammingError` when the query is. Only the first is an outage. A mistake in the program stays a 500 with a traceback, because somebody has to read it.
+
+7. **Scanner errors** - Caught and returned as `status="error"`:
 ```python
 # services/scan_service.py, _run_test
 try:
@@ -1437,6 +1450,11 @@ This is the only place that catches everything. A scanner lets a failure through
 - Detection: `pool_pre_ping=True` tests connections before use
 - Response: SQLAlchemy automatically reconnects
 - Recovery: Failed transaction rolls back, next request gets new connection
+
+**Database that says nothing:**
+- Detection: `ImpatientConnection` waits `DATABASE_PATIENCE_SECONDS` for each answer, and as long for a new connection. psycopg itself would wait for as long as it takes. A `statement_timeout` does not help here, because the server that would have to keep it is the one that hangs
+- Response: The connection is closed, and the request ends with a 503. Without a limit every request would keep its thread, and after 40 of them the worker would answer nobody, not even `/health`
+- Recovery: The page shows the reason and a button that loads again
 
 **Scanner timeout:**
 - Detection: `requests.Timeout` exception after `SCANNER_CONNECTION_TIMEOUT` seconds

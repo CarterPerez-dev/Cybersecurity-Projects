@@ -5,16 +5,16 @@ train_autoencoder.py
 PyTorch autoencoder training loop with early stopping and
 anomaly threshold calibration
 
-train_autoencoder takes normal-only traffic vectors, splits
-off a 15% validation set, fits a FeatureScaler on training
-data, builds a DataLoader, and trains a ThreatAutoencoder
-(35->24->12->6->12->24->35) using MSE loss with AdamW
-optimizer (weight decay 1e-5), ReduceLROnPlateau scheduler
-(factor 0.5, patience 5), gradient clipping at max_norm
-1.0, and early stopping (default patience 10). After
-training, computes per-sample reconstruction error on the
-validation set and sets the anomaly threshold at the given
-percentile (default 99.5). Returns the trained model,
+train_autoencoder takes normal-only traffic vectors, some to
+learn from and others for validation, fits a FeatureScaler
+on the training data, builds a DataLoader, and trains a
+ThreatAutoencoder (35->24->12->6->12->24->35) using MSE loss
+with AdamW optimizer (weight decay 1e-5), ReduceLROnPlateau
+scheduler (factor 0.5, patience 5), gradient clipping at
+max_norm 1.0, and early stopping (default patience 10).
+After training, computes per-sample reconstruction error on
+the validation set and sets the anomaly threshold at the
+given percentile (default 99.5). Returns the trained model,
 fitted scaler, calibrated threshold, and train/val loss
 history
 
@@ -35,31 +35,26 @@ from ml.scaler import FeatureScaler
 
 
 def train_autoencoder(
-    X_normal: np.ndarray,
+    X_train: np.ndarray,
+    X_val: np.ndarray,
     epochs: int = 100,
     batch_size: int = 256,
     lr: float = 1e-3,
     percentile: float = 99.5,
-    val_split: float = 0.15,
     patience: int = 10,
+    threads: int = 1,
 ) -> dict[str,
           Any]:
     """
     Train the autoencoder on normal-only traffic and calibrate the
-    anomaly detection threshold
+    anomaly detection threshold on normal traffic it has not learned
     """
-    input_dim = X_normal.shape[1]
-
-    split_idx = int(len(X_normal) * (1 - val_split))
-    X_train_raw = X_normal[: split_idx]
-    X_val_raw = X_normal[split_idx :]
+    torch.set_num_threads(threads)
+    input_dim = X_train.shape[1]
 
     scaler = FeatureScaler()
-    X_train_scaled = scaler.fit_transform(X_train_raw)
-    X_val_scaled = scaler.transform(X_val_raw)
-
-    train_tensor = torch.from_numpy(X_train_scaled)
-    val_tensor = torch.from_numpy(X_val_scaled)
+    train_tensor = torch.from_numpy(scaler.fit_transform(X_train))
+    val_tensor = torch.from_numpy(scaler.transform(X_val))
 
     train_loader = DataLoader(
         TensorDataset(train_tensor),

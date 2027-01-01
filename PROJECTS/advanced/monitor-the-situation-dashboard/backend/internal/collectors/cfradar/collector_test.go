@@ -10,8 +10,11 @@ container. The others replace them with fakes.
 Tests:
   A hijack is announced once, and not at all if it is stored already
   Outages and hijacks are stored as Radar reports them
-  If one half cannot be stored, the poll has failed, but the other half counts
-  A new hijack gets what AbuseIPDB knows, and nothing without an Enricher
+  If the outages or a hijack cannot be stored, the poll has failed, but all the
+    rest counts
+  A hijack gets what AbuseIPDB knows, and nothing without an Enricher
+  After a failed lookup every poll tries again, once, until there is an answer
+  Lookups that keep failing are logged once, and again after they have worked
   A lookup that is refused for hours does not hold up the polls
 
 Connects to:
@@ -23,11 +26,15 @@ Connects to:
 package cfradar_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,6 +52,7 @@ import (
 type fakeFetcher struct {
 	outages []outage.Outage
 	hijacks cfradar.HijackBody
+	atPoll  map[int]cfradar.HijackEvent
 
 	mu    sync.Mutex
 	polls int
@@ -69,6 +77,9 @@ func (f *fakeFetcher) FetchHijacks(
 	context.Context,
 	int,
 ) (cfradar.HijackBody, error) {
+	if hijack, isNew := f.atPoll[f.Polls()]; isNew {
+		f.hijacks.Events = append(f.hijacks.Events, hijack)
+	}
 	return f.hijacks, nil
 }
 
@@ -85,26 +96,44 @@ func (f *fakeTracker) Track(
 	return int64(len(outages)), f.err
 }
 
+type payload map[string]any
+
+var errRefused = errors.New("refused by the database")
+
 type fakeRepo struct {
-	hijackErr    error
-	knownHijacks map[int64]bool
+	refusedID int64
+	hijacks   map[int64]payload
 }
 
-func (r *fakeRepo) UpsertHijack(_ context.Context, _ cfradar.HijackRow) error {
-	return r.hijackErr
+func (r *fakeRepo) UpsertHijack(
+	_ context.Context,
+	h cfradar.HijackRow,
+) error {
+	if h.ID == r.refusedID {
+		return errRefused
+	}
+	if r.hijacks == nil {
+		r.hijacks = map[int64]payload{}
+	}
+	stored := r.hijacks[h.ID]
+	if err := json.Unmarshal(h.Payload, &stored); err != nil {
+		return err
+	}
+	r.hijacks[h.ID] = stored
+	return nil
 }
 
-func (r *fakeRepo) KnownHijackIDs(
+func (r *fakeRepo) KnownHijacks(
 	_ context.Context,
 	ids []int64,
 ) (map[int64]bool, error) {
-	out := make(map[int64]bool)
+	known := map[int64]bool{}
 	for _, id := range ids {
-		if r.knownHijacks[id] {
-			out[id] = true
+		if stored, isKnown := r.hijacks[id]; isKnown {
+			known[id] = stored["enrichment"] != nil
 		}
 	}
-	return out, nil
+	return known, nil
 }
 
 type fakeEmitter struct {
@@ -145,20 +174,18 @@ func (s *recordingState) RecordError(_ context.Context, _, msg string) {
 }
 
 type fakeEnricher struct {
-	calls    int
-	verdict  cfradar.Enrichment
-	lastIP   string
-	returnFn func(ip string) (cfradar.Enrichment, error)
+	verdict cfradar.Enrichment
+	refuses []int
+	asked   []string
 }
 
 func (e *fakeEnricher) Lookup(
 	_ context.Context,
 	ip string,
 ) (cfradar.Enrichment, error) {
-	e.calls++
-	e.lastIP = ip
-	if e.returnFn != nil {
-		return e.returnFn(ip)
+	e.asked = append(e.asked, ip)
+	if slices.Contains(e.refuses, len(e.asked)) {
+		return cfradar.Enrichment{}, errors.New("lookup refused")
 	}
 	return e.verdict, nil
 }
@@ -181,28 +208,48 @@ func runUntil(t *testing.T, cfg cfradar.CollectorConfig, done func() bool) {
 	require.ErrorIs(t, <-stopped, context.Canceled)
 }
 
-func TestCollector_EmitsOnlyNewHijacks(t *testing.T) {
+func hijack(id int64, prefix string) cfradar.HijackEvent {
 	now := time.Now().UTC()
-	ftch := &fakeFetcher{
-		hijacks: cfradar.HijackBody{Events: []cfradar.HijackEvent{
-			{ID: 100, DetectedAt: now, StartedAt: now, Confidence: 9},
-			{ID: 200, DetectedAt: now, StartedAt: now, Confidence: 8},
-		}},
+	return cfradar.HijackEvent{
+		ID: id, DetectedAt: now, StartedAt: now, Confidence: 9,
+		Prefixes: []string{prefix},
 	}
-	emt := &fakeEmitter{}
+}
+
+func reported(hijacks ...cfradar.HijackEvent) *fakeFetcher {
+	return &fakeFetcher{hijacks: cfradar.HijackBody{Events: hijacks}}
+}
+
+func announced(t *testing.T, emitter *fakeEmitter) []payload {
+	t.Helper()
+	payloads := []payload{}
+	for _, ev := range emitter.Events() {
+		require.Equal(t, events.TopicBGPHijack, ev.Topic)
+		raw, ok := ev.Payload.(json.RawMessage)
+		require.True(t, ok)
+		var sent payload
+		require.NoError(t, json.Unmarshal(raw, &sent))
+		payloads = append(payloads, sent)
+	}
+	return payloads
+}
+
+func TestCollector_AnnouncesAHijackOnce(t *testing.T) {
+	fetcher, emitter := reported(
+		hijack(100, "198.51.100.0/24"), hijack(200, "203.0.113.0/24"),
+	), &fakeEmitter{}
 
 	runUntil(t, cfradar.CollectorConfig{
 		Interval: 5 * time.Millisecond,
-		Fetcher:  ftch,
-		Repo:     &fakeRepo{knownHijacks: map[int64]bool{200: true}},
-		Emitter:  emt,
-	}, func() bool { return len(emt.Events()) > 0 })
+		Fetcher:  fetcher,
+		Repo:     &fakeRepo{hijacks: map[int64]payload{200: {}}},
+		Emitter:  emitter,
+	}, func() bool { return fetcher.Polls() > 3 })
 
-	for _, ev := range emt.Events() {
-		require.Equal(t, events.TopicBGPHijack, ev.Topic)
-		body, _ := json.Marshal(ev.Payload)
-		require.Contains(t, string(body), `"id":100`)
-	}
+	sent := announced(t, emitter)
+	require.Len(t, sent, 1)
+	require.InDelta(t, 100, sent[0]["id"], 0)
+	require.NotContains(t, sent[0], "enrichment")
 }
 
 func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
@@ -214,7 +261,9 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 	repo := cfradar.NewRepo(db)
 	outageRepo := outage.NewRepo(db, cfradar.Name)
 	emt := &fakeEmitter{}
-	enr := &fakeEnricher{verdict: cfradar.Enrichment{ISP: "Example"}}
+	enr := &fakeEnricher{
+		verdict: cfradar.Enrichment{ISP: "Example"}, refuses: []int{1},
+	}
 
 	runUntil(t, cfradar.CollectorConfig{
 		Interval: 10 * time.Millisecond,
@@ -227,15 +276,19 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 		Repo:     repo,
 		Emitter:  emt,
 		Enricher: enr,
-	}, func() bool { return requests.Load() > 2*requestsPerPoll })
+	}, func() bool { return requests.Load() > 3*requestsPerPoll })
 
 	hijacks, err := repo.RecentHijacks(context.Background(), 10)
 	require.NoError(t, err)
 	require.Len(t, hijacks, 2)
-	require.Equal(t, len(hijacks), enr.calls)
+	require.Equal(t,
+		[]string{"203.0.113.0", "203.0.113.0", "198.51.100.0"}, enr.asked)
 	require.EqualValues(t, 7700002, hijacks[0].ID)
 	require.EqualValues(t, 4200000001, hijacks[0].HijackerASN)
 	require.EqualValues(t, 10, hijacks[1].Confidence)
+	for _, stored := range hijacks {
+		require.Contains(t, string(stored.Payload), `"isp": "Example"`)
+	}
 
 	outages, err := outageRepo.Recent(context.Background(), 10)
 	require.NoError(t, err)
@@ -250,34 +303,30 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 	}
 	require.Empty(t, emitted[events.TopicInternetOutage])
 	require.Len(t, emitted[events.TopicBGPHijack], 2)
-	require.JSONEq(t, string(hijacks[1].Payload),
-		emitted[events.TopicBGPHijack][0])
 	require.Contains(t, emitted[events.TopicBGPHijack][0],
 		`"confidenceScore":10`)
-	require.Contains(t, emitted[events.TopicBGPHijack][0], `"enrichment"`)
 }
 
-func TestCollector_AFailureOfOneHalfRecordsStateAndSparesTheOther(
+func TestCollector_AFailureRecordsStateAndSparesEverythingElse(
 	t *testing.T,
 ) {
-	now := time.Now().UTC()
-	refused := errors.New("refused by the database")
 	for name, tc := range map[string]struct {
-		outages fakeTracker
-		repo    fakeRepo
-		hijacks bool
+		outages   fakeTracker
+		repo      fakeRepo
+		announced []float64
 	}{
-		"outages": {outages: fakeTracker{err: refused}, hijacks: true},
-		"hijacks": {repo: fakeRepo{hijackErr: refused}},
+		"outages": {
+			outages: fakeTracker{err: errRefused}, announced: []float64{1, 2},
+		},
+		"the first hijack": {
+			repo: fakeRepo{refusedID: 1}, announced: []float64{2},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			outages := []outage.Outage{{ID: "out", StartDate: now}}
-			fetcher := &fakeFetcher{
-				outages: outages,
-				hijacks: cfradar.HijackBody{
-					Events: []cfradar.HijackEvent{{ID: 1, DetectedAt: now}},
-				},
-			}
+			outages := []outage.Outage{{ID: "out", StartDate: time.Now()}}
+			fetcher := reported(
+				hijack(1, "198.51.100.0/24"), hijack(2, "203.0.113.0/24"))
+			fetcher.outages = outages
 			emt, state := &fakeEmitter{}, &recordingState{}
 
 			runUntil(t, cfradar.CollectorConfig{
@@ -290,68 +339,69 @@ func TestCollector_AFailureOfOneHalfRecordsStateAndSparesTheOther(
 			}, func() bool { return fetcher.Polls() > 1 })
 
 			require.Zero(t, state.successes)
-			require.Contains(t, state.failures, refused.Error())
+			require.Contains(t, state.failures, errRefused.Error())
 			require.Equal(t, outages, tc.outages.tracked[0])
-			require.Equal(t, tc.hijacks, len(emt.Events()) > 0)
+			ids := []float64{}
+			for _, sent := range announced(t, emt) {
+				ids = append(ids, sent["id"].(float64))
+			}
+			require.Equal(t, tc.announced, ids)
 		})
 	}
 }
 
-func TestCollector_EnrichesHijackPayloadWhenEnricherProvided(t *testing.T) {
-	now := time.Now().UTC()
-	ftch := &fakeFetcher{
-		hijacks: cfradar.HijackBody{Events: []cfradar.HijackEvent{
-			{
-				ID:          501,
-				DetectedAt:  now,
-				StartedAt:   now,
-				Confidence:  9,
-				HijackerASN: 4242,
-				Prefixes:    []string{"203.0.113.0/24"},
-			},
-		}},
-	}
-	repo := &fakeRepo{knownHijacks: map[int64]bool{}}
-	emt := &fakeEmitter{}
-	enr := &fakeEnricher{verdict: cfradar.Enrichment{
-		Country:         "RU",
-		AbuseConfidence: 95,
-		ISP:             "ExampleNet",
+func TestCollector_AHijackGetsWhatIsKnownAboutItsFirstPrefix(t *testing.T) {
+	fetcher, repo := reported(hijack(501, "203.0.113.0/24")), &fakeRepo{}
+	emitter := &fakeEmitter{}
+	enricher := &fakeEnricher{verdict: cfradar.Enrichment{
+		Country: "RU", AbuseConfidence: 95, ISP: "ExampleNet",
 	}}
+	runUntil(t, cfradar.CollectorConfig{
+		Interval: 5 * time.Millisecond,
+		Fetcher:  fetcher,
+		Repo:     repo,
+		Emitter:  emitter,
+		Enricher: enricher,
+	}, func() bool { return fetcher.Polls() > 3 })
 
-	c := cfradar.NewCollector(cfradar.CollectorConfig{
-		Interval:      30 * time.Millisecond,
-		MinConfidence: 7,
-		Fetcher:       ftch,
-		Outages:       &fakeTracker{},
-		Repo:          repo,
-		Emitter:       emt,
-		State:         noopState{},
-		Enricher:      enr,
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	require.GreaterOrEqual(t, enr.calls, 1)
-	require.Equal(t, "203.0.113.0", enr.lastIP)
-
-	var found bool
-	for _, ev := range emt.Events() {
-		if ev.Topic != events.TopicBGPHijack {
-			continue
-		}
-		body, _ := json.Marshal(ev.Payload)
-		require.Contains(t, string(body), `"country":"RU"`)
-		require.Contains(t, string(body), `"abuse_confidence":95`)
-		require.Contains(t, string(body), `"checked_ip":"203.0.113.0"`)
-		found = true
+	require.Equal(t, []string{"203.0.113.0"}, enricher.asked)
+	enrichment := map[string]any{
+		"country": "RU", "abuse_confidence": 95.0, "isp": "ExampleNet",
+		"checked_ip": "203.0.113.0",
 	}
-	require.True(t, found, "expected at least one hijack event with enrichment")
+	sent := announced(t, emitter)
+	require.Len(t, sent, 1)
+	require.Equal(t, enrichment, sent[0]["enrichment"])
+	require.Equal(t, enrichment, repo.hijacks[501]["enrichment"])
+}
+
+func TestCollector_TriesOneLookupPerPollUntilThereIsAnAnswer(t *testing.T) {
+	fetcher, repo := reported(
+		hijack(1, "203.0.113.0/24"), hijack(2, "198.51.100.0/24"),
+	), &fakeRepo{}
+	fetcher.atPoll = map[int]cfradar.HijackEvent{5: hijack(3, "192.0.2.0/24")}
+	emitter, enricher := &fakeEmitter{}, &fakeEnricher{refuses: []int{1, 2, 5}}
+	var logged bytes.Buffer
+	runUntil(t, cfradar.CollectorConfig{
+		Interval: 5 * time.Millisecond,
+		Fetcher:  fetcher,
+		Repo:     repo,
+		Emitter:  emitter,
+		Enricher: enricher,
+		Logger:   slog.New(slog.NewTextHandler(&logged, nil)),
+	}, func() bool { return fetcher.Polls() > 8 })
+
+	require.Equal(t, []string{
+		"203.0.113.0", "203.0.113.0", "203.0.113.0", "198.51.100.0",
+		"192.0.2.0", "192.0.2.0",
+	}, enricher.asked)
+	require.Equal(t, map[string]any{"checked_ip": "203.0.113.0"},
+		repo.hijacks[1]["enrichment"])
+	require.Equal(t, map[string]any{"checked_ip": "192.0.2.0"},
+		repo.hijacks[3]["enrichment"])
+	require.Len(t, announced(t, emitter), 3)
+	require.Equal(t, 2,
+		strings.Count(logged.String(), "lookup refused"), logged.String())
 }
 
 type abuseLookup struct{ *abuseipdb.Client }
@@ -372,13 +422,8 @@ func TestCollector_KeepsPollingWhileTheEnrichmentIsRefused(t *testing.T) {
 		}),
 	)
 	defer refusing.Close()
-	now := time.Now().UTC()
-	fetcher := &fakeFetcher{hijacks: cfradar.HijackBody{
-		Events: []cfradar.HijackEvent{
-			{ID: 1, DetectedAt: now, Prefixes: []string{"203.0.113.0/24"}},
-			{ID: 2, DetectedAt: now, Prefixes: []string{"198.51.100.0/24"}},
-		},
-	}}
+	fetcher := reported(
+		hijack(1, "203.0.113.0/24"), hijack(2, "198.51.100.0/24"))
 
 	runUntil(t, cfradar.CollectorConfig{
 		Interval: 5 * time.Millisecond,
@@ -388,46 +433,4 @@ func TestCollector_KeepsPollingWhileTheEnrichmentIsRefused(t *testing.T) {
 		Enricher: abuseLookup{abuseipdb.NewClient(
 			abuseipdb.ClientConfig{BaseURL: refusing.URL, APIKey: "k"})},
 	}, func() bool { return fetcher.Polls() > 5 })
-}
-
-func TestCollector_HijackEmitsRawWhenNoEnricher(t *testing.T) {
-	now := time.Now().UTC()
-	ftch := &fakeFetcher{
-		hijacks: cfradar.HijackBody{Events: []cfradar.HijackEvent{
-			{
-				ID:         777,
-				DetectedAt: now,
-				StartedAt:  now,
-				Confidence: 9,
-				Prefixes:   []string{"198.51.100.0/24"},
-			},
-		}},
-	}
-	repo := &fakeRepo{knownHijacks: map[int64]bool{}}
-	emt := &fakeEmitter{}
-
-	c := cfradar.NewCollector(cfradar.CollectorConfig{
-		Interval:      30 * time.Millisecond,
-		MinConfidence: 7,
-		Fetcher:       ftch,
-		Outages:       &fakeTracker{},
-		Repo:          repo,
-		Emitter:       emt,
-		State:         noopState{},
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	for _, ev := range emt.Events() {
-		if ev.Topic != events.TopicBGPHijack {
-			continue
-		}
-		body, _ := json.Marshal(ev.Payload)
-		require.NotContains(t, string(body), `"enrichment"`)
-	}
 }

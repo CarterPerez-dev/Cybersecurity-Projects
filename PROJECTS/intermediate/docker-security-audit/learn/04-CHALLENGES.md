@@ -124,15 +124,16 @@ var SensitivePorts = map[uint16]string{
 2. Iterate over `info.HostConfig.PortBindings` and look up `port.Num()`
 3. Report every binding that is open on all interfaces. That is the case if `HostIP` is `0.0.0.0` or `::`, so that `binding.HostIP.IsUnspecified()` is true, and also if nobody named an address. Then the field is empty, and `binding.HostIP.IsValid()` is false
 4. Use CIS control 5.14, and add it to `Controls()`
-5. The registry rates 5.14 as MEDIUM. If you want your findings to be HIGH, change it in `internal/benchmark/controls.go` as well
+5. The registry rates 5.14 as INFO, because so far only `compose.go` uses it, for any port that is open to everybody. An open database is worse than an open web server. Rate your findings HIGH, and change the control in `internal/benchmark/controls.go` as well
 
 **Expected output:**
 ```
 [HIGH    ] PostgreSQL port 5432/tcp is open to every network of the host
            Target: container:test (3f1c2a9b8d7e)
-           Binding to 0.0.0.0 exposes containers on all network
-           interfaces. Bind to specific interfaces to reduce exposure.
-           Fix: Bind to specific interface: docker run -p
+           A port that is published without an address, or on 0.0.0.0,
+           is open on all network interfaces of the host. Bind it to
+           one address to reduce exposure.
+           Fix: Bind to a specific address: docker run -p
                 127.0.0.1:8080:80 <image>
            CIS: 5.14 - Ensure that incoming container traffic is bound to a specific host interface
 ```
@@ -143,6 +144,7 @@ var SensitivePorts = map[uint16]string{
 - Go iterates over a map in random order. Sort the ports, so that two scans print the same report
 
 **Going deeper:**
+- docksec reports every open port of a compose file as INFO. Let `checkPorts` in `compose.go` look up `SensitivePorts` as well
 - Check for port ranges: `-p 8000-9000:8000-9000` becomes 1,001 entries in the map. One finding for all of them is enough
 - A container with `--network host` has no bindings, and all its ports are open. What can you say about them from `info.Config.ExposedPorts`?
 
@@ -653,19 +655,24 @@ func Load(file string) (*Policy, error) {
 
 **Implementation steps:**
 
-1. Write `Apply(findings finding.Collection) finding.Collection`. It drops excluded findings and changes the severity of the rest. `path.Match` handles the name patterns
+1. Write two methods. `Covers(f *finding.Finding) bool` is false if the rule excludes the target of the finding. `Rate(findings finding.Collection)` changes the severity of the others. `path.Match` handles the name patterns
 2. Add a `--policy` flag
 3. Load the file in `New` in scanner.go, next to `cfg.Validate()`, and return the error. A scan with a broken policy must not start
 4. Apply it in `Run`, before the report and before `checkFailThreshold`:
 ```go
-findings, failures := mergeResults(results)
-findings = s.filterByControl(findings)
-findings = s.policy.Apply(findings)
+content, skipped := mergeResults(results)
+// ... both calls of SkipContainers stay as they are
+content.Filter("--cis", s.cfg.CISControls, s.isRequested)
+if s.policy != nil {
+    content.Filter("--policy", []string{s.cfg.Policy}, s.policy.Covers)
+    s.policy.Rate(content.Findings)
+}
+inScope := content.Findings
 ```
 
 **Hints:**
 - `KnownFields(true)` turns a typo into an error. Without it, `exlude:` is ignored, and nobody notices that the exception does not work
-- Say in the report how many findings the policy removed. An empty report has to mean that there is nothing to see
+- `Filter` counts what the policy takes out, and every report says so. Without that, an empty report could mean that there is nothing to see, or that somebody excluded everything
 - Reject rules with an unknown ID. `benchmark.Get` knows all CIS controls
 - `checkFailThreshold` has to see the new severities. Otherwise `--fail-on high` ignores a rule that your policy raised to HIGH
 
@@ -791,7 +798,7 @@ failures := make([]error, len(containers))
 var g errgroup.Group
 g.SetLimit(config.InspectConcurrency)
 for i, c := range containers {
-    if !a.cfg.ShouldScanContainer(c.Names) {
+    if a.skip(c.Names) {
         continue
     }
     g.Go(func() error {

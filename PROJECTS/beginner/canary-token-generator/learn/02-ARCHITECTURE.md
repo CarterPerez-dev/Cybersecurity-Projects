@@ -30,8 +30,8 @@ The point is not to recap the code — that's [03 - Implementation](03-IMPLEMENT
 │                                                                     │
 │   chi router with middleware chain:                                 │
 │     CleanPath → StripSlashes → AnyMethod → Tracing → RequestID →    │
-│     Logger → Recovery → SecurityHeaders → (route-specific: CORS,    │
-│     rate limit, Turnstile, operator bearer)                         │
+│     Logger → Recovery → SecurityHeaders → (route-specific:          │
+│     Deadline, CORS, rate limit, Turnstile, operator bearer)         │
 │                                                                     │
 │   Domains:                                                          │
 │     internal/token/     CRUD + trigger handler + generator registry │
@@ -51,7 +51,8 @@ The point is not to recap the code — that's [03 - Implementation](03-IMPLEMENT
 │ PostgreSQL 18    │                  │ Redis 7                   │
 │  tokens          │                  │  dedup:trigger:{id}:{net} │
 │  events          │                  │  dedup:active:{id}        │
-│  goose_db_version│                  │  ratelimit:{scope}:{key}  │
+│  goose_db_version│                  │  rate:ratelimit:*         │
+│                  │                  │  turnstile:fp:*           │
 └──────────────────┘                  └───────────────────────────┘
                                                  │
                                                  ▼
@@ -95,6 +96,7 @@ chi middleware chain (in order, see mountRouter in backend/cmd/canary/main.go):
   Logger                                      one slog line when the request is done
   Recovery                                    catch panics → 500 + structured log
   SecurityHeaders                             CSP, HSTS, X-Frame-Options
+  Deadline (all of /api/*)                    the request has 12 seconds from here on
   CORS (per-route, /api/* only)               allowed origins from config
   RateLimiter (all of /api/*)                 token bucket per client network via Redis (KeyByIP)
   RateLimiter (per-minute, create scope)      separate bucket for token creation
@@ -104,7 +106,8 @@ chi middleware chain (in order, see mountRouter in backend/cmd/canary/main.go):
   ▼
 token.Handler.CreateToken
   │
-  │  - refuse type=mysql with 400 while the MySQL listener is off
+  │  - refuse a disabled type with 400: mysql while the MySQL listener is off,
+  │    pdf if PUBLIC_BASE_URL is too long for one
   │  - extract fingerprint = sha256(RealIP + UserAgent)[:16]
   │
   ▼
@@ -159,11 +162,12 @@ HTTP 201 Created
 Notes on the chain that aren't obvious from the diagram:
 
 - **Two separate rate limiters on creation.** The general limiter is wide (`RATE_LIMIT_REQUESTS` per `RATE_LIMIT_WINDOW`, by default 100 a minute) and applies to every `/api/*` request — it's there to keep a single tab from hammering the API. The create-min / create-hour limiters are tighter and apply *only* to `POST /api/tokens`. The hour budget exists because a script could happily spread its requests across many minutes and burn through unlimited token IDs if there were no longer-window cap.
-- **All three count per client network.** The key is the IPv4 address, or the /64 for IPv6, because a single IPv6 host can usually pick any address in its /64. Nothing else in the request matters, so a script cannot get a fresh budget by changing its User-Agent.
+- **All three count per client network.** The key is the IPv4 address, or the /64 for IPv6, because a single IPv6 host can usually pick any address in its /64. Nothing else in the request matters, so a script cannot get a fresh budget by changing its User-Agent. In Redis the counters are called `rate:ratelimit:ip:{network}`, `rate:ratelimit:create:min:{network}` and `rate:ratelimit:create:hour:{network}`. The first `rate:` comes from the library that does the counting.
 - **Turnstile is verified last in the create chain.** That's so the cheap checks (rate limit) reject obvious abuse before we pay for the Cloudflare round-trip on every request.
 - **A failed challenge and a broken check are different answers.** If Cloudflare says that the visitor's challenge is missing, invalid, or expired, that is a 400. If Cloudflare can't be reached, or doesn't know our `TURNSTILE_SECRET`, solving the challenge again won't help. Then the answer is a 503, and the log has a line `turnstile check unavailable` with the reason.
-- **Postgres has the last word on what is storable.** It refuses some values that are valid JSON: a NUL character, half of a surrogate pair, a number like `1e400000`. Instead of copying those rules, `Create` lets the INSERT fail and turns a "data exception" (SQLSTATE class 22) into a 400, because the request caused it. Any other database error is a 500.
-- **The fingerprint is neither a limit nor a login.** It's `sha256(RealIP + UserAgent)[:16]`, and the User-Agent is whatever the client says it is. It is stored with the token as `created_fp`, and it is the key of the five-minute cache that spares a browser a second Turnstile challenge. Authentication for admin endpoints is a separate concern (constant-time bearer compare).
+- **Postgres has the last word on what is storable.** It refuses some values that are valid JSON: a NUL character, half of a surrogate pair, a number like `1e400000`. Instead of copying those rules, `Create` lets the INSERT fail and turns a "data exception" (SQLSTATE class 22) into a 400, because the request caused it. Anything else that Postgres refuses is a mistake of ours, and a 500.
+- **Nobody waits for a database that hangs.** A Postgres that is down says so at once. One whose machine is frozen, or that waits for a lock, says nothing, and a query without a limit would keep the request and one of the 25 connections until somebody restarts something. So every request to `/api/*` has 12 seconds (`server.request_timeout` in `config.yaml`). The limit sits in the request's context and ends whatever is running: a query, the call to Cloudflare, the lookup of a webhook's host. If that was a query, the answer is a 503 with "the database does not answer, try again later", and the reason is in the log. The browser waits 15 seconds and nginx 30, so they are still there to receive it.
+- **The fingerprint is neither a limit nor a login.** It's `sha256(RealIP + UserAgent)[:16]`, and the User-Agent is whatever the client says it is. It is stored with the token as `created_fp`, and it is the key of the five-minute cache that spares a browser a second Turnstile challenge (`turnstile:fp:{fingerprint}` in Redis). Authentication for admin endpoints is a separate concern (constant-time bearer compare).
 - **A webhook that can't be delivered to is refused here, not later.** The URL check runs at creation so that a typo or a LAN address shows up in the form instead of as a `failed` alert after the first hit. Private addresses stay blocked by default because strangers can mint tokens on a public instance, and each token would otherwise make the server send requests into your network. `WEBHOOK_ALLOW_PRIVATE_HOSTS=true` turns that off for a deployment where you trust everyone who can create tokens.
 
 ---
@@ -191,6 +195,8 @@ token.Handler.HandleTrigger (backend/internal/token/handler.go)
   │  - Look up token via Repository.GetByID
   │  - Not found: record nothing, answer with the 1x1 GIF (under /k/ with a
   │    Kubernetes 403), and stop here
+  │  - Postgres does not answer: the same GIF or 403, and RecordLater looks the
+  │    token up again until it can say whether this was a hit
   │  - Resolve Generator by Type (under /k/ it is always kubeconfig)
   │
   ▼
@@ -228,9 +234,11 @@ event.Service.Record (backend/internal/event/service.go)
   │                   SADD "dedup:active:{tokenID}" network
   │                   PEXPIRE "dedup:active:{tokenID}" 15min
   │
-  ├─► Repository.Insert → PostgreSQL (assigns evt.ID, stores that status)
-  │
-  ├─► tokens.IncrementTriggerCount(tokenID) → atomic UPDATE
+  ├─► Repository.Insert → PostgreSQL, through core.Spool
+  │      one statement: INSERT the event with that status, and add 1 to the
+  │      trigger_count of its token
+  │      does not answer: the Spool keeps the write and repeats it
+  │      refuses the row: log a warning, IncrementTriggerCount(tokenID) alone
   │
   └─► if pending: notify.Service.Notify(notifyInfo, evt) → enqueue dispatchJob
          (returns immediately; worker pool handles delivery)
@@ -245,9 +253,30 @@ Hanging up does not get the attacker out of it. Go cancels a request's context a
 
 An unusual method doesn't help either. chi has a fixed list of methods and answers all others with a 405 before it looks at the path, so a WebDAV client's `PROPFIND` or Vault's `LIST` would leave no trace. The `AnyMethod` middleware (`backend/internal/middleware/anymethod.go`) has chi route them like a `TRACE`, which leads to the trigger handler. The request itself stays as it is, so an envfile or kubeconfig event names the method that was really sent. Only what nginx refuses by itself never arrives: `TRACE`, `CONNECT`, and method names that are not written in capitals.
 
-The status is decided before the insert, so a single INSERT writes the row in its first state. If that insert fails, say because the disk is full, the alert still goes out and the error is logged. An alert without a stored event is far better than no alert.
+The status is decided before the insert, so a single INSERT writes the row in its first state.
 
-The notification *delivery* is async — `event.Service.Record` only *enqueues* a `dispatchJob` and returns immediately. The actual HTTP call to Telegram or the webhook receiver runs on a worker goroutine, so a slow alert destination cannot stall the trigger response. If you wanted to push event recording onto a background queue as well (to absorb DB latency spikes during a flood), the `notify` package's worker-pool pattern would be the model — apply it to event ingestion.
+The notification *delivery* is async — `event.Service.Record` only *enqueues* a `dispatchJob` and returns immediately. The actual HTTP call to Telegram or the webhook receiver runs on a worker goroutine, so a slow alert destination cannot stall the trigger response.
+
+### When Postgres does not answer
+
+A hit is worth more than the request it came with. A visitor of the manage page can press reload, but nobody opens a stolen document a second time because our database was restarting. So a hit must survive an outage, and it is the reason for `core.Spool` (`backend/internal/core/spool.go`).
+
+Everything that belongs to a hit is written through the spool: the event, the outcome of its alert, and a fingerprint. It tries the write at once. If that fails in a way that can be different later, the write waits in memory and is repeated every second until it works. `CanWorkLater` in `backend/internal/core/database.go` draws the line. An outage is a connection that fails, a query whose time is up, or an answer in which Postgres reports trouble of its own: a restart, a lock, a full disk (the classes 08, 25, 40, 53, 55, 57, 58 and XX of its error codes). Every other error is final, for instance when the token has been deleted in the meantime, or when a value does not fit its column. If in doubt, an error counts as final too. A write that can never work would otherwise be repeated for ever, and the page would not show a single trigger. A hit that ends this way is at least counted, unless its token is gone.
+
+What the operator gets depends on how far the hit got before the database was gone:
+
+- **The token was found, but the event could not be stored.** The alert goes out at once. The event follows when Postgres is back.
+- **The token could not even be looked up.** Without it there is no alert channel, so the alert has to wait too. It says when the hit was, not when the lookup worked.
+
+What the visitor gets depends on it as well. In the first case it is the usual answer, only later, because the insert is given up on after 5 seconds. In the second case nobody knows what kind of token it is. So once the lookup is given up on, which takes 5 seconds too, the visitor gets the answer for an ID that doesn't exist: the 1x1 GIF, or the 403 under `/k/`. Most types answer that way in any case. But a `webbug` then shows no picture, and a `slowredirect` has no page to send. Its visitor is not redirected, and there is no fingerprint.
+
+A repeated write has one trap. If the connection breaks after Postgres has done its work and before the answer arrives, the backend cannot know that it worked, and storing the hit again would show two visits where there was one. That is why every hit gets a random `hit_id` before the first attempt. The column is `UNIQUE`, the insert has `ON CONFLICT (hit_id) DO NOTHING`, and `trigger_count` goes up in the same statement and only if a row was added. Doing it twice is the same as doing it once.
+
+The order matters as well. "The alert was sent" has nothing to change while its event is not stored, so such a write waits behind the hit it belongs to. A new hit waits for nobody: if it had to queue up behind the others, a flood would keep the line full long after Postgres is back.
+
+The spool has limits, and they are worth knowing. It holds 512 writes, and nothing limits how often somebody hits a token, so a script that repeats one request fills it in seconds. A hit on another token must not pay for that. So when a write comes and there is no room, the token or the network that has the most of the 512 places loses its newest one. The queue of the alerts counts only by token, but here that would not do: during an outage nobody can tell a token from a guess, and a visitor who tries one random ID after the other would have only one place for each. The first hits of a flood stay, because they say the most.
+
+Whatever is dropped, or is left when the backend stops, gets an `ERROR` line in the log with token, address and time, and that line is all that is left of it. If the process is killed, there is not even that. A log file or a second database would close this gap, and both would be one more thing that can fail in the path that has to be the simplest.
 
 ---
 
@@ -265,10 +294,11 @@ Attacker
 TCP listener (backend/internal/token/generators/mysql/server.go)
   │
   │  net.Listen("tcp", cfg.MySQL.Addr)
-  │  accept loop spawns a goroutine per connection, 128 at most
+  │  accept loop spawns a goroutine per connection, 128 at most,
+  │  and 64 at most for one network
   │
   ▼
-ConnectionHandler.HandleConnection (10 seconds for the whole connection)
+ConnectionHandler.HandleConnection (10 seconds for steps 1 to 5)
   │
   │  1. Take the next connection ID and draw 20 random 7-bit characters as
   │     auth-plugin-data, because that is what a real server sends
@@ -281,26 +311,30 @@ ConnectionHandler.HandleConnection (10 seconds for the whole connection)
   │     (32-bit caps, 32-bit max-packet, 1-byte charset, 23-byte filler,
   │      null-terminated username, length of the password hash)
   │
-  │  4. If the username starts with "canary_", look up the rest as a token ID
+  │  4. Write ERR packet with sql state 28000, whoever tried to log in
+  │     "Access denied for user '...'@'attacker-ip' (using password: YES or NO)"
+  │
+  │  5. Close TCP connection
+  │
+  ├─► Attacker's terminal:
+  │     ERROR 1045 (28000): Access denied for user 'canary_abc123xyz789'@'1.2.3.4'
+  │     (using password: YES)
+  │
+  │  6. If the username starts with "canary_", look up the rest as a token ID
   │     - found:      build Event, dispatch via event.Service.Record
   │                   (a disabled token's event is stored as muted, no alert)
   │     - not found:  record nothing
-  │
-  │  5. Write ERR packet with sql state 28000, whoever tried to log in
-  │     "Access denied for user '...'@'attacker-ip' (using password: YES or NO)"
-  │
-  │  6. Close TCP connection
-  │
+  │     - Postgres does not answer: RecordLater looks it up again
   ▼
-Attacker's terminal:
-  ERROR 1045 (28000): Access denied for user 'canary_abc123xyz789'@'1.2.3.4' (using password: YES)
+Done, and the slot is free for the next connection
 ```
 
 A few design notes:
 
-- **Same `event.Service.Record` path.** The MySQL listener doesn't bypass dedup, GeoIP, or notification. It builds the same `event.Event` struct with `extra = {"mysql_username": ..., "mysql_client_capabilities": ..., "mysql_client_charset": ...}` for forensic data, then hands off to the event service. That keeps the trigger logic uniform across all 7 token types.
+- **Same `event.Service.Record` path.** The MySQL listener doesn't bypass dedup, GeoIP, notification, or what happens [when Postgres does not answer](#when-postgres-does-not-answer). It builds the same `event.Event` struct with `extra = {"mysql_username": ..., "mysql_client_capabilities": ..., "mysql_client_charset": ...}` for forensic data, then hands off to the event service. That keeps the trigger logic uniform across all 7 token types.
 - **No password verification, ever.** We never try to validate the password (we don't have one to validate against). We always return `Access denied`, to `root` and to `canary_` names without a token as well, because a server that hangs up instead gives itself away. If we *did* accept the connection, the attacker would expect to be able to run SQL, and we'd have to fake an entire MySQL server — out of scope.
-- **Bounded.** Anybody can open a TCP connection, and the HTTP canaries live in the same process. So the listener serves 128 connections at a time, gives each of them 10 seconds, and closes any further one at once. When `Accept` itself fails, for example because the process has run out of file descriptors, the loop waits before it tries again: 5 ms at first, then twice as long each time, up to a second.
+- **Refused before it is recorded.** Step 6 asks Postgres and Redis. If the client had to wait for that, a `canary_` name would get its answer later than `root` does, and with a slow database the 10 seconds could be over before there is any answer. A real server refuses at once, and so does this one.
+- **Bounded.** Anybody can open a TCP connection, and the HTTP canaries live in the same process. So the listener serves 128 connections at a time, gives each client 10 seconds, takes at most 10 more to find the token and store the hit, and closes any further connection at once. The places have to be shared as well, or somebody who guesses passwords for one token could take them all, and a login with another token would find the door closed. A fixed number per address is hard to choose, because with rootless Docker or a proxy in front, everybody has the same one. So a network gets another place only while it has fewer than are left. That gives it 64 when it is alone, and it always leaves room for a second one. When `Accept` itself fails, for example because the process has run out of file descriptors, the loop waits before it tries again: 5 ms at first, then twice as long each time, up to a second.
 - **Public vs internal address.** `MYSQL_FAKE_ADDR` is what the listener binds to (e.g. `0.0.0.0:3306` in the container). `MYSQL_PUBLIC_HOST` and `MYSQL_PUBLIC_PORT` are what go into the connection string we hand to the operator (e.g. `db.canary.example.com:33606`). In between, Compose publishes the listener on the host at `MYSQL_BIND_ADDR:MYSQL_HOST_PORT`, which is `127.0.0.1:33606` until you change it, and `MYSQL_PUBLIC_PORT` follows `MYSQL_HOST_PORT` unless you set it. Keeping them apart is what lets a port forwarder in front of the host use yet another port. Cloudflare Tunnel is no help here: a stock MySQL client cannot connect through it.
 
 ---
@@ -333,7 +367,7 @@ Attacker repeatedly opens /c/abc123xyz789 from IP 1.2.3.4
 
 The dedup gate has five deliberate properties:
 
-**It fails open.** If Redis is unreachable, `dedupGate` returns `true` and the event notifies. The reasoning: a Redis outage shouldn't suppress real attacker activity. The cost is alert noise during a Redis outage, which is preferable to silent failure. A Redis that accepts the connection and then never answers is given up on after two seconds. `Record` has five in all, so there is time left to store the event.
+**It fails open.** If Redis is unreachable, `dedupGate` returns `true` and the event notifies. The reasoning: a Redis outage shouldn't suppress real attacker activity. The cost is alert noise during a Redis outage, which is preferable to silent failure. A Redis that accepts the connection and then never answers is given up on after a second. `Record` has five in all, so there is time left to store the event. The hits after that one don't wait for Redis at all until it answers again. That rule sits in the shared client (`backend/internal/core/redis.go`), so it holds for the rate limits and the Turnstile cache as well.
 
 **Per token and source network, not per token.** Two different attackers hitting the same token from different networks both fire notifications. That matters for shared honeyfile placements (e.g. a wiki page seen by multiple attackers in the same campaign) — you want each attacker to register as a fresh signal, not be suppressed by an earlier one. The network is the same key the rate limiters use: the IPv4 address, or the /64 for IPv6. With single IPv6 addresses, one host could walk through its /64 and send you a new alert for every request.
 
@@ -360,7 +394,7 @@ notify.Service.Notify(info, evt)
   │  - increment jobWg
   │  - push onto s.queue, never blocking (one lane per token, 256 waiting jobs in all)
   │  - if that is one too many: drop the newest job of the token with the most
-  │    waiting jobs, mark it NotifyFailed, decrement jobWg
+  │    waiting jobs, and leave it to another goroutine to mark it NotifyFailed
   │
   ▼
 fairQueue  ◄── 8 worker goroutines consume
@@ -390,9 +424,11 @@ The pipeline has three knobs: worker count (8), queue size (256), and per-job ti
 
 The bounded queue is important. An unbounded queue means a slow notification destination (e.g. a webhook receiver that hangs) eventually consumes all process memory. With the bounded queue, a hung sender backs up to the queue cap, then `Notify` starts dropping jobs and marking them `NotifyFailed`. The operator sees those in the manage UI and can decide what to do — typically: repair the broken receiver, or mint a new token with another alert channel.
 
+`Notify` runs inside the intruder's request, so it never waits, not even to note that it dropped something. That note goes to Redis and Postgres, and either can be slow just when the queue is full. A goroutine of its own writes it, from a second queue of the same size. If that one fills up too, there is only a line in the log, and the event stays `pending`.
+
 A cap is not enough when many people share one instance. In a single line, one token with a hanging receiver would soon hold all eight workers and fill the queue, and everybody else's alerts would be dropped along with its own. That is why `backend/internal/notify/queue.go` keeps a lane per token. A token never holds more than two workers, the tokens that have something waiting take turns, and when the queue is full the token with the most waiting jobs pays for it.
 
-The 30-second per-job timeout is what eventually unsticks a hung sender. Even if a webhook receiver TCP-accepts and then never reads, the worker abandons after 30s and moves on. The final status is written with a time limit of its own, so an alert that used up all 30 seconds still ends as `failed`.
+The 30-second per-job timeout is what eventually unsticks a hung sender. Even if a webhook receiver TCP-accepts and then never reads, the worker abandons after 30s and moves on. The final status is written with a time limit of its own, so an alert that used up all 30 seconds still ends as `failed`. While Postgres is away it waits in the spool, behind the event it belongs to.
 
 A failed attempt is retried when a later one could succeed: network errors, a host name that does not resolve, any 5xx, and the three 4xx codes that mean "not now" (408, 425 and 429). If the receiver names a wait, in `Retry-After` or in Telegram's `retry_after`, the sender keeps to it. When the wait is longer than the time that is left, the alert fails. Every other 4xx, and a webhook URL that points at a blocked address, fails on the first attempt.
 
@@ -430,7 +466,7 @@ CREATE TABLE tokens (
 
 A few schema decisions worth flagging:
 
-- **`id` is 12 characters from `a-z` and `0-9`, not a UUID.** This is the value that goes into the trigger URL (`/c/{id}`) and the artifact body (e.g. the PDF placeholder substitution). The whole trigger URL has to fit into the 76 bytes of the PDF placeholder. With 12 characters, 61 are left for your `PUBLIC_BASE_URL`; with a UUID's 36 it would be 37. 12 characters out of 36 give 62 bits of entropy — comfortably non-guessable.
+- **`id` is 12 characters from `a-z` and `0-9`, not a UUID.** This is the value that goes into the trigger URL (`/c/{id}`) and the artifact body (e.g. the PDF placeholder substitution). The whole trigger URL has to fit into the 76 bytes of the PDF placeholder. With 12 characters, 61 are left for your `PUBLIC_BASE_URL`; with a UUID's 36 it would be 37. If yours is longer, the `pdf` type is disabled. 12 characters out of 36 give 62 bits of entropy — comfortably non-guessable.
 - **`manage_id` is a UUID v4.** This is the *operator-facing* identifier, used in `/api/m/{manageId}` for viewing and deleting token + events. Splitting it from `id` means an attacker who triggers a token cannot also enumerate to the manage page from the trigger URL.
 - **`view_id` is a second UUID that can only look.** `GET /api/m/{id}` accepts either of the two, `DELETE` accepts only `manage_id`. Alerts link to `view_id`, because more people read an alert than made the token: everybody in the chat, and every service a webhook passes through. With the `manage_id` in that link, any of them could delete the token and all the evidence.
 - **`created_ip` is `INET`.** Native Postgres type for IPv4/IPv6. Makes geographic queries via `INET <<= cidr` easy if you want to add them later.
@@ -449,25 +485,27 @@ CREATE TABLE events (
   geo_country     CHAR(2),
   geo_region      TEXT,
   geo_city        TEXT,
-  geo_asn         INT,
+  geo_asn         BIGINT,
   geo_asn_org     TEXT,
   geo_source      TEXT,
   extra           JSONB NOT NULL DEFAULT '{}'::jsonb,
   notify_status   VARCHAR(16) NOT NULL DEFAULT 'pending',
-  notified_at     TIMESTAMPTZ
+  notified_at     TIMESTAMPTZ,
+  hit_id          UUID UNIQUE
 );
 ```
 
-- **`id` is BIGSERIAL.** Monotonic, dense, and ideal for cursor pagination. The manage page paginates with `WHERE id < cursor ORDER BY id DESC LIMIT N`.
-- **`source_ip`, `user_agent` and `referer` hold only what Postgres can store.** An INET column rejects anything that is not an address, and a TEXT column rejects NUL and bytes that are not UTF-8. The attacker chooses most of those bytes, and a rejected row would be a hit nobody can look up. So `RealIP` only returns parsed addresses, and `OptionalHeader` swaps the bad bytes for U+FFFD and cuts each header at 1024 bytes. The three GeoIP names are plain TEXT for the same reason: a long region name must not cost you the event.
+- **`id` is BIGSERIAL.** It is the order in which the events were stored. After an outage that can differ from the order of their times, because a hit that had to wait is stored after hits that came later. So the manage page sorts by time, and the `id` only decides between two events of the same moment: `WHERE (triggered_at, id) < cursor ORDER BY triggered_at DESC, id DESC LIMIT N`. The cursor has both values of the last event on the page. The `id` alone would not do, because the retention loop may have deleted that event before somebody asks for the next page, and then nothing knows its time any more.
+- **`hit_id` is the name of a hit before it has a row.** The backend draws it, so it can store the same hit twice without counting it twice (see [When Postgres does not answer](#when-postgres-does-not-answer)), and find the event again when its alert has been sent.
+- **`source_ip`, `user_agent` and `referer` hold only what Postgres can store.** An INET column rejects anything that is not an address, and a TEXT column rejects NUL and bytes that are not UTF-8. The attacker chooses most of those bytes, and a rejected row would be a hit nobody can look up. So `RealIP` only returns parsed addresses, and `OptionalHeader` swaps the bad bytes for U+FFFD and cuts each header at 1024 bytes. The GeoIP columns are wide for the same reason. A long region name must not cost you the event, so the three names are plain TEXT. Neither must a high AS number: it can have 32 bits, an INT ends at half of that, and so `geo_asn` is a BIGINT.
 - **`geo_source` says who knew the location,** `dbip` or `maxmind`. Both ask for credit wherever their data is shown. A deployment can switch from one to the other, so each event remembers its own source, and the manage page credits the sources of the events it shows.
 - **`extra` is JSONB.** Three uses: (a) `slowredirect` token fingerprints get stored here as the JSON object the script sent; (b) envfile and kubeconfig events keep the method, path and query string of the request; (c) MySQL events carry the username and what the client said about itself (`mysql_client_capabilities`, a string like `"0x19bfa28d"`, and `mysql_client_charset`, a number), so investigators can profile the attacking client. Anyone can call the fingerprint endpoint, so its UPDATE accepts nothing but a JSON object, never overwrites a key the server recorded, and stops merging once `extra` has reached 4 KB.
 - **`notify_status` ∈ {pending, sent, failed, deduped, muted}.** The state machine: the row is inserted as `pending`, `deduped` (a repeat inside the silence window) or `muted` (the token is disabled) → only a `pending` row goes to a worker → the worker writes `sent` or `failed` on completion. The status is what the manage UI uses to badge each row in the table.
 
 ### Indexes (migration `0003_indexes.sql`)
 
-- `tokens.manage_id` and `tokens.view_id` are UNIQUE NOT NULL — implicit unique indexes.
-- `events (token_id, triggered_at DESC)` — supports the manage page's `WHERE token_id = $1` filter, and time ranges within one token.
+- `tokens.manage_id`, `tokens.view_id` and `events.hit_id` are UNIQUE — implicit unique indexes.
+- `events (token_id, triggered_at DESC)` — supports the manage page, which filters by token and sorts by time, and time ranges within one token.
 - `events (notify_status) WHERE notify_status = 'pending'` — a partial index. It stays small, because hardly any row is pending for long.
 - `events (source_ip)`, and on `tokens` `created_ip`, `created_fp`, `created_at DESC`, `type`, and `trigger_count DESC` (only for tokens that have fired). The admin token list sorts by `created_at`. The others are mostly for questions you ask in `psql`, such as "what else did this address touch?".
 
@@ -496,13 +534,15 @@ Each hook that gets data back validates the response body against a Zod schema b
 
 The API client (`frontend/src/api/client.ts`) is a thin Axios wrapper with three job-specific behaviours:
 
-1. **Turnstile injection.** If the user has completed the Turnstile widget, `POST /api/tokens` automatically gets the response token in the `CF-Turnstile-Response` header. (A client of your own can send it in the JSON body as `cf_turnstile_response` instead; the backend accepts either.)
-2. **Error normalisation.** HTTP errors are mapped to typed error codes (`VALIDATION_ERROR`, `RATE_LIMITED`, `TURNSTILE_FAILED`, etc.) before being thrown, so components can branch on `err.code` instead of pattern-matching status codes.
-3. **Timeout.** 15 seconds per request. Making an artifact takes less than a millisecond, so nearly all requests are far quicker. The slow case is minting a token while Cloudflare or the DNS server of your webhook host doesn't answer: the backend waits up to 10 seconds for the one and 5 for the other.
+1. **Turnstile injection.** If the user has completed the Turnstile widget, `POST /api/tokens` automatically gets the response token in the `CF-Turnstile-Response` header. (A client of your own can send it in the JSON body as `cf_turnstile_response` instead; the backend accepts either.) Cloudflare takes each of these tokens only once. If the backend refuses one, the landing page puts a new widget in place of the old one, which would go on showing its tick.
+2. **Error normalisation.** HTTP errors are mapped to typed error codes (`VALIDATION_ERROR`, `RATE_LIMITED`, `TURNSTILE_FAILED`, etc.) before being thrown, so components can branch on `err.code` instead of pattern-matching status codes. The error also carries two texts: what the backend has said, which the user may read, and a technical detail for the console.
+3. **Timeout.** 15 seconds per request. Making an artifact takes less than a millisecond, so nearly all requests are far quicker. The slow case is a request that needs somebody who doesn't answer: Postgres, Cloudflare, or the DNS server of your webhook host. The backend gives up after 12 seconds, and the 3 that are left let its answer arrive, which says more than "timeout" does.
 
 Timestamps go over the wire in UTC, whatever time zone the backend runs in. The schemas would take any offset, and the pages always show UTC.
 
 There is no WebSocket and no Server-Sent Events. The manage page polls (via TanStack Query's `refetchInterval`) every 30 seconds. For a low-volume canary deployment, this is plenty — the alert arrives on Telegram or your webhook long before you look at the page. If one of these polls fails, the page keeps what it has and reports the failure in a small message, because the evidence is worth more than an error page.
+
+The code of each page is a file of its own, downloaded when somebody opens the page. That can fail, and not only without a connection: a tab that was open during a deployment asks for a file that the new version no longer has. Then `PageError` takes the place of the page and offers to load everything again. It belongs to the main bundle, so it is there when nothing else can be loaded.
 
 ---
 
@@ -520,20 +560,28 @@ nginx ─┬─→ canary (Go binary)
 
 Four services, no Vite, no Air, no Jaeger. The Go binary is built with `CGO_ENABLED=0` and `-trimpath -ldflags="-s -w"`, which makes it a static file that needs nothing from its image. So the image is `gcr.io/distroless/static:nonroot` plus two binaries and `config.yaml`: about 43 MB, 35 of them for the backend itself.
 
-The `canary` container's `/healthz` is wired into the Docker healthcheck via the small `cmd/healthcheck` binary, a statically-linked Go HTTP client of 6 MB. We ship that instead of `curl`, because distroless has neither `curl` nor a shell to run it in. It only says that the process answers. An uptime monitor should ask for `/readyz`, which pings Postgres and Redis and answers 503 when one of them is gone. nginx passes both on to the backend, so they fail when the backend is down. `/health`, without the z, is nginx's own check for its own container.
+The `canary` container's `/healthz` is wired into the Docker healthcheck via the small `cmd/healthcheck` binary, a statically-linked Go HTTP client of 6 MB. We ship that instead of `curl`, because distroless has neither `curl` nor a shell to run it in. It only says that the process answers. An uptime monitor should ask for `/readyz`, which pings Postgres and Redis and answers 503 when one of them is gone. The answer says which one. The reason is only in the backend's log, because an error of Postgres names hosts and users, and anybody can ask. nginx passes both on to the backend, so they fail when the backend is down. `/health`, without the z, is nginx's own check for its own container.
 
 nginx is published on `127.0.0.1:22784`. That line lives in `compose.override.yml`, a file name Compose looks for by itself and adds to `compose.yml` whenever nobody passes `-f`. Set `NGINX_BIND_ADDR=0.0.0.0` in `.env` to let other machines in directly.
 
 Security headers come from whoever writes the response. The backend sets them on everything it answers, nginx on the files of the frontend, in each `location` block that serves some. A single list at the top of the server block looks tidier, but a `location` inherits `add_header` lines only if it has none of its own. The blocks for the frontend set `Cache-Control`, so they would silently lose the whole list, and another site could put the manage page with its delete button into a frame.
 
-The locations need two databases that are in none of the images, because they take 135 MB and there is a new version every month. The backend downloads them itself, in the background, into the volume `geoip` at `/data`. The dev stack does the same with a volume of its own. The other ways to get them there each cost something. A folder of the host is empty when you deploy to another machine through a Docker context. A container that fetches the files before the backend starts would hold up the start on a slow line, and a stack that runs for months would never renew them. The backend is running anyway, and it can open a file to see whether it is any good before it relies on it. [03 - Implementation](03-IMPLEMENTATION.md#geoip-backendinternalgeoip) shows how.
+The header that differs most between the two is `Content-Security-Policy`, the list of what a browser may load for an answer. The backend sends data and pictures, so its list allows nothing except inline styles, which a browser uses itself when it shows a picture on its own. The pages may load their own files, plus the script and the frame of the human check from `challenges.cloudflare.com`. If an attacker ever got a script into the manage page, for example through a memo or a User-Agent, the browser would refuse to run it. Inline styles are allowed here too, because the toasts bring theirs along that way. The policy also shapes the frontend. Zod usually compiles its schemas to code with `new Function`, which counts as `eval`, so `frontend/src/api/types/zod.ts` turns that off. If you switch on a Cloudflare feature that adds a script to your pages, such as Web Analytics, or build the frontend with a `VITE_API_URL` on another host, that host has to go into the policy in `infra/nginx/prod.nginx` first. The dev stack has no policy for the pages, because Vite works with inline scripts.
+
+To say where a visitor comes from, the backend needs two databases that are in none of the images, because they take 135 MB and there is a new version every month. The backend downloads them itself, in the background, into the volume `geoip` at `/data`. The dev stack does the same with a volume of its own. The other ways to get them there each cost something. A folder of the host is empty when you deploy to another machine through a Docker context. A container that fetches the files before the backend starts would hold up the start on a slow line, and a stack that runs for months would never renew them. The backend is running anyway, and it can open a file to see whether it is any good before it relies on it. [03 - Implementation](03-IMPLEMENTATION.md#geoip-backendinternalgeoip) shows how.
 
 One detail in `canary.prod.dockerfile` belongs to this: the image has an empty `/data` that is owned by `nonroot`. Docker gives a new volume the owner of the directory it is mounted on. Without that directory it would belong to root, and a backend that doesn't run as root could not write to it.
 
 Two settings are there because of what an attacker or a restart can do to the stack:
 
 - **`logging`** keeps five files of 10 MB per container. nginx and the backend write a line for every request, and the request decides how long that line is: 14.6 KB of User-Agent and as much Referer make 44 KB of logs. Docker keeps all of it by default, so a single loop could fill the disk.
-- **`stop_grace_period: 50s`** gives the backend time to finish. After `SIGTERM` it still sends the queued alerts and stores how they went, which can take 45 seconds. Docker's default is to kill a container after 10.
+- **`stop_grace_period: 50s`** gives the backend time to finish. After `SIGTERM` it gives Postgres a last chance to take the hits it has not taken yet, sends the alerts that are still waiting, and stores how they went. That can take 45 seconds. Docker's default is to kill a container after 10.
+
+**What the logs leave out.** Paths are secrets here. Whoever knows `/m/{manageId}` can delete the token and its evidence, and somebody who has tripped a canary and can read the logs would like to do just that. So the backend logs the route of a request, `/api/m/{link_id}`, and puts the route into the spans as well. nginx doesn't know the backend's routes. It logs the first part of a path, `/api/m` or `/c`, and nothing after it (`$logged_path` in `infra/nginx/nginx.prod.conf`). That part ends early at a digit or a sign like `%`, because in a mangled link such as `/m%2F9b1d...` the ID is right there. It also leaves out the `Referer`, because the manage page sends its own address along with every request to the API.
+
+The error log of nginx has no format that could be changed. Every message about a request repeats the request line, for instance while the backend restarts and an open manage page keeps asking. Even the most serious ones do, such as "worker_connections are not enough", and anybody can bring that one about. In production the log for the site is therefore left with `emerg`, the level of a server that cannot start. A backend that is away shows up as a `502` in the access log. What concerns nginx as a whole, and names no request, still goes to the log in `nginx.prod.conf`. The dev stack logs everything, because its tokens are only for trying things out.
+
+The tunnel has a log too. `cloudflared` writes a line about every request that fails, and it does not take much: nginx restarts, or a visitor closes the tab before the answer is there. What the line says depends on how `cloudflared` talks to Cloudflare. Over QUIC, its default, it has the whole address. Over HTTP/2 it has only the reason. That is why `cloudflared.compose.yml` sets `TUNNEL_TRANSPORT_PROTOCOL=http2`. The other way would be to log less, but then the lines about a tunnel that cannot connect would be gone as well.
 
 ### Production with Cloudflare Tunnel (`cloudflared.compose.yml`)
 
@@ -581,7 +629,7 @@ The service is configured via `config.yaml` overridden by environment variables,
 1. Start with the defaults in `loadDefaults`.
 2. Load `config.yaml` over them.
 3. Overlay env vars. Each setting has a fixed name in `envKeyMap`, such as `PORT` for `server.port`. A name that isn't in there is ignored, and so is a blank value, which leaves the default in place.
-4. Check the result in `validate`. If something can't work (no `DATABASE_URL`, a rate limit or an alert timeout of 0, traces without TLS in production), the backend says so and doesn't start.
+4. Check the result in `validate`. If something can't work (no `DATABASE_URL`, a rate limit or an alert timeout of 0, a base URL without `http://` or `https://`, traces without TLS in production), the backend says so and doesn't start. It never puts a default in the place of a wrong value, because you would not hear of it. The same goes for a setting in `config.yaml` that doesn't exist, which is usually a typing error, and for a MySQL decoy that can't open its port. Settings that work, but leave one token type out, are no error. The type is disabled then, the log says so at the start, and the form shows the reason.
 
 Under Compose there is one more step. A container gets only the variables that `compose.yml` or `dev.compose.yml` lists under `environment:`. The ones below are listed, except where the table says otherwise. To use another name from `envKeyMap`, add it there first.
 
@@ -589,25 +637,25 @@ The interesting env vars:
 
 | Variable | Purpose |
 |----------|---------|
-| `PUBLIC_BASE_URL` | The hostname token URLs are minted against. **This is the thing that goes into your artifacts.** |
+| `PUBLIC_BASE_URL` | The hostname token URLs are minted against. **This is the thing that goes into your artifacts.** With more than 61 characters it doesn't fit into a PDF, and `/api/tokens/types` lists that type as disabled. |
 | `OPERATOR_TOKEN` | Bearer token for `/api/admin/*`. Unset → admin routes don't register. |
 | `TURNSTILE_SECRET` | Cloudflare Turnstile server-side secret. Unset → Turnstile middleware is a no-op. |
 | `WEBHOOK_HMAC_SECRET` | Used to sign outbound webhooks with HMAC-SHA256 in `X-Canary-Signature`. `just init` generates one. Unset → webhooks go out unsigned. |
 | `WEBHOOK_ALLOW_PRIVATE_HOSTS` | Boolean. If true, webhook URLs may point at private, loopback and link-local addresses. Default false. |
-| `MAXMIND_ACCOUNT_ID` / `MAXMIND_LICENSE_KEY` | Optional. With both set, the locations come from MaxMind's GeoLite2 databases instead of DB-IP's Lite ones, once MaxMind has delivered them. |
+| `MAXMIND_ACCOUNT_ID` / `MAXMIND_LICENSE_KEY` | Optional, but only together. With both set, the locations come from MaxMind's GeoLite2 databases instead of DB-IP's Lite ones, once MaxMind has delivered them. |
 | `GEOIP_DIR` | Where the backend keeps the databases. The default, `/data`, is where the Compose files mount the volume, so they don't pass this one on. |
 | `MYSQL_FAKE_ENABLED` | Boolean. If false, the listener doesn't spawn, `/api/tokens/types` lists the MySQL token type as disabled, and minting one is refused. |
 | `MYSQL_FAKE_ADDR` | TCP listener bind address, by default `0.0.0.0:3306`. The Compose files publish that port and don't pass the variable on. |
 | `MYSQL_BIND_ADDR` / `MYSQL_HOST_PORT` | Read by Compose, not by the backend: where the listener is published on the host. `dev.compose.yml` always uses `127.0.0.1` and takes only the port. |
-| `MYSQL_PUBLIC_HOST` / `MYSQL_PUBLIC_PORT` | What gets baked into the artifact connection string. |
+| `MYSQL_PUBLIC_HOST` / `MYSQL_PUBLIC_PORT` | What gets baked into the artifact connection string: a name or an IP address, and a port from 1 to 65535. |
 | `NOTIFY_DEDUP_TTL` | Silence window per token and source network. Default 15m, at least 1ms. |
-| `NOTIFY_SEND_TIMEOUT` | How long a worker may spend on one alert, retries included. Default 30s, and it has to be above 0. |
+| `NOTIFY_SEND_TIMEOUT` | How long a worker may spend on one alert, retries included. Default 30s, at least 1ms. |
 | `NOTIFY_RETENTION_LIMIT` | How many events the retention loop, which runs every five minutes, leaves per token. A tenth of that is reserved for the oldest ones, the rest goes to the newest. Default 100, 0 = no pruning. |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW` / `RATE_LIMIT_BURST` | How many `/api/*` requests a client network may send in which time, and how many of them at once. Default 100, 1m and 20. In production nginx has a limit of its own in front of that, 10 a second with a burst of 20 (`infra/nginx/nginx.prod.conf` and `prod.nginx`). |
 | `OTEL_ENABLED` / `OTEL_EXPORTER_OTLP_ENDPOINT` | Turns OpenTelemetry tracing on, and says where to send the traces: an OTLP/gRPC collector, as `host:port` or as a URL. It takes both. |
-| `OTEL_SAMPLE_RATE` | Share of the requests that is traced, above 0 and at most 1. Default 0.1. The dev stack always uses 1. |
+| `OTEL_SAMPLE_RATE` | Share of the requests that is traced, from 0 for none to 1 for all of them. Default 0.1. The dev stack always uses 1. |
 | `OTEL_INSECURE` | Boolean. If true, traces go out without TLS. Default false, and the backend refuses to start with it in production. Only `dev.compose.yml` sets it, for Jaeger. |
-| `LOG_LEVEL` / `LOG_FORMAT` | `debug`, `info`, `warn` or `error`, and `json` or `text`. The dev stack always uses `debug` and `text`. |
+| `LOG_LEVEL` / `LOG_FORMAT` | `debug`, `info`, `warn` or `error`, and `json` or `text`, in small or capital letters. The dev stack always uses `debug` and `text`. |
 | `TRUSTED_PROXY_CIDRS` | The proxies in front of the backend, for correct `RealIP` extraction. The default covers nginx on the Compose network. |
 
 The `TRUSTED_PROXY_CIDRS` value matters more than people expect. The `RealIP` middleware looks at forwarded headers only if the immediate peer is in the trusted CIDR list. It reads `X-Forwarded-For` from the right, because each proxy appends the address it saw, skips the entries that are trusted proxies, and stops at the first one that is not. Everything further left was written by a client and proves nothing. An entry that is not an IP address is never returned; the peer's own address is the last resort. If you forget to set the list for your reverse proxy, every event will show the proxy's IP as the source IP. If you set it too widely, an attacker can spoof their IP by forging `X-Forwarded-For`.

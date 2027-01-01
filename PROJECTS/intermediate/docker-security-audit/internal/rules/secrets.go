@@ -6,34 +6,34 @@ Secret detection patterns, sensitive env names, and Shannon entropy analysis
 
 SecretPatterns covers 100+ regex patterns for cloud providers (AWS, GCP,
 Azure), CI/CD platforms, payment processors, AI APIs, databases, and generic
-credentials. SensitiveEnvNames is a lookup set for variable names that should
-never hold hardcoded values. Entropy functions catch secrets that don't match
-any known pattern. What gives a random token away at any length is that it
-keeps changing between upper case, lower case, and digits. Names, versions,
-and paths do so far less often, and hex has only one case, so checksums stay
-quiet and hex keys are found by pattern or name alone.
+credentials. credentialName recognizes variables with PASSWORD, TOKEN, KEY, or
+the like in their name, and SensitiveEnvNames has the others, such as
+DATABASE_URL. Entropy functions catch secrets that don't match any known
+pattern: a random token keeps changing between upper case, lower case, and
+digits. Names, versions, and paths do so far less often, and hex has only one
+case, so checksums stay quiet and hex keys are found by pattern or name alone.
 
-A pattern must not match a checksum or a UUID. A token without a prefix of its
-own can only be told apart by the variable that holds it. A name counts as
-sensitive when it holds a credential (DB_PASSWORD), not when it says something
-about one (PASSWORD_MIN_LENGTH) or where to find one (POSTGRES_PASSWORD_FILE).
-A value counts unless it is empty, a switch, a file name, or an address. An
-address counts if it has a password. For http and https a path or a parameter
-is enough, because that is where webhooks have their token.
+An identifier is no secret, and neither is a key its provider calls public, such
+as an OAuth client ID or a publishable Stripe key. Two are reported all the
+same: the ID of an access key, because a fixed one in a file means a key that
+lives long, and the key of a Firebase app, because one for Gemini looks alike
+and is a secret. A name counts as sensitive when it holds a credential
+(DB_PASSWORD), not when it says something about one (PASSWORD_MIN_LENGTH) or
+where to find one (POSTGRES_PASSWORD_FILE). An address counts if it has a
+password. For http and https a path or a parameter is enough, because that is
+where webhooks have their token.
 
 Key exports:
   SecretPatterns - slice of compiled regex patterns with type and description
-  SensitiveEnvNames - set of environment variable names to flag
+  SensitiveEnvNames - names of credentials that do not look like one
   DetectSecrets - returns the patterns that match any of the given texts
-  IsSensitiveEnvName - checks against known sensitive names and name patterns
+  IsSensitiveEnvName - checks against those names and the name patterns
   MayBeSecret - whether a complete value can be a credential
   HoldsCredential - whether an address, or what is known of it, has a password
   CalculateEntropy, IsHighEntropyString - Shannon entropy detection
 
 Connects to:
-  analyzer/dockerfile.go - scans ENV, ARG, RUN, and LABEL instructions
-  analyzer/compose.go - scans service environment variable values
-  analyzer/image.go - scans variables and the build history
+  analyzer/dockerfile.go, compose.go, image.go - scan texts and variables
 */
 
 package rules
@@ -101,14 +101,14 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAWSSecret,
 		Pattern: regexp.MustCompile(
-			`(?i)aws_?secret_?access_?key\s*[=:]\s*['"]?([A-Za-z0-9/+=]{40})['"]?`,
+			`(?i)aws[_-]?secret[_-]?access[_-]?key\s*[=:]\s*['"]?([A-Za-z0-9/+=]{40})['"]?`,
 		),
 		Description: "AWS Secret Access Key",
 	},
 	{
 		Type: SecretTypeAWSKey,
 		Pattern: regexp.MustCompile(
-			`(?i)aws_?session_?token\s*[=:]\s*['"]?([A-Za-z0-9/+=]{100,})['"]?`,
+			`(?i)aws[_-]?session[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9/+=]{100,})['"]?`,
 		),
 		Description: "AWS Session Token",
 	},
@@ -127,11 +127,14 @@ var SecretPatterns = []SecretPattern{
 		Description: "Google API Key",
 	},
 	{
-		Type: SecretTypeGCPKey,
-		Pattern: regexp.MustCompile(
-			`(?i)[0-9]+-[0-9A-Za-z_]{32}\.apps\.googleusercontent\.com`,
-		),
-		Description: "Google OAuth Client ID",
+		Type:        SecretTypeGCPKey,
+		Pattern:     regexp.MustCompile(`\bAQ\.Ab[0-9A-Za-z\-_]{35,}`),
+		Description: "Google Authorization Key",
+	},
+	{
+		Type:        SecretTypeGCPKey,
+		Pattern:     regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`),
+		Description: "Google OAuth Client Secret",
 	},
 
 	// ==================== Azure ====================
@@ -152,7 +155,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAzureKey,
 		Pattern: regexp.MustCompile(
-			`(?i)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.[a-zA-Z0-9~_-]{34,}`,
+			`(?i)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.[a-zA-Z0-9~_-]{34,}` +
+				`|(?-i:[A-Za-z0-9_~.-]{3}\dQ~[A-Za-z0-9_~.-]{31,34})`,
 		),
 		Description: "Azure Application Secret",
 	},
@@ -161,7 +165,7 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeGitHub,
 		Pattern: regexp.MustCompile(
-			`(?i)(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}`,
+			`(?i)(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,255}`,
 		),
 		Description: "GitHub Personal Access Token",
 	},
@@ -172,13 +176,6 @@ var SecretPatterns = []SecretPattern{
 		),
 		Description: "GitHub Token",
 	},
-	{
-		Type: SecretTypeGitHub,
-		Pattern: regexp.MustCompile(
-			`(?i)github_app_[0-9]+_installation_[0-9]+_access_token`,
-		),
-		Description: "GitHub App Installation Token",
-	},
 
 	// ==================== GitLab ====================
 	{
@@ -188,8 +185,15 @@ var SecretPatterns = []SecretPattern{
 	},
 	{
 		Type:        SecretTypeGitLab,
-		Pattern:     regexp.MustCompile(`(?i)glrt-[A-Za-z0-9\-_]{20,}`),
+		Pattern:     regexp.MustCompile(`(?i)glrtr?-[A-Za-z0-9\-_]{20,}`),
 		Description: "GitLab Runner Token",
+	},
+	{
+		Type: SecretTypeGitLab,
+		Pattern: regexp.MustCompile(
+			`\bgl(?:dt|cbt|jsrt|ptt|ft|imt|agent|wt|oas|soat|ffct|hcat)-[A-Za-z0-9\-_]{20,}`,
+		),
+		Description: "GitLab Deploy, Job, or Service Token",
 	},
 
 	// ==================== Slack ====================
@@ -203,21 +207,23 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeSlack,
 		Pattern: regexp.MustCompile(
-			`https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+`,
+			`https://hooks\.slack\.com/(?:services/T[A-Z0-9]+/B|(?:workflows|triggers)/[A-Z0-9]+/)[A-Z0-9]+/[A-Za-z0-9]+`,
 		),
 		Description: "Slack Webhook URL",
 	},
 	{
-		Type:        SecretTypeSlack,
-		Pattern:     regexp.MustCompile(`xoxe\.[a-zA-Z0-9\-]+`),
-		Description: "Slack Enterprise Grid Token",
+		Type: SecretTypeSlack,
+		Pattern: regexp.MustCompile(
+			`xoxe[.-][a-zA-Z0-9\-]+|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`,
+		),
+		Description: "Slack Rotating or App-Level Token",
 	},
 
 	// ==================== Stripe ====================
 	{
 		Type: SecretTypeStripe,
 		Pattern: regexp.MustCompile(
-			`(?i)(sk|pk|rk)_(test|live)_[0-9a-zA-Z]{24,}`,
+			`(?i)(sk|sk_org|rk)_(test|live)_[0-9a-zA-Z]{24,}`,
 		),
 		Description: "Stripe API Key",
 	},
@@ -252,8 +258,10 @@ var SecretPatterns = []SecretPattern{
 
 	// ==================== Mailgun ====================
 	{
-		Type:        SecretTypeMailgun,
-		Pattern:     regexp.MustCompile(`(?i)key-[0-9a-zA-Z]{32}`),
+		Type: SecretTypeMailgun,
+		Pattern: regexp.MustCompile(
+			`(?i)key-[0-9a-zA-Z]{32}|\b[a-f0-9]{32}-[a-f0-9]{8}-[a-f0-9]{8}\b`,
+		),
 		Description: "Mailgun API Key",
 	},
 
@@ -282,9 +290,11 @@ var SecretPatterns = []SecretPattern{
 
 	// ==================== Docker Hub ====================
 	{
-		Type:        SecretTypeDockerHub,
-		Pattern:     regexp.MustCompile(`(?i)dckr_pat_[A-Za-z0-9\-_]{27,}`),
-		Description: "Docker Hub Personal Access Token",
+		Type: SecretTypeDockerHub,
+		Pattern: regexp.MustCompile(
+			`(?i)dckr_(?:pat|oat)_[A-Za-z0-9\-_]{27,}`,
+		),
+		Description: "Docker Hub Access Token",
 	},
 
 	// ==================== SSH & Private Keys ====================
@@ -331,8 +341,10 @@ var SecretPatterns = []SecretPattern{
 		Description: "HTTP Basic Authentication",
 	},
 	{
-		Type:        SecretTypeBearer,
-		Pattern:     regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-_.]+`),
+		Type: SecretTypeBearer,
+		Pattern: regexp.MustCompile(
+			`(?i)bearer\s+[A-Za-z0-9\-_.~+/]{20,}`,
+		),
 		Description: "Bearer Token",
 	},
 
@@ -363,14 +375,14 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)DD_API_KEY\s*[=:]\s*['"]?([a-f0-9]{32})['"]?`,
+			`(?i)dd[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{32})['"]?`,
 		),
 		Description: "Datadog API Key",
 	},
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)DD_APP_KEY\s*[=:]\s*['"]?([a-f0-9]{40})['"]?`,
+			`(?i)dd[_-]?app[_-]?key\s*[=:]\s*['"]?([a-f0-9]{40})['"]?`,
 		),
 		Description: "Datadog Application Key",
 	},
@@ -393,7 +405,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)heroku[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
+			`(?i)heroku[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?` +
+				`|\bHRKU-[A-Za-z0-9_-]{36,}`,
 		),
 		Description: "Heroku API Key",
 	},
@@ -401,8 +414,8 @@ var SecretPatterns = []SecretPattern{
 	// ==================== DigitalOcean ====================
 	{
 		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`dop_v1_[a-f0-9]{64}`),
-		Description: "DigitalOcean Personal Access Token",
+		Pattern:     regexp.MustCompile(`do[opr]_v1_[a-f0-9]{64}`),
+		Description: "DigitalOcean Access Token",
 	},
 	{
 		Type: SecretTypeAPIKey,
@@ -451,13 +464,13 @@ var SecretPatterns = []SecretPattern{
 	// ==================== Alibaba Cloud ====================
 	{
 		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`(?i)LTAI[A-Za-z0-9]{12,20}`),
+		Pattern:     regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,20}\b`),
 		Description: "Alibaba Cloud Access Key ID",
 	},
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)alibaba[_-]?access[_-]?key[_-]?secret\s*[=:]\s*['"]?([A-Za-z0-9]{30})['"]?`,
+			`(?i)alibaba[_-]?(?:cloud[_-]?)?access[_-]?key[_-]?secret\s*[=:]\s*['"]?([A-Za-z0-9]{30})['"]?`,
 		),
 		Description: "Alibaba Cloud Access Key Secret",
 	},
@@ -466,9 +479,10 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)circle[_-]?token\s*[=:]\s*['"]?([a-f0-9]{40})['"]?`,
+			`(?i)circle[_-]?token\s*[=:]\s*['"]?([a-f0-9]{40})['"]?` +
+				`|\bCCIP(?:AT|RJ)_[A-Za-z0-9]{22}_[a-f0-9]{40}`,
 		),
-		Description: "CircleCI Personal API Token",
+		Description: "CircleCI API Token",
 	},
 
 	// ==================== Travis CI ====================
@@ -484,7 +498,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)buildkite[_-]?token\s*[=:]\s*['"]?([a-f0-9]{40})['"]?`,
+			`(?i)buildkite[_-]?token\s*[=:]\s*['"]?([a-f0-9]{40})['"]?` +
+				`|\bbkua_[a-z0-9]{40}`,
 		),
 		Description: "Buildkite API Token",
 	},
@@ -534,7 +549,7 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)[MN][A-Za-z\d]{23}\.[A-Za-z\d]{6}\.[A-Za-z\d_\-]{27}`,
+			`\b[MNO][A-Za-z\d]{22,26}\.[A-Za-z\d_\-]{6}\.[A-Za-z\d_\-]{27,}`,
 		),
 		Description: "Discord Bot Token",
 	},
@@ -550,7 +565,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`https://[a-z0-9]+\.webhook\.office\.com/webhookb2/[a-f0-9\-]+@[a-f0-9\-]+/IncomingWebhook/[a-f0-9]+/[a-f0-9\-]+`,
+			`https://[a-z0-9]+\.webhook\.office\.com/webhookb2/[a-f0-9\-]+@[a-f0-9\-]+/IncomingWebhook/[a-f0-9]+/[a-f0-9\-]+` +
+				`|https://[a-z0-9.\-]+\.(?:logic\.azure|api\.powerplatform)\.com[^\s'"]*/workflows/[a-f0-9]{32}/[^\s'"]*[?&]sig=[\w\-]+`,
 		),
 		Description: "Microsoft Teams Webhook URL",
 	},
@@ -573,8 +589,10 @@ var SecretPatterns = []SecretPattern{
 
 	// ==================== Square ====================
 	{
-		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`sq0[a-z]{3}-[A-Za-z0-9\-_]{22,43}`),
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`sq0(?:at|cs)[bp]-[A-Za-z0-9\-_]{22,43}`,
+		),
 		Description: "Square Access Token",
 	},
 	{
@@ -642,7 +660,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)new[_-]?relic[_-]?license[_-]?key\s*[=:]\s*['"]?([a-f0-9]{40})['"]?`,
+			`(?i)new[_-]?relic[_-]?license[_-]?key\s*[=:]\s*['"]?([a-f0-9]{40})['"]?` +
+				`|\b[a-z0-9]{32}FFFFNRAL\b`,
 		),
 		Description: "New Relic License Key",
 	},
@@ -713,15 +732,17 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeDatabase,
 		Pattern: regexp.MustCompile(
-			`postgresql:\/\/[^:]+:[^@]+@[a-z0-9\-]+\.cockroachlabs\.cloud:\d+\/[^\s'"]+`,
+			`postgresql:\/\/[^:]+:[^@]+@[a-z0-9.\-]+\.cockroachlabs\.cloud:\d+\/[^\s'"]+`,
 		),
 		Description: "CockroachDB Connection String",
 	},
 
 	// ==================== PlanetScale ====================
 	{
-		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`pscale_tkn_[A-Za-z0-9\-_\.=]{43}`),
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`pscale_(?:tkn|oauth)_[A-Za-z0-9\-_\.=]{43}`,
+		),
 		Description: "PlanetScale Token",
 	},
 	{
@@ -734,16 +755,16 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3MiOiJzdXBhYmFzZS[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+`,
+			`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJpc3MiOiJzdXBhYmFzZS[A-Za-z0-9\-_]+InNlcnZpY2Vfcm9sZS[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+`,
 		),
 		Description: "Supabase Service Role Key",
 	},
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)supabase[_-]?anon[_-]?key\s*[=:]\s*['"]?(eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)['"]?`,
+			`\bsb(?:_secret|p)_[A-Za-z0-9_]{20,}`,
 		),
-		Description: "Supabase Anon Key",
+		Description: "Supabase Secret Key or Access Token",
 	},
 
 	// ==================== Auth0 ====================
@@ -776,15 +797,6 @@ var SecretPatterns = []SecretPattern{
 		Description: "Okta API Token (SSWS format)",
 	},
 
-	// ==================== Firebase ====================
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)firebase[_-]?api[_-]?key\s*[=:]\s*['"]?(AIza[0-9A-Za-z\-_]{35})['"]?`,
-		),
-		Description: "Firebase API Key",
-	},
-
 	// ==================== Clerk ====================
 	{
 		Type:        SecretTypeAPIKey,
@@ -809,15 +821,19 @@ var SecretPatterns = []SecretPattern{
 		Description: "OpenAI Project API Key",
 	},
 	{
-		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`sk-org-[A-Za-z0-9]{48,}`),
-		Description: "OpenAI Organization API Key",
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`sk-(?:svcacct|admin)-[A-Za-z0-9\-_]{48,}`,
+		),
+		Description: "OpenAI Service Account or Admin API Key",
 	},
 
 	// ==================== Anthropic ====================
 	{
-		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`sk-ant-api03-[A-Za-z0-9\-_]{95,}`),
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`sk-ant-(?:api|admin|oat)\d\d-[A-Za-z0-9\-_]{95,}`,
+		),
 		Description: "Anthropic API Key",
 	},
 
@@ -839,7 +855,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)pinecone[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
+			`(?i)pinecone[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?` +
+				`|\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}`,
 		),
 		Description: "Pinecone API Key",
 	},
@@ -880,13 +897,6 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`pk\.eyJ1Ijoi[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_\.]+`,
-		),
-		Description: "Mapbox Public Token",
-	},
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
 			`sk\.eyJ1Ijoi[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_\.]+`,
 		),
 		Description: "Mapbox Secret Token",
@@ -896,7 +906,7 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)plaid[_-]?(secret|client_id)\s*[=:]\s*['"]?([a-f0-9]{30})['"]?`,
+			`(?i)plaid[_-]?secret\s*[=:]\s*['"]?([a-f0-9]{30})['"]?`,
 		),
 		Description: "Plaid API Secret",
 	},
@@ -912,7 +922,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)bitbucket[_-]?app[_-]?password\s*[=:]\s*['"]?([A-Za-z0-9]{20})['"]?`,
+			`(?i)bitbucket[_-]?app[_-]?password\s*[=:]\s*['"]?([A-Za-z0-9]{20})['"]?` +
+				`|(?-i:\bATBB[A-Za-z0-9_=.\-]{28,})`,
 		),
 		Description: "Bitbucket App Password",
 	},
@@ -921,18 +932,17 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)atlassian[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9]{24})['"]?`,
+			`(?i)atlassian[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9]{24})['"]?` +
+				`|(?-i:\bAT[AC]TT3[A-Za-z0-9_=+/\-]{100,})`,
 		),
 		Description: "Atlassian API Token",
 	},
 
 	// ==================== Confluent ====================
 	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)confluent[_-]?cloud[_-]?api[_-]?key\s*[=:]\s*['"]?([A-Z0-9]{16})['"]?`,
-		),
-		Description: "Confluent Cloud API Key",
+		Type:        SecretTypeAPIKey,
+		Pattern:     regexp.MustCompile(`\bcflt[A-Za-z0-9+/]{60}`),
+		Description: "Confluent Cloud API Secret",
 	},
 
 	// ==================== Redis ====================
@@ -951,14 +961,16 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)cloudflare[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{37})['"]?`,
+			`(?i)cloudflare[_-]?api[_-]?key\s*[=:]\s*['"]?([a-f0-9]{37})['"]?` +
+				`|\bcfk_[A-Za-z0-9_\-]{40,}`,
 		),
 		Description: "Cloudflare Global API Key",
 	},
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)cloudflare[_-]?api[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9\-_]{40})['"]?`,
+			`(?i)cloudflare[_-]?api[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9\-_]{40})['"]?` +
+				`|\bcf(?:u|a|oa)t_[A-Za-z0-9_\-]{40,}`,
 		),
 		Description: "Cloudflare API Token",
 	},
@@ -967,14 +979,8 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`https://[a-f0-9]{32}@[a-z0-9\-]+\.ingest\.sentry\.io/[0-9]+`,
-		),
-		Description: "Sentry DSN",
-	},
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)sentry[_-]?auth[_-]?token\s*[=:]\s*['"]?([a-f0-9]{64})['"]?`,
+			`(?i)sentry[_-]?auth[_-]?token\s*[=:]\s*['"]?([a-f0-9]{64})['"]?` +
+				`|\bsntry[a-z]_[A-Za-z0-9+/=_\-]{40,}`,
 		),
 		Description: "Sentry Auth Token",
 	},
@@ -983,7 +989,7 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)(api[_-]?key|apikey|api[_-]?secret|apisecret)['":\s=]+[A-Za-z0-9\-_]{32,}`,
+			`(?i)api[_-]?(key|secret)['":\s=]+[A-Za-z0-9\-_]{32,}`,
 		),
 		Description: "API Key",
 	},
@@ -999,348 +1005,44 @@ var SecretPatterns = []SecretPattern{
 }
 
 var SensitiveEnvNames = map[string]struct{}{
-	// ==================== Generic Auth ====================
-	"PASSWORD":        {},
-	"PASSWD":          {},
-	"PASS":            {},
-	"SECRET":          {},
-	"SECRET_KEY":      {},
-	"SECRETKEY":       {},
-	"API_KEY":         {},
-	"APIKEY":          {},
-	"API_SECRET":      {},
-	"APISECRET":       {},
-	"ACCESS_KEY":      {},
-	"ACCESSKEY":       {},
-	"ACCESS_TOKEN":    {},
-	"ACCESSTOKEN":     {},
-	"AUTH_TOKEN":      {},
-	"AUTHTOKEN":       {},
-	"AUTH_KEY":        {},
-	"AUTHKEY":         {},
-	"PRIVATE_KEY":     {},
-	"PRIVATEKEY":      {},
-	"ENCRYPTION_KEY":  {},
-	"ENCRYPTIONKEY":   {},
-	"SIGNING_KEY":     {},
-	"SIGNINGKEY":      {},
-	"JWT_SECRET":      {},
-	"JWTSECRET":       {},
-	"SESSION_SECRET":  {},
-	"SESSIONSECRET":   {},
-	"COOKIE_SECRET":   {},
-	"COOKIESECRET":    {},
-	"TOKEN":           {},
-	"BEARER_TOKEN":    {},
-	"OAUTH_TOKEN":     {},
-	"REFRESH_TOKEN":   {},
-	"CLIENT_SECRET":   {},
-	"CONSUMER_SECRET": {},
-	"WEBHOOK_SECRET":  {},
-	"MASTER_KEY":      {},
-	"ADMIN_PASSWORD":  {},
-	"USER_PASSWORD":   {},
-	"ROOT_PASSWORD":   {},
-
 	// ==================== Database ====================
-	"DB_PASSWORD":          {},
-	"DBPASSWORD":           {},
-	"DATABASE_PASSWORD":    {},
-	"DATABASEPASSWORD":     {},
-	"DATABASE_URL":         {},
-	"DB_URL":               {},
-	"CONNECTION_STRING":    {},
-	"MYSQL_PASSWORD":       {},
-	"MYSQLPASSWORD":        {},
-	"MYSQL_ROOT_PASSWORD":  {},
-	"POSTGRES_PASSWORD":    {},
-	"POSTGRESPASSWORD":     {},
-	"POSTGRESQL_PASSWORD":  {},
-	"REDIS_PASSWORD":       {},
-	"REDISPASSWORD":        {},
-	"REDIS_URL":            {},
-	"MONGO_PASSWORD":       {},
-	"MONGOPASSWORD":        {},
-	"MONGODB_PASSWORD":     {},
-	"MONGODB_URI":          {},
-	"MONGODB_URL":          {},
-	"MSSQL_PASSWORD":       {},
-	"ORACLE_PASSWORD":      {},
-	"CASSANDRA_PASSWORD":   {},
-	"COCKROACHDB_URL":      {},
-	"PLANETSCALE_TOKEN":    {},
-	"SUPABASE_KEY":         {},
-	"SUPABASE_ANON_KEY":    {},
-	"SUPABASE_SERVICE_KEY": {},
+	"DATABASE_URL":      {},
+	"DB_URL":            {},
+	"CONNECTION_STRING": {},
+	"REDIS_URL":         {},
+	"MONGODB_URI":       {},
+	"MONGODB_URL":       {},
+	"COCKROACHDB_URL":   {},
 
 	// ==================== AWS ====================
-	"AWS_SECRET_ACCESS_KEY": {},
-	"AWS_ACCESS_KEY_ID":     {},
-	"AWS_SESSION_TOKEN":     {},
-	"AWS_API_KEY":           {},
-
-	// ==================== GCP ====================
-	"GCP_PRIVATE_KEY":                {},
-	"GOOGLE_API_KEY":                 {},
-	"GOOGLE_APPLICATION_CREDENTIALS": {},
-	"GCLOUD_SERVICE_KEY":             {},
-
-	// ==================== Azure ====================
-	"AZURE_CLIENT_SECRET":   {},
-	"AZURE_STORAGE_KEY":     {},
-	"AZURE_TENANT_ID":       {},
-	"AZURE_SUBSCRIPTION_ID": {},
+	"AWS_ACCESS_KEY_ID": {},
 
 	// ==================== GitHub ====================
-	"GITHUB_TOKEN":                 {},
-	"GH_TOKEN":                     {},
-	"GITHUB_PAT":                   {},
-	"GITHUB_PERSONAL_ACCESS_TOKEN": {},
-	"GITHUB_APP_PRIVATE_KEY":       {},
-
-	// ==================== GitLab ====================
-	"GITLAB_TOKEN":       {},
-	"CI_JOB_TOKEN":       {},
-	"CI_DEPLOY_PASSWORD": {},
-
-	// ==================== Bitbucket ====================
-	"BITBUCKET_PASSWORD":     {},
-	"BITBUCKET_APP_PASSWORD": {},
-
-	// ==================== Docker ====================
-	"DOCKER_PASSWORD":    {},
-	"DOCKER_AUTH":        {},
-	"DOCKERHUB_TOKEN":    {},
-	"DOCKERHUB_PASSWORD": {},
-	"REGISTRY_PASSWORD":  {},
-
-	// ==================== NPM / Yarn ====================
-	"NPM_TOKEN":       {},
-	"NPM_AUTH_TOKEN":  {},
-	"YARN_AUTH_TOKEN": {},
+	"GITHUB_PAT": {},
 
 	// ==================== Slack ====================
-	"SLACK_TOKEN":       {},
 	"SLACK_WEBHOOK":     {},
 	"SLACK_WEBHOOK_URL": {},
-	"SLACK_BOT_TOKEN":   {},
-	"SLACK_API_TOKEN":   {},
-
-	// ==================== Stripe ====================
-	"STRIPE_SECRET_KEY":     {},
-	"STRIPE_API_KEY":        {},
-	"STRIPE_PRIVATE_KEY":    {},
-	"STRIPE_WEBHOOK_SECRET": {},
-
-	// ==================== Twilio ====================
-	"TWILIO_AUTH_TOKEN": {},
-	"TWILIO_API_KEY":    {},
-	"TWILIO_API_SECRET": {},
-
-	// ==================== SendGrid ====================
-	"SENDGRID_API_KEY": {},
-
-	// ==================== Mailgun ====================
-	"MAILGUN_API_KEY":     {},
-	"MAILGUN_PRIVATE_KEY": {},
-
-	// ==================== Postmark ====================
-	"POSTMARK_API_TOKEN":    {},
-	"POSTMARK_SERVER_TOKEN": {},
-
-	// ==================== SparkPost ====================
-	"SPARKPOST_API_KEY": {},
-
-	// ==================== SES ====================
-	"SES_SMTP_PASSWORD": {},
-	"SES_ACCESS_KEY":    {},
-
-	// ==================== Firebase ====================
-	"FIREBASE_API_KEY":      {},
-	"FIREBASE_PRIVATE_KEY":  {},
-	"FIREBASE_CLIENT_EMAIL": {},
-
-	// ==================== Heroku ====================
-	"HEROKU_API_KEY": {},
-
-	// ==================== DigitalOcean ====================
-	"DIGITALOCEAN_TOKEN":        {},
-	"DIGITALOCEAN_ACCESS_TOKEN": {},
-
-	// ==================== Linode ====================
-	"LINODE_TOKEN":     {},
-	"LINODE_API_TOKEN": {},
-
-	// ==================== Vultr ====================
-	"VULTR_API_KEY": {},
-
-	// ==================== Oracle Cloud ====================
-	"OCI_CLI_USER": {},
-
-	// ==================== IBM Cloud ====================
-	"IBM_CLOUD_API_KEY": {},
-	"IBMCLOUD_API_KEY":  {},
 
 	// ==================== Alibaba Cloud ====================
-	"ALIBABA_CLOUD_ACCESS_KEY_ID":     {},
-	"ALIBABA_CLOUD_ACCESS_KEY_SECRET": {},
-
-	// ==================== Cloudflare ====================
-	"CLOUDFLARE_API_KEY":   {},
-	"CLOUDFLARE_API_TOKEN": {},
-	"CF_API_KEY":           {},
-
-	// ==================== Datadog ====================
-	"DATADOG_API_KEY": {},
-	"DD_API_KEY":      {},
-	"DD_APP_KEY":      {},
-
-	// ==================== New Relic ====================
-	"NEW_RELIC_LICENSE_KEY": {},
-	"NEW_RELIC_API_KEY":     {},
-	"NEWRELIC_LICENSE_KEY":  {},
-
-	// ==================== Sentry ====================
-	"SENTRY_DSN":        {},
-	"SENTRY_AUTH_TOKEN": {},
-
-	// ==================== PagerDuty ====================
-	"PAGERDUTY_API_KEY": {},
-	"PD_API_KEY":        {},
-
-	// ==================== CircleCI ====================
-	"CIRCLE_TOKEN":   {},
-	"CIRCLECI_TOKEN": {},
-
-	// ==================== Travis CI ====================
-	"TRAVIS_TOKEN": {},
-
-	// ==================== Buildkite ====================
-	"BUILDKITE_TOKEN":     {},
-	"BUILDKITE_API_TOKEN": {},
-
-	// ==================== Drone ====================
-	"DRONE_TOKEN": {},
-
-	// ==================== TeamCity ====================
-	"TEAMCITY_TOKEN": {},
-
-	// ==================== Bamboo ====================
-	"BAMBOO_TOKEN": {},
+	"ALIBABA_CLOUD_ACCESS_KEY_ID": {},
 
 	// ==================== Discord ====================
-	"DISCORD_WEBHOOK":   {},
-	"DISCORD_BOT_TOKEN": {},
-	"DISCORD_TOKEN":     {},
-
-	// ==================== Telegram ====================
-	"TELEGRAM_BOT_TOKEN": {},
-	"TELEGRAM_TOKEN":     {},
+	"DISCORD_WEBHOOK": {},
 
 	// ==================== Teams ====================
 	"TEAMS_WEBHOOK":     {},
 	"TEAMS_WEBHOOK_URL": {},
 
-	// ==================== PayPal ====================
-	"PAYPAL_CLIENT_SECRET": {},
-	"PAYPAL_SECRET":        {},
-
-	// ==================== Square ====================
-	"SQUARE_ACCESS_TOKEN": {},
-	"SQUARE_SECRET":       {},
-
-	// ==================== Braintree ====================
-	"BRAINTREE_PRIVATE_KEY":  {},
-	"BRAINTREE_ACCESS_TOKEN": {},
-
-	// ==================== Authorize.net ====================
-	"AUTHORIZENET_TRANSACTION_KEY": {},
-
-	// ==================== Splunk ====================
-	"SPLUNK_TOKEN":     {},
-	"SPLUNK_HEC_TOKEN": {},
-
 	// ==================== Sumo Logic ====================
-	"SUMOLOGIC_ACCESS_ID":  {},
-	"SUMOLOGIC_ACCESS_KEY": {},
-
-	// ==================== Elastic ====================
-	"ELASTIC_API_KEY":        {},
-	"ELASTICSEARCH_PASSWORD": {},
-
-	// ==================== Grafana ====================
-	"GRAFANA_API_KEY":       {},
-	"GRAFANA_CLOUD_API_KEY": {},
-
-	// ==================== Auth0 ====================
-	"AUTH0_CLIENT_SECRET": {},
-	"AUTH0_API_TOKEN":     {},
-
-	// ==================== Okta ====================
-	"OKTA_API_TOKEN":    {},
-	"OKTA_CLIENT_TOKEN": {},
-
-	// ==================== Clerk ====================
-	"CLERK_SECRET_KEY": {},
-	"CLERK_API_KEY":    {},
-
-	// ==================== OpenAI ====================
-	"OPENAI_API_KEY":    {},
-	"OPENAI_SECRET_KEY": {},
-
-	// ==================== Anthropic ====================
-	"ANTHROPIC_API_KEY": {},
-	"CLAUDE_API_KEY":    {},
-
-	// ==================== HuggingFace ====================
-	"HUGGINGFACE_TOKEN": {},
-	"HF_TOKEN":          {},
-
-	// ==================== Replicate ====================
-	"REPLICATE_API_TOKEN": {},
-
-	// ==================== Pinecone ====================
-	"PINECONE_API_KEY": {},
-
-	// ==================== Algolia ====================
-	"ALGOLIA_API_KEY":       {},
-	"ALGOLIA_ADMIN_API_KEY": {},
+	"SUMOLOGIC_ACCESS_ID": {},
 
 	// ==================== Cloudinary ====================
-	"CLOUDINARY_API_SECRET": {},
-	"CLOUDINARY_URL":        {},
-
-	// ==================== Mapbox ====================
-	"MAPBOX_ACCESS_TOKEN": {},
-	"MAPBOX_SECRET_TOKEN": {},
-
-	// ==================== Plaid ====================
-	"PLAID_SECRET":    {},
-	"PLAID_CLIENT_ID": {},
-
-	// ==================== Atlassian ====================
-	"ATLASSIAN_TOKEN":      {},
-	"JIRA_API_TOKEN":       {},
-	"CONFLUENCE_API_TOKEN": {},
-
-	// ==================== Confluent ====================
-	"CONFLUENT_API_KEY":    {},
-	"CONFLUENT_API_SECRET": {},
-
-	// ==================== SSH / TLS ====================
-	"SSH_PRIVATE_KEY": {},
-	"SSH_KEY":         {},
-	"SSL_KEY":         {},
-	"TLS_KEY":         {},
-	"CERTIFICATE_KEY": {},
-	"CERT_KEY":        {},
+	"CLOUDINARY_URL": {},
 
 	// ==================== Encryption ====================
-	"ENCRYPTION_PASSWORD": {},
-	"CRYPTO_KEY":          {},
-	"AES_KEY":             {},
-	"GPG_PRIVATE_KEY":     {},
-	"GPG_SIGNING_KEY":     {},
+	"GPG_PRIVATE_KEY": {},
+	"GPG_SIGNING_KEY": {},
 }
 
 const (

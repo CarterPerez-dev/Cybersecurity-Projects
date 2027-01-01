@@ -12,22 +12,25 @@ runs, GeoIP databases, and the .env file are found relative
 to the working directory. No test can therefore overwrite the
 models of the project, write to a database somebody has
 configured, or download from DB-IP, and no result depends on
-the environment. mute_redis puts a server at the Redis address
+the environment. MLflow may not report the test runs to its
+makers, which has to be settled before a test module imports
+it. mute_redis puts a server at the Redis address
 that never answers, and dbip_server one at the DB-IP address
 that has databases to download. db_engine creates a
 StaticPool aiosqlite engine with all tables via
 SQLModel.metadata.create_all. db_session yields an
 AsyncSession bound to the shared engine. db_client builds
 a full HTTPX AsyncClient with ASGITransport wrapping the
-FastAPI app, overriding get_session to use the in-memory
-database with auto-commit. default_loggers undoes the
+FastAPI app, whose Database is on the same engine, and whose
+Redis is redis_server, which a test can take away.
+default_loggers undoes the
 logging setup of create_app after every test. isolated_mlflow
 sends the runs of a test to a store that all tests share
 
 Connects to:
   app/config          - Settings defaults, settings
   app/factory         - create_app for ASGI transport
-  app/api/deps        - get_session dependency override
+  app/core/database   - Database for db_client
   app/core/log_config - PACKAGE_LOGGERS
   app/core/
     redis_manager     - timeout and pause for mute_redis
@@ -41,6 +44,8 @@ import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
+import fakeredis
+import fakeredis.aioredis
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import make_url
@@ -48,14 +53,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 
-from app.api.deps import get_session
 from app.config import Settings, settings
 from app.core import redis_manager as redis_manager_module
+from app.core.database import Database
 from app.core.enrichment import dbip as dbip_module
 from app.core.log_config import PACKAGE_LOGGERS
 from app.factory import create_app
 from tests.dbip_server import DOWNLOAD_PATH, DbIpServer
 
+
+os.environ["MLFLOW_DISABLE_TELEMETRY"] = "true"
 
 SCRATCH_SETTINGS = {
     "database_url": "sqlite+aiosqlite:///vigil.db",
@@ -201,29 +208,31 @@ async def db_session(db_engine) -> AsyncIterator[AsyncSession]:
 
 
 @pytest.fixture
-async def db_client(db_engine) -> AsyncIterator[AsyncClient]:
+def redis_server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
     """
-    HTTPX async client with DB dependency overridden to use in-memory SQLite
+    A Redis in memory that the application is connected to
     """
-    factory = async_sessionmaker(
-        db_engine,
-        class_ = AsyncSession,
-        expire_on_commit = False,
-    )
+    server = fakeredis.FakeServer()
+    client = fakeredis.aioredis.FakeRedis(server = server, decode_responses = True)
+    monkeypatch.setattr(redis_manager_module.redis_manager, "_client", client)
+    return server
 
+
+@pytest.fixture
+async def db_client(
+    db_engine,
+    redis_server: fakeredis.FakeServer,
+) -> AsyncIterator[AsyncClient]:
+    """
+    HTTPX async client for an application with a database and a Redis that work
+    """
+    assert redis_server.connected
     test_app = create_app()
-
-    async def override_get_session() -> AsyncIterator[AsyncSession]:
-        """
-        Session on the in-memory database, committed when the request is done
-        """
-        async with factory() as session:
-            yield session
-            await session.commit()
-
-    test_app.dependency_overrides[get_session] = override_get_session
-    test_app.state.session_factory = factory
+    test_app.state.database = Database(db_engine)
 
     transport = ASGITransport(app = test_app)
-    async with AsyncClient(transport = transport, base_url = "http://test") as client:
+    async with AsyncClient(
+            transport = transport,
+            base_url = "http://localhost",
+    ) as client:
         yield client

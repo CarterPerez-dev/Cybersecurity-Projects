@@ -3,7 +3,7 @@
 // logs.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   @include flex-column;
@@ -23,23 +23,30 @@
 
 .filterGroup {
   display: flex;
+  flex-wrap: wrap;
   gap: $space-3;
 }
 
-.behind {
+.behind,
+.note {
   font-size: $font-size-sm;
   color: $text-muted;
 }
 
-.select {
+.note {
+  align-self: center;
+}
+
+.select,
+.input {
   height: 36px;
+  max-width: 320px;
   padding: 0 $space-3;
   background-color: $bg-surface-100;
   border: 1px solid $border-default;
   border-radius: $radius-sm;
   font-size: $font-size-sm;
   color: $text-default;
-  cursor: pointer;
   @include transition-fast;
 
   &:focus {
@@ -48,60 +55,15 @@
   }
 }
 
-.searchWrapper {
-  position: relative;
-  flex: 1;
-  max-width: 320px;
+.select {
+  cursor: pointer;
 }
 
-.searchIcon {
-  position: absolute;
-  left: $space-3;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
-  color: $text-muted;
-}
-
-.searchInput {
-  width: 100%;
-  height: 36px;
-  padding: 0 $space-8;
-  background-color: $bg-surface-100;
-  border: 1px solid $border-default;
-  border-radius: $radius-sm;
-  font-size: $font-size-sm;
-  color: $text-default;
-  @include transition-fast;
+.input {
+  width: 240px;
 
   &::placeholder {
     color: $text-muted;
-  }
-
-  &:focus {
-    outline: none;
-    border-color: $border-strong;
-  }
-}
-
-.clearBtn {
-  position: absolute;
-  right: $space-2;
-  top: 50%;
-  transform: translateY(-50%);
-  @include flex-center;
-  width: 24px;
-  height: 24px;
-  background: transparent;
-  border: none;
-  color: $text-muted;
-  cursor: pointer;
-  border-radius: $radius-sm;
-  @include transition-fast;
-
-  @include hover {
-    color: $text-light;
   }
 }
 

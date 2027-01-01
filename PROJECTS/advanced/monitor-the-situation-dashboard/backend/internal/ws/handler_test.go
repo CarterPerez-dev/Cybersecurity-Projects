@@ -2,16 +2,19 @@
 ©AngelaMos | 2026
 handler_test.go
 
-Tests for the limits on WebSocket connections
+Tests for who may open a WebSocket connection, and how many
 
 Tests:
   A client is refused when it has as many connections as it may have
   All addresses of an IPv6 /64 network share one limit, others do not
-  A connection that is closed makes room for the next one
-  Reading from a connection for which the hub has no room ends in an error
+  A connection that is closed makes room for the next one, and only for one
+  A client gets the topics that the address of its request asks for, or all
+  A page of another origin is refused
+  A connection for which the hub has no room is told to try again later
 
 Connects to:
   handler.go, hub.go - the code under test
+  hub_test.go - has connect() and next()
 */
 
 package ws_test
@@ -28,6 +31,7 @@ import (
 	cdrws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/ws"
 )
 
@@ -107,9 +111,49 @@ func TestHandler_PerIPCap_CountsAnIPv6NetworkAsOneClient(t *testing.T) {
 
 	require.NoError(t, first.CloseNow())
 	require.Eventually(t, func() bool {
-		_, status := connect("2001:db8:1:2::3")
+		_, status = connect("2001:db8:1:2::3")
 		return status == accepted
 	}, 5*time.Second, 10*time.Millisecond)
+	_, status = connect("2001:db8:1:2::3")
+	require.Equal(t, refused, status)
+}
+
+func TestHandler_SendsTheTopicsThatTheAddressAsksFor(t *testing.T) {
+	for query, first := range map[string]events.Topic{
+		"":                              events.TopicKEVAdded,
+		"?topics=heartbeat":             events.TopicHeartbeat,
+		"?topics=nonsense,%20heartbeat": events.TopicHeartbeat,
+		"?topics=heartbeat,kev_added":   events.TopicKEVAdded,
+		"?topics=nonsense":              events.TopicKEVAdded,
+	} {
+		hub := ws.NewHub(ws.HubConfig{})
+		c := connect(t, hub, query)
+		hub.Broadcast(events.TopicKEVAdded, nil)
+		hub.Broadcast(events.TopicHeartbeat, nil)
+		require.Contains(t, next(t, c), `"ch":"`+string(first)+`"`, query)
+	}
+}
+
+func TestHandler_RefusesPagesOfAnotherOrigin(t *testing.T) {
+	srv := httptest.NewServer(ws.NewHandlerWithConfig(ws.HandlerConfig{
+		Hub: ws.NewHub(ws.HubConfig{}),
+	}))
+	defer srv.Close()
+	for origin, status := range map[string]int{
+		srv.URL:                http.StatusSwitchingProtocols,
+		"https://evil.example": http.StatusForbidden,
+	} {
+		c, resp, err := cdrws.Dial(
+			t.Context(),
+			"ws"+strings.TrimPrefix(srv.URL, "http"),
+			&cdrws.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}},
+		)
+		require.NotNil(t, resp, err)
+		require.Equal(t, status, resp.StatusCode, origin)
+		if err == nil {
+			require.NoError(t, c.CloseNow())
+		}
+	}
 }
 
 func TestHandler_HubCapacity_RefusesNewConn(t *testing.T) {
@@ -144,13 +188,9 @@ func TestHandler_HubCapacity_RefusesNewConn(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 
 	c2, _, err := cdrws.Dial(ctx, wsURL, nil)
-	if err == nil {
-		_, _, readErr := c2.Read(ctx)
-		require.Error(
-			t,
-			readErr,
-			"second connection should be closed by hub at capacity",
-		)
-		_ = c2.CloseNow()
-	}
+	require.NoError(t, err)
+	defer func() { _ = c2.CloseNow() }()
+	_, _, err = c2.Read(ctx)
+	require.Equal(t, cdrws.StatusTryAgainLater, cdrws.CloseStatus(err), err)
+	require.Equal(t, 1, hub.SubscriberCount())
 }

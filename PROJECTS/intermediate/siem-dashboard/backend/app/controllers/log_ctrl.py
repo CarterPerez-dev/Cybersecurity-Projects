@@ -4,12 +4,12 @@ log_ctrl.py
 
 Business logic for log event operations
 
-Handles paginated listing, single event lookup, log ingestion,
-substring search, the SSE log stream, and forensic pivot queries by
-IP, username, or hostname.
+Handles paginated listing, single event lookup, log ingestion, the
+event types that exist, substring search, the SSE log stream, and
+forensic pivot queries by IP, username, or hostname.
 
 Key exports:
-  list_logs, get_log, ingest_log, search_logs, stream_logs, pivot
+  list_logs, get_log, ingest_log, event_types, search_logs, stream_logs, pivot
 
 Connects to:
   models/LogEvent.py - queries
@@ -21,12 +21,9 @@ Connects to:
 
 from typing import Any
 
-from bson.errors import InvalidDocument
 from flask import Response, g
-from mongoengine import ValidationError as MongoValidationError
 
 from app.config import settings
-from app.core.errors import ValidationError
 from app.core.streaming import stream_response
 from app.engine.pipeline import store_event
 from app.models.LogEvent import LogEvent
@@ -66,10 +63,14 @@ def ingest_log() -> LogEvent:
     """
     Take one raw event into the pipeline
     """
-    try:
-        return store_event(g.validated.model_dump(exclude_none = True))
-    except (MongoValidationError, InvalidDocument, OverflowError) as exc:
-        raise ValidationError(f"This event cannot be stored: {exc}") from exc
+    return store_event(g.validated.model_dump(exclude_none = True))
+
+
+def event_types() -> dict[str, Any]:
+    """
+    Return the event types that exist, and whether the list is complete
+    """
+    return LogEvent.event_types()
 
 
 def search_logs() -> dict[str, Any]:

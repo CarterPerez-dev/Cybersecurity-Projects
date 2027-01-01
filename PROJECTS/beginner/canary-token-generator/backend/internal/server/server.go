@@ -7,7 +7,7 @@ HTTP server with a chi router, and a shutdown that waits for load balancers
 New adds the middleware that helps chi to find a route: it tidies the path and
 replaces unusual methods. The request itself keeps both as they were sent.
 Shutdown reports not ready, goes on serving for drainDelay, and then gives open
-requests time to finish. No test covers Start and Shutdown.
+requests until ShutdownTimeout to finish.
 
 Key exports:
   Server, New, Config - The server, and what it needs
@@ -94,17 +94,10 @@ func (s *Server) Start() error {
 }
 
 func (s *Server) Shutdown(ctx context.Context, drainDelay time.Duration) error {
-	s.logger.Info("initiating graceful shutdown")
-
-	s.logger.Info("marking server as not ready")
-	if s.healthHandler != nil {
-		s.healthHandler.SetReady(false)
-		s.healthHandler.SetShutdown(true)
-	}
-
-	s.logger.Info("waiting for load balancer to drain",
+	s.logger.Info("not ready any more, waiting for load balancers to notice",
 		"delay", drainDelay,
 	)
+	s.healthHandler.BeginShutdown()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -121,8 +114,4 @@ func (s *Server) Shutdown(ctx context.Context, drainDelay time.Duration) error {
 
 	s.logger.Info("HTTP server stopped gracefully")
 	return nil
-}
-
-func (s *Server) Address() string {
-	return s.httpServer.Addr
 }

@@ -14,6 +14,10 @@ those are over. Sensors that share a database may create a partition at
 the same moment. IF NOT EXISTS does not prevent that, and the second one
 gets an error that means the partition is there.
 
+The server ends a session whose client is gone, also if the network cut
+the connection without a word. Until then the session keeps its locks,
+and whoever writes the same event again waits for them.
+
 A batch is one transaction. The indicators of an event are written in
 sorted order, so two workers that touch the same rows lock them in the
 same order and cannot deadlock. The content of a captured file is kept
@@ -29,7 +33,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,7 +57,8 @@ const insertEvent = `
 	) VALUES (
 		$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
 		$14, $15, $16, $17, $18, $19, $20, $21
-	)`
+	)
+	ON CONFLICT DO NOTHING`
 
 const eventColumns = `
 	id, session_id, sensor_id, timestamp, received_at,
@@ -88,7 +95,8 @@ const upsertAttacker = `
 		$9, $10, $11, $12, $13, $14, $15
 	)
 	ON CONFLICT (ip) DO UPDATE SET
-		last_seen = EXCLUDED.last_seen,
+		first_seen = LEAST(attackers.first_seen, EXCLUDED.first_seen),
+		last_seen = GREATEST(attackers.last_seen, EXCLUDED.last_seen),
 		total_events = attackers.total_events + EXCLUDED.total_events,
 		total_sessions = attackers.total_sessions + EXCLUDED.total_sessions,
 		country_code = CASE WHEN EXCLUDED.country_code = ''
@@ -117,7 +125,8 @@ const upsertIOC = `
 		sight_count, confidence, source, tags
 	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 	ON CONFLICT (type, value) DO UPDATE SET
-		last_seen = EXCLUDED.last_seen,
+		first_seen = LEAST(iocs.first_seen, EXCLUDED.first_seen),
+		last_seen = GREATEST(iocs.last_seen, EXCLUDED.last_seen),
 		sight_count = iocs.sight_count + 1,
 		confidence = GREATEST(iocs.confidence, EXCLUDED.confidence),
 		tags = ARRAY(
@@ -127,6 +136,7 @@ const upsertIOC = `
 		)`
 
 type PgxStore struct {
+	writer
 	pool *pgxpool.Pool
 }
 
@@ -148,7 +158,7 @@ func NewPgxStore(
 		return nil, fmt.Errorf("pinging database: %w", err)
 	}
 
-	return &PgxStore{pool: pool}, nil
+	return &PgxStore{writer: writer{pool}, pool: pool}, nil
 }
 
 func poolConfig(cfg config.DatabaseConfig) (*pgxpool.Config, error) {
@@ -161,11 +171,39 @@ func poolConfig(cfg config.DatabaseConfig) (*pgxpool.Config, error) {
 	pool.MaxConns = int32(cfg.PoolMax)
 	pool.MaxConnIdleTime = cfg.IdleTimeout
 	pool.ConnConfig.ConnectTimeout = cfg.ConnTimeout
+	maps.Copy(pool.ConnConfig.RuntimeParams, limitsForALostClient())
 	return pool, nil
 }
 
+func limitsForALostClient() map[string]string {
+	milliseconds := func(d time.Duration) string {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return map[string]string{
+		"idle_in_transaction_session_timeout": milliseconds(
+			config.DefaultDBAbandonTimeout,
+		),
+		"tcp_keepalives_idle":     milliseconds(config.DefaultDBProbeIdle),
+		"tcp_keepalives_interval": milliseconds(config.DefaultDBProbeInterval),
+		"tcp_keepalives_count":    strconv.Itoa(config.DefaultDBProbeCount),
+	}
+}
+
+func (s *PgxStore) Ping(ctx context.Context) error {
+	return s.pool.Ping(ctx)
+}
+
 func (s *PgxStore) Close() {
-	s.pool.Close()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		s.pool.Close()
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(config.DefaultDBCloseTimeout):
+	}
 }
 
 func (s *PgxStore) EnsurePartitions(
@@ -251,10 +289,10 @@ func eventValues(ev *types.Event) []any {
 	)
 }
 
-func (s *PgxStore) InsertEvent(
+func (w writer) InsertEvent(
 	ctx context.Context, ev *types.Event,
 ) error {
-	_, err := s.pool.Exec(ctx, insertEvent, eventValues(ev)...)
+	_, err := w.db.Exec(ctx, insertEvent, eventValues(ev)...)
 	if err != nil {
 		return fmt.Errorf("inserting event: %w", err)
 	}
@@ -420,7 +458,8 @@ func (s *PgxStore) SaveSession(
 			username = EXCLUDED.username,
 			command_count = EXCLUDED.command_count,
 			threat_score = EXCLUDED.threat_score,
-			tags = EXCLUDED.tags`,
+			tags = EXCLUDED.tags
+		WHERE sessions.ended_at IS NULL`,
 		sess.ID, sess.SensorID, sess.StartedAt, sess.EndedAt,
 		sess.ServiceType.String(),
 		sess.SourceIP, sess.SourcePort, sess.DestPort,
@@ -518,10 +557,10 @@ func (s *PgxStore) ActiveSessions(
 	return scanSessions(rows)
 }
 
-func (s *PgxStore) UpsertAttacker(
+func (w writer) UpsertAttacker(
 	ctx context.Context, a *types.Attacker,
 ) error {
-	_, err := s.pool.Exec(ctx, upsertAttacker,
+	_, err := w.db.Exec(ctx, upsertAttacker,
 		a.IP, a.FirstSeen, a.LastSeen, a.TotalEvents,
 		a.TotalSessions, a.Geo.CountryCode, a.Geo.Country,
 		a.Geo.City, a.Geo.Latitude, a.Geo.Longitude,
@@ -629,7 +668,7 @@ func (s *PgxStore) GeoSources(
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *PgxStore) InsertCredential(
+func (w writer) InsertCredential(
 	ctx context.Context, c *types.Credential,
 ) error {
 	password := c.Password
@@ -637,7 +676,7 @@ func (s *PgxStore) InsertCredential(
 		password = new(cleanText(*password))
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	_, err := w.db.Exec(ctx, `
 		INSERT INTO credentials (
 			session_id, timestamp, service_type, source_ip,
 			username, password, public_key, auth_method, success
@@ -652,10 +691,10 @@ func (s *PgxStore) InsertCredential(
 	return nil
 }
 
-func (s *PgxStore) InsertFile(
+func (w writer) InsertFile(
 	ctx context.Context, f *types.CapturedFile,
 ) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := w.db.Exec(ctx, `
 		INSERT INTO captured_files (
 			session_id, timestamp, source_ip, service,
 			filename, size, sha256, md5, mime_type, content
@@ -753,25 +792,18 @@ func (s *PgxStore) TopPairs(
 	return results, rows.Err()
 }
 
-func (s *PgxStore) UpsertIOCs(
+func (w writer) UpsertIOCs(
 	ctx context.Context, iocs []*types.IOC,
 ) error {
-	batch := &pgx.Batch{}
 	for _, ioc := range slices.SortedFunc(
 		slices.Values(iocs), compareIOCs,
 	) {
-		batch.Queue(upsertIOC,
+		_, err := w.db.Exec(ctx, upsertIOC,
 			ioc.Type.String(), ioc.Value, ioc.FirstSeen,
 			ioc.LastSeen, ioc.SightCount,
 			ioc.Confidence, ioc.Source, orEmpty(ioc.Tags),
 		)
-	}
-
-	br := s.pool.SendBatch(ctx, batch)
-	defer func() { _ = br.Close() }()
-
-	for range iocs {
-		if _, err := br.Exec(); err != nil {
+		if err != nil {
 			return fmt.Errorf("upserting iocs: %w", err)
 		}
 	}
@@ -852,10 +884,10 @@ func scanIOCs(rows pgx.Rows) ([]*types.IOC, error) {
 	return iocs, rows.Err()
 }
 
-func (s *PgxStore) InsertDetection(
+func (w writer) InsertDetection(
 	ctx context.Context, d *types.MITREDetection,
 ) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := w.db.Exec(ctx, `
 		INSERT INTO mitre_detections (
 			session_id, technique_id, tactic, confidence,
 			source_ip, service_type, evidence, detected_at

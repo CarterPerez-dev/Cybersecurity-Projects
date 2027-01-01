@@ -4,14 +4,15 @@
 //
 // Application-wide constants and configuration values
 //
-// Centralizes all API endpoint paths (health, ready,
-// threats list/detail, stats, model status/retrain),
-// WebSocket endpoint (/ws/alerts), TanStack Query cache keys
-// with hierarchical namespacing, client-side route paths
-// (dashboard, threats, models), query timing config (stale,
-// GC, retry, poll), pagination defaults (50/100 limit), and
-// alert feed settings (max 50 items, exponential reconnect
-// 1s-30s).
+// Centralizes all API endpoint paths (threats, stats, model
+// status/retrain), WebSocket endpoint (/ws/alerts), TanStack
+// Query cache keys with hierarchical namespacing,
+// client-side route paths (dashboard, threats, models), the
+// name under which the browser keeps the state of the
+// sidebar, query timing config (stale, GC, retry, poll), the
+// size of a page of threats, the pause in typing after which
+// a filter is applied, and alert feed settings (max 50
+// items, exponential reconnect 1s-30s).
 // DASHBOARD_HEADERS marks requests the dashboard sends. The
 // proxy in front of the API adds the API key only to marked
 // requests, and a page on another site cannot set the header.
@@ -21,11 +22,8 @@
 // ===================
 
 export const API_ENDPOINTS = {
-  HEALTH: '/health',
-  READY: '/ready',
   THREATS: {
     LIST: '/threats',
-    BY_ID: (id: string) => `/threats/${id}`,
   },
   STATS: '/stats',
   MODELS: {
@@ -47,7 +45,6 @@ export const QUERY_KEYS = {
     ALL: ['threats'] as const,
     LIST: (params: Record<string, unknown>) =>
       [...QUERY_KEYS.THREATS.ALL, 'list', params] as const,
-    BY_ID: (id: string) => [...QUERY_KEYS.THREATS.ALL, 'detail', id] as const,
   },
   STATS: {
     ALL: ['stats'] as const,
@@ -73,11 +70,9 @@ export const QUERY_CONFIG = {
   STALE_TIME: {
     STANDARD: 1000 * 60 * 5,
     FREQUENT: 1000 * 30,
-    STATIC: Infinity,
   },
   GC_TIME: {
     DEFAULT: 1000 * 60 * 30,
-    LONG: 1000 * 60 * 60,
   },
   RETRY: {
     DEFAULT: 3,
@@ -90,7 +85,10 @@ export const QUERY_CONFIG = {
 
 export const PAGINATION = {
   DEFAULT_LIMIT: 50,
-  MAX_LIMIT: 100,
+} as const
+
+export const FILTERS = {
+  TYPING_PAUSE_MS: 300,
 } as const
 
 export const ALERTS = {

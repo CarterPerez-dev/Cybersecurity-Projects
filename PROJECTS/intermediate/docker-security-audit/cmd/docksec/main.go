@@ -17,6 +17,11 @@ flags string and stringSlice get a check of their own. The check hides
 their type from pflag, whose help would then print the default [] of a
 list, so that default is cleared.
 
+A command that only groups others, such as benchmark, has nothing to run.
+Cobra then prints its help for any word after it and calls that a success,
+so newRootCmd gives these commands a function that shows the help and
+accepts no arguments. A typo is an error there as well.
+
 The justfile and the Dockerfile set version, commit, and buildDate with
 -ldflags. A plain go install does not, but Go records which release it
 installed.
@@ -37,7 +42,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"syscall"
 
@@ -121,16 +125,28 @@ actionable remediation reports.`,
 		newVersionCmd(),
 		newBenchmarkCmd(),
 	)
+	root.InitDefaultCompletionCmd()
+	for _, cmd := range root.Commands() {
+		if !cmd.Runnable() {
+			cmd.Args = cobra.NoArgs
+			cmd.RunE = showHelp
+		}
+	}
 
 	return root
+}
+
+func showHelp(cmd *cobra.Command, _ []string) error {
+	return cmd.Help()
 }
 
 func newScanCmd(cfg *config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Scan Docker environment for security issues",
-		Long: `Scan running containers, images, Dockerfiles, and docker-compose files
-for security misconfigurations and CIS Docker Benchmark violations.
+		Long: `Scan containers, running or not, images, the Docker daemon, Dockerfiles,
+and compose files for security misconfigurations and CIS Docker Benchmark
+violations.
 
 With --file and no --target, only the files are scanned, and no Docker
 daemon is needed.
@@ -291,45 +307,30 @@ func listBenchmarkControls() error {
 		return nil
 	}
 
-	sort.Slice(controls, func(i, j int) bool {
-		return controls[i].ID < controls[j].ID
-	})
-
-	grouped := make(map[string][]benchmark.Control)
-	for _, c := range controls {
-		grouped[c.Section] = append(grouped[c.Section], c)
-	}
-
-	sections := make([]string, 0, len(grouped))
-	for section := range grouped {
-		sections = append(sections, section)
-	}
-	sort.Strings(sections)
-
 	fmt.Println("CIS Docker Benchmark Controls")
 	fmt.Println("==============================")
-	fmt.Println()
 
-	for _, section := range sections {
-		fmt.Printf("[%s]\n", section)
-		for _, c := range grouped[section] {
-			levelStr := fmt.Sprintf("L%d", c.Level)
-			scoredStr := "  "
-			if c.Scored {
-				scoredStr = "S "
-			}
-			fmt.Printf(
-				"  %s %-6s %s %s\n",
-				scoredStr,
-				c.ID,
-				levelStr,
-				c.Title,
-			)
+	section := ""
+	for _, c := range controls {
+		if c.Section != section {
+			section = c.Section
+			fmt.Printf("\n[%s]\n", section)
 		}
-		fmt.Println()
+		levelStr := fmt.Sprintf("L%d", c.Level)
+		scoredStr := "  "
+		if c.Scored {
+			scoredStr = "S "
+		}
+		fmt.Printf(
+			"  %s %-6s %s %s\n",
+			scoredStr,
+			c.ID,
+			levelStr,
+			c.Title,
+		)
 	}
 
-	fmt.Printf("Total: %d controls\n", len(controls))
+	fmt.Printf("\nTotal: %d controls\n", len(controls))
 	fmt.Println()
 	fmt.Println("Legend: S = Scored, L1/L2 = CIS Level")
 

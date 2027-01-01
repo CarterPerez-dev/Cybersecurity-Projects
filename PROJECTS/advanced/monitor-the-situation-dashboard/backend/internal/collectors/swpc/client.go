@@ -43,6 +43,7 @@ const (
 	defaultSWPCBurst   = 5
 	defaultSWPCBudget  = 5
 	defaultSWPCBreaker = 60 * time.Second
+	maxFileBytes       = 16 << 20
 	rtswWindowRows     = 180
 )
 
@@ -123,7 +124,9 @@ type rtswMagRow struct {
 
 func (c *Client) FetchPlasma(ctx context.Context) ([]PlasmaTick, error) {
 	var raw []rtswWindRow
-	if err := c.hx.GetJSON(ctx, pathPlasma, nil, &raw); err != nil {
+	if err := c.hx.GetJSON(
+		ctx, pathPlasma, nil, maxFileBytes, &raw,
+	); err != nil {
 		return nil, fmt.Errorf("fetch rtsw wind %s: %w", pathPlasma, err)
 	}
 	window, err := activeWindow(
@@ -153,7 +156,7 @@ func (c *Client) FetchPlasma(ctx context.Context) ([]PlasmaTick, error) {
 
 func (c *Client) FetchMag(ctx context.Context) ([]MagTick, error) {
 	var raw []rtswMagRow
-	if err := c.hx.GetJSON(ctx, pathMag, nil, &raw); err != nil {
+	if err := c.hx.GetJSON(ctx, pathMag, nil, maxFileBytes, &raw); err != nil {
 		return nil, fmt.Errorf("fetch rtsw mag %s: %w", pathMag, err)
 	}
 	window, err := activeWindow(
@@ -231,7 +234,7 @@ type rawKp struct {
 
 func (c *Client) FetchKp(ctx context.Context) ([]KpTick, error) {
 	var rows []rawKp
-	if err := c.hx.GetJSON(ctx, pathKp, nil, &rows); err != nil {
+	if err := c.hx.GetJSON(ctx, pathKp, nil, maxFileBytes, &rows); err != nil {
 		return nil, fmt.Errorf("fetch kp: %w", err)
 	}
 	out := make([]KpTick, 0, len(rows))
@@ -260,7 +263,9 @@ type rawXray struct {
 
 func (c *Client) FetchXray(ctx context.Context) ([]XrayTick, error) {
 	var rows []rawXray
-	if err := c.hx.GetJSON(ctx, pathXray, nil, &rows); err != nil {
+	if err := c.hx.GetJSON(
+		ctx, pathXray, nil, maxFileBytes, &rows,
+	); err != nil {
 		return nil, fmt.Errorf("fetch xray: %w", err)
 	}
 	out := make([]XrayTick, 0, len(rows))

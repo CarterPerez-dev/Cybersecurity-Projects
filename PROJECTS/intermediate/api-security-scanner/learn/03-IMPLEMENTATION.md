@@ -9,7 +9,8 @@ backend/
 ├── factory.py           # FastAPI app factory with middleware
 ├── config.py            # Environment variables and constants
 ├── core/
-│   ├── database.py      # SQLAlchemy engine and session factory
+│   ├── database.py      # SQLAlchemy engine and session factory, limits for PostgreSQL
+│   ├── outage.py        # What a caller reads while the database is away
 │   ├── security.py      # Password hashing, JWT creation/validation
 │   ├── dependencies.py  # FastAPI dependency for the logged in user
 │   └── enums.py         # Type-safe enums for status, severity, test types
@@ -43,7 +44,7 @@ backend/
 └── tests/
     ├── conftest.py          # SQLite database, API client, fake clock and target
     ├── fake_target.py       # Answers the scanners instead of the network
-    └── test_*.py            # One file for each scanner, the API and the deployment
+    └── test_*.py            # One file for each scanner, the API, outages and the deployment
 ```
 
 ## Building Authentication

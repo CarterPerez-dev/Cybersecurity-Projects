@@ -11,8 +11,8 @@
 # scikit-learn, onnxruntime, mlflow, pandas,
 # imbalanced-learn). Uses hatchling as the build backend
 # with app, cli, and ml packages. Configures ruff (line 88,
-# Python 3.14 target), mypy (strict mode), pylint (4 jobs
-# with pydantic plugin), and pytest (asyncio auto mode).
+# Python 3.14 target), mypy (strict mode), pylint
+# (with pydantic plugin), and pytest (asyncio auto mode).
 # Connects to all backend source modules
 
 [project]
@@ -30,7 +30,7 @@ dependencies = [
     "redis[hiredis]>=7.1.1",
     "sqlalchemy[asyncio]>=2.0.46",
     "sqlmodel>=0.0.33",
-    "alembic>=1.18.4",
+    "alembic>=1.19.2",
     "asyncpg>=0.31.0",
     "pydantic>=2.12.5",
     "pydantic-settings>=2.12.0",
@@ -186,7 +186,7 @@ ignore_errors = true
 
 [tool.pylint.main]
 py-version = "3.12"
-jobs = 4
+jobs = 1
 load-plugins = [
     "pylint_pydantic",
 ]

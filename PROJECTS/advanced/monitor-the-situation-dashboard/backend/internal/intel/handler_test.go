@@ -2,18 +2,20 @@
 ©AngelaMos | 2026
 handler_test.go
 
-Tests for the lists in the panels, with a Postgres in a container
+Tests for the lists in the panels, most of them with a Postgres in a container
 
 Tests:
-  A shared cache may reuse a list, a browser may not
+  A list has 50 rows, or as many as a request asks for, but never more than 500
+  A shared cache may reuse any list, a browser may not
+  A database that fails is a 500 for every list, which no cache may keep
   A CVE says whether it is in the KEV catalog
   Every stored CVE counts in the hour in which it was published
-  Outages and headlines are listed with the newest first, up to the limit
+  Every list has the newest first, up to the limit
   A victim has only the four fields that the page shows, and 100 are the most
 
 Connects to:
   handler.go - the code under test
-  repo.go - those of cve, kev, outage, ransomware and wikipedia are used
+  repo.go - that of every feed with a list is used
   testdb.go - starts Postgres
 */
 
@@ -25,16 +27,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cve"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/kev"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/usgs"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/wikipedia"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/intel"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
@@ -45,7 +51,7 @@ func get(
 	h *intel.Handler,
 	path string,
 	data any,
-) http.Header {
+) {
 	t.Helper()
 	r := chi.NewRouter()
 	h.RegisterRoutes(r)
@@ -57,16 +63,81 @@ func get(
 		Data any `json:"data"`
 	}{Data: data}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	return w.Header()
+}
+
+type outages struct {
+	limit int
+}
+
+func (o *outages) Recent(
+	_ context.Context,
+	limit int,
+) ([]json.RawMessage, error) {
+	o.limit = limit
+	return nil, nil
+}
+
+func TestHandler_NobodyGetsMoreThan500Rows(t *testing.T) {
+	for query, limit := range map[string]int{
+		"": 50, "?limit=": 50, "?limit=all": 50, "?limit=0": 50, "?limit=-1": 50,
+		"?limit=1": 1, "?limit=500": 500, "?limit=501": 500,
+		"?limit=1000000000": 500,
+	} {
+		list := &outages{}
+		get(t, intel.NewHandler(intel.HandlerConfig{Outages: list}),
+			"/intel/outages"+query, nil)
+		require.Equal(t, limit, list.limit, query)
+	}
+}
+
+func everyListOf(
+	t *testing.T,
+	db *sqlx.DB,
+) map[string]*httptest.ResponseRecorder {
+	t.Helper()
+	r := chi.NewRouter()
+	intel.NewHandler(intel.HandlerConfig{
+		CVE:        cve.NewRepo(db),
+		KEV:        kev.NewRepo(db),
+		CFRadar:    cfradar.NewRepo(db),
+		Outages:    outage.NewRepo(db, cfradar.Name),
+		Ransomware: ransomware.NewRepo(db),
+		USGS:       usgs.NewRepo(db),
+		News:       wikipedia.NewRepo(db),
+	}).RegisterRoutes(r)
+	lists := map[string]*httptest.ResponseRecorder{}
+	require.NoError(t, chi.Walk(r, func(
+		method, route string,
+		_ http.Handler,
+		_ ...func(http.Handler) http.Handler,
+	) error {
+		lists[route] = httptest.NewRecorder()
+		r.ServeHTTP(lists[route], httptest.NewRequest(method, route, nil))
+		return nil
+	}))
+	require.Len(t, lists, 8)
+	return lists
+}
+
+func TestHandler_NoCacheKeepsAFailure(t *testing.T) {
+	gone, err := sqlx.Open("pgx", "")
+	require.NoError(t, err)
+	require.NoError(t, gone.Close())
+	for route, list := range everyListOf(t, gone) {
+		require.Equal(t, http.StatusInternalServerError, list.Code, route)
+		require.NotContains(t, list.Header(), "Cache-Control", route)
+		require.NotContains(t, list.Body.String(), "closed", route)
+	}
 }
 
 func TestHandler_OnlySharedCachesMayReuseAList(t *testing.T) {
-	var entries []any
-	header := get(t, intel.NewHandler(intel.HandlerConfig{
-		KEV: kev.NewRepo(testdb.New(t)),
-	}), "/intel/kev", &entries)
-	require.Equal(t,
-		"public, max-age=0, s-maxage=30", header.Get("Cache-Control"))
+	for route, list := range everyListOf(t, testdb.New(t)) {
+		require.Equal(t, http.StatusOK, list.Code, route)
+		require.Equal(t, "public, max-age=0, s-maxage=30",
+			list.Header().Get("Cache-Control"), route)
+		require.Contains(t, list.Body.String(), `"data":`, route)
+		require.NotContains(t, list.Body.String(), "null", route)
+	}
 }
 
 func TestHandler_CVEsCarryTheKEVFlag(t *testing.T) {
@@ -118,6 +189,46 @@ func TestHandler_CVEVelocityCountsEveryStoredCVE(t *testing.T) {
 		"/intel/cves/velocity", &velocity)
 	require.Len(t, velocity.Hourly, 24)
 	require.Equal(t, 150, velocity.Hourly[23])
+}
+
+func TestHandler_ListsTheNewestRowsFirstUpToTheLimit(t *testing.T) {
+	db := testdb.New(t)
+	cves, entries := cve.NewRepo(db), kev.NewRepo(db)
+	hijacks, quakes := cfradar.NewRepo(db), usgs.NewRepo(db)
+	for age := 2; age >= 0; age-- {
+		id, at := strconv.Itoa(age), time.Now().AddDate(0, 0, -age)
+		payload := json.RawMessage(`{"id":"` + id + `"}`)
+		_, _, err := cves.Upsert(t.Context(), cve.Row{
+			CveID: id, Published: at, LastModified: at, Payload: payload,
+		})
+		require.NoError(t, err)
+		_, err = entries.Store(t.Context(), []kev.Row{{
+			CveID: id, DateAdded: at, Payload: payload,
+		}})
+		require.NoError(t, err)
+		require.NoError(t, hijacks.UpsertHijack(t.Context(),
+			cfradar.HijackRow{
+				ID: int64(age), DetectedAt: at, StartedAt: at, Payload: payload,
+			}))
+		_, err = quakes.Upsert(t.Context(), usgs.Row{
+			ID: id, OccurredAt: at, Payload: payload,
+		})
+		require.NoError(t, err)
+	}
+
+	h := intel.NewHandler(intel.HandlerConfig{
+		CVE: cves, KEV: entries, CFRadar: hijacks, USGS: quakes,
+	})
+	for path, name := range map[string]string{
+		"/intel/cves": "CveID", "/intel/kev": "cveID",
+		"/intel/hijacks": "id", "/intel/quakes": "id",
+	} {
+		var listed []map[string]any
+		get(t, h, path+"?limit=2", &listed)
+		require.Len(t, listed, 2, path)
+		require.Equal(t, "0", listed[0][name], path)
+		require.Equal(t, "1", listed[1][name], path)
+	}
 }
 
 func TestHandler_ListsTheNewestOutagesFirst(t *testing.T) {

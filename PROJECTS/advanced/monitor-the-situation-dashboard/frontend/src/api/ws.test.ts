@@ -5,7 +5,8 @@
 // Tests for the WebSocket client of the dashboard
 //
 // A fake driver takes the place of the browser's WebSocket, so each test decides
-// when the connection opens, delivers a message or closes.
+// when the connection opens, delivers a message or closes. The messages have the
+// form that the backend gives them.
 //
 // Tests:
 //   The init message waits for setReady() and is sent again after a reconnect
@@ -13,13 +14,28 @@
 //   The first connection after a failure or a loss is reported
 //   The delay of a reconnect is random, between half and all of the backoff
 //   Nothing reconnects after disconnect(), and broken JSON is ignored
+//   The driver for the browser asks the backend for the topics that it gets
 //
 // Connects to:
-//   ws.ts - createDashboardWS() is under test
+//   ws.ts - createDashboardWS() and browserDriver() are under test
+//   harness.tsx - FakeSocket is the WebSocket behind browserDriver()
+//   envelope.go - gives a message its form in the backend
 // ===================
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createDashboardWS, type WSDriver } from './ws'
+import { FakeSocket, useFakeSockets } from '@/test/harness'
+import {
+  browserDriver,
+  createDashboardWS,
+  type WSDriver,
+  type WSEvent,
+} from './ws'
+
+const HEARTBEAT: WSEvent = {
+  ch: 'heartbeat',
+  data: { uptime: 5 },
+  ts: '2026-12-22T12:00:00.123456789Z',
+}
 
 class FakeDriver implements WSDriver {
   onOpen: (() => void) | null = null
@@ -38,8 +54,8 @@ class FakeDriver implements WSDriver {
     this.onClose?.()
   }
 
-  fire(data: string) {
-    this.onMessage?.(data)
+  fire(event: WSEvent) {
+    this.onMessage?.(JSON.stringify(event))
   }
 
   open() {
@@ -55,10 +71,7 @@ afterEach(() => {
 describe('dashboard WS', () => {
   it('does not send init until setReady() is called', () => {
     const drv = new FakeDriver()
-    const ws = createDashboardWS({
-      driver: () => drv,
-      topics: ['heartbeat'],
-    })
+    const ws = createDashboardWS({ driver: () => drv })
     ws.connect()
     drv.open()
     expect(drv.sent).toEqual([])
@@ -69,53 +82,50 @@ describe('dashboard WS', () => {
 
   it('buffers events received before ready, replays on setReady', () => {
     const drv = new FakeDriver()
-    const events: unknown[] = []
+    const events: WSEvent[] = []
     const ws = createDashboardWS({
       driver: () => drv,
-      topics: ['heartbeat'],
       onEvent: (e) => events.push(e),
     })
     ws.connect()
     drv.open()
-    drv.fire(JSON.stringify({ topic: 'heartbeat', payload: {} }))
-    expect(events).toHaveLength(0)
+    drv.fire(HEARTBEAT)
+    expect(events).toEqual([])
     ws.setReady()
-    expect(events).toHaveLength(1)
+    expect(events).toEqual([HEARTBEAT])
     ws.disconnect()
   })
 
   it('forwards events received after ready immediately', () => {
     const drv = new FakeDriver()
-    const events: unknown[] = []
+    const events: WSEvent[] = []
     const ws = createDashboardWS({
       driver: () => drv,
-      topics: ['heartbeat'],
       onEvent: (e) => events.push(e),
     })
     ws.connect()
     drv.open()
     ws.setReady()
-    drv.fire(JSON.stringify({ topic: 'heartbeat', payload: { v: 1 } }))
-    expect(events).toHaveLength(1)
+    drv.fire(HEARTBEAT)
+    expect(events).toEqual([HEARTBEAT])
     ws.disconnect()
   })
 
   it('buffers again while it is held', () => {
     const drv = new FakeDriver()
-    const events: unknown[] = []
+    const events: WSEvent[] = []
     const ws = createDashboardWS({
       driver: () => drv,
-      topics: ['heartbeat'],
       onEvent: (e) => events.push(e),
     })
     ws.connect()
     drv.open()
     ws.setReady()
     ws.hold()
-    drv.fire(JSON.stringify({ topic: 'heartbeat', payload: {} }))
-    expect(events).toHaveLength(0)
+    drv.fire(HEARTBEAT)
+    expect(events).toEqual([])
     ws.setReady()
-    expect(events).toHaveLength(1)
+    expect(events).toEqual([HEARTBEAT])
     ws.disconnect()
   })
 
@@ -127,7 +137,6 @@ describe('dashboard WS', () => {
         drivers.push(d)
         return d
       },
-      topics: ['heartbeat'],
       backoff: { initialMs: 5, maxMs: 20 },
     })
     ws.connect()
@@ -156,7 +165,6 @@ describe('dashboard WS', () => {
         drivers.push(d)
         return d
       },
-      topics: ['heartbeat'],
       onReconnect,
       backoff: { initialMs: 5, maxMs: 20 },
     })
@@ -184,7 +192,6 @@ describe('dashboard WS', () => {
         drivers.push(d)
         return d
       },
-      topics: ['heartbeat'],
       backoff: { initialMs: 1_000, maxMs: 30_000 },
     })
     ws.connect()
@@ -205,7 +212,6 @@ describe('dashboard WS', () => {
         drivers.push(d)
         return d
       },
-      topics: ['heartbeat'],
       backoff: { initialMs: 5, maxMs: 20 },
     })
     ws.connect()
@@ -217,19 +223,32 @@ describe('dashboard WS', () => {
 
   it('ignores malformed JSON without crashing', () => {
     const drv = new FakeDriver()
-    const events: unknown[] = []
-    const errors = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const events: WSEvent[] = []
     const ws = createDashboardWS({
       driver: () => drv,
-      topics: ['heartbeat'],
       onEvent: (e) => events.push(e),
     })
     ws.connect()
     drv.open()
     ws.setReady()
-    drv.fire('{not json')
-    expect(events).toHaveLength(0)
-    errors.mockRestore()
+    drv.onMessage?.('{not json')
+    expect(events).toEqual([])
     ws.disconnect()
   })
+})
+
+it('asks the backend for the topics that the caller names', async () => {
+  useFakeSockets()
+  const driver = browserDriver('/api/v1/ws', ['heartbeat', 'earthquake'])
+  const received: string[] = []
+  driver.onMessage = (data) => received.push(data)
+
+  const { protocol, pathname, searchParams } = new URL(FakeSocket.latest.url)
+  expect([protocol, pathname]).toEqual(['ws:', '/api/v1/ws'])
+  expect(searchParams.get('topics')).toBe('heartbeat,earthquake')
+
+  await FakeSocket.latest.push('heartbeat', { uptime: 5 })
+  expect(received.map((data) => JSON.parse(data))).toEqual([
+    { ch: 'heartbeat', data: { uptime: 5 }, ts: expect.any(String) },
+  ])
 })

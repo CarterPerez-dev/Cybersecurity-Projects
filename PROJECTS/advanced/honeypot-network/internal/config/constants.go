@@ -72,6 +72,12 @@ const (
 	DefaultDBPoolMax         = 10
 	DefaultDBTimeout         = 30 * time.Second
 	DefaultDBIdleTimeout     = 5 * time.Minute
+	DefaultDBRetryInterval   = time.Second
+	DefaultDBCloseTimeout    = 2 * time.Second
+	DefaultDBAbandonTimeout  = 30 * time.Second
+	DefaultDBProbeIdle       = 10 * time.Second
+	DefaultDBProbeInterval   = 5 * time.Second
+	DefaultDBProbeCount      = 3
 	DefaultPartitionMonths   = 3
 	DefaultPartitionInterval = 24 * time.Hour
 )
@@ -113,6 +119,9 @@ const (
 	DefaultTransferTimeout = time.Minute
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultAPIDrainTimeout = 2 * time.Second
+	DefaultAPIAnswerLimit  = 10 * time.Second
+	DefaultAPIHealthLimit  = 2 * time.Second
+	DefaultAPIOutageLog    = time.Minute
 	DefaultReadTimeout     = 30 * time.Second
 	DefaultWriteTimeout    = 30 * time.Second
 )
@@ -120,6 +129,7 @@ const (
 const (
 	DefaultEventBusBuffer     = 10000
 	DefaultProcessorWorkers   = 4
+	DefaultStorageWorkers     = 4
 	DefaultDropReportInterval = 10 * time.Second
 )
 

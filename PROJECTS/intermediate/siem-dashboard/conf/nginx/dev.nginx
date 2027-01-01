@@ -34,7 +34,7 @@ server {
         proxy_pass http://backend/;
         proxy_buffering off;
         proxy_request_buffering off;
-        proxy_read_timeout 60s;
+        proxy_read_timeout 30s;
     }
 
     location / {

@@ -12,7 +12,8 @@ Tests:
   A victim is announced once, and a country that is added later is stored
   The newest victim is announced last
   An event has the same text as the stored victim
-  A poll fails if the feed fails or stands still, or if a victim is not stored
+  A poll fails if the feed fails or stands still, or if a victim is not stored,
+    which holds up no other
   There is one poll every 30 minutes, also if the feed or Redis fails
   After a restart the feed is not asked again, whatever the answer was
 
@@ -265,26 +266,37 @@ func TestCollector_AFailedPollRecordsState(t *testing.T) {
 		ALTER TABLE ransomware_victims ADD CHECK (post_title <> 'Refused')`)
 	require.NoError(t, err)
 	now := time.Now().UTC()
-	for name, fetcher := range map[string]*stubFetcher{
-		"provider fails": {err: errors.New("upstream 503")},
-		"victim not stored": {lists: [][]ransomware.Victim{
-			{victim("Refused", now)},
-		}},
-		"feed stands still": {lists: [][]ransomware.Victim{
-			{victim("Acme", now.Add(-25*time.Hour))},
-		}},
+	for name, tc := range map[string]struct {
+		fetcher   *stubFetcher
+		announced []string
+	}{
+		"provider fails": {
+			&stubFetcher{err: errors.New("upstream 503")}, []string{},
+		},
+		"first victim not stored": {
+			&stubFetcher{lists: [][]ransomware.Victim{{
+				victim("Refused", now.Add(-time.Hour)), victim("Banco", now),
+			}}},
+			[]string{"Banco"},
+		},
+		"feed stands still": {
+			&stubFetcher{lists: [][]ransomware.Victim{
+				{victim("Acme", now.Add(-25*time.Hour))},
+			}},
+			[]string{"Acme"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			emitter, state := &stubEmitter{}, &stubState{}
 			runUntil(t, ransomware.CollectorConfig{
-				Fetcher: fetcher,
+				Fetcher: tc.fetcher,
 				Repo:    ransomware.NewRepo(db),
 				Emitter: emitter,
 				State:   state,
-			}, func() bool { return fetcher.Polls() > 1 })
+			}, func() bool { return tc.fetcher.Polls() > 1 })
 			require.Zero(t, state.successes)
 			require.NotEmpty(t, state.failures)
-			require.NotContains(t, emitter.Titles(t), "Refused")
+			require.Equal(t, tc.announced, emitter.Titles(t))
 		})
 	}
 }

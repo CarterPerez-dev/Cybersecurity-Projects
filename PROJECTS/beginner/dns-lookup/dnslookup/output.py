@@ -9,14 +9,14 @@ results, and the heading of WHOIS results. Uses Rich tables, panels, and tree
 structures with color coding per record type. Also provides JSON serialization
 used when the --json flag is passed from the CLI.
 
-Names and values come from servers that anyone can run, so both consoles
-treat every string as text. Markup and emoji codes are off, because Rich would
-hide "[text]" in a record, crash on "[/]", and turn ":b:" in an IPv6 address
-into an emoji. Control characters are written out as escape codes, because a
-terminal obeys them: they can clear the screen or rewrite what was printed.
-Rich leaves a ready-made Text object alone, so a value that needs a style has
-to go through plain(). So does one in a panel title or a spinner message,
-because Rich reads markup there whatever the console says.
+Names and values come from servers that anyone can run, so both consoles treat
+every string as text. Markup and emoji codes are off, because Rich would hide
+"[text]" in a record, crash on "[/]", and turn ":b:" in an IPv6 address into an
+emoji. Highlighting is off, because Rich can take minutes for one long word. That
+goes for JSON too, so print_json() colors it with a pattern of its own. Control
+characters are written out as escape codes, because a terminal obeys them. A value
+that needs a style has to go through plain(), because Rich leaves a ready-made
+Text object alone. So does one in a panel title, where Rich always reads markup.
 
 Key exports:
   console - Shared console for results on stdout
@@ -39,14 +39,16 @@ Connects to:
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unicodedata
 from itertools import groupby
 from typing import Any
 
 from rich import box
-from rich.console import Console
+from rich.console import Console, RenderableType
 from rich.panel import Panel
+from rich.status import Status
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
@@ -62,6 +64,10 @@ CONTROL_CATEGORY = "C"
 LAYOUT_CHARACTERS = "\t\n"
 MIN_DOMAIN_WIDTH = 11
 NO_HOST = "."
+JSON_STYLE_PREFIX = "json."
+JSON_TOKEN = re.compile(
+    r'(?P<str>"(?:[^"\\]|\\.)*+")|(?P<number>-?\d[\d.eE+-]*)|(?P<brace>[][{}])'
+)
 
 RECORD_COLORS: dict[RecordType,
                     str] = {
@@ -95,13 +101,25 @@ class PlainConsole(Console):
     Console that prints every string as text, whatever it contains
     """
     def __init__(self, stderr: bool = False) -> None:
-        super().__init__(markup = False, emoji = False, stderr = stderr)
+        super().__init__(
+            markup = False,
+            emoji = False,
+            highlight = False,
+            stderr = stderr
+        )
 
     def render_str(self, text: str, **options: Any) -> Text:
         """
         Convert a string to text, which Rich does for most strings it is given
         """
         return super().render_str(escape_controls(text), **options)
+
+    def status(self, status: RenderableType, **options: Any) -> Status:
+        """
+        Show a spinner beside a message, which Rich would search for markup if it were a string
+        """
+        message = plain(status) if isinstance(status, str) else status
+        return super().status(message, **options)
 
 
 console = PlainConsole()
@@ -131,6 +149,15 @@ def format_ttl(ttl: int) -> str:
     return f"{ttl}s"
 
 
+def format_time(milliseconds: float) -> str:
+    """
+    Format a duration in milliseconds, or in seconds if it is a second or longer
+    """
+    if round(milliseconds) < 1000:
+        return f"{milliseconds:.0f}ms"
+    return f"{milliseconds / 1000:.1f}s"
+
+
 def fixed_label(markup: str) -> Text:
     """
     Build styled text from markup, which must not contain a name or value that was looked up
@@ -157,7 +184,9 @@ def print_json(payload: str) -> None:
     Write JSON to stdout without wrapping it, in color only on a terminal
     """
     if sys.stdout.isatty():
-        console.out(payload)
+        text = plain(payload)
+        text.highlight_regex(JSON_TOKEN, style_prefix = JSON_STYLE_PREFIX)
+        console.print(text, soft_wrap = True)
     else:
         print(payload)
 
@@ -189,7 +218,7 @@ def print_results_table(result: DNSResult) -> None:
                 Panel(
                     plain(f"No records found for {result.domain}",
                           "yellow"),
-                    title = "[yellow]Warning[/yellow]",
+                    title = fixed_label("[yellow]Warning[/yellow]"),
                     border_style = "yellow",
                     expand = False,
                 )
@@ -233,7 +262,7 @@ def print_summary(result: DNSResult) -> None:
     Print summary line after results
     """
     record_count = len(result.records)
-    time_str = f"{result.query_time_ms:.0f}ms"
+    time_str = format_time(result.query_time_ms)
 
     if record_count > 0:
         console.print(
@@ -291,14 +320,16 @@ def print_reverse_result(result: DNSResult) -> None:
         console.print()
 
 
-def get_zone_label(zone: str) -> str:
+def get_zone_label(zone: str, has_answered: bool) -> str:
     """
     Get the label that places a zone in the DNS hierarchy
     """
     if zone == ".":
         return "[.] Root"
+    if "." not in zone:
+        return f"[{zone}.] TLD"
 
-    level = "Authoritative" if "." in zone else "TLD"
+    level = "Authoritative" if has_answered else "Zone"
     return f"[{zone}.] {level}"
 
 
@@ -316,8 +347,10 @@ def print_trace_result(result: TraceResult) -> None:
             guide_style = "blue",
         )
 
-        for zone, hops in groupby(result.hops, key = lambda hop: hop.zone):
-            zone_node = tree.add(plain(get_zone_label(zone), "bold yellow"))
+        for zone, group in groupby(result.hops, key = lambda hop: hop.zone):
+            hops = list(group)
+            label = get_zone_label(zone, hops[-1].is_authoritative)
+            zone_node = tree.add(plain(label, "bold yellow"))
 
             for hop in hops:
                 server_style = "green" if hop.is_authoritative else "cyan"
@@ -410,7 +443,7 @@ def print_batch_results(
 
     for result in results:
         cells = [get_batch_cell(result, record_type) for record_type in record_types]
-        table.add_row(result.domain, *cells, f"{result.query_time_ms:.0f}ms")
+        table.add_row(result.domain, *cells, format_time(result.query_time_ms))
 
     console.print(table)
 
@@ -421,7 +454,7 @@ def print_batch_results(
     total_records = sum(len(r.records) for r in results)
     console.print(
         fixed_label(
-            f"\n[green]:heavy_check_mark:[/green] {len(results)} domains, {total_records} total records in {elapsed_ms:.0f}ms"
+            f"\n[green]:heavy_check_mark:[/green] {len(results)} domains, {total_records} total records in {format_time(elapsed_ms)}"
         )
     )
     console.print()

@@ -5,10 +5,9 @@ visualization.py
 Matplotlib chart generation for network traffic analysis
 
 Generates PNG charts from CaptureStatistics. The Agg backend is forced
-at import time so charts work without a display. Protocol colors come
-from ProtocolColors.HEX, a palette that only partly matches the colors of
-the Rich console. All chart functions return a Figure so the caller controls
-save timing.
+at import time so charts work without a display. A protocol has the same
+color as in the console, both take it from ProtocolColors.HEX. All chart
+functions return a Figure so the caller controls save timing.
 
 Key exports:
   create_protocol_pie_chart() - Pie chart of packet count by protocol
@@ -19,7 +18,7 @@ Key exports:
   generate_all_charts() - Generates all four charts and saves them to an output directory
 
 Connects to:
-  models.py - imports CaptureStatistics, Protocol
+  models.py - imports CaptureStatistics
   constants.py - imports ByteUnits, ChartDefaults, ProtocolColors
   exceptions.py - raises ExportError for charts that cannot be written
   main.py - calls individual chart functions and generate_all_charts() from the chart command
@@ -38,14 +37,7 @@ from matplotlib.figure import Figure
 
 from netanal.constants import ByteUnits, ChartDefaults, ProtocolColors
 from netanal.exceptions import ExportError, describe
-from netanal.models import CaptureStatistics, Protocol
-
-
-def _get_protocol_hex_color(protocol: Protocol) -> str:
-    """
-    Get matplotlib hex color for a protocol
-    """
-    return ProtocolColors.HEX.get(protocol.value, ProtocolColors.HEX["OTHER"])
+from netanal.models import CaptureStatistics
 
 
 def create_protocol_pie_chart(
@@ -59,7 +51,7 @@ def create_protocol_pie_chart(
 
     protocols = list(stats.protocol_distribution.keys())
     counts = [stats.protocol_distribution[p] for p in protocols]
-    colors = [_get_protocol_hex_color(p) for p in protocols]
+    colors = [ProtocolColors.HEX[p] for p in protocols]
     labels = [p.value for p in protocols]
 
     autotexts = ax.pie(
@@ -97,7 +89,7 @@ def create_protocol_bar_chart(
         reverse = True,
     )
     counts = [stats.protocol_distribution[p] for p in protocols]
-    colors = [_get_protocol_hex_color(p) for p in protocols]
+    colors = [ProtocolColors.HEX[p] for p in protocols]
     labels = [p.value for p in protocols]
 
     bars = ax.bar(

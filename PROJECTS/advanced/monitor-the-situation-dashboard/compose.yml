@@ -59,11 +59,12 @@ services:
           cpus: '0.5'
           memory: 256M
     healthcheck:
-      test: ["CMD", "/app", "-healthcheck"]
+      test: ["CMD", "/app", "-config", "/config.yaml", "-healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 30s
+    stop_grace_period: 30s
     restart: always
 
   postgres:

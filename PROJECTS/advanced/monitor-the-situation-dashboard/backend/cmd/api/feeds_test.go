@@ -11,14 +11,19 @@ wants, or have other names for some of their fields.
 
 Tests:
   Without any key, every feed works and the API has what the providers sent
-  With the keys, Radar, AbuseIPDB and GreyNoise are used, and prices can be off
-  A feed that only repeats answers from 40 days ago fails
+  With the keys, Radar, AbuseIPDB and GreyNoise are used, and prices can be off.
+    Radar also works alone, and nobody is asked without a key that is needed
+  A feed that is off asks nobody, and the others as often as configured
+  What every feed sends can go to Slack, with its name and a time
+  Telegram gets an address at PUBLIC_URL, where it is heard without a login
+  A feed that only repeats answers from 40 days ago fails, and is asked again
   A feed without a field that it needs fails, and the API lists nothing of it
 
 Connects to:
   main.go - run() starts the server
-  main_test.go - has setEnvironment() and startServer()
-  testdata - files of the collectors, which answer for seven of the addresses
+  main_test.go - has setEnvironment(), startServer() and post()
+  stages_test.go - uses detour and alertAbout() as well
+  testdata - files of the collectors, which answer for six of the addresses
 */
 
 package main
@@ -38,6 +43,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -47,18 +53,55 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/auth"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/coinbase"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cve"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/gdelt"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ioda"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/iss"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/kev"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/state"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/swpc"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/usgs"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/wikipedia"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/notifications"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
 const (
+	publicURL  = "https://monitor.example.com"
 	scanner    = "192.0.2.1"
+	provider   = "ExampleNet"
 	radarToken = "radar-token"
 	abuseKey   = "abuse-key"
 	noiseKey   = "noise-key"
+	nvdKey     = "nvd-key"
+
+	everySecond = `
+collectors:
+  coinbase: { url: "wss://prices.example.com", product_ids: ["LTC-USD"] }
+  cve: { interval: 1s }
+  dshield: { interval: 1s }
+  gdelt: { interval: 1s }
+  ioda: { interval: 1s }
+  iss: { position_interval: 1s, tle_interval: 1s }
+  kev: { interval: 1s }
+  ransomware: { interval: 1s }
+  swpc: { fast_interval: 1s }
+  usgs: { interval: 1s }
+  wikipedia: { interval: 1s }
+`
+	strictAndInAHurry = `
+collectors:
+  cfradar: { interval: 1s, min_confidence: 8 }
+  cve: { epss_interval: 1s }
+  swpc: { fast_interval: 1s, slow_interval: 1s }
+`
 )
 
 type detour struct {
@@ -78,8 +121,10 @@ func (d detour) RoundTrip(req *http.Request) (*http.Response, error) {
 
 type providers struct {
 	*http.ServeMux
+	t       *testing.T
 	now     time.Time
 	renamed *strings.Replacer
+	asked   *notebook
 }
 
 func (p providers) send(w io.Writer, body string) {
@@ -95,6 +140,7 @@ func (p providers) answer(pattern, body string) {
 func (p providers) answerWithKey(pattern, header, key, body string) {
 	p.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(header) != key {
+			p.t.Errorf("%s is asked without its key", r.Host)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -110,18 +156,61 @@ func recording(t *testing.T, collector, file string) string {
 	return string(body)
 }
 
-func serveProviders(t *testing.T, now time.Time, renamedFields ...string) {
+type notebook struct {
+	mu    sync.Mutex
+	notes []string
+}
+
+func (n *notebook) add(note string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.notes = append(n.notes, note)
+}
+
+func (n *notebook) text() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return strings.Join(n.notes, "\n")
+}
+
+func (n *notebook) count(what string) int {
+	return strings.Count(n.text(), what)
+}
+
+func (p providers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.asked.add(r.Host + r.URL.RequestURI() + " " + r.Header.Get("apiKey"))
+	p.ServeMux.ServeHTTP(w, r)
+}
+
+func (p providers) serveSlack() (messages *notebook) {
+	messages = &notebook{}
+	p.HandleFunc("hooks.slack.com/",
+		func(_ http.ResponseWriter, r *http.Request) {
+			var message struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&message)
+			messages.add(message.Text)
+		})
+	return messages
+}
+
+func serveProviders(
+	t *testing.T,
+	now time.Time,
+	renamedFields ...string,
+) (slack, asked *notebook) {
 	t.Helper()
 	renames := []string{}
 	for _, field := range renamedFields {
 		renames = append(renames, field, "renamed-"+field)
 	}
 	p := providers{
-		http.NewServeMux(), now.UTC(), strings.NewReplacer(renames...),
+		http.NewServeMux(), t, now.UTC(), strings.NewReplacer(renames...),
+		&notebook{},
 	}
 	for pattern, body := range map[string]string{
-		"celestrak.org/NORAD/elements/gp.php": recording(
-			t, "iss", "tle.txt"),
+		"celestrak.org/NORAD/elements/gp.php": orbitAt(p.now),
 		"isc.sans.edu/api/dailysummary/": recording(
 			t, "dshield", "dailysummary.json"),
 		"isc.sans.edu/api/topports/": recording(
@@ -144,12 +233,99 @@ func serveProviders(t *testing.T, now time.Time, renamedFields ...string) {
 			"Authorization", "Bearer "+radarToken,
 			recording(t, "cfradar", file))
 	}
+	p.answer("api.telegram.org/", `{"ok":true,"result":true}`)
+	slack = p.serveSlack()
 
 	srv := httptest.NewServer(p)
 	t.Cleanup(srv.Close)
 	usual := http.DefaultTransport
 	http.DefaultTransport = detour{usual, srv.Listener.Addr().String()}
 	t.Cleanup(func() { http.DefaultTransport = usual })
+	return slack, p.asked
+}
+
+func alertAbout(
+	t *testing.T,
+	base string,
+	topics ...events.Topic,
+) (accessToken string) {
+	t.Helper()
+	const account = `{"email":"owner@example.com","name":"Owner",
+		"password":"correct horse"}`
+	post[any](t, base+"/v1/auth/register", "", account)
+	login, _ := post[auth.AuthResponse](
+		t, base+"/v1/auth/login", "", account)
+	accessToken = login.Tokens.AccessToken
+	post[any](t, base+"/v1/notifications/channels", accessToken, `{
+		"type":"slack","label":"mine",
+		"webhook_url":"https://hooks.slack.com/services/T0/B0/x"}`)
+	for _, topic := range topics {
+		post[any](t, base+"/v1/me/alerts", accessToken, fmt.Sprintf(
+			`{"name":"my %s rule","topic":%[1]q,"enabled":true}`, topic))
+	}
+	return accessToken
+}
+
+func requireAlertsFrom(
+	t require.TestingT,
+	slack *notebook,
+	sources map[events.Topic]string,
+) {
+	received := slack.text()
+	for topic, source := range sources {
+		require.Contains(t, received, fmt.Sprintf(
+			"[my %s rule] %s\n\nTopic: %[1]s\nFired: 2", topic, source))
+	}
+}
+
+func requireRequests(
+	t require.TestingT,
+	asked *notebook,
+	atLeast map[string]int,
+) {
+	for address, times := range atLeast {
+		require.GreaterOrEqual(t, asked.count(address), times, address)
+	}
+}
+
+func requireFirstRows(
+	t require.TestingT,
+	base string,
+	lists map[string]map[string]any,
+) {
+	for list, fields := range lists {
+		rows := load[[]map[string]any](t, base+"/v1/intel/"+list)
+		require.NotEmpty(t, rows, list)
+		require.Subset(t, rows[0], fields, list)
+	}
+}
+
+func requireAnAddressForTelegram(t *testing.T, base, accessToken string) {
+	t.Helper()
+	const proxy = publicURL + "/api"
+	bot, _ := post[notifications.RegisterTelegramResponse](t,
+		base+"/v1/notifications/telegram", accessToken,
+		`{"bot_token":"123456789:SECRET"}`)
+	require.True(t, bot.WebhookRegistered)
+	require.Contains(t, bot.WebhookURL, proxy+"/v1/")
+
+	status, answer := ask(t, http.MethodPost,
+		strings.Replace(bot.WebhookURL, proxy, base, 1), "", "{}")
+	require.Equal(t, http.StatusUnauthorized, status)
+	require.Empty(t, answer, "Telegram has a secret and no login")
+}
+
+func orbitAt(epoch time.Time) string {
+	line1 := "1 25544U 98067A   " + epoch.Format("06002") +
+		".00000000  .00006352  00000+0  11918-3 0  999"
+	const line2 = "2 25544  51.6324  72.1812 0006646 167.1757 192.9402 " +
+		"15.49996160601442"
+	checksum := strings.Count(line1, "-")
+	for digit := range 10 {
+		checksum += digit * strings.Count(line1, strconv.Itoa(digit))
+	}
+	return fmt.Sprintf("ISS (ZARYA)\r\n%s%d\r\n%s\r\n",
+		line1, checksum%10, line2)
 }
 
 func (p providers) serveScanSource() {
@@ -158,16 +334,18 @@ func (p providers) serveScanSource() {
 		scanner, p.now.Format(time.DateOnly)))
 	p.answer("isc.sans.edu/api/ip/"+scanner, `{"ip":{"ascountry":"HK"}}`)
 	p.answerWithKey("api.abuseipdb.com/api/v2/check", "Key", abuseKey,
-		`{"data":{"ipAddress":"`+scanner+`","countryCode":"RU"}}`)
+		`{"data":{"ipAddress":"`+scanner+`","countryCode":"RU",
+			"isp":"`+provider+`"}}`)
 	p.answerWithKey("api.greynoise.io/v3/community/"+scanner, "key", noiseKey,
-		`{"classification":"malicious","name":"unknown"}`)
+		`{"classification":"malicious","name":"`+provider+`"}`)
 }
 
 func (p providers) serveVulnerabilities() {
 	p.answer("services.nvd.nist.gov/rest/json/cves/2.0", fmt.Sprintf(
 		`{"format":"NVD_CVE","totalResults":1,"vulnerabilities":[{"cve":{
 			"id":"CVE-2026-0001","published":%[1]q,"lastModified":%[1]q,
-			"metrics":{}}}]}`,
+			"metrics":{"cvssMetricV31":[{"cvssData":{
+				"baseScore":9.8,"baseSeverity":"CRITICAL"}}]}}}]}`,
 		p.now.Format("2006-01-02T15:04:05.000")))
 	p.answer("api.first.org/data/v1/epss", fmt.Sprintf(
 		`{"status":"OK","data":[{"cve":"CVE-2026-0001","epss":"0.01",
@@ -177,7 +355,9 @@ func (p providers) serveVulnerabilities() {
 		"known_exploited_vulnerabilities.json"
 	p.answer(catalog, fmt.Sprintf(
 		`{"dateReleased":%q,"vulnerabilities":[{"cveID":"CVE-2026-0001",
-			"vendorProject":"Vendor","product":"Product","dateAdded":%q}]}`,
+			"vendorProject":"Vendor","product":"Product",
+			"vulnerabilityName":"Flaw","dueDate":"2027-01-21",
+			"knownRansomwareCampaignUse":"Known","dateAdded":%q}]}`,
 		p.now.Format(time.RFC3339), p.now.Format(time.DateOnly)))
 }
 
@@ -265,8 +445,9 @@ func (p providers) serveGDELT() {
 			defer archive.Close()
 			file, _ := archive.Create(
 				strings.TrimSuffix(r.PathValue("file"), ".zip"))
-			_, _ = io.WriteString(file, strings.Repeat("\t", 7)+"TERROR;"+
-				strings.Repeat("\t", 19)+"\n")
+			article := strings.Repeat("\t", 7) + "TERROR;" +
+				strings.Repeat("\t", 19) + "\n"
+			_, _ = io.WriteString(file, strings.Repeat(article, 50))
 		})
 }
 
@@ -275,20 +456,22 @@ func (p providers) serveCoinbase(snapshot string) {
 		regexp.MustCompile(`"timestamp": "[^"]+"`).ReplaceAllString(snapshot,
 			fmt.Sprintf(`"timestamp": %q`, p.now.Format(time.RFC3339Nano))))
 	ether := strings.ReplaceAll(bitcoin, "BTC-USD", "ETH-USD")
-	p.HandleFunc("advanced-trade-ws.coinbase.com/",
-		func(w http.ResponseWriter, r *http.Request) {
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			for _, price := range []string{bitcoin, ether} {
-				_ = conn.Write(
-					r.Context(), websocket.MessageText, []byte(price))
-			}
-			for err == nil {
-				_, _, err = conn.Read(r.Context())
-			}
-		})
+	exchange := func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		for _, price := range []string{bitcoin, ether} {
+			_ = conn.Write(r.Context(), websocket.MessageText, []byte(price))
+		}
+		for err == nil {
+			var subscription []byte
+			_, subscription, err = conn.Read(r.Context())
+			p.asked.add(string(subscription))
+		}
+	}
+	p.HandleFunc("advanced-trade-ws.coinbase.com/", exchange)
+	p.HandleFunc("prices.example.com/", exchange)
 }
 
 func load[T any](t require.TestingT, address string) T {
@@ -330,17 +513,50 @@ type lastEvents struct {
 	} `json:"scan_firehose"`
 }
 
+func storeADayWithoutNews(
+	t *testing.T,
+	databaseURL string,
+	now time.Time,
+) {
+	t.Helper()
+	db := testdb.Connect(t, databaseURL)
+	_, err := db.Exec(`
+		INSERT INTO kev_entries (cve_id, vendor, product, vulnerability_name,
+		                         date_added, ransomware_use, payload)
+		VALUES ('CVE-2025-0001', '', '', '', '2025-01-01', '', '{}')`)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		INSERT INTO gdelt_counts (file_time, articles, themes)
+		SELECT $1::timestamptz - n * interval '15 minutes', 50, '{"TERROR":0}'
+		  FROM generate_series(1, 96) AS n`,
+		now.UTC().Truncate(15*time.Minute))
+	require.NoError(t, err)
+}
+
 func TestRun_ShowsWhatTheProvidersSend(t *testing.T) {
 	const timeout, interval = 2 * time.Minute, 500 * time.Millisecond
-	setEnvironment(t)
-	serveProviders(t, time.Now())
+	databaseURL := setEnvironment(t)
+	t.Setenv("NOTIFICATION_ENCRYPTION_KEY",
+		base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("PUBLIC_URL", publicURL)
+	now := time.Now()
+	slack, asked := serveProviders(t, now)
 	var servers errgroup.Group
+
+	withoutFeeds := startServer(t, &servers, noCollectors)
+	requireAnAddressForTelegram(t, withoutFeeds,
+		alertAbout(t, withoutFeeds, events.AllTopics()...))
+	for request := range strings.Lines(asked.text()) {
+		require.Regexp(t, `^(api\.telegram\.org|hooks\.slack\.com)/`,
+			request, "a feed that is off asks nobody")
+	}
+	storeADayWithoutNews(t, databaseURL, now)
 
 	base := startServer(t, &servers, "")
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		require.Equal(c, []string{
-			"coinbase", "cve", "dshield", "gdelt", "ioda", "iss", "kev",
-			"ransomware", "swpc", "usgs", "wikipedia",
+			"coinbase", "cve", "dshield", "gdelt", "ioda", "iss", "iss_orbit",
+			"kev", "ransomware", "swpc", "usgs", "wikipedia",
 		}, working(c, base))
 		require.Equal(c, []string{"PY"}, outageCountries(c, base))
 		last := load[lastEvents](c, base+"/v1/snapshot")
@@ -349,40 +565,92 @@ func TestRun_ShowsWhatTheProvidersSend(t *testing.T) {
 			Rank: 1, Source: scanner, Reports: 9, Targets: 3, Country: "HK",
 		}}, last.Scan.Sources)
 	}, timeout, interval, "as installed")
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		requireFirstRows(c, base, map[string]map[string]any{
+			"cves": {
+				"CveID": "CVE-2026-0001", "InKEV": true,
+				"Severity": "CRITICAL", "CVSS": 9.8,
+				"EPSSScore": 0.01, "EPSSPercentile": 0.5,
+			},
+			"kev": {
+				"cveID": "CVE-2026-0001", "vendorProject": "Vendor",
+				"product": "Product", "vulnerabilityName": "Flaw",
+				"dueDate": "2027-01-21", "knownRansomwareCampaignUse": "Known",
+			},
+			"news":    {"slug": "Clint_Eastwood"},
+			"outages": {"locations": []any{"PY"}, "networksDownPct": 82.0},
+			"quakes":  {"id": "q1"},
+			"ransomware": {
+				"post_title": "victim", "group_name": "group", "country": "PY",
+			},
+		})
+		requireAlertsFrom(c, slack, map[events.Topic]string{
+			events.TopicCoinbasePrice:    coinbase.Name,
+			events.TopicCVENew:           cve.Name,
+			events.TopicEarthquake:       usgs.Name,
+			events.TopicGDELTSpike:       gdelt.Name,
+			events.TopicHeartbeat:        "heartbeat",
+			events.TopicInternetOutage:   ioda.Name,
+			events.TopicISSPosition:      iss.Name,
+			events.TopicKEVAdded:         kev.Name,
+			events.TopicRansomwareVictim: ransomware.Name,
+			events.TopicScanFirehose:     dshield.Name,
+			events.TopicSpaceWeather:     swpc.Name,
+			events.TopicWikipediaITN:     wikipedia.Name,
+		})
+	}, timeout, interval, "with a rule for every topic")
 
-	for name, value := range map[string]string{
-		"CF_RADAR_TOKEN":    radarToken,
-		"ABUSEIPDB_API_KEY": abuseKey,
-		"GREYNOISE_API_KEY": noiseKey,
-		"COINBASE_ENABLED":  "false",
-	} {
-		t.Setenv(name, value)
+	t.Setenv("COINBASE_ENABLED", "false")
+	t.Setenv("CF_RADAR_TOKEN", radarToken)
+	const scores, index = "api.first.org/", "noaa-planetary-k-index.json"
+	atLeast := map[string]int{
+		"bgp/hijacks/events?dateRange=1d&minConfidence=8": 2,
+		scores: asked.count(scores) + 5,
+		index:  asked.count(index) + 3,
 	}
+	base = startServer(t, &servers, strictAndInAHurry)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		require.Equal(c, []string{"IR", "DE"}, outageCountries(c, base))
+		require.Len(c, load[[]any](c, base+"/v1/intel/hijacks"), 2)
+		requireRequests(c, asked, atLeast)
+	}, timeout, interval, "with Radar alone")
+
+	t.Setenv("ABUSEIPDB_API_KEY", abuseKey)
+	t.Setenv("GREYNOISE_API_KEY", noiseKey)
 	base = startServer(t, &servers, "")
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		require.Equal(c, []string{
-			"cfradar", "cve", "dshield", "gdelt", "iss", "kev",
+			"cfradar", "cve", "dshield", "gdelt", "iss", "iss_orbit", "kev",
 			"ransomware", "swpc", "usgs", "wikipedia",
 		}, working(c, base))
 		require.Equal(c, []string{"IR", "DE"}, outageCountries(c, base))
-		require.Len(c, load[[]any](c, base+"/v1/intel/hijacks"), 2)
+		hijacks := load[[]cfradar.EnrichedHijack](c, base+"/v1/intel/hijacks")
+		require.Len(c, hijacks, 2)
+		for _, hijack := range hijacks {
+			require.NotNil(c, hijack.Enrichment)
+			require.Equal(c, provider, hijack.Enrichment.ISP)
+		}
 		last := load[lastEvents](c, base+"/v1/snapshot")
 		require.Empty(c, last.Prices)
 		require.Equal(c, []dshield.EnrichedSource{{
 			Rank: 1, Source: scanner, Reports: 9, Targets: 3, Country: "RU",
-			Classification: "malicious",
+			Classification: "malicious", Actor: provider,
 		}}, last.Scan.Sources)
+		requireAlertsFrom(c, slack, map[events.Topic]string{
+			events.TopicBGPHijack: cfradar.Name,
+		})
 	}, timeout, interval, "with every key and without prices")
 
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	require.NoError(t, servers.Wait())
 }
 
-func TestRun_AFeedThatRepeatsOldAnswersFails(t *testing.T) {
+func TestRun_AFeedThatRepeatsOldAnswersFailsAndIsAskedAgain(t *testing.T) {
 	setEnvironment(t)
-	serveProviders(t, time.Now().AddDate(0, 0, -40))
+	t.Setenv("NVD_API_KEY", nvdKey)
+	_, asked := serveProviders(t, time.Now().AddDate(0, 0, -40))
 	var servers errgroup.Group
-	base := startServer(t, &servers, "")
+	base := startServer(t, &servers, everySecond)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		names := map[state.CollectorState][]string{}
 		for _, s := range load[[]state.Status](c, base+"/v1/collectors") {
@@ -390,11 +658,28 @@ func TestRun_AFeedThatRepeatsOldAnswersFails(t *testing.T) {
 		}
 		require.Equal(c, map[state.CollectorState][]string{
 			state.StateDegraded: {
-				"coinbase", "cve", "dshield", "gdelt", "ioda", "iss", "kev",
-				"ransomware", "swpc", "usgs", "wikipedia",
+				"coinbase", "cve", "dshield", "gdelt", "ioda", "iss",
+				"iss_orbit", "kev", "ransomware", "swpc", "usgs", "wikipedia",
 			},
 		}, names)
 	}, 2*time.Minute, 500*time.Millisecond)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		requireRequests(c, asked, map[string]int{
+			"api.ioda.inetintel.cc.gatech.edu/":       2,
+			"api.wheretheiss.at/":                     10,
+			"celestrak.org/":                          2,
+			"gdeltv2/lastupdate.txt":                  2,
+			"earthquake.usgs.gov/":                    2,
+			"en.wikipedia.org/w/api.php?action=parse": 2,
+			"isc.sans.edu/api/topports/":              2,
+			"prices.example.com/":                     1,
+			`"product_ids":["LTC-USD"]`:               1,
+			"services.swpc.noaa.gov/json/goes/":       2,
+			" " + nvdKey:                              2,
+			"www.cisa.gov/":                           2,
+			"www.ransomware.live/":                    2,
+		})
+	}, 30*time.Second, 500*time.Millisecond, "every second")
 
 	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	require.NoError(t, servers.Wait())
@@ -403,8 +688,8 @@ func TestRun_AFeedThatRepeatsOldAnswersFails(t *testing.T) {
 func TestRun_AFeedWithoutANeededFieldFailsAndShowsNothing(t *testing.T) {
 	setEnvironment(t)
 	serveProviders(t, time.Now(),
-		"annotations", "cveID", `cve":`, "gkg.csv", "Kp", "latitude", "mag",
-		"prefixes", "price", "pubDate", "records", "text", "values")
+		"25544U", "annotations", "cveID", `cve":`, "gkg.csv", "Kp", "latitude",
+		"mag", "prefixes", "price", "pubDate", "records", "text", "values")
 	var servers errgroup.Group
 	for outages, token := range map[string]string{
 		ioda.Name:    "",
@@ -418,7 +703,7 @@ func TestRun_AFeedWithoutANeededFieldFailsAndShowsNothing(t *testing.T) {
 				names = append(names, s.Name)
 				require.Equal(c, state.StateDegraded, s.State, s.Name)
 			}
-			require.Len(c, names, 11)
+			require.Len(c, names, 12)
 			require.Contains(c, names, outages)
 		}, 2*time.Minute, 500*time.Millisecond)
 

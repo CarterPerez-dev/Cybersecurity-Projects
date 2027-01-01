@@ -4,16 +4,14 @@
 //
 // Zod schemas and types for all dashboard API responses
 //
-// Covers the overview stats block, timeline buckets, and top source IP
-// entries. Each schema has a companion type alias, and all but
-// severityCountSchema a runtime type guard. The query params of the
-// timeline and top sources endpoints have an interface each.
+// Covers the overview stats block, severity counts, timeline buckets, and top
+// source IP entries. Each schema has a companion type alias.
 //
 // Key exports:
 //   dashboardOverviewSchema, DashboardOverview - combined stats block
+//   severityCountSchema, SeverityCount - severity with event count
 //   timelineBucketSchema, TimelineBucket - per-bucket event count
 //   topSourceSchema, TopSource - source IP with event count
-//   TimelineParams, TopSourcesParams - query param interfaces
 //
 // Connects to:
 //   useDashboard.ts - consumes the response types
@@ -50,26 +48,3 @@ export type SeverityCount = z.infer<typeof severityCountSchema>
 export type DashboardOverview = z.infer<typeof dashboardOverviewSchema>
 export type TimelineBucket = z.infer<typeof timelineBucketSchema>
 export type TopSource = z.infer<typeof topSourceSchema>
-
-export interface TimelineParams {
-  hours?: number
-  bucket_minutes?: number
-}
-
-export interface TopSourcesParams {
-  limit?: number
-}
-
-export const isValidDashboardOverview = (
-  data: unknown
-): data is DashboardOverview => {
-  return dashboardOverviewSchema.safeParse(data).success
-}
-
-export const isValidTimelineBucket = (data: unknown): data is TimelineBucket => {
-  return timelineBucketSchema.safeParse(data).success
-}
-
-export const isValidTopSource = (data: unknown): data is TopSource => {
-  return topSourceSchema.safeParse(data).success
-}

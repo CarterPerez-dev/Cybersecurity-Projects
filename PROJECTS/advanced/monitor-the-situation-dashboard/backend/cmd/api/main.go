@@ -4,10 +4,13 @@ main.go
 
 Entry point of the backend, one process for the API and all feeds
 
-run applies the migrations, creates the JWT keys if there are none, and starts
-a goroutine for the event bus and for each enabled collector. Then it serves
-the API until SIGINT or SIGTERM. With -healthcheck the binary only asks a
-running server whether it is alive, and -create-admin makes somebody an admin.
+run applies the migrations, creates the JWT key if there is none, and starts a
+goroutine for the event bus and for each enabled collector. Then it serves the
+API until SIGINT or SIGTERM, or until one of them fails. A second signal ends
+the process at once. Every route that needs Postgres or Redis has a deadline,
+which a WebSocket must not have. With -healthcheck the binary only asks a
+running server whether it is alive, at the port of the configuration, and
+-create-admin makes somebody an admin.
 
 Connects to:
   config.go - Load() has the settings and picks IODA or Radar for the outages
@@ -15,6 +18,7 @@ Connects to:
   bus.go - takes the events to the snapshot, the browsers and the alert engine
   abuseipdb, greynoise, isc - look up addresses for cfradar and dshield
   server.go - serves the routes until the process has to stop
+  stages.go - stops the goroutines one after the other
   create_admin.go - has the command behind -create-admin
 */
 
@@ -24,16 +28,14 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/admin"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/alerts"
@@ -73,7 +75,8 @@ import (
 )
 
 const (
-	drainDelay = 5 * time.Second
+	drainDelay         = 5 * time.Second
+	healthcheckTimeout = 3 * time.Second
 )
 
 type abuseipdbEnricher struct {
@@ -85,7 +88,7 @@ func (a abuseipdbEnricher) Lookup(
 	ip string,
 ) (cfradar.Enrichment, error) {
 	v, err := a.abuse.Lookup(ctx, ip)
-	if err != nil {
+	if err != nil && !errors.Is(err, abuseipdb.ErrUnknownIP) {
 		return cfradar.Enrichment{}, err
 	}
 	return cfradar.Enrichment{
@@ -143,14 +146,13 @@ func main() {
 	)
 	flag.Parse()
 
-	if *healthcheck {
-		os.Exit(runHealthcheck())
-	}
-
 	var err error
-	if *adminEmail != "" {
+	switch {
+	case *healthcheck:
+		err = checkHealth(*configPath)
+	case *adminEmail != "":
 		err = createAdmin(*configPath, *adminEmail)
-	} else {
+	default:
 		err = run(*configPath)
 	}
 	if err != nil {
@@ -159,26 +161,26 @@ func main() {
 	}
 }
 
-func runHealthcheck() int {
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:8080/healthz")
+func checkHealth(configPath string) error {
+	server, err := config.LoadServer(configPath)
 	if err != nil {
-		return 1
+		return err
+	}
+	client := &http.Client{Timeout: healthcheckTimeout}
+	resp, err := client.Get("http://" + server.LocalAddress() + "/healthz")
+	if err != nil {
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return 1
+		return fmt.Errorf("health check: status %d", resp.StatusCode)
 	}
-	return 0
+	return nil
 }
 
 //nolint:funlen // bootstrap code is inherently verbose
 func run(configPath string) error {
-	ctx, stop := signal.NotifyContext(
-		context.Background(),
-		syscall.SIGINT,
-		syscall.SIGTERM,
-	)
+	ctx, stop := untilSignalled()
 	defer stop()
 
 	cfg, err := config.Load(configPath)
@@ -233,7 +235,7 @@ func run(configPath string) error {
 		"pool_size", cfg.Redis.PoolSize,
 	)
 
-	if keyErr := ensureJWTKeys(cfg.JWT, logger); keyErr != nil {
+	if keyErr := ensureJWTKey(cfg.JWT.PrivateKeyPath, logger); keyErr != nil {
 		return keyErr
 	}
 
@@ -255,7 +257,6 @@ func run(configPath string) error {
 		Repo:         authRepo,
 		JWT:          jwtManager,
 		UserProvider: userSvc,
-		Redis:        redis.Client,
 	})
 	authVerifier := auth.NewVerifier(jwtManager, authSvc, userSvc)
 	authHandler := auth.NewHandlerWithConfig(auth.HandlerConfig{
@@ -357,40 +358,31 @@ func run(configPath string) error {
 		pollIntervals(cfg.Collectors),
 	)
 
-	collectorGroup, collectorCtx := errgroup.WithContext(ctx)
-	collectorGroup.Go(func() error { return eventBus.Run(collectorCtx) })
-	collectorGroup.Go(func() error { return snapPersister.Run(collectorCtx) })
-	collectorGroup.Go(func() error { return beat.Run(collectorCtx) })
-	collectorGroup.Go(
-		func() error { return retention.Run(collectorCtx, db.DB, logger) },
-	)
-
+	var alertsEngine *alerts.Engine
 	if notifSvc != nil {
 		notifBridge := notifications.NewBridge(
 			notifSvc,
 			logger.With("service", "alerts"),
 		)
-		alertsEngine := alerts.NewEngine(alerts.EngineConfig{
+		alertsEngine = alerts.NewEngine(alerts.EngineConfig{
 			Repo:      alertsRepo,
 			Notifier:  notifBridge,
 			Loader:    notifBridge,
 			Cooldowns: alerts.NewRedisCooldown(redis.Client),
 			Logger:    logger.With("component", "alerts.engine"),
 		})
-		dispatcher := alerts.NewDispatcher(
-			eventBus.Subscribe(),
-			alertsEngine,
-			logger.With("component", "alerts.dispatcher"),
-		)
-		collectorGroup.Go(
-			func() error { return alertsEngine.RefreshLoop(collectorCtx) },
-		)
-		collectorGroup.Go(func() error { return dispatcher.Run(collectorCtx) })
 	} else {
 		logger.Info(
 			"alerts engine disabled (notifications module not configured)",
 		)
 	}
+
+	background := newPipeline(eventBus, snapPersister, alertsEngine)
+	collectors := background.collectors
+	collectors.run(beat.Run)
+	collectors.run(func(ctx context.Context) error {
+		return retention.Run(ctx, db.DB, logger)
+	})
 
 	var abuse *abuseipdb.Cached
 	if cfg.Collectors.AbuseIPDB.Enabled &&
@@ -432,7 +424,7 @@ func run(configPath string) error {
 			},
 			Logger: logger.With("collector", "dshield"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	outages := outage.NewTracker(outage.TrackerConfig{
@@ -450,7 +442,7 @@ func run(configPath string) error {
 			State:    collectorState,
 			Logger:   logger.With("collector", "ioda"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.CFRadar.Enabled {
@@ -473,7 +465,7 @@ func run(configPath string) error {
 			Enricher: enricher,
 			Logger:   logger.With("collector", "cfradar"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.CVE.Enabled {
@@ -489,7 +481,7 @@ func run(configPath string) error {
 			State:   collectorState,
 			Logger:  logger.With("collector", "cve"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.KEV.Enabled {
@@ -501,7 +493,7 @@ func run(configPath string) error {
 			State:    collectorState,
 			Logger:   logger.With("collector", "kev"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.Ransomware.Enabled {
@@ -514,7 +506,7 @@ func run(configPath string) error {
 			State:    collectorState,
 			Logger:   logger.With("collector", "ransomware"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.Coinbase.Enabled {
@@ -527,7 +519,7 @@ func run(configPath string) error {
 			Throttle:   cfg.Collectors.Coinbase.Throttle,
 			Logger:     logger.With("collector", "coinbase"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	} else if err := snapStore.Forget(
 		ctx, events.TopicCoinbasePrice,
 	); err != nil {
@@ -543,7 +535,7 @@ func run(configPath string) error {
 			State:    collectorState,
 			Logger:   logger.With("collector", "usgs"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.SWPC.Enabled {
@@ -555,7 +547,7 @@ func run(configPath string) error {
 			State:        collectorState,
 			Logger:       logger.With("collector", "swpc"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.Wikipedia.Enabled {
@@ -567,7 +559,7 @@ func run(configPath string) error {
 			State:    collectorState,
 			Logger:   logger.With("collector", "wikipedia"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.GDELT.Enabled {
@@ -579,7 +571,7 @@ func run(configPath string) error {
 			State:    collectorState,
 			Logger:   logger.With("collector", "gdelt"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	if cfg.Collectors.ISS.Enabled {
@@ -592,7 +584,7 @@ func run(configPath string) error {
 			State:            collectorState,
 			Logger:           logger.With("collector", "iss"),
 		})
-		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+		collectors.run(coll.Run)
 	}
 
 	logger.Info("collectors started",
@@ -618,22 +610,7 @@ func run(configPath string) error {
 	})
 
 	router := srv.Router()
-
-	router.Use(middleware.RequestID)
-	router.Use(middleware.Logger(logger))
-	router.Use(
-		middleware.NewRateLimiter(redis.Client, middleware.RateLimitConfig{
-			Limit: middleware.PerWindow(
-				cfg.RateLimit.Requests,
-				cfg.RateLimit.Burst,
-				cfg.RateLimit.Window,
-			),
-			KeyFunc:  middleware.KeyByClientIP(cfg.Server.TrustedProxyHops),
-			FailOpen: true,
-		}).Handler,
-	)
-	router.Use(middleware.SecurityHeaders(cfg.IsProduction()))
-	router.Use(middleware.CORS(cfg.CORS))
+	useMiddleware(router, cfg, redis, logger)
 
 	healthHandler.RegisterRoutes(router)
 
@@ -645,55 +622,37 @@ func run(configPath string) error {
 	router.Route("/v1", func(r chi.Router) {
 		r.Get("/healthz", healthHandler.Liveness)
 		r.Get("/readyz", healthHandler.Readiness)
-
-		r.Get("/snapshot", snapHandler.ServeHTTP)
 		r.Get("/ws", wsHandler.ServeHTTP)
 
-		intelHandler.RegisterRoutes(r)
-		stateHandler.RegisterRoutes(r)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Deadline(cfg.Server.RequestTimeout))
 
-		authHandler.RegisterRoutes(r, authenticator)
+			r.Get("/snapshot", snapHandler.ServeHTTP)
+			intelHandler.RegisterRoutes(r)
+			stateHandler.RegisterRoutes(r)
 
-		userHandler.RegisterRoutes(r, authenticator)
-		userHandler.RegisterAdminRoutes(r, authenticator, adminOnly)
-		adminHandler.RegisterRoutes(r, authenticator, adminOnly)
+			authHandler.RegisterRoutes(r, authenticator)
 
-		notifHandler.RegisterRoutes(r, authenticator)
-		alertsHandler.RegisterRoutes(r, authenticator)
+			userHandler.RegisterRoutes(r, authenticator)
+			userHandler.RegisterAdminRoutes(r, authenticator, adminOnly)
+			adminHandler.RegisterRoutes(r, authenticator, adminOnly)
+
+			notifHandler.RegisterRoutes(r, authenticator)
+			alertsHandler.RegisterRoutes(r, authenticator)
+		})
 	})
 
-	errChan := make(chan error, 1)
-	go func() {
-		errChan <- srv.Start()
-	}()
-
-	select {
-	case err := <-errChan:
-		return err
-	case <-ctx.Done():
-		logger.Info("shutdown signal received")
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(
-		context.Background(),
-		cfg.Server.ShutdownTimeout+drainDelay+5*time.Second,
+	failure := serveUntilStopped(
+		ctx,
+		srv,
+		drainDelay+cfg.Server.ShutdownTimeout,
+		background.inOrder()...,
 	)
-	defer cancel()
-
-	if err := srv.Shutdown(shutdownCtx, drainDelay); err != nil {
-		logger.Error("server shutdown error", "error", err)
-	}
 
 	if telemetry != nil {
-		if err := telemetry.Shutdown(shutdownCtx); err != nil {
+		if err := telemetry.Shutdown(context.Background()); err != nil {
 			logger.Error("telemetry shutdown error", "error", err)
 		}
-	}
-
-	if err := collectorGroup.Wait(); err != nil &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded) {
-		logger.Error("collector group exit", "error", err)
 	}
 
 	if err := redis.Close(); err != nil {
@@ -705,32 +664,42 @@ func run(configPath string) error {
 	}
 
 	logger.Info("application stopped")
-	return nil
+	return failure
 }
 
-func ensureJWTKeys(cfg config.JWTConfig, logger *slog.Logger) error {
-	if _, err := os.Stat(cfg.PrivateKeyPath); err == nil {
+func useMiddleware(
+	router chi.Router,
+	cfg *config.Config,
+	redis *core.Redis,
+	logger *slog.Logger,
+) {
+	router.Use(middleware.RequestID)
+	router.Use(middleware.Logger(logger))
+	router.Use(
+		middleware.NewRateLimiter(redis.Client, middleware.RateLimitConfig{
+			Limit: middleware.PerWindow(
+				cfg.RateLimit.Requests,
+				cfg.RateLimit.Burst,
+				cfg.RateLimit.Window,
+			),
+			KeyFunc: middleware.KeyByClientIP(cfg.Server.TrustedProxyHops),
+		}).Handler,
+	)
+	router.Use(middleware.SecurityHeaders(cfg.IsProduction()))
+	router.Use(middleware.CORS(cfg.CORS))
+}
+
+func ensureJWTKey(path string, logger *slog.Logger) error {
+	if _, err := os.Stat(path); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-
-	if dir := filepath.Dir(cfg.PrivateKeyPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
 	}
-	if dir := filepath.Dir(cfg.PublicKeyPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-	}
-
-	logger.Warn("JWT keys missing, generating",
-		"private", cfg.PrivateKeyPath,
-		"public", cfg.PublicKeyPath,
-	)
-	return auth.GenerateKeyPair(cfg.PrivateKeyPath, cfg.PublicKeyPath)
+	logger.Warn("JWT key missing, generating", "path", path)
+	return auth.GeneratePrivateKey(path)
 }
 
 func pollIntervals(cfg config.CollectorsConfig) map[string]time.Duration {
@@ -752,6 +721,7 @@ func pollIntervals(cfg config.CollectorsConfig) map[string]time.Duration {
 		{wikipedia.Name, cfg.Wikipedia.Enabled, cfg.Wikipedia.Interval},
 		{gdelt.Name, cfg.GDELT.Enabled, cfg.GDELT.Interval},
 		{iss.Name, cfg.ISS.Enabled, cfg.ISS.PositionInterval},
+		{iss.OrbitName, cfg.ISS.Enabled, cfg.ISS.TLEInterval},
 	} {
 		if collector.enabled {
 			intervals[collector.name] = collector.interval

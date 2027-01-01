@@ -6,17 +6,21 @@ Unit tests for all encoder and decoder functions in encoders.py
 
 Tests each format with known-good inputs, full roundtrips, whitespace
 tolerance in decoders, missing padding, binary and unicode data, and,
-except for URL, invalid input rejection. Also covers the ENCODER_REGISTRY
-dispatch via encode() and decode(), and the try_decode() safe wrapper.
+except for URL, invalid input rejection. No text is invalid as URL, so
+there the tests fix what becomes of a percent sign that starts no sequence.
+Also covers the ENCODER_REGISTRY dispatch via encode() and decode(), and
+the try_decode() safe wrapper.
 
 Tests:
   TestBase64 - encode, decode, roundtrip, whitespace, binary, unicode, invalid input
   TestBase64Url - URL-safe character guarantees, roundtrip, missing padding, whitespace,
                   invalid input
   TestBase32 - encode, decode, lowercase tolerance, padding, missing padding, invalid input
-  TestHex - encode, decode, colon/space/dash separator variants, invalid input
-  TestUrl - percent-encoding, form-encoding (plus signs), roundtrip, binary data
-  TestRegistryDispatch - parametrized roundtrip for all formats, try_decode
+  TestHex - encode, decode, colon/space/dash separator variants, wrapped lines, invalid
+            input, bytes that a separator splits
+  TestUrl - percent-encoding, form-encoding (plus signs), roundtrip, binary data, other
+            percent signs
+  TestRegistryDispatch - parametrized roundtrip for all formats, leftover bits, try_decode
 
 Connects to:
   encoders.py - all functions under test
@@ -93,12 +97,13 @@ class TestBase64:
         encoded = "SGVs\nbG8g\nV29y\nbGQ="
         assert decode_base64(encoded) == b"Hello World"
 
-    def test_decode_invalid_raises(self) -> None:
+    @pytest.mark.parametrize("text", ["!!!invalid!!!", "Zg", "Zg=", "Zg===", "Zg==Zg"])
+    def test_decode_invalid_raises(self, text: str) -> None:
         """
-        Checks that decoding garbage characters raises an exception
+        Checks that garbage characters and any padding but the right one raise an exception
         """
         with pytest.raises((ValueError, binascii.Error)):
-            decode_base64("!!!invalid!!!")
+            decode_base64(text)
 
     def test_encode_unicode(self) -> None:
         """
@@ -147,15 +152,20 @@ class TestBase64Url:
 
     @pytest.mark.parametrize(
         "text",
-        ["SGVsbG8=V29ybGQ=",
-         "SGVs*bG8=",
-         "!!!!",
-         "ab+c",
-         "ab/c"],
+        [
+            "SGVsbG8=V29ybGQ=",
+            "SGVs*bG8=",
+            "!!!!",
+            "ab+c",
+            "ab/c",
+            "Z",
+            "Zg=",
+            "Zg===",
+        ],
     )
     def test_decode_invalid_raises(self, text: str) -> None:
         """
-        Checks that anything outside the URL-safe alphabet is an error, not skipped
+        Checks that text outside the URL-safe alphabet and incomplete padding are errors
         """
         with pytest.raises(ValueError):
             decode_base64url(text)
@@ -206,10 +216,19 @@ class TestBase32:
         with pytest.raises(ValueError):
             decode_base32("JBSWY3DPE")
 
-    @pytest.mark.parametrize("text", ["JBSWY3D1", "JBSW*3DP", "JB\u017fWY3DP"])
+    @pytest.mark.parametrize(
+        "text",
+        ["JBSWY3D1",
+         "JBSW*3DP",
+         "JB\u017fWY3DP",
+         "MY=",
+         "MY=====",
+         "MY======="],
+    )
     def test_decode_invalid_raises(self, text: str) -> None:
         """
-        Checks that anything outside the alphabet is an error, even if its capital is inside
+        Checks that text outside the alphabet and incomplete padding are errors, even if the
+        capital of a letter is in the alphabet
         """
         with pytest.raises(ValueError):
             decode_base32(text)
@@ -257,13 +276,23 @@ class TestHex:
         Checks that hex wrapped into lines decodes correctly, even in the middle of a byte
         """
         assert decode_hex("cafeb\r\nabe\n") == b"\xca\xfe\xba\xbe"
+        assert decode_hex("cafeb\n    abe") == b"\xca\xfe\xba\xbe"
+        assert decode_hex("ca:fe:\n    ba:be") == b"\xca\xfe\xba\xbe"
 
-    @pytest.mark.parametrize("text", ["caf", "cafg", "ca,fe"])
+    @pytest.mark.parametrize("text", ["caf", "cafg", "ca,fe", "ca:f"])
     def test_decode_invalid_raises(self, text: str) -> None:
         """
         Checks that half a byte and anything that is not hex are errors
         """
         with pytest.raises(ValueError):
+            decode_hex(text)
+
+    @pytest.mark.parametrize("text", ["0:1b:21:a:b:c", "bad dad", "c-a", "c\u00a0a"])
+    def test_decode_split_byte_raises(self, text: str) -> None:
+        """
+        Checks that digits on both sides of a separator are not joined into one byte
+        """
+        with pytest.raises(ValueError, match = "every byte needs two digits"):
             decode_hex(text)
 
     def test_decode_uppercase(self) -> None:
@@ -328,6 +357,21 @@ class TestUrl:
         decoded = decode_url("..%c0%af..%c0%afetc/passwd")
         assert decoded == b"..\xc0\xaf..\xc0\xafetc/passwd"
 
+    @pytest.mark.parametrize("text", ["100% %zz", "%", "a%4", "%u0041"])
+    def test_decode_keeps_other_percent_signs(self, text: str) -> None:
+        """
+        Checks that a % that two hex digits do not follow is a percent sign and no error
+        """
+        assert decode_url(text) == text.encode("utf-8")
+        assert decode_url(text, form = True) == text.encode("utf-8")
+
+    @pytest.mark.parametrize("text", ["%255c", "%%35c", "%%35%63", "%25%35%63"])
+    def test_decode_double_encoded_backslash(self, text: str) -> None:
+        """
+        Checks that each way to hide %5c from a filter that decodes once comes out as %5c
+        """
+        assert decode_url(text) == b"%5c"
+
     def test_form_decode_keeps_escaped_plus(self) -> None:
         """
         Checks that form decoding tells an escaped plus sign from an encoded space
@@ -348,6 +392,29 @@ class TestRegistryDispatch:
         encoded = encode(original, fmt)
         decoded = decode(encoded, fmt)
         assert decoded == original
+
+    @pytest.mark.parametrize(
+        ("text",
+         "fmt"),
+        [
+            ("Zh==",
+             EncodingFormat.BASE64),
+            ("Zh==",
+             EncodingFormat.BASE64URL),
+            ("Zh",
+             EncodingFormat.BASE64URL),
+            ("MZ======",
+             EncodingFormat.BASE32),
+            ("MZ",
+             EncodingFormat.BASE32),
+        ],
+    )
+    def test_leftover_bits_are_ignored(self, text: str, fmt: EncodingFormat) -> None:
+        """
+        Checks that no format rejects bits after the last byte that an encoder sets to zero
+        """
+        assert encode(b"f", fmt) != text
+        assert decode(text, fmt) == b"f"
 
     def test_try_decode_valid(self) -> None:
         """

@@ -13,6 +13,7 @@
 //   A browser without a network still loads a challenge and sends an answer
 //   "Challenge not found" is shown after a 404, and never for an outage
 //   Disassembly, Graph, and Sections say why they have nothing to show
+//   A page that breaks says so in its place, and can be loaded again
 //
 // Connects to:
 //   App.tsx, routers.tsx - the app under test, and the way to open a page
@@ -164,6 +165,38 @@ describe('a browser without a network', () => {
     await shows(`Title of ${FIRST}`)
     await submit('1337')
     await shows(SOURCE_OF_FIRST)
+  })
+})
+
+describe('a page that breaks', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('says so in its place and leaves the other pages alone', async () => {
+    replies['/challenges'] = ok('no list at all')
+    await queryClient.resetQueries()
+    await shows('Something went wrong')
+    expect(page()).toContain('reverse-engineering lab')
+    await open(FIRST)
+    await shows(`Title of ${FIRST}`)
+    expect(page()).not.toContain('Something went wrong')
+  })
+
+  it('can be loaded again, also when the browser remembers a failed file', async () => {
+    const reload = vi.fn()
+    replies['/challenges'] = ok('no list at all')
+    await queryClient.resetQueries()
+    await shows('Something went wrong')
+    vi.stubGlobal('location', { ...window.location, reload })
+
+    await click('Load again')
+    expect(reload).toHaveBeenCalledOnce()
   })
 })
 

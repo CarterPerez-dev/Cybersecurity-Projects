@@ -6,7 +6,7 @@ Tests for the stored KEV catalog, with a Postgres in a container
 
 Tests:
   The first catalog adds nothing, a later one returns only the new IDs
-  An entry that has changed replaces the stored one
+  An entry that has changed replaces the stored one, with every field
   Nothing of a catalog is stored if the table refuses one of its entries
 
 Connects to:
@@ -19,6 +19,7 @@ package kev_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,17 +29,18 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-func entry(id, vendor string) kev.Row {
-	due := time.Date(2026, 4, 22, 0, 0, 0, 0, time.UTC)
+func entry(id string, version int) kev.Row {
+	added := time.Date(2026, 4, version, 0, 0, 0, 0, time.UTC)
+	due := added.AddDate(0, 0, 21)
 	return kev.Row{
 		CveID:             id,
-		Vendor:            vendor,
-		Product:           "product",
-		VulnerabilityName: "name",
-		DateAdded:         time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+		Vendor:            fmt.Sprintf("vendor %d", version),
+		Product:           fmt.Sprintf("product %d", version),
+		VulnerabilityName: fmt.Sprintf("name %d", version),
+		DateAdded:         added,
 		DueDate:           &due,
-		RansomwareUse:     "Unknown",
-		Payload:           json.RawMessage(`{"vendor": "` + vendor + `"}`),
+		RansomwareUse:     fmt.Sprintf("use %d", version),
+		Payload:           fmt.Appendf(nil, `{"version": %d}`, version),
 	}
 }
 
@@ -59,23 +61,21 @@ func TestRepo_StoreAddsUpdatesAndReturnsAdditions(t *testing.T) {
 	ctx := context.Background()
 
 	added, err := repo.Store(ctx,
-		[]kev.Row{entry("CVE-1", "v1"), entry("CVE-2", "v1")})
+		[]kev.Row{entry("CVE-1", 1), entry("CVE-2", 1)})
 	require.NoError(t, err)
 	require.Empty(t, added)
 	require.Equal(t,
-		[]kev.Row{entry("CVE-2", "v1"), entry("CVE-1", "v1")},
+		[]kev.Row{entry("CVE-2", 1), entry("CVE-1", 1)},
 		storedRows(t, repo))
 
 	added, err = repo.Store(ctx, []kev.Row{
-		entry("CVE-3", "v1"), entry("CVE-3", "v1"),
-		entry("CVE-2", "v2"), entry("CVE-1", "v1"),
+		entry("CVE-3", 1), entry("CVE-3", 1),
+		entry("CVE-2", 2), entry("CVE-1", 1),
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"CVE-3"}, added)
 	require.Equal(t,
-		[]kev.Row{
-			entry("CVE-3", "v1"), entry("CVE-2", "v2"), entry("CVE-1", "v1"),
-		},
+		[]kev.Row{entry("CVE-2", 2), entry("CVE-3", 1), entry("CVE-1", 1)},
 		storedRows(t, repo))
 }
 
@@ -83,9 +83,9 @@ func TestRepo_StoresAllOfACatalogOrNothing(t *testing.T) {
 	repo := kev.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
-	broken := entry("CVE-2", "v1")
+	broken := entry("CVE-2", 1)
 	broken.Payload = json.RawMessage(`null`)
-	_, err := repo.Store(ctx, []kev.Row{entry("CVE-1", "v1"), broken})
+	_, err := repo.Store(ctx, []kev.Row{entry("CVE-1", 1), broken})
 	require.Error(t, err)
 	require.Empty(t, storedRows(t, repo))
 }

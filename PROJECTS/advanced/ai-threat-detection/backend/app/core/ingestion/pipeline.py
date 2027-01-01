@@ -15,7 +15,9 @@ versions on ScoredRequest. The rule score is a floor: the models can raise it, n
 lower it, so a matched payload alerts whatever the models say, and also when they fail.
 Stage 4 (_dispatch_worker): forwards ScoredRequests via the on_result callback. Stages
 are connected by sized asyncio.Queues with poison-pill shutdown propagation.
-EnrichedRequest and ScoredRequest dataclasses carry data between stages
+EnrichedRequest and ScoredRequest dataclasses carry data between stages. A ScoredRequest
+has the ID and the time of detection that its threat event gets, so it stays one event
+however often somebody tries to store it, and keeps that time however late this works
 
 A dependency that fails costs what it contributes, and not the request. Without GeoIP
 the location is unknown. Without Redis the windowed features describe the request alone,
@@ -40,7 +42,8 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import redis.asyncio as aioredis
@@ -100,6 +103,8 @@ class ScoredRequest:
     detection_mode: str = "rules"
     ml_scores: dict[str, float] | None = None
     model_version: str | None = None
+    event_id: uuid.UUID = field(default_factory = uuid.uuid4)
+    detected_at: datetime = field(default_factory = lambda: datetime.now(UTC))
 
 
 class Pipeline:

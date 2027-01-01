@@ -5,8 +5,8 @@
 // Routes of the dashboard
 //
 // The code of a page is only loaded when somebody opens it, and React Router
-// renders what the file exports as Component. If the code cannot be loaded, it
-// shows an error page of its own. The scope and the intel page are inside the
+// renders what the file exports as Component. A page that breaks or cannot be
+// loaded leaves the others alone. The scope and the intel page are inside the
 // shell. The landing page is not, and it also answers every unknown path.
 //
 // Key exports:
@@ -21,10 +21,16 @@
 
 import { createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { ROUTES } from '@/config'
-import { Shell } from './shell'
+import { PageError, PageLoading, Shell } from './shell'
+
+const PAGE: RouteObject = {
+  hydrateFallbackElement: <PageLoading />,
+  errorElement: <PageError />,
+}
 
 const routes: RouteObject[] = [
   {
+    ...PAGE,
     path: ROUTES.HOME,
     lazy: () => import('@/pages/landing'),
   },
@@ -32,16 +38,19 @@ const routes: RouteObject[] = [
     element: <Shell />,
     children: [
       {
+        ...PAGE,
         path: ROUTES.SCOPE,
         lazy: () => import('@/pages/scope'),
       },
       {
+        ...PAGE,
         path: ROUTES.INTEL,
         lazy: () => import('@/pages/intel'),
       },
     ],
   },
   {
+    ...PAGE,
     path: '*',
     lazy: () => import('@/pages/landing'),
   },

@@ -9,7 +9,12 @@ A tuning setting is only of use if .env.example documents it,
 both compose files pass it to the backend, and some code reads
 it. The checks also cover the credentials that two containers
 have to share: the Redis password, and the API key that the
-dashboard's proxy adds for the browser. Ports may only be
+dashboard's proxy adds for the browser. The proxy may only
+answer to names it knows, or a site could borrow that key by
+pointing its own name to this machine. The backend has to give
+a database up before the healthcheck, the dashboard, and the
+proxy give the backend up, and has time to finish its work when
+it is stopped. Ports may only be
 published on loopback, the production stack may not depend on
 networks or volumes of another one, nor on a MaxMind account,
 and recipes may only call what their container or
@@ -25,12 +30,16 @@ inside the backend image, which does not contain them
 
 Connects to:
   app/config                 - Settings
+  core/database              - how long a request and a check
+                                may take
   core/enrichment/geoip      - MAXMIND_ASN_FILENAME
   compose.yml                - production stack
   dev.compose.yml            - development stack
   infra/docker/entrypoint.sh - first-start training
   infra/nginx/vigil.conf     - dashboard proxy
   frontend/src/config.ts     - DASHBOARD_HEADERS
+  frontend/src/core/api/
+    api.config.ts            - how long the dashboard waits
   justfile                   - recipes, and what they start
 """
 
@@ -52,6 +61,7 @@ import yaml
 from sqlalchemy import make_url
 
 from app.config import Settings
+from app.core.database import DATABASE_CHECK_SECONDS, DATABASE_REQUEST_SECONDS
 from app.core.enrichment.geoip import MAXMIND_ASN_FILENAME
 
 
@@ -63,6 +73,8 @@ ALL_COMPOSE_FILES = [*COMPOSE_FILES, "dev-log/compose.yml"]
 TUNING_HEADING = "# Pipeline Tuning"
 SECRETS = ["API_KEY", "POSTGRES_PASSWORD", "REDIS_PASSWORD"]
 MAXMIND_DIRECTORY = "/usr/share/GeoIP"
+CLOSING_SECONDS = 2.0
+SECONDS_FOR_A_FULL_QUEUE = 60
 HOSTILE_ARGUMENT = "two words; touch pwned; $(touch pwned) \"'"
 
 pytestmark = pytest.mark.skipif(
@@ -190,24 +202,183 @@ def test_tuning_settings_reach_the_backend(compose_file: str) -> None:
         assert environment[variable] == f"${{{variable}:-{value}}}"
 
 
+@pytest.mark.parametrize("variable", ["LOG_LEVEL", "ALLOWED_ORIGINS"])
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
-def test_log_level_reaches_the_backend(compose_file: str) -> None:
+def test_optional_setting_reaches_the_backend(
+    compose_file: str,
+    variable: str,
+) -> None:
     """
-    LOG_LEVEL from .env applies in both stacks
+    A value from .env applies in both stacks, and the default of config.py
+    without one
     """
     environment = _services(compose_file)["backend"]["environment"]
+    default = Settings.model_fields[variable.lower()].default
 
-    assert environment["LOG_LEVEL"] == "${LOG_LEVEL:-INFO}"
+    assert environment[variable] == f"${{{variable}:-{default}}}"
+    assert _env_example()[variable] == default
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
 def test_backend_is_healthy_only_when_it_is_ready(compose_file: str) -> None:
     """
-    The healthcheck asks /ready, which fails without Redis or the database
+    The healthcheck asks /ready, which fails without Redis or the database. It
+    keeps the answer, so docker inspect can say which of them is missing, and
+    waits for it longer than the backend waits for the database
     """
-    check = " ".join(_services(compose_file)["backend"]["healthcheck"]["test"])
+    healthcheck = _services(compose_file)["backend"]["healthcheck"]
+    patience = float(healthcheck["timeout"].removesuffix("s"))
 
-    assert "/ready" in check
+    assert healthcheck["test"][-1].endswith("/ready")
+    assert "--fail-with-body" in healthcheck["test"]
+    assert patience > DATABASE_CHECK_SECONDS + CLOSING_SECONDS
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_backend_has_time_to_finish(compose_file: str) -> None:
+    """
+    It works off the lines in its queues when it is stopped, and stores the
+    attacks among them. Docker kills it after ten seconds if nothing is set,
+    which is too soon during a flood
+    """
+    patience = _services(compose_file)["backend"]["stop_grace_period"]
+
+    assert float(patience.removesuffix("s")) >= SECONDS_FOR_A_FULL_QUEUE
+
+
+def test_image_has_the_healthcheck_of_the_stack() -> None:
+    """
+    It applies wherever the image runs without the compose file
+    """
+    image = (PROJECT / "infra/docker/fastapi.prod.dockerfile").read_text()
+    [_, *command] = _services("compose.yml")["backend"]["healthcheck"]["test"]
+
+    assert f"CMD {' '.join(command)} || exit 1\n" in image
+
+
+def test_every_deadline_ends_before_the_caller_gives_up() -> None:
+    """
+    Otherwise the caller would get an error of the proxy, or none at all, and
+    not the reason. The driver takes a moment to say goodbye to a server that
+    does not answer
+    """
+    proxy = (PROJECT / "infra/nginx/vigil.conf").read_text()
+    client = (PROJECT / "frontend/src/core/api/api.config.ts").read_text()
+    api = proxy[proxy.index("location /api/"):]
+    nginx_seconds = re.search(r"proxy_read_timeout (\d+)s;", api)
+    dashboard_ms = re.search(r"timeout: (\d+),", client)
+    assert nginx_seconds is not None and dashboard_ms is not None
+
+    longest = DATABASE_REQUEST_SECONDS + CLOSING_SECONDS
+    assert longest < int(dashboard_ms[1]) / 1000 < int(nginx_seconds[1])
+
+
+def _is_served(host: str, allowed_origins: str) -> bool:
+    """
+    Whether the proxy answers to a name. The rules in its map are regular
+    expressions that Python reads like nginx does
+    """
+    conf = (PROJECT / "infra/nginx/vigil.conf").read_text()
+    names = re.search(r'map "(.+)" \$is_foreign_name \{\n(.+?)\n\}', conf, re.DOTALL)
+    assert names is not None
+    assert "if ($is_foreign_name) {\n        return 421" in conf
+    assert re.search(r"default +1;", names[2])
+
+    text = names[1].replace("$host", host)
+    text = text.replace("${ALLOWED_ORIGINS}", allowed_origins)
+    known = re.findall(r'"~(\*?)(.+)" +0;', names[2])
+    assert len(known) == 2
+    flags = {"": re.NOFLAG, "*": re.IGNORECASE}
+    return any(re.search(rule, text, flags[mark]) for mark, rule in known)
+
+
+@pytest.mark.parametrize(
+    ("allowed_origins",
+     "names"),
+    [
+        ("",
+         []),
+        ("https://vigil.example.com",
+         ["vigil.example.com"]),
+        ("https://vigil.example.com:8443",
+         ["vigil.example.com"]),
+        (
+            "https://vigil.example.com, http://soc.example.net",
+            ["vigil.example.com",
+             "soc.example.net"]
+        ),
+        (
+            "https://vigil.example.com,http://vigil-frontend",
+            ["vigil.example.com",
+             "vigil-frontend"]
+        ),
+        ("https://vigil.example.com/",
+         ["vigil.example.com"]),
+        ("https://Vigil.Example.com:8443/",
+         ["vigil.example.com"]),
+    ],
+)
+def test_proxy_only_answers_to_names_it_knows(
+    allowed_origins: str,
+    names: list[str],
+) -> None:
+    """
+    A site whose name leads to this machine would otherwise get the API key
+    lent like the dashboard. An address that was copied from a browser ends
+    with a slash
+    """
+    for name in ("localhost", "127.0.0.1", "[::1]", *names):
+        assert _is_served(name, allowed_origins), name
+
+    strangers = {
+        "evil.example",
+        "localhost.evil.example",
+        "127.0.0.1.evil.example",
+        "127x0y0z1",
+        "vigil.example.com.evil.example",
+        "xvigil.example.com",
+        "vigilxexample.com",
+        "vigil.example.co",
+        "vigil",
+        "example.com",
+        "vigil.example.com",
+        "soc.example.net",
+        "vigil-frontend",
+    }
+    for name in strangers - {*names}:
+        assert not _is_served(name, allowed_origins), name
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_dashboard_proxy_knows_its_other_names(compose_file: str) -> None:
+    """
+    One variable is enough for the proxy and for the backend, which decides
+    about the live alerts
+    """
+    services = _services(compose_file)
+
+    assert (
+        services["frontend"]["environment"]["ALLOWED_ORIGINS"] == services["backend"]
+        ["environment"]["ALLOWED_ORIGINS"]
+    )
+
+
+def test_nginx_template_gets_all_of_its_variables() -> None:
+    """
+    The image fills in what its filter matches, and leaves the variables of
+    nginx itself alone
+    """
+    conf = (PROJECT / "infra/nginx/vigil.conf").read_text()
+    image = (PROJECT / "infra/docker/vite.prod.dockerfile").read_text()
+    setting = re.search(r"(?m)^ENV NGINX_ENVSUBST_FILTER=(.+)$", image)
+    assert setting is not None
+    is_filled_in = re.compile(setting[1]).search
+    environment = _services("compose.yml")["frontend"]["environment"]
+    variables = {*re.findall(r"\$\{(\w+)\}", conf)}
+
+    assert variables == environment.keys()
+    assert all(map(is_filled_in, variables))
+    assert not any(map(is_filled_in, re.findall(r"\$(\w+)", conf)))
 
 
 def test_redis_and_the_backend_share_a_password() -> None:
@@ -358,7 +529,19 @@ def test_backend_knows_every_variable_it_gets(compose_file: str) -> None:
     environment = _services(compose_file)["backend"]["environment"]
     settings = {name.upper() for name in Settings.model_fields}
 
-    assert environment.keys() - settings <= {"SKIP_AUTO_TRAIN", "GIT_PYTHON_REFRESH"}
+    assert environment.keys() - settings <= {"SKIP_AUTO_TRAIN"}
+
+
+@pytest.mark.parametrize("image", ["dev", "prod"])
+def test_mlflow_reports_to_nobody_from_a_container(image: str) -> None:
+    """
+    Its own commands, such as the download of rejected models, do not run
+    through the code that turns the reports off
+    """
+    dockerfile = PROJECT / f"infra/docker/fastapi.{image}.dockerfile"
+    runtime = dockerfile.read_text().rpartition("\nFROM ")[2]
+
+    assert re.search(r"^(ENV)? +MLFLOW_DISABLE_TELEMETRY=true\b", runtime, re.MULTILINE)
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
@@ -993,3 +1176,27 @@ def test_nginx_recognizes_the_dashboard() -> None:
 
     assert marker is not None
     assert re.search(rf'{marker[1]}\s+"\${{API_KEY}}";', nginx)
+
+
+def test_nginx_passes_on_where_a_socket_connects_to() -> None:
+    """
+    The backend compares the address of a page with the Host header. nginx's
+    $host has no port, and the dashboard's own page would be refused
+    """
+    nginx = (PROJECT / "infra/nginx/vigil.conf").read_text()
+    sockets = re.search(r"location /ws/ \{(.*?)\}", nginx, re.DOTALL)
+
+    assert sockets is not None
+    assert "proxy_set_header Host $http_host;" in sockets[1]
+    assert "Origin" not in sockets[1]
+
+
+def test_nginx_passes_on_the_name_of_the_dashboard() -> None:
+    """
+    The backend does not know the name that nginx has for it
+    """
+    nginx = (PROJECT / "infra/nginx/vigil.conf").read_text()
+    requests = re.search(r"location /api/ \{(.*?)\}", nginx, re.DOTALL)
+
+    assert requests is not None
+    assert "proxy_set_header Host $host;" in requests[1]

@@ -8,13 +8,15 @@
 //   Only the last 50 items are kept
 //   An item that is pushed twice is there once
 //   The last version of an item takes the place of the first
+//   A row changes the text of its item, but not the time or the place
+//   Of a list only the newest row comes in, and nothing older than it later
 //
 // Connects to:
 //   ticker.ts - useTicker is under test
 // ===================
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import { useTicker } from './ticker'
+import { type TickerItem, useTicker } from './ticker'
 
 describe('useTicker', () => {
   beforeEach(() => {
@@ -50,6 +52,39 @@ describe('useTicker', () => {
     expect(useTicker.getState().items.map((i) => i.headline)).toEqual([
       'second wording',
       'other',
+    ])
+  })
+
+  it('gives an item the text of its row, but not its time', () => {
+    const { push, reword } = useTicker.getState()
+    push({ id: 'a', source: 'CVE', headline: 'a', ts: 1 })
+    push({ id: 'b', source: 'CVE', headline: 'b', ts: 2 })
+    reword([
+      { id: 'c', source: 'CVE', headline: 'c', ts: 9 },
+      { id: 'a', source: 'CVE', headline: 'a, rated', ts: 8 },
+    ])
+    expect(useTicker.getState().items).toEqual([
+      { id: 'a', source: 'CVE', headline: 'a, rated', ts: 1 },
+      { id: 'b', source: 'CVE', headline: 'b', ts: 2 },
+    ])
+  })
+
+  it('takes in the first row if it is newer than all before of its source', () => {
+    const { load } = useTicker.getState()
+    const row = (source: string, ts: number): TickerItem => ({
+      id: `${source} ${ts}`,
+      source,
+      headline: 'h',
+      ts,
+    })
+    load([row('wiki', 2), row('wiki', 1)])
+    load([row('wiki', 1)])
+    load([row('bgp', 1)])
+    load([row('wiki', 4), row('wiki', 3)])
+    expect(useTicker.getState().items.map((i) => i.id)).toEqual([
+      'wiki 2',
+      'bgp 1',
+      'wiki 4',
     ])
   })
 })

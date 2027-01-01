@@ -38,7 +38,7 @@ const (
 	turnstileBodyFieldName    = "cf_turnstile_response"
 	turnstileMaxBodyBytes     = 1 * 1024 * 1024
 	turnstileErrorContentType = "application/json"
-	turnstileFailedBody       = `{"success":false,"error":{"code":"TURNSTILE_FAILED","message":"turnstile verification failed"}}`
+	turnstileFailedBody       = `{"success":false,"error":{"code":"TURNSTILE_FAILED","message":"the human check was not passed or has expired, do it again"}}`
 	turnstileUnavailableBody  = `{"success":false,"error":{"code":"SERVICE_UNAVAILABLE","message":"the human check is not working right now, try again later"}}`
 )
 

@@ -12,7 +12,7 @@ a ping fails. The address of the request says which topics it wants, as in
 gets all topics. Pages of another origin are refused.
 
 Key exports:
-  Handler, NewHandler, NewHandlerWithConfig - The endpoint
+  Handler, NewHandlerWithConfig - The endpoint
   HandlerConfig - The hub, the limit, and the number of proxies in front
 
 Connects to:
@@ -50,10 +50,6 @@ type Handler struct {
 
 	mu    sync.Mutex
 	conns map[string]int
-}
-
-func NewHandler(hub *Hub) *Handler {
-	return NewHandlerWithConfig(HandlerConfig{Hub: hub})
 }
 
 func NewHandlerWithConfig(cfg HandlerConfig) *Handler {

@@ -7,11 +7,15 @@ Manages the notification channels of the users and sends messages through them
 Webhook URLs and bot tokens are encrypted before they are stored, and only
 decrypted to use them. A channel whose service refuses it is marked as invalid
 until a message gets through again. A bot is linked to the chat that sends it
-/start with the code from the settings page.
+/start with the code from the settings page. When it is removed or replaced, its
+webhook at Telegram is deleted as well, because that needs its token, which is
+gone afterwards. The changes of a user to their bot are made one by one, in the
+order in which they came, so that the last one counts at Telegram, too.
 
 Connects to:
   handler.go - calls it for the routes
   bridge.go - sends the alerts through it
+  turns.go - makes a change to a bot wait for the one before it
   repository.go - stores channels and bots
   crypto.go, sender.go, webhook.go - encrypt secrets, send messages, check URLs
   main.go - creates it if there is a usable key
@@ -41,11 +45,12 @@ const (
 )
 
 type Service struct {
-	repo      Repository
-	enc       *Encryptor
-	sender    *Sender
-	publicURL string
-	logger    *slog.Logger
+	repo       Repository
+	enc        *Encryptor
+	sender     *Sender
+	publicURL  string
+	logger     *slog.Logger
+	botChanges *turns
 }
 
 func NewService(
@@ -56,11 +61,12 @@ func NewService(
 	logger *slog.Logger,
 ) *Service {
 	return &Service{
-		repo:      repo,
-		enc:       enc,
-		sender:    sender,
-		publicURL: publicURL,
-		logger:    logger,
+		repo:       repo,
+		enc:        enc,
+		sender:     sender,
+		publicURL:  publicURL,
+		logger:     logger,
+		botChanges: newTurns(),
 	}
 }
 
@@ -245,6 +251,16 @@ func (s *Service) RegisterTelegram(
 		LinkCode:      &linkCode,
 	}
 
+	end, err := s.botChanges.take(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+
+	replaced, err := s.repo.GetTelegramWebhook(ctx, userID)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return nil, err
+	}
 	if err := s.repo.UpsertTelegramWebhook(ctx, tw); err != nil {
 		return nil, err
 	}
@@ -261,6 +277,9 @@ func (s *Service) RegisterTelegram(
 			"error", err,
 			"webhook_url", wURL,
 		)
+	}
+	if replaced != nil {
+		s.deleteWebhookOf(ctx, replaced)
 	}
 
 	return &RegisterTelegramResponse{
@@ -287,27 +306,29 @@ func (s *Service) GetTelegramStatus(
 }
 
 func (s *Service) UnlinkTelegram(ctx context.Context, userID string) error {
-	tw, err := s.repo.GetTelegramWebhook(ctx, userID)
-	if errors.Is(err, core.ErrNotFound) {
-		return core.ErrNotFound
-	}
+	end, err := s.botChanges.take(ctx, userID)
 	if err != nil {
 		return err
 	}
+	defer end()
 
-	botToken, err := s.enc.Decrypt(tw.BotTokenEnc, tw.BotTokenNonce)
-	if err == nil {
-		if delErr := s.sender.DeleteTelegramWebhook(
-			ctx, string(botToken),
-		); delErr != nil {
-			s.logger.Warn(
-				"failed to delete telegram webhook on unlink",
-				"error", delErr,
-			)
-		}
+	removed, err := s.repo.DeleteTelegramWebhook(ctx, userID)
+	if err != nil {
+		return err
 	}
+	s.deleteWebhookOf(ctx, removed)
+	return nil
+}
 
-	return s.repo.DeleteTelegramWebhook(ctx, userID)
+func (s *Service) deleteWebhookOf(ctx context.Context, gone *TelegramWebhook) {
+	botToken, err := s.enc.Decrypt(gone.BotTokenEnc, gone.BotTokenNonce)
+	if err == nil {
+		err = s.sender.DeleteTelegramWebhook(
+			ctx, string(botToken), gone.WebhookUUID)
+	}
+	if err != nil {
+		s.logger.Warn("failed to delete telegram webhook", "error", err)
+	}
 }
 
 func (s *Service) TestTelegram(ctx context.Context, userID string) error {
@@ -351,28 +372,25 @@ func (s *Service) HandleTelegramUpdate(
 	ctx context.Context,
 	webhookUUID, secretToken string,
 	update telegramUpdate,
-) error {
+) (linked bool, err error) {
 	tw, err := s.repo.GetTelegramWebhookByUUID(ctx, webhookUUID)
-	if errors.Is(err, core.ErrNotFound) {
-		return core.ErrNotFound
-	}
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if subtle.ConstantTimeCompare(
 		[]byte(tw.SecretToken),
 		[]byte(secretToken),
 	) != 1 {
-		return core.ErrForbidden
+		return false, core.ErrForbidden
 	}
 
 	if update.Message == nil {
-		return nil
+		return false, nil
 	}
 	code, ok := parseLinkCode(update.Message.Text)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	return s.repo.LinkTelegramChat(
 		ctx,

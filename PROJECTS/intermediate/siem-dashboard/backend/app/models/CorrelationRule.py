@@ -12,13 +12,15 @@ database queries.
 Key exports:
   CorrelationRule - rule document with get_enabled_rules class method
   RuleType - StrEnum of supported evaluation strategies
+  MAX_WINDOW_EVENTS - how many events of a group the engine keeps for one source,
+    and so the most a rule can ask for
 
 Connects to:
   models/Base.py - extends BaseDocument, uses JSONField
   models/LogEvent.py - imports Severity for field choices
-  engine/correlation.py - calls get_enabled_rules, uses RuleType
+  engine/correlation.py - calls get_enabled_rules, uses RuleType, MAX_WINDOW_EVENTS
   controllers/rule_ctrl.py - CRUD and test operations
-  schemas/rule.py - imports RuleType
+  schemas/rule.py - imports RuleType, MAX_WINDOW_EVENTS
 """
 
 from typing import Any
@@ -31,6 +33,9 @@ from mongoengine import (
 
 from app.models.Base import BaseDocument, JSONField
 from app.models.LogEvent import Severity
+
+
+MAX_WINDOW_EVENTS = 10_000
 
 
 class RuleType(StrEnum):

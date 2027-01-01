@@ -9,13 +9,15 @@ pcap file contains. Duration, average, and bandwidth samples have to follow
 those timestamps and not the clock of the machine that reads them.
 
 Tests:
-  TestSession - start, end, and average of a session
+  TestSession - start, end, and average of a session, and results taken in the middle of it
   TestBandwidthSamples - one sample per second of traffic, and at most two for a silence after it
 
 Connects to:
   statistics.py - imports StatisticsCollector under test
   models.py - imports PacketInfo and Protocol
 """
+
+from copy import deepcopy
 
 import pytest
 
@@ -89,6 +91,22 @@ class TestSession:
         assert collector.get_statistics() == first
         assert first.end_time >= first.start_time > START
 
+    def test_snapshot_does_not_go_on_counting(self):
+        """
+        Verify a later packet changes no number in a result that was handed out
+        """
+        collector = StatisticsCollector()
+        collector.start(START)
+        collector.record_packet(packet(0.0))
+
+        snapshot = collector.get_statistics()
+        before = deepcopy(snapshot)
+        collector.record_packet(packet(1.5))
+
+        assert snapshot == before
+        assert snapshot.endpoints["10.0.0.1"].bytes_sent == snapshot.total_bytes
+        assert collector.get_statistics().endpoints["10.0.0.1"].bytes_sent == 2_000
+
 
 class TestBandwidthSamples:
     """
@@ -142,3 +160,13 @@ class TestBandwidthSamples:
         collector.finish(START + 10)
 
         assert rates(collector.get_statistics()) == [(1, 1_000), (2, 0), (10, 0)]
+
+    def test_session_that_begins_with_silence(self):
+        """
+        Verify the first second counts as well, although nothing arrived in it
+        """
+        collector = StatisticsCollector()
+        collector.start(START)
+        collector.finish(START + 10)
+
+        assert rates(collector.get_statistics()) == [(1, 0), (2, 0), (10, 0)]

@@ -7,6 +7,7 @@ Tests for the stored states of the collectors, with a Postgres in a container
 Tests:
   An error is stored next to the last success, and the event counts add up
   An error that quotes broken text or a zero byte is stored all the same
+  A Postgres that hangs holds up a collector for five seconds and no longer
   LastSuccess is 1970 without a success, and an error does not change it
   The rows are sorted by the name of the collector
 
@@ -14,6 +15,7 @@ Connects to:
   repo.go - the code under test
   client.go (httpx) - makes the errors, which quote the answer of a server
   testdb.go - starts Postgres
+  silent_postgres.go - is the one that hangs
 */
 
 package state_test
@@ -25,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -105,6 +108,17 @@ func TestRepo_RecordsAnErrorThatQuotesBrokenText(t *testing.T) {
 				"client error 403: "+tc.stored, rows[i].LastError)
 		})
 	}
+}
+
+func TestRepo_ACollectorDoesNotWaitForAPostgresThatHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := state.NewRepo(testdb.NewSilentPostgres(t))
+		started := time.Now()
+		repo.RecordSuccess(t.Context(), "iss", 1)
+		require.Equal(t, 5*time.Second, time.Since(started))
+		repo.RecordError(t.Context(), "iss", "upstream 503")
+		require.Equal(t, 10*time.Second, time.Since(started))
+	})
 }
 
 func TestRepo_LastSuccessIsNotTheLastPoll(t *testing.T) {

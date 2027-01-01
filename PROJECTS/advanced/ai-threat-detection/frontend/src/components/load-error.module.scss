@@ -3,7 +3,7 @@
 // load-error.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .error {
   @include flex-column-center;

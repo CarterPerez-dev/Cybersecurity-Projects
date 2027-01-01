@@ -12,7 +12,8 @@ clients that differ from each other as much as real ones do (a
 visitor, a health check, an API client, a busy proxy, a
 download). Ordinary requests must neither look anomalous to
 the autoencoder nor raise an alert, and attacks must stand out
-for the autoencoder and for the random forest
+for the autoencoder and for the random forest. The isolation
+forest has to notice a client that behaves like no other
 
 Connects to:
   ml/orchestrator         - TrainingOrchestrator
@@ -229,3 +230,31 @@ async def test_attacks_stand_out(engine: InferenceEngine, model: str) -> None:
     )
     lowest_attack = min(scored.ml_scores[model] for scored in attacks)
     assert lowest_attack > max(scored.ml_scores[model] for scored in ordinary)
+
+
+async def test_isolation_forest_notices_an_unusual_client(
+    engine: InferenceEngine,
+) -> None:
+    """
+    It does not see the payload of a single request. A client that is far
+    from ordinary in many ways gets a higher score than any other
+    """
+    noon = datetime(2026, 12, 21, 12, tzinfo = UTC)
+    crawler = await _score(
+        [
+            _log_line(
+                "203.0.113.9",
+                noon + timedelta(seconds = i // 20),
+                f"/{'a/' * 40}{i}/{'x' * 600}?{'p=1&' * 60}",
+                80_000_000,
+                "x" * 700,
+            ) for i in range(1200)
+        ],
+        engine,
+    )
+    ordinary = await _score(
+        [line for client in ORDINARY_CLIENTS for line in _ordinary_lines(client)],
+        engine,
+    )
+    lowest = min(scored.ml_scores["if"] for scored in crawler[-100 :])
+    assert lowest > max(scored.ml_scores["if"] for scored in ordinary)

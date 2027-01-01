@@ -11,7 +11,8 @@ services:
     # Not checked by docksec: restart policy, health check, dropped
     # capabilities, and no-new-privileges
 
+    # A port below 1024, open to every machine that reaches the host
     ports:
-      - "8000:8000"
+      - "80:8000"
 
     command: python -m http.server 8000

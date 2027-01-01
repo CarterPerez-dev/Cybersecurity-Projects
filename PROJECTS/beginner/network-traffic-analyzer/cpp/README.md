@@ -47,10 +47,10 @@ Without `-i` it captures from the first interface that `just interfaces` lists.
 2) ## Real-Time Statistics Engine
 - Total packets & traffic volume
 - Transport protocol distribution (TCP / UDP / ICMP)
-- Application-level classification (port-based)
+- Application-level classification by the first bytes of the payload, then by the port
 - Top IP addresses
 - Top source > destination pairs
-- Bandwidth over time, by the clock in a live capture and by the packet timestamps in a pcap file
+- Bandwidth over time, by the clock in a live capture and by the packet timestamps in a pcap file. The last second is cut short in both, so its value can be too low
 - Frames that hold no readable IP packet are counted as skipped
 - Packets that arrived faster than they could be read are counted as dropped
 
@@ -58,7 +58,7 @@ Without `-i` it captures from the first interface that `just interfaces` lists.
 - Live capture from selected network interface (-i, --interface)
 - Offline analysis from .pcap file (-r, --offline), with the same filters
 - Packet count limit (-c)
-- Time limit for capture (-t), later packets are neither shown nor exported
+- Time limit for a live capture (-t), later packets are neither shown nor exported
 - Interface discovery (--interfaces)
 
 > [!TIP]
@@ -87,7 +87,7 @@ It installs the dependencies with your package manager and builds `build/release
 just build
 just test
 ```
-`just build` updates the binary that `just run` starts. The tests that capture live need root and are skipped without it, `sudo ctest --test-dir build/debug` runs them too.
+`just build` updates the binary that `just run` starts. The tests that capture live need root, so `just test` skips them. `just test-live` runs them too, as root of a network of their own, which every user may create on most Linux systems. If yours does not allow it, as Ubuntu does not, use `sudo ctest --test-dir build/debug`.
 
 # Usage Example
 

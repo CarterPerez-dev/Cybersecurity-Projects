@@ -114,8 +114,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
 
-func (c *Collector) Name() string { return Name }
-
 func (c *Collector) Run(ctx context.Context) error {
 	var refresh sync.WaitGroup
 	refresh.Go(func() { c.keepScoresFresh(ctx) })

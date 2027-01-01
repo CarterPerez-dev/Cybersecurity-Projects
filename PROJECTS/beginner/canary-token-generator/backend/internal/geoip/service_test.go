@@ -9,6 +9,7 @@ opens MaxMind's small ASN database from testdata/.
 
 Tests:
   The city database can be missing, and so can both
+  A directory that cannot be read is named in the log, and any name will do
   A lookup joins both, and an unreadable record does not hide the other one
   Text that is no IP address never gets to a database
   The region is the first subdivision with an English name or an ISO code
@@ -25,6 +26,8 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/oschwald/geoip2-golang/v2"
@@ -108,8 +111,46 @@ func TestOpen_WorksWithoutTheCityDatabase(t *testing.T) {
 
 func TestOpen_WithoutAnyDatabaseEveryLookupIsEmpty(t *testing.T) {
 	t.Parallel()
-	s, _ := openWith(t, Config{Dir: t.TempDir()})
+	s, logs := openWith(t, Config{Dir: t.TempDir()})
 	require.Equal(t, Lookup{}, s.Lookup("1.128.0.9"))
+	require.Empty(t, logs.String(), "that is how every first start looks")
+}
+
+func TestOpen_SaysOnceThatTheDirectoryIsUnusable(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store(t, dir, "a file", nil)
+	for name, reason := range map[string]string{
+		"missing": "no such file or directory",
+		"a file":  "not a directory",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			unusable := filepath.Join(dir, name)
+
+			_, logs := openWith(t, Config{
+				Dir:               unusable,
+				MaxMindAccountID:  "1234",
+				MaxMindLicenseKey: "k_e=y",
+			})
+
+			require.Equal(t, 1, strings.Count(logs.String(), "\n"))
+			require.Contains(t, logs.String(), "geoip directory unusable")
+			require.Contains(t, logs.String(), unusable+": "+reason)
+		})
+	}
+}
+
+func TestOpen_TakesAnyNameForTheDirectory(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "geo[ip]*?")
+	require.NoError(t, os.Mkdir(dir, 0o750))
+	store(t, dir, cityName(thisMonth), dbipCity("Porto"))
+	store(t, dir, asnName(thisMonth), dbipASN("Example Net"))
+
+	s, _ := openWith(t, Config{Dir: dir})
+
+	require.Equal(t, located("Porto", "Example Net"), s.Lookup(visitor))
 }
 
 func TestService_Lookup_NilReceiverReturnsEmpty(t *testing.T) {

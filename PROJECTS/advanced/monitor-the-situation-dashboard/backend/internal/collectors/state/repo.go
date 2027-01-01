@@ -4,10 +4,10 @@ repo.go
 
 SQL for the states of the collectors
 
-There is one row per collector. RecordSuccess and RecordError update it, and
-only log it if that fails, so the collector goes on. The text of an error can
-quote anything, and what Postgres cannot store in it is replaced. LastSuccess
-returns 1970 for a collector that never had one.
+There is one row per collector. RecordSuccess and RecordError update it. If that
+fails or takes more than five seconds, they only log it, so the collector goes
+on. The text of an error can quote anything, and what Postgres cannot store in
+it is replaced. LastSuccess returns 1970 for a collector that never had one.
 
 Key exports:
   Repo, NewRepo - Reads and writes collector_state
@@ -17,6 +17,7 @@ Connects to:
   handler.go - lists the rows
   collectors - record how each poll went, through their StateRecorder
   collector.go (ioda) - asks for the last success when it starts
+  storable.go - StorableText() replaces what Postgres cannot store
 */
 
 package state
@@ -25,12 +26,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jmoiron/sqlx"
+
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
+
+const recordTimeout = 5 * time.Second
 
 type CollectorState string
 
@@ -38,8 +41,6 @@ const (
 	StatePending  CollectorState = "pending"
 	StateHealthy  CollectorState = "healthy"
 	StateDegraded CollectorState = "degraded"
-
-	zeroByte = "\x00"
 )
 
 type Row struct {
@@ -53,26 +54,18 @@ type Row struct {
 }
 
 type Repo struct {
-	db     *sqlx.DB
-	logger *slog.Logger
+	db *sqlx.DB
 }
 
-func NewRepo(db *sqlx.DB) *Repo {
-	return &Repo{db: db, logger: slog.Default()}
-}
-
-func NewRepoWithLogger(db *sqlx.DB, logger *slog.Logger) *Repo {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	return &Repo{db: db, logger: logger}
-}
+func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
 func (r *Repo) RecordSuccess(
 	ctx context.Context,
 	name string,
 	eventCount int64,
 ) {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO collector_state (name, state, last_success_at, last_event_count, updated_at)
 		VALUES ($1, $2, now(), $3, now())
@@ -84,12 +77,14 @@ func (r *Repo) RecordSuccess(
 		name, StateHealthy, eventCount,
 	)
 	if err != nil {
-		r.logger.Warn("collector_state record success failed",
+		slog.Warn("collector_state record success failed",
 			"collector", name, "err", err)
 	}
 }
 
 func (r *Repo) RecordError(ctx context.Context, name, errMsg string) {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO collector_state (name, state, last_error_at, last_error, updated_at)
 		VALUES ($1, $2, now(), $3, now())
@@ -98,18 +93,12 @@ func (r *Repo) RecordError(ctx context.Context, name, errMsg string) {
 			last_error_at = EXCLUDED.last_error_at,
 			last_error    = EXCLUDED.last_error,
 			updated_at    = EXCLUDED.updated_at`,
-		name, StateDegraded, storable(errMsg),
+		name, StateDegraded, core.StorableText(errMsg),
 	)
 	if err != nil {
-		r.logger.Warn("collector_state record error failed",
+		slog.Warn("collector_state record error failed",
 			"collector", name, "err", err)
 	}
-}
-
-func storable(text string) string {
-	const unreadable = string(utf8.RuneError)
-	return strings.ReplaceAll(
-		strings.ToValidUTF8(text, unreadable), zeroByte, unreadable)
 }
 
 func (r *Repo) LastSuccess(

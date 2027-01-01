@@ -3,7 +3,7 @@
 // dashboard.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   padding: $space-6;
@@ -14,7 +14,7 @@
 
 .loading {
   @include flex-center;
-  height: 300px;
+  height: 230px;
   color: $text-muted;
   font-size: $font-size-sm;
 }
@@ -70,11 +70,6 @@
   transition: width $duration-slow $ease-out;
 }
 
-.severityLow {
-  background: $severity-low;
-  transition: width $duration-slow $ease-out;
-}
-
 .legend {
   display: flex;
   gap: $space-5;
@@ -102,17 +97,17 @@
   background: $severity-medium;
 }
 
-.dotLow {
-  background: $severity-low;
-}
-
 .bottomRow {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: $space-4;
 
   @include breakpoint-down('lg') {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  > :only-child {
+    grid-column: 1 / -1;
   }
 }
 

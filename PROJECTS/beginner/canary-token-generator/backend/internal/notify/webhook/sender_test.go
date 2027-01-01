@@ -4,12 +4,12 @@ sender_test.go
 
 Tests for the webhook sender, with receivers on 127.0.0.1
 
-newSender allows private addresses, or it could not reach these receivers.
-newStrictSender has the default, which refuses them.
+newSender allows private addresses, or it could not reach these receivers. That
+they are refused by default is tested in wall_test.go.
 
 Tests:
   The JSON has the token and the hit, and the signature fits the secret
-  A URL that is unusable or leads to a private address is refused
+  A URL that is unusable is refused
   Only a 307 or a 308 is followed, five of them at most
   5xx, 408, 425, 429 and failed lookups are tried again, and Retry-After counts
   The error has no secret of the URL if the receiver is down or its page has it
@@ -121,13 +121,6 @@ func newSender(t *testing.T, opts ...webhook.Option) *webhook.Sender {
 		ManageURL:         "https://canary.example.com",
 		AllowPrivateHosts: true,
 	}, opts...)
-}
-
-func newStrictSender(t *testing.T) *webhook.Sender {
-	t.Helper()
-	return webhook.NewSender(webhook.Config{
-		ManageURL: "https://canary.example.com",
-	})
 }
 
 func TestSender_Channel(t *testing.T) {
@@ -266,6 +259,15 @@ func TestSender_Send_RejectsNonHTTPScheme(t *testing.T) {
 			require.ErrorIs(t, err, webhook.ErrInvalidWebhookURL)
 		})
 	}
+}
+
+func TestSender_Validate_RefusesAnAddressThatDoesNotParse(t *testing.T) {
+	t.Parallel()
+	const address = "https://hooks.example.com/100%off"
+
+	err := newSender(t).Validate(t.Context(), address)
+
+	require.ErrorIs(t, err, webhook.ErrInvalidWebhookURL)
 }
 
 func TestSender_Send_RejectsURLWithoutHost(t *testing.T) {
@@ -414,9 +416,8 @@ func TestSender_Send_ErrorsHideTheSecretInTheURL(t *testing.T) {
 		decodedPath  = "/hooks/" + secret + " a"
 		hookQuery    = "/v1/messages?key=1&token=" + secret + "%3D"
 		longestReply = 4096
+		unreachable  = "http://127.0.0.1:1"
 	)
-	unreachable := httptest.NewServer(http.NotFoundHandler())
-	unreachable.Close()
 	answering := func(status int, requestURI, page string) string {
 		srv, _ := newCaptureServer(
 			t,
@@ -439,7 +440,7 @@ func TestSender_Send_ErrorsHideTheSecretInTheURL(t *testing.T) {
 	cases := []struct{ name, url, stillSays string }{
 		{
 			"receiver is down",
-			unreachable.URL + hookPath,
+			unreachable + hookPath,
 			"connection refused",
 		},
 		{
@@ -680,77 +681,6 @@ func TestSender_Send_AbortsAfterMaxTries(t *testing.T) {
 	err := s.Send(context.Background(), sampleInfo(srv.URL), sampleEvent())
 	require.Error(t, err)
 	require.Equal(t, int32(3), attempts.Load())
-}
-
-func TestSender_Validate_BlocksPrivateHosts(t *testing.T) {
-	t.Parallel()
-	s := newStrictSender(t)
-	cases := []string{
-		"http://127.0.0.1/",
-		"http://127.0.0.1:6379/",
-		"http://10.0.0.1/",
-		"http://10.255.255.255/",
-		"http://172.16.0.1/",
-		"http://172.31.255.255/",
-		"http://192.168.1.1/",
-		"http://169.254.169.254/latest/meta-data/",
-		"http://100.64.0.1/",
-		"http://0.0.0.0/",
-		"http://[::1]/",
-		"http://[fd00::1]/",
-		"http://[fe80::1]/",
-	}
-	for _, raw := range cases {
-		raw := raw
-		t.Run(raw, func(t *testing.T) {
-			t.Parallel()
-			err := s.Validate(context.Background(), raw)
-			require.ErrorIsf(
-				t,
-				err,
-				webhook.ErrBlockedHost,
-				"expected ErrBlockedHost for %q",
-				raw,
-			)
-		})
-	}
-}
-
-func TestSender_Validate_AllowsPublicLiteralIPs(t *testing.T) {
-	t.Parallel()
-	s := newStrictSender(t)
-	cases := []string{
-		"https://8.8.8.8/",
-		"https://1.1.1.1/",
-		"http://203.0.113.45:8080/hook",
-		"https://[2001:db8::1]/",
-	}
-	for _, raw := range cases {
-		raw := raw
-		t.Run(raw, func(t *testing.T) {
-			t.Parallel()
-			require.NoError(t, s.Validate(context.Background(), raw))
-		})
-	}
-}
-
-func TestSender_Send_BlocksPrivateHostByDefault(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		}),
-	)
-	t.Cleanup(srv.Close)
-
-	s := newStrictSender(t)
-	err := s.Send(context.Background(), sampleInfo(srv.URL), sampleEvent())
-	require.ErrorIs(
-		t,
-		err,
-		webhook.ErrBlockedHost,
-		"strict sender must refuse to send to loopback URL",
-	)
 }
 
 func TestSender_Send_DoesNotRetryABlockedHost(t *testing.T) {

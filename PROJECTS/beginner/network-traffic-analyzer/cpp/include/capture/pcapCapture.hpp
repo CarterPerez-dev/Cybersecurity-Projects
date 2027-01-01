@@ -79,7 +79,6 @@ class PcapCapture {
 	std::string default_interface() const;
 
 	bool isRunning() { return running; }
-	void setRunning(bool running) { this->running = running; }
 	const std::string &get_error() const { return error; }
 
 	void set_capabilities(const std::string &interface, int num_packets, const std::string &filter_exp,

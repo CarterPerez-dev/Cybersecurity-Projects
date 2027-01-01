@@ -14,11 +14,11 @@ values written in the file count as hardcoded, inline defaults included.
 
 Containers come from services, from the pre_start steps of a service, and from
 jobs. What is set is reported where it is declared. What is missing can be
-missing in every container, so the checks for limits, a user, and a read-only
-filesystem also look at what a step inherits. A step does not inherit deploy.
-The hooks of a service are post_start, pre_stop, and exec in develop.watch.
-They start no container. Compose runs their commands in the container of
-the service, as docker exec does, so the controls for docker exec apply.
+missing in every container, so those checks also look at what a step inherits.
+It does not inherit deploy. Hooks start no container: Compose runs their
+commands in the container of the service, as docker exec does. Published ports
+count only for a container with a network of its own. In any other one they
+open nothing.
 
 Key exports:
   ComposeAnalyzer - implements Analyzer for docker-compose files
@@ -29,9 +29,7 @@ Connects to:
   parser/composetree.go - resolves anchors, merge keys, and variables
   parser/interpolate.go - LiteralParts finds text written in the file
   parser/compose.go - ParsePorts reads both port syntaxes
-  rules/capabilities.go - checks cap_add capability severity
-  rules/paths.go - checks volume mount paths
-  rules/secrets.go - detects secrets and sensitive variable names
+  rules/capabilities.go, paths.go, secrets.go - judge what is set
   benchmark/controls.go - attachControls links CIS findings to controls
   finding.go - creates findings with line-accurate locations
 */
@@ -44,7 +42,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,7 +56,10 @@ import (
 	"github.com/CarterPerez-dev/docksec/internal/rules"
 )
 
-const watchActionExec = "sync+exec"
+const (
+	watchActionExec = "sync+exec"
+	loopback        = "127.0.0.1"
+)
 
 var (
 	errNoContainers = errors.New("no services or jobs found")
@@ -75,6 +75,9 @@ var (
 	}
 	unlimited = regexp.MustCompile(
 		`^(?:-.*|0+(?:\.0+)?\s*[a-zA-Z]*)?$`,
+	)
+	noOwnNetwork = regexp.MustCompile(
+		`^(?:host$|none$|service:|container:)`,
 	)
 )
 
@@ -92,9 +95,9 @@ func (a *ComposeAnalyzer) Name() string {
 
 func (a *ComposeAnalyzer) Controls() []string {
 	return []string{
-		"4.1", "4.10", "5.2", "5.4", "5.5", "5.6", "5.10", "5.11",
-		"5.12", "5.13", "5.16", "5.17", "5.21", "5.22", "5.23", "5.24",
-		"5.29", "5.32",
+		"4.1", "4.10", "5.2", "5.4", "5.5", "5.6", "5.8", "5.10",
+		"5.11", "5.12", "5.13", "5.14", "5.16", "5.17", "5.21", "5.22",
+		"5.23", "5.24", "5.29", "5.32",
 	}
 }
 
@@ -853,20 +856,27 @@ func (a *ComposeAnalyzer) checkPorts(
 ) finding.Collection {
 	var findings finding.Collection
 
+	mode := findNode(node, "network_mode")
+	if mode != nil && noOwnNetwork.MatchString(mode.Value) {
+		return findings
+	}
+
 	for _, port := range parser.ParsePorts(findNode(node, "ports")) {
 		loc := &finding.Location{Path: a.path, Line: port.Line}
 
-		if ip := net.ParseIP(port.HostIP); ip != nil && ip.IsUnspecified() {
-			f := finding.New("DS-COMPOSE-BIND", subject+" binds container port "+port.Target()+" to "+port.HostAddress(), finding.SeverityInfo, target).
-				WithDescription("Binding to " + port.HostIP + " exposes the port on all network interfaces.").
+		if port.IsOnEveryInterface() {
+			hostOnly := port
+			hostOnly.HostIP = loopback
+			f := finding.New("CIS-5.14", subject+" opens port "+port.String()+" on every network interface", finding.SeverityInfo, target).
+				WithDescription("Docker opens a port on all interfaces of the host if the mapping names no address, or 0.0.0.0. Every machine that reaches the host then reaches the port, even past a firewall managed with ufw.").
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).
-				WithRemediation("Consider binding to 127.0.0.1 for local-only access.")
+				WithRemediation("If only the host itself needs the port, write \"" + hostOnly.String() + "\". For clients in one network, use the address the host has there. The long form has host_ip for it.")
 			findings = append(findings, f)
 		}
 
 		if isPrivilegedPort(port.HostPort) {
-			f := finding.New("DS-COMPOSE-PRIVPORT", subject+" exposes privileged port "+port.Published(), finding.SeverityInfo, target).
+			f := finding.New("CIS-5.8", subject+" exposes privileged port "+port.Published(), finding.SeverityInfo, target).
 				WithDescription("Privileged ports (below 1024) typically require root privileges on the host.").
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).

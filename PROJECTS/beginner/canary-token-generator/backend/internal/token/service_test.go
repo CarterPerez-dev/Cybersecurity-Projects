@@ -8,6 +8,7 @@ Like Postgres, fakeRepo returns an error for a link ID that is not a UUID.
 
 Tests:
   A new token has a random ID and a manage ID, and is stored as enabled
+  The generator gets the base URL for the artifact
   Wrong fields and metadata are refused, and blanks around a value are dropped
   The webhook URL is checked before the token is stored
   If an ID is taken, Create tries another one, but not without end
@@ -24,7 +25,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"sync"
@@ -91,9 +91,10 @@ var storedUUID = regexp.MustCompile(
 
 func asPostgresReadsUUIDs(manageID string) error {
 	if !storedUUID.MatchString(manageID) {
-		return fmt.Errorf(
-			"invalid input syntax for type uuid: %q", manageID,
-		)
+		return &pgconn.PgError{
+			Code:    "22P02",
+			Message: "invalid input syntax for type uuid: " + manageID,
+		}
 	}
 	return nil
 }
@@ -113,10 +114,6 @@ func (f *fakeRepo) GetByLinkID(
 		}
 	}
 	return nil, token.ErrNotFound
-}
-
-func (f *fakeRepo) IncrementTriggerCount(_ context.Context, _ string) error {
-	return nil
 }
 
 func (f *fakeRepo) DeleteByManageID(
@@ -142,6 +139,7 @@ type fakeGenerator struct {
 	artifact    generators.Artifact
 	generateErr error
 	calls       atomic.Int32
+	baseURL     string
 }
 
 func (g *fakeGenerator) Type() token.Type { return g.tokenType }
@@ -149,9 +147,10 @@ func (g *fakeGenerator) Type() token.Type { return g.tokenType }
 func (g *fakeGenerator) Generate(
 	_ context.Context,
 	_ *token.Token,
-	_ string,
+	baseURL string,
 ) (generators.Artifact, error) {
 	g.calls.Add(1)
+	g.baseURL = baseURL
 	if g.generateErr != nil {
 		return generators.Artifact{}, g.generateErr
 	}
@@ -238,7 +237,7 @@ func TestService_Create_CallsGeneratorWithBaseURL(t *testing.T) {
 		artifact:  generators.Artifact{Kind: generators.KindURL, URL: "x"},
 	}
 	svc := token.NewService(repo, token.MapRegistry{token.TypeWebbug: gen},
-		token.ServiceConfig{BaseURL: "https://canary.example.com"})
+		token.ServiceConfig{BaseURL: "https://canary.example.com/"})
 
 	_, _, err := svc.Create(
 		context.Background(),
@@ -248,6 +247,8 @@ func TestService_Create_CallsGeneratorWithBaseURL(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, int32(1), gen.calls.Load())
+	require.Equal(t, "https://canary.example.com", gen.baseURL,
+		"the artifact would lead nowhere")
 }
 
 func TestService_Create_UnknownTypeReturnsError(t *testing.T) {
@@ -364,36 +365,36 @@ func TestService_Create_SlowredirectValidURLSucceeds(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestService_Create_EnvfileInvalidKeyFails(t *testing.T) {
-	repo := newFakeRepo()
-	gen := &fakeGenerator{
-		tokenType: token.TypeEnvfile,
-		artifact:  generators.Artifact{Kind: generators.KindText},
+func TestService_Create_AnEnvfileNeedsBaitThatExists(t *testing.T) {
+	for metadata, accepted := range map[string]bool{
+		`{}`:                                     true,
+		`{"include_keys":null}`:                  true,
+		`{"include_keys":["aws","stripe"]}`:      true,
+		`{"include_keys":[]}`:                    false,
+		`{"include_keys":["aws","nonexistent"]}`: false,
+		`{"include_keys":"aws"}`:                 false,
+	} {
+		t.Run(metadata, func(t *testing.T) {
+			repo := newFakeRepo()
+			svc := token.NewService(
+				repo,
+				token.MapRegistry{token.TypeEnvfile: &fakeGenerator{}},
+				token.ServiceConfig{},
+			)
+			req := newWebbugReq()
+			req.Type = token.TypeEnvfile
+			req.Metadata = json.RawMessage(metadata)
+
+			_, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
+
+			if accepted {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, token.ErrInvalidIncludeKeys)
+			require.Empty(t, repo.inserted)
+		})
 	}
-	svc := token.NewService(repo, token.MapRegistry{token.TypeEnvfile: gen},
-		token.ServiceConfig{BaseURL: "https://canary.example.com"})
-
-	req := newWebbugReq()
-	req.Type = token.TypeEnvfile
-	req.Metadata = json.RawMessage(`{"include_keys":["aws","nonexistent"]}`)
-	_, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
-	require.ErrorIs(t, err, token.ErrInvalidIncludeKeys)
-}
-
-func TestService_Create_EnvfileValidKeysSucceeds(t *testing.T) {
-	repo := newFakeRepo()
-	gen := &fakeGenerator{
-		tokenType: token.TypeEnvfile,
-		artifact:  generators.Artifact{Kind: generators.KindText},
-	}
-	svc := token.NewService(repo, token.MapRegistry{token.TypeEnvfile: gen},
-		token.ServiceConfig{BaseURL: "https://canary.example.com"})
-
-	req := newWebbugReq()
-	req.Type = token.TypeEnvfile
-	req.Metadata = json.RawMessage(`{"include_keys":["aws","stripe"]}`)
-	_, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
-	require.NoError(t, err)
 }
 
 func TestService_Create_MetadataMustBeAnObject(t *testing.T) {
@@ -443,7 +444,7 @@ func TestService_Create_NullMetadataCountsAsMissing(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{}`, string(webbug.Metadata))
 
-	decoy, err := create(token.TypeMySQL, mysql.New())
+	decoy, err := create(token.TypeMySQL, mysql.New("localhost", 3306))
 	require.NoError(t, err)
 	require.JSONEq(
 		t, `{"mysql_username":"canary_`+decoy.ID+`"}`, string(decoy.Metadata),
@@ -606,12 +607,6 @@ func (r *collisionRepo) GetByLinkID(
 	_ context.Context, _ string,
 ) (*token.Token, error) {
 	return nil, token.ErrNotFound
-}
-
-func (r *collisionRepo) IncrementTriggerCount(
-	_ context.Context, _ string,
-) error {
-	return nil
 }
 
 func (r *collisionRepo) DeleteByManageID(

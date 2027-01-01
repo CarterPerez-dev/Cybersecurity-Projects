@@ -10,7 +10,8 @@ on Google unless it isUnnoticed. The outages are in a Postgres in a container.
 
 Tests:
   When an outage begins, how deep it is and when it is over
-  A fall is no outage if it is small, unconfirmed or caused by IODA itself
+  A fall is no outage if it is small, unconfirmed or caused by IODA itself, and
+    hides none that comes after it
   An outage is found behind an older entry, and followed when its own is gone
   A signal that is late, stands still or is refused is asked for again
   A country without an answer holds up no other
@@ -80,9 +81,10 @@ type fall struct {
 	ends    time.Duration
 	lowest  int
 
-	isKeptOpen  bool
-	isMissed    bool
-	isUnnoticed bool
+	isKeptOpen    bool
+	isMissed      bool
+	isUnnoticed   bool
+	isListedLater bool
 }
 
 type dip struct {
@@ -150,6 +152,9 @@ func answer(w http.ResponseWriter, data any) {
 }
 
 func (o *observatory) listedAt(f fall) time.Time {
+	if f.isListedLater {
+		return o.ago(f.begins)
+	}
 	return o.ago(f.begins).Add(-step)
 }
 
@@ -426,6 +431,11 @@ func unnoticed(f fall) fall {
 	return f
 }
 
+func listedFromItsFirstReading(f fall) fall {
+	f.isListedLater = true
+	return f
+}
+
 func TestCollector_MeasuresAnOutageAtItsWorstMoment(t *testing.T) {
 	w := newWorld(t,
 		fall{country: "PY", begins: 5 * time.Hour, lowest: 180},
@@ -445,9 +455,14 @@ func TestCollector_AnOutageLastsFromHalfToFourFifthsOfTheNetworks(
 	w := newWorld(t,
 		between("PY", 10*time.Hour, 3*time.Hour, 750),
 		missed(between("PY", 9*time.Hour, 6*time.Hour, 180)),
+		between("IQ", 8*time.Hour, 7*time.Hour, 500),
+		between("VI", 10*time.Hour, 2*time.Hour, 800),
+		missed(between("VI", 5*time.Hour, 4*time.Hour, 180)),
 	)
 	require.Empty(t, w.poll(t))
-	require.Equal(t, []string{"PY 9h0m0s-3h0m0s 82%"}, w.outages(t))
+	require.Equal(t, []string{
+		"VI 5h0m0s-4h0m0s 82%", "IQ 8h0m0s-7h0m0s 50%", "PY 9h0m0s-3h0m0s 82%",
+	}, w.outages(t))
 }
 
 func TestCollector_AnOutageIsOverWhenHalfOfTheNetworksAreBackForADay(
@@ -470,6 +485,8 @@ func TestCollector_LeavesOutWhatIsNoOutage(t *testing.T) {
 		between("XA", 9*time.Hour, 6*time.Hour, 510),
 		fall{country: "XB", begins: 12 * day, lowest: 600},
 		missed(between("XB", 9*time.Hour, 6*time.Hour, 310)),
+		listedFromItsFirstReading(
+			unnoticed(between("XC", 9*time.Hour, 6*time.Hour, 180))),
 	)
 	require.Empty(t, partial.poll(t))
 	require.Equal(t, []string{"IQ 8h0m0s-7h0m0s 64%"}, partial.outages(t))
@@ -494,6 +511,11 @@ func TestCollector_AnOutageNeedsASecondSignalThatFallsWithThePings(
 	const began, ended = 9 * time.Hour, 6 * time.Hour
 	fewer := func(signal string, begins, ends time.Duration, left float64) dip {
 		return dip{signal, "XA", begins, ends, left}
+	}
+	noneAtNight := []dip{}
+	for ago := time.Duration(0); ago < 30*day; ago += day {
+		noneAtNight = append(noneAtNight, fewer(
+			searches, ago+began+5*time.Hour, ago+began+3*time.Hour, 0))
 	}
 	for name, tc := range map[string]struct {
 		dips     []dip
@@ -527,6 +549,9 @@ func TestCollector_AnOutageNeedsASecondSignalThatFallsWithThePings(
 				fewer(searches, 20*time.Hour, 0, 0.7),
 				fewer(searches, began, ended, 0.85),
 			}, true,
+		},
+		"fewer searches where nobody searches at night": {
+			append(noneAtNight, fewer(searches, began, ended, 0.85)), true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -844,12 +869,15 @@ func (w *world) storeAsActive(
 
 func TestCollector_AFallAfterAStoredOutageNeedsASecondSignalToo(t *testing.T) {
 	w := newWorld(t,
-		between("XA", 10*time.Hour, 8*time.Hour, 180),
-		unnoticed(between("XA", 5*time.Hour, 4*time.Hour, 180)),
+		between("XA", 20*time.Hour, 18*time.Hour, 180),
+		unnoticed(between("XA", 12*time.Hour, 11*time.Hour, 180)),
+		between("XA", 5*time.Hour, 4*time.Hour, 180),
 	)
-	w.storeAsActive(t, "XA", 10*time.Hour)
+	w.storeAsActive(t, "XA", 20*time.Hour)
 	require.Empty(t, w.poll(t))
-	require.Equal(t, []string{"XA 10h0m0s-8h0m0s 82%"}, w.outages(t))
+	require.Equal(t,
+		[]string{"XA 5h0m0s-4h0m0s 82%", "XA 20h0m0s-18h0m0s 82%"},
+		w.outages(t))
 }
 
 func TestCollector_StopsFollowingWhatIsOlderThanASignal(t *testing.T) {
@@ -860,13 +888,15 @@ func TestCollector_StopsFollowingWhatIsOlderThanASignal(t *testing.T) {
 	require.Equal(t, []string{reference, "XA"}, w.countriesAsked())
 }
 
-func TestCollector_AnActiveOutageEndsAlsoIfIODACorrectsItsNumbers(
+func TestCollector_EveryActiveOutageEndsAlsoIfIODACorrectsItsNumbers(
 	t *testing.T,
 ) {
 	w := newWorld(t)
 	w.storeAsActive(t, "XA", 5*time.Hour+3*time.Minute)
+	w.storeAsActive(t, "XB", 6*time.Hour+3*time.Minute)
 	require.Empty(t, w.poll(t))
-	require.Equal(t, []string{"XA 5h3m0s-5h0m0s 0%"}, w.outages(t))
+	require.Equal(t,
+		[]string{"XA 5h3m0s-5h0m0s 0%", "XB 6h3m0s-6h0m0s 0%"}, w.outages(t))
 }
 
 func TestCollector_ReadsWhatWentOnSinceTheLastPoll(t *testing.T) {
@@ -953,6 +983,7 @@ func TestCollector_ACountryWithoutAnAnswerHoldsUpNoOther(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t, tc.unread,
+				between("IQ", 9*time.Hour, 8*time.Hour, 360),
 				between("VI", 9*time.Hour, 8*time.Hour, 360))
 			w.broken = "SY " + pings
 			asked := [][]string{}
@@ -963,10 +994,13 @@ func TestCollector_ACountryWithoutAnAnswerHoldsUpNoOther(t *testing.T) {
 				require.Equal(t, tc.fails, strings.Contains(failure, "SY"))
 				require.Equal(t, tc.fails, failure != "")
 			}
-			require.Equal(t,
-				[][]string{{reference, "SY", "VI"}, {reference, "SY"}}, asked)
-			require.Equal(t, []string{"VI 9h0m0s-8h0m0s 64%"}, w.outages(t))
-			require.Len(t, w.emitter.announced, 1)
+			require.Equal(t, [][]string{
+				{reference, "IQ", "SY", "VI"}, {reference, "SY"},
+			}, asked)
+			require.ElementsMatch(t, []string{
+				"IQ 9h0m0s-8h0m0s 64%", "VI 9h0m0s-8h0m0s 64%",
+			}, w.outages(t))
+			require.Len(t, w.emitter.announced, 2)
 		})
 	}
 }

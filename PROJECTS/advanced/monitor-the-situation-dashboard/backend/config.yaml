@@ -10,6 +10,7 @@ server:
   port: 8080
   read_timeout: 30s
   write_timeout: 30s
+  request_timeout: 12s
   idle_timeout: 120s
   shutdown_timeout: 15s
 

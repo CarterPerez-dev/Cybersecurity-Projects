@@ -67,30 +67,30 @@
   justify-self: center;
   padding: 3px 10px;
   background: transparent;
-  border: 1px solid color-mix(in sRGB, var(--accent) 40%, transparent);
+  border: 1px solid var(--rule-strong);
   border-radius: 3px;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--fg-2);
   cursor: pointer;
   z-index: 1;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 
   &:hover {
-    background: color-mix(in sRGB, var(--accent) 12%, transparent);
-    border-color: var(--accent);
+    background: var(--bg-row-hover);
+    border-color: var(--fg-3);
     color: var(--fg-1);
   }
 
   &:active {
-    background: color-mix(in sRGB, var(--accent) 22%, transparent);
+    background: var(--fg-4);
   }
 
   &:focus-visible {
-    outline: 1px solid var(--accent);
+    outline: 1px solid var(--fg-2);
     outline-offset: 2px;
   }
 }
@@ -139,14 +139,14 @@
   font-size: 10px;
   letter-spacing: 0.04em;
   line-height: 1.5;
-  color: var(--fg-1);
+  color: var(--fg-2);
   text-transform: none;
   white-space: normal;
   z-index: 100;
   pointer-events: none;
 
   strong {
-    color: var(--accent);
+    color: var(--fg-1);
     font-weight: 600;
   }
 }

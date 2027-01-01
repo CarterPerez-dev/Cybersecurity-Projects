@@ -11,7 +11,6 @@ Tests:
   The wait grows only as long as the sessions are short
   A context that is cancelled or expires ends the loop
   A dial that fails is tried again
-  A permanent error of the handler ends the loop and is returned
 
 Connects to:
   reconnect.go - the code under test
@@ -139,23 +138,4 @@ func TestReconnect_TransientDialFailureBacksOffThenSucceeds(t *testing.T) {
 		"must dial at least 4 times (3 failures + 1 success)",
 	)
 	require.GreaterOrEqual(t, cbInvocations.Load(), int32(1))
-}
-
-func TestReconnect_PermanentErrorFromCallbackPropagates(t *testing.T) {
-	d := &stubDialer{failsBeforeOK: 0}
-	sentinel := errors.New("hard stop")
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		200*time.Millisecond,
-	)
-	defer cancel()
-
-	err := coinbase.Reconnect(ctx, d, coinbase.ReconnectConfig{
-		InitialInterval: 5 * time.Millisecond,
-		MaxInterval:     10 * time.Millisecond,
-	}, func(_ context.Context, _ *coinbase.Conn) error {
-		return coinbase.PermanentReconnectError(sentinel)
-	})
-	require.ErrorIs(t, err, sentinel)
 }

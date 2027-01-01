@@ -6,7 +6,9 @@ Bodies of the requests and responses of the notification API
 
 No response contains the bot token or the webhook URL of a Slack or Discord
 channel. The webhook_url in the responses about Telegram is an address of this
-backend, which Telegram calls.
+backend, which Telegram calls. Only the answer to a registration says whether
+Telegram has accepted it, because the backend does not store that. The answer
+to a call of Telegram can be a telegramReply, a message that it then sends.
 
 Key exports:
   CreateChannelRequest, RegisterTelegramRequest - A new webhook, or a new bot
@@ -31,14 +33,13 @@ type ChannelResponse struct {
 }
 
 type TelegramStatusResponse struct {
-	Configured        bool      `json:"configured"`
-	Linked            bool      `json:"linked"`
-	PendingLink       bool      `json:"pending_link"`
-	Invalid           bool      `json:"invalid"`
-	LinkCode          *string   `json:"link_code,omitempty"`
-	WebhookURL        string    `json:"webhook_url,omitempty"`
-	WebhookRegistered bool      `json:"webhook_registered"`
-	CreatedAt         time.Time `json:"created_at,omitempty"`
+	Configured  bool      `json:"configured"`
+	Linked      bool      `json:"linked"`
+	PendingLink bool      `json:"pending_link"`
+	Invalid     bool      `json:"invalid"`
+	LinkCode    *string   `json:"link_code,omitempty"`
+	WebhookURL  string    `json:"webhook_url,omitempty"`
+	CreatedAt   time.Time `json:"created_at,omitzero"`
 }
 
 type RegisterTelegramResponse struct {
@@ -74,4 +75,10 @@ type telegramUpdate struct {
 			ID int64 `json:"id"`
 		} `json:"chat"`
 	} `json:"message"`
+}
+
+type telegramReply struct {
+	Method string `json:"method"`
+	ChatID int64  `json:"chat_id"`
+	Text   string `json:"text"`
 }

@@ -274,22 +274,6 @@ func TestGenerate_YAMLParsesAsKubeconfig(t *testing.T) {
 	require.Equal(t, "abc123", kc.Users[0].User.Token)
 }
 
-func TestGenerate_TokenIDEmbeddedAsBearer(t *testing.T) {
-	g := kubeconfig.New()
-	art, err := g.Generate(
-		context.Background(),
-		newKubeconfigToken("super-secret-bearer-id"),
-		testBaseURL,
-	)
-	require.NoError(t, err)
-	require.Contains(
-		t,
-		string(art.Content),
-		"super-secret-bearer-id",
-		"kubeconfig must embed the token ID as the bearer token",
-	)
-}
-
 func TestGenerate_ContentEndsWithNewline(t *testing.T) {
 	g := kubeconfig.New()
 	art, err := g.Generate(

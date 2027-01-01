@@ -4,19 +4,25 @@ repository.go
 
 SQL for the alert rules, the offered defaults and the history of alerts
 
-Whoever reads, changes or deletes a single rule has to pass the ID of its
-owner, so nobody reaches the rules of somebody else. SeedDefaults gives an
-account every default rule that it has not been offered before.
+Whoever changes or deletes a single rule has to pass the ID of its owner, so
+nobody reaches the rules of somebody else. Update only writes the fields that
+are given, so it does not undo what another tab changes at the same moment.
+Whatever adds rules takes the row of the account first. So of two requests at
+the same moment, the second one sees the rules of the first. SeedDefaults adds
+every default rule that the account has not been offered before, and
+RestoreDefaults every one that is missing. Both add none if they do not all fit,
+and both note what the account has been offered. So a rule that its owner
+removes stays away, also if it had come back on request.
 
 Key exports:
   Repository, NewRepository - Interface of the store and its Postgres version
-  ErrRuleLimit - Returned by Create when the account has 25 rules
+  ErrRuleLimit - Returned when an account would have more than 25 rules
 
 Connects to:
   engine.go - loads the enabled rules of all users and records alerts
   handler.go - serves the rules and the history of one user
   service.go (auth) - seeds the defaults through a function that main.go sets
-  database.go - DBTX runs the statements
+  database.go - InTransaction() runs what takes several statements
 */
 
 package alerts
@@ -27,9 +33,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
@@ -44,11 +53,15 @@ var ErrRuleLimit = fmt.Errorf(
 type Repository interface {
 	ListAll(ctx context.Context) ([]Rule, error)
 	ListByUser(ctx context.Context, userID string) ([]Rule, error)
-	Get(ctx context.Context, id, userID string) (*Rule, error)
 	Create(ctx context.Context, r *Rule) error
-	Update(ctx context.Context, r *Rule) error
+	Update(
+		ctx context.Context,
+		id, userID string,
+		changes UpdateRuleRequest,
+	) (*Rule, error)
 	Delete(ctx context.Context, id, userID string) error
 	SeedDefaults(ctx context.Context, userID string) error
+	RestoreDefaults(ctx context.Context, userID string) error
 	RecordFire(ctx context.Context, h HistoryRow) error
 	RecentHistory(
 		ctx context.Context,
@@ -58,10 +71,10 @@ type Repository interface {
 }
 
 type repository struct {
-	db core.DBTX
+	db *sqlx.DB
 }
 
-func NewRepository(db core.DBTX) Repository {
+func NewRepository(db *sqlx.DB) Repository {
 	return &repository{db: db}
 }
 
@@ -93,29 +106,32 @@ func (r *repository) ListByUser(
 	return rules, nil
 }
 
-func (r *repository) Get(
+func (r *repository) addRules(
 	ctx context.Context,
-	id, userID string,
-) (*Rule, error) {
-	var rule Rule
-	err := r.db.GetContext(ctx, &rule, `
-		SELECT id, user_id, name, topic, predicate, cooldown_sec, enabled, created_at, updated_at
-		  FROM alert_rules
-		 WHERE id = $1 AND user_id = $2`, id, userID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("alerts get: %w", core.ErrNotFound)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("alerts get: %w", err)
-	}
-	return &rule, nil
+	userID string,
+	add func(tx core.DBTX) error,
+) error {
+	return core.InTransaction(ctx, r.db, func(tx core.DBTX) error {
+		if _, err := tx.ExecContext(ctx, `
+			SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID,
+		); err != nil {
+			return fmt.Errorf("alerts lock account: %w", err)
+		}
+		return add(tx)
+	})
 }
 
 func (r *repository) Create(ctx context.Context, rule *Rule) error {
+	return r.addRules(ctx, rule.UserID, func(tx core.DBTX) error {
+		return insertRule(ctx, tx, rule)
+	})
+}
+
+func insertRule(ctx context.Context, tx core.DBTX, rule *Rule) error {
 	if rule.ID == "" {
 		rule.ID = uuid.New().String()
 	}
-	err := r.db.GetContext(
+	err := tx.GetContext(
 		ctx,
 		&rule.CreatedAt,
 		`
@@ -142,35 +158,38 @@ func (r *repository) Create(ctx context.Context, rule *Rule) error {
 	return nil
 }
 
-func (r *repository) Update(ctx context.Context, rule *Rule) error {
-	res, err := r.db.ExecContext(
+func (r *repository) Update(
+	ctx context.Context,
+	id, userID string,
+	changes UpdateRuleRequest,
+) (*Rule, error) {
+	var rule Rule
+	err := r.db.GetContext(
 		ctx,
+		&rule,
 		`
 		UPDATE alert_rules
-		   SET name         = $3,
-		       predicate    = $4,
-		       cooldown_sec = $5,
-		       enabled      = $6,
+		   SET name         = COALESCE($3, name),
+		       predicate    = COALESCE($4, predicate),
+		       cooldown_sec = COALESCE($5, cooldown_sec),
+		       enabled      = COALESCE($6, enabled),
 		       updated_at   = NOW()
-		 WHERE id = $1 AND user_id = $2`,
-		rule.ID,
-		rule.UserID,
-		rule.Name,
-		rule.Predicate,
-		rule.CooldownSec,
-		rule.Enabled,
+		 WHERE id = $1 AND user_id = $2
+		RETURNING id, user_id, name, topic, predicate, cooldown_sec, enabled, created_at, updated_at`,
+		id,
+		userID,
+		changes.Name,
+		changes.Predicate,
+		changes.CooldownSec,
+		changes.Enabled,
 	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("alerts update: %w", core.ErrNotFound)
+	}
 	if err != nil {
-		return fmt.Errorf("alerts update: %w", err)
+		return nil, fmt.Errorf("alerts update: %w", err)
 	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("alerts update: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("alerts update: %w", core.ErrNotFound)
-	}
-	return nil
+	return &rule, nil
 }
 
 func (r *repository) Delete(ctx context.Context, id, userID string) error {
@@ -190,29 +209,57 @@ func (r *repository) Delete(ctx context.Context, id, userID string) error {
 }
 
 func (r *repository) SeedDefaults(ctx context.Context, userID string) error {
-	defaults, err := json.Marshal(Defaults())
-	if err != nil {
-		return fmt.Errorf("seed default rules: %w", err)
-	}
-	if _, err := r.db.ExecContext(ctx, `
-		WITH defaults AS (
-			SELECT *
-			  FROM jsonb_to_recordset($2)
-			       AS d (name text, topic text, predicate text, cooldown_sec int)
-		), offered AS (
+	return r.addDefaultsExcept(ctx, userID, `
+		SELECT name FROM alert_rules WHERE user_id = $1
+		 UNION
+		SELECT name FROM alert_rule_seeds WHERE user_id = $1`)
+}
+
+func (r *repository) RestoreDefaults(
+	ctx context.Context,
+	userID string,
+) error {
+	return r.addDefaultsExcept(ctx, userID, `
+		SELECT name FROM alert_rules WHERE user_id = $1`)
+}
+
+func (r *repository) addDefaultsExcept(
+	ctx context.Context,
+	userID, queryForNames string,
+) error {
+	return r.addRules(ctx, userID, func(tx core.DBTX) error {
+		var leftOut []string
+		if err := tx.SelectContext(
+			ctx, &leftOut, queryForNames, userID,
+		); err != nil {
+			return fmt.Errorf("add default rules: %w", err)
+		}
+		offered := []string{}
+		for _, def := range Defaults() {
+			offered = append(offered, def.Name)
+			if slices.Contains(leftOut, def.Name) {
+				continue
+			}
+			if err := insertRule(ctx, tx, &Rule{
+				UserID:      userID,
+				Name:        def.Name,
+				Topic:       def.Topic,
+				Predicate:   def.Predicate,
+				CooldownSec: def.CooldownSec,
+				Enabled:     true,
+			}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO alert_rule_seeds (user_id, name)
-			SELECT $1, name FROM defaults
-			ON CONFLICT DO NOTHING
-			RETURNING name
-		)
-		INSERT INTO alert_rules (user_id, name, topic, predicate, cooldown_sec)
-		SELECT $1, name, topic, predicate, cooldown_sec
-		  FROM defaults JOIN offered USING (name)`,
-		userID, defaults,
-	); err != nil {
-		return fmt.Errorf("seed default rules: %w", err)
-	}
-	return nil
+			SELECT $1, unnest($2::text[])
+			ON CONFLICT DO NOTHING`, userID, pq.Array(offered),
+		); err != nil {
+			return fmt.Errorf("note offered rules: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *repository) RecordFire(ctx context.Context, h HistoryRow) error {

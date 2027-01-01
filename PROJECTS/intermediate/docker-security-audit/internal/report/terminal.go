@@ -6,11 +6,12 @@ Terminal reporter with ANSI color-coded severity output and grouped
 findings
 
 Groups findings by category, sorts each group from highest to lowest
-severity, and prints each finding with colored severity labels. A file
-written with --output-file gets the same text without ANSI codes, but
-redirected output keeps them. Prints a severity count summary after all
-findings, and only that summary in quiet mode. Targets that could not be
-scanned are listed last in either mode.
+severity, and prints each finding with colored severity labels. A file or a
+pipe gets the same text without ANSI codes. Prints a severity count summary
+after all findings, and only that summary in quiet mode. What the filters
+left out and the targets that could not be scanned come last in either mode.
+The limit on the number of listed findings changes nothing in quiet mode,
+because that lists none.
 
 Names, paths, and errors come from the files being scanned. A control
 character in them could clear the screen or hide the lines that follow,
@@ -24,6 +25,7 @@ Key exports:
 
 Connects to:
   reporter.go - implements Reporter interface, returned by NewReporter
+  content.go - the listed findings, and what is left out
   finding.go - reads Severity, Category, Target, Location, and Remediation
 */
 
@@ -53,34 +55,38 @@ const (
 )
 
 type TerminalReporter struct {
-	w          *bufio.Writer
-	colored    bool
-	quiet      bool
-	severities []string
+	w       *bufio.Writer
+	colored bool
+	quiet   bool
 }
 
-func (r *TerminalReporter) Report(
-	findings finding.Collection,
-	failures []error,
-) error {
-	if len(findings) == 0 && len(failures) == 0 {
-		message := describeEmptyReport(
-			"No security issues found",
-			r.severities,
-		)
+func (r *TerminalReporter) Report(content Content) error {
+	if len(content.Findings) == 0 && len(content.Failures) == 0 {
+		message := content.describeEmpty("No security issues found")
 		r.printLine(colorGreen, message+".")
 	}
 
-	if len(findings) > 0 {
+	leftOut := content.LeftOut
+	if len(content.Findings) > 0 {
 		if !r.quiet {
-			r.printHeader(findings)
-			r.printFindings(findings)
+			var listed finding.Collection
+			listed, leftOut = content.list()
+			r.printHeader()
+			r.printFindings(listed)
 		}
-		r.printSummary(findings)
+		r.printSummary(content.Findings)
 	}
-	r.printFailures(failures)
+	r.printLeftOut(leftOut)
+	r.printFailures(content.Failures)
 
 	return r.w.Flush()
+}
+
+func (r *TerminalReporter) printLeftOut(leftOut []Omission) {
+	for _, omission := range leftOut {
+		r.print(colorYellow, omission.reason()+": ")
+		r.printLine(colorWhite, omission.amount())
+	}
 }
 
 func (r *TerminalReporter) printFailures(failures []error) {
@@ -90,7 +96,7 @@ func (r *TerminalReporter) printFailures(failures []error) {
 	}
 }
 
-func (r *TerminalReporter) printHeader(findings finding.Collection) {
+func (r *TerminalReporter) printHeader() {
 	r.printLine(colorBold, "")
 	r.printLine(colorBold, "Security Scan Results")
 	r.printLine(colorBold, strings.Repeat("=", 60))
@@ -119,9 +125,7 @@ func (r *TerminalReporter) printCategory(
 	r.printLine(colorBold+colorCyan, "[ "+category+" ]")
 	_, _ = fmt.Fprintln(r.w)
 
-	sorted := r.sortBySeverity(findings)
-
-	for _, f := range sorted {
+	for _, f := range findings.WorstFirst() {
 		r.printFinding(f)
 	}
 
@@ -190,15 +194,7 @@ func (r *TerminalReporter) printSummary(findings finding.Collection) {
 	r.printLine(colorBold, fmt.Sprintf("%d", len(findings)))
 	_, _ = fmt.Fprintln(r.w)
 
-	severities := []finding.Severity{
-		finding.SeverityCritical,
-		finding.SeverityHigh,
-		finding.SeverityMedium,
-		finding.SeverityLow,
-		finding.SeverityInfo,
-	}
-
-	for _, sev := range severities {
+	for _, sev := range worstToLeast {
 		count := counts[sev]
 		if count > 0 {
 			r.print(colorWhite, "  ")
@@ -225,17 +221,6 @@ func (r *TerminalReporter) groupByCategory(
 		grouped[cat] = append(grouped[cat], f)
 	}
 	return grouped
-}
-
-func (r *TerminalReporter) sortBySeverity(
-	findings finding.Collection,
-) finding.Collection {
-	sorted := make(finding.Collection, len(findings))
-	copy(sorted, findings)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Severity > sorted[j].Severity
-	})
-	return sorted
 }
 
 func (r *TerminalReporter) severityColor(sev finding.Severity) string {

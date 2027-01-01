@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -92,9 +93,13 @@ func Open(cfg Config) *Service {
 		retryAt: map[string]time.Time{},
 		sources: byPreference(cfg),
 	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		s.logger.Warn("geoip directory unusable", "error", err)
+	}
 	for _, src := range s.sources {
-		s.openNewest(&src.city)
-		s.openNewest(&src.asn)
+		s.openNewest(&src.city, entries)
+		s.openNewest(&src.asn, entries)
 		if src.isComplete() {
 			break
 		}
@@ -111,12 +116,8 @@ func byPreference(cfg Config) []*source {
 	}
 }
 
-func (s *Service) openNewest(db *database) {
-	files, err := s.filesOf(db.edition)
-	if err != nil {
-		s.logger.Warn("geoip directory unusable", "dir", s.dir, "error", err)
-	}
-	for _, file := range slices.Backward(files) {
+func (s *Service) openNewest(db *database, entries []os.DirEntry) {
+	for _, file := range slices.Backward(s.pathsOf(db.edition, entries)) {
 		opened, err := openDatabase(file)
 		if err == nil {
 			s.use(db, file, opened)

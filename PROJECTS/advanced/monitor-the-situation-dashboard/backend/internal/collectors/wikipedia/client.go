@@ -100,7 +100,9 @@ func (c *Client) FetchEditTime(
 			} `json:"pages"`
 		} `json:"query"`
 	}
-	if err := c.hx.GetJSON(ctx, pathAPI, q, &answer); err != nil {
+	if err := c.hx.GetJSON(
+		ctx, pathAPI, q, maxPageBytes, &answer,
+	); err != nil {
 		return time.Time{}, fmt.Errorf("wiki revision %d: %w", revID, err)
 	}
 	for _, page := range answer.Query.Pages {

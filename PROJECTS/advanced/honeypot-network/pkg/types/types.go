@@ -177,6 +177,15 @@ type Event struct {
 	Tags          []string        `json:"tags,omitempty"`
 	ServiceData   json.RawMessage `json:"service_data,omitempty"`
 	File          *CapturedFile   `json:"-"`
+
+	Detections []*MITREDetection `json:"-"`
+}
+
+type Record struct {
+	Event      *Event
+	Credential *Credential
+	IOCs       []*IOC
+	Attacker   *Attacker
 }
 
 type Session struct {

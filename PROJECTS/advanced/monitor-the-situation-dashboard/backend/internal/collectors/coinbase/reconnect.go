@@ -6,8 +6,7 @@ Dials again whenever the connection to Coinbase fails
 
 The wait between two attempts grows from about a second to about a minute. It
 starts over after a connection that lasted for a minute or more. The loop ends
-with the context, when the handler returns nil, or with an error that was
-wrapped by PermanentReconnectError.
+with the context, or when the handler returns nil.
 
 Key exports:
   Reconnect - Dials, runs the handler and waits, again and again
@@ -23,7 +22,6 @@ package coinbase
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -40,10 +38,6 @@ type ReconnectConfig struct {
 }
 
 type ConnHandler func(ctx context.Context, conn *Conn) error
-
-func PermanentReconnectError(err error) error {
-	return backoff.Permanent(err)
-}
 
 func Reconnect(
 	ctx context.Context,
@@ -80,14 +74,7 @@ func Reconnect(
 		if time.Since(connectedAt) >= cfg.MaxInterval {
 			bo.Reset()
 		}
-		if hErr == nil {
-			return nil
-		}
-		var perm *backoff.PermanentError
-		if errors.As(hErr, &perm) {
-			return hErr
-		}
-		if ctx.Err() != nil {
+		if hErr != nil && ctx.Err() != nil {
 			return backoff.Permanent(ctx.Err())
 		}
 		return hErr

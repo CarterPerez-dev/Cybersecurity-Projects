@@ -5,16 +5,19 @@ handler.go
 Answers whether the backend runs and whether it can work
 
 /healthz and /livez only show that the process answers. /readyz also pings
-Postgres and Redis, and answers 503 if one of them fails. Once a shutdown has
-begun, all three answer 503.
+Postgres and Redis, and answers 503 if one of them fails. Anybody can ask, so
+the answer says only which one it is. The reason goes into the log, once when an
+outage begins and not for every request. Once a shutdown has begun, all three
+answer 503.
 
 Key exports:
-  Handler, NewHandler - The three routes, and the flags for a shutdown
+  Handler, NewHandler - The three routes
+  Handler.BeginShutdown - From then on they answer 503
   IsProbe - Whether a request goes to one of the three
   Checker - What /readyz can ping
 
 Connects to:
-  server.go - Shutdown() sets the flags before it stops the HTTP server
+  server.go - calls BeginShutdown() before it stops the HTTP server
   main.go (canary) - mounts the routes and leaves them out of the traces
   main.go (healthcheck) - asks /healthz inside the container
   database.go, redis.go - implement Checker
@@ -38,26 +41,34 @@ const (
 	pathHealthz = "/healthz"
 	pathLivez   = "/livez"
 	pathReadyz  = "/readyz"
+
+	pingTimeout = 5 * time.Second
 )
 
 type Checker interface {
 	Ping(ctx context.Context) error
 }
 
-type Handler struct {
-	db       Checker
-	redis    Checker
-	ready    atomic.Bool
-	shutdown atomic.Bool
+type dependency struct {
+	Checker
+	name string
+	away atomic.Bool
 }
 
-func NewHandler(db, redis Checker) *Handler {
-	h := &Handler{
-		db:    db,
-		redis: redis,
+type Handler struct {
+	logger       *slog.Logger
+	dependencies []*dependency
+	shutdown     atomic.Bool
+}
+
+func NewHandler(logger *slog.Logger, db, redis Checker) *Handler {
+	return &Handler{
+		logger: logger,
+		dependencies: []*dependency{
+			{Checker: db, name: "database"},
+			{Checker: redis, name: "redis"},
+		},
 	}
-	h.ready.Store(true)
-	return h
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
@@ -74,134 +85,85 @@ func IsProbe(r *http.Request) bool {
 	return false
 }
 
-func (h *Handler) Liveness(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) BeginShutdown() {
+	h.shutdown.Store(true)
+}
+
+func (h *Handler) Liveness(w http.ResponseWriter, _ *http.Request) {
 	if h.shutdown.Load() {
-		h.writeStatus(w, http.StatusServiceUnavailable, StatusResponse{
-			Status: "shutting_down",
-		})
+		h.writeShuttingDown(w)
 		return
 	}
 
-	h.writeStatus(w, http.StatusOK, StatusResponse{
-		Status: "ok",
-	})
+	h.writeStatus(w, http.StatusOK, StatusResponse{Status: "ok"})
 }
 
 func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
 	if h.shutdown.Load() {
-		h.writeStatus(w, http.StatusServiceUnavailable, StatusResponse{
-			Status: "shutting_down",
-		})
+		h.writeShuttingDown(w)
 		return
 	}
 
-	if !h.ready.Load() {
-		h.writeStatus(w, http.StatusServiceUnavailable, StatusResponse{
-			Status: "not_ready",
-		})
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(
+		context.WithoutCancel(r.Context()),
+		pingTimeout,
+	)
 	defer cancel()
 
-	checks := h.runHealthChecks(ctx)
-
-	allHealthy := true
-	for _, check := range checks {
+	answer := ReadinessResponse{Status: "ok", Checks: h.checkAll(ctx)}
+	statusCode := http.StatusOK
+	for _, check := range answer.Checks {
 		if !check.Healthy {
-			allHealthy = false
-			break
+			answer.Status = "degraded"
+			statusCode = http.StatusServiceUnavailable
 		}
 	}
-
-	status := "ok"
-	statusCode := http.StatusOK
-	if !allHealthy {
-		status = "degraded"
-		statusCode = http.StatusServiceUnavailable
-	}
-
-	h.writeStatus(w, statusCode, ReadinessResponse{
-		Status: status,
-		Checks: checks,
-	})
+	h.writeStatus(w, statusCode, answer)
 }
 
-func (h *Handler) runHealthChecks(ctx context.Context) []HealthCheck {
-	var wg sync.WaitGroup
-	checks := make([]HealthCheck, 2)
-
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		checks[0] = h.checkDatabase(ctx)
-	}()
-
-	go func() {
-		defer wg.Done()
-		checks[1] = h.checkRedis(ctx)
-	}()
-
-	wg.Wait()
+func (h *Handler) checkAll(ctx context.Context) []HealthCheck {
+	checks := make([]HealthCheck, len(h.dependencies))
+	var pings sync.WaitGroup
+	for i, d := range h.dependencies {
+		pings.Go(func() { checks[i] = h.check(ctx, d) })
+	}
+	pings.Wait()
 	return checks
 }
 
-func (h *Handler) checkDatabase(ctx context.Context) HealthCheck {
-	check := HealthCheck{
-		Name:    "database",
-		Healthy: true,
-	}
-
-	if h.db == nil {
-		check.Healthy = false
-		check.Message = "database checker not configured"
-		return check
-	}
-
+func (h *Handler) check(ctx context.Context, d *dependency) HealthCheck {
 	start := time.Now()
-	err := h.db.Ping(ctx)
-	check.Latency = time.Since(start).String()
-
+	err := d.Ping(ctx)
+	h.logChange(ctx, d, err)
+	check := HealthCheck{
+		Name:    d.name,
+		Healthy: err == nil,
+		Latency: time.Since(start).String(),
+	}
 	if err != nil {
-		check.Healthy = false
 		check.Message = "ping failed"
 	}
-
 	return check
 }
 
-func (h *Handler) checkRedis(ctx context.Context) HealthCheck {
-	check := HealthCheck{
-		Name:    "redis",
-		Healthy: true,
+func (h *Handler) logChange(ctx context.Context, d *dependency, err error) {
+	away := err != nil
+	if d.away.Swap(away) == away {
+		return
 	}
-
-	if h.redis == nil {
-		check.Healthy = false
-		check.Message = "redis checker not configured"
-		return check
+	if away {
+		h.logger.WarnContext(ctx, "not ready, a dependency does not answer",
+			"dependency", d.name, "error", err)
+		return
 	}
-
-	start := time.Now()
-	err := h.redis.Ping(ctx)
-	check.Latency = time.Since(start).String()
-
-	if err != nil {
-		check.Healthy = false
-		check.Message = "ping failed"
-	}
-
-	return check
+	h.logger.InfoContext(ctx, "the dependency answers again",
+		"dependency", d.name)
 }
 
-func (h *Handler) SetReady(ready bool) {
-	h.ready.Store(ready)
-}
-
-func (h *Handler) SetShutdown(shutdown bool) {
-	h.shutdown.Store(shutdown)
+func (h *Handler) writeShuttingDown(w http.ResponseWriter) {
+	h.writeStatus(w, http.StatusServiceUnavailable, StatusResponse{
+		Status: "shutting_down",
+	})
 }
 
 func (h *Handler) writeStatus(w http.ResponseWriter, status int, data any) {
@@ -209,7 +171,7 @@ func (h *Handler) writeStatus(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(data); err != nil {
-		slog.Error("failed to encode health response", "error", err)
+		h.logger.Error("failed to encode health response", "error", err)
 	}
 }
 

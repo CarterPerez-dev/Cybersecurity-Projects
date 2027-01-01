@@ -6,12 +6,13 @@ Tests stratified train/val/test splitting with SMOTE
 oversampling for imbalanced datasets
 
 Validates TrainingSplit dataclass return, 70/15/15 split
-proportions within tolerance, stratified class distribution
-preservation in val/test sets, a minority ratio of at least
-0.25 after SMOTE, val/test sizes unaffected by SMOTE, the
-number of rows in X_normal_train, small dataset (50 samples)
-success, single-class ValueError, and SMOTE skip when
-minority count is below k_neighbors threshold
+proportions within tolerance, that every row is in exactly one
+part and keeps its label, stratified class distribution
+preservation in val/test sets, the minority ratio that SMOTE
+is asked for, and that it adds rows to the training part and
+to no other, X_normal_train without a single attack, small
+dataset (50 samples) success, single-class ValueError, and
+SMOTE skip when minority count is below k_neighbors threshold
 
 Connects to:
   ml/splitting - prepare_training_data, TrainingSplit
@@ -27,6 +28,8 @@ N_NORMAL = 160
 N_ATTACK = 40
 N_FEATURES = 35
 TOTAL = N_NORMAL + N_ATTACK
+LABEL_COLUMN = 0
+ROW_COLUMN = 1
 
 
 def _make_dataset(
@@ -36,7 +39,8 @@ def _make_dataset(
 ) -> tuple[np.ndarray,
            np.ndarray]:
     """
-    Generate synthetic imbalanced dataset
+    Generate synthetic imbalanced dataset, in which each row has its label in
+    one column and its number in another
     """
     rng = np.random.default_rng(42)
     X = rng.standard_normal((n_normal + n_attack, n_features)).astype(np.float32)
@@ -44,6 +48,8 @@ def _make_dataset(
         [0] * n_normal + [1] * n_attack,
         dtype = np.int32,
     )
+    X[:, LABEL_COLUMN] = y
+    X[:, ROW_COLUMN] = np.arange(len(X))
     return X, y
 
 
@@ -71,6 +77,27 @@ class TestPrepareTrainingData:
         assert abs(result.X_val.shape[0] - expected_val) <= tolerance
         assert abs(result.X_test.shape[0] - expected_test) <= tolerance
 
+    def test_train_ratio_decides_the_sizes(self) -> None:
+        """
+        The rest is divided equally between validation and test
+        """
+        X, y = _make_dataset(n_attack = 80)
+        result = prepare_training_data(X, y, train_ratio = 0.5)
+        parts = (result.y_train, result.y_val, result.y_test)
+        assert [len(part) for part in parts] == [120, 60, 60]
+
+    def test_every_row_is_in_one_part(self) -> None:
+        """
+        Nothing is left out, and no model is judged by what it has learned
+        """
+        X, y = _make_dataset(n_attack = 80)
+        result = prepare_training_data(X, y)
+
+        parts = np.vstack([result.X_train, result.X_val, result.X_test])
+        labels = np.concatenate([result.y_train, result.y_val, result.y_test])
+        assert sorted(parts[:, ROW_COLUMN]) == [*range(len(X))]
+        assert (parts[:, LABEL_COLUMN] == labels).all()
+
     def test_stratified_class_distribution(
         self,
     ) -> None:
@@ -88,9 +115,9 @@ class TestPrepareTrainingData:
 
     def test_smote_increases_minority(self) -> None:
         """
-        The minority ratio is at least 0.25 after SMOTE
+        One attack among ten requests becomes the ratio that is asked for
         """
-        X, y = _make_dataset()
+        X, y = _make_dataset(n_normal = 200, n_attack = 20)
         result = prepare_training_data(
             X,
             y,
@@ -98,8 +125,17 @@ class TestPrepareTrainingData:
         )
         minority = np.sum(result.y_train == 1)
         majority = np.sum(result.y_train == 0)
-        ratio = minority / majority
-        assert ratio >= 0.25
+        assert majority == 140
+        assert minority / majority == pytest.approx(0.3, abs = 0.01)
+
+    def test_smote_leaves_enough_attacks_alone(self) -> None:
+        """
+        A training part with more attacks than asked for gets no invented ones
+        """
+        X, y = _make_dataset(n_normal = 200, n_attack = 100)
+        result = prepare_training_data(X, y, smote_strategy = 0.3)
+
+        assert np.sum(result.y_train == 1) == 70
 
     def test_val_test_untouched(self) -> None:
         """
@@ -119,14 +155,13 @@ class TestPrepareTrainingData:
         self,
     ) -> None:
         """
-        X_normal_train is about as long as the normal part of the training set
+        X_normal_train is the normal part of the training set, all of it, and
+        without an attack
         """
         X, y = _make_dataset()
         result = prepare_training_data(X, y)
-        expected = int(N_NORMAL * 0.70)
-        tol = int(TOTAL * 0.05)
-        assert abs(result.X_normal_train.shape[0] - expected) <= tol
-        assert (result.X_normal_train.shape[1] == N_FEATURES)
+        assert result.X_normal_train.shape == (N_NORMAL * 0.70, N_FEATURES)
+        assert (result.X_normal_train[:, LABEL_COLUMN] == 0).all()
 
     def test_small_dataset_works(self) -> None:
         """

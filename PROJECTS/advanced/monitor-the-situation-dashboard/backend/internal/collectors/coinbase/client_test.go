@@ -4,9 +4,10 @@ client_test.go
 
 Tests for the WebSocket client, against a local server in place of Coinbase
 
-fakeServer waits for two subscriptions and then sends its frames. loadFixture
-reads a message from testdata and sets its time to now, or the client would
-refuse the price as too old.
+fakeServer waits for two subscriptions and then sends its frames. With several
+sessions each connection gets the next one, and hangs up after it unless it is
+the last. loadFixture reads a message from testdata and sets its time to now, or
+the client would refuse the price as too old.
 
 Tests:
   Dial subscribes to the ticker of the products and to the heartbeats
@@ -43,7 +44,7 @@ import (
 
 type fakeServer struct {
 	t        *testing.T
-	frames   [][]byte
+	sessions [][][]byte
 	received []string
 	mu       sync.Mutex
 	srv      *httptest.Server
@@ -51,7 +52,12 @@ type fakeServer struct {
 
 func newFakeServer(t *testing.T, frames ...[]byte) *fakeServer {
 	t.Helper()
-	fs := &fakeServer{t: t, frames: frames}
+	return newServerWithSessions(t, frames)
+}
+
+func newServerWithSessions(t *testing.T, sessions ...[][]byte) *fakeServer {
+	t.Helper()
+	fs := &fakeServer{t: t, sessions: sessions}
 	fs.srv = httptest.NewServer(http.HandlerFunc(fs.handle))
 	t.Cleanup(fs.srv.Close)
 	return fs
@@ -76,8 +82,15 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
+
+	fs.mu.Lock()
+	frames, isLast := fs.sessions[0], len(fs.sessions) == 1
+	if !isLast {
+		fs.sessions = fs.sessions[1:]
+	}
+	fs.mu.Unlock()
 
 	for i := 0; i < 2; i++ {
 		_, msg, err := conn.Read(ctx)
@@ -89,13 +102,14 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		fs.mu.Unlock()
 	}
 
-	for _, frame := range fs.frames {
+	for _, frame := range frames {
 		if err := conn.Write(ctx, websocket.MessageText, frame); err != nil {
 			return
 		}
 	}
-
-	<-conn.CloseRead(ctx).Done()
+	if isLast {
+		<-conn.CloseRead(ctx).Done()
+	}
 }
 
 var sentAt = regexp.MustCompile(`"timestamp": "[^"]+"`)

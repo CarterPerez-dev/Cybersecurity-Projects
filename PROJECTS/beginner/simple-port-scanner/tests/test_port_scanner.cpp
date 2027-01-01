@@ -5,13 +5,19 @@ test_port_scanner.cpp
 Tests the scanner against sockets on the loopback interface
 
 Most tests start the built program and read the rows it prints. connect()
-is replaced here, also for the linked PortScanner, to force two races: a
-probe that connects to itself, and a reset that arrives before the scanner
-looks. Without that, the tests for both can pass with a broken scanner.
+is replaced here, also for the linked PortScanner, to force two races and a
+slow connection: a probe that connects to itself, and a reset that arrives
+before the scanner looks. Without that, the tests for both can pass with a
+broken scanner. getaddrinfo() is replaced as well, because the hosts file of
+the machine decides in which order a name gives its addresses.
+
+The commands in --help and in the documents are run as they stand there, but
+against an address that no packet can be sent to. So they reach nobody.
 
 Tests:
-  main.cpp - options, error messages, the example commands in --help and the docs
-  PortScanner.cpp - port lists, states, banners, timeout and connection limits
+  main.cpp - options, errors, the example commands, output that cannot be written
+  PortScanner.cpp - port lists, states, banners, timeout, connection limits, and
+    refused options, which must leave a scanner as it was
 
 Connects to:
   PortScanner.hpp - PortScanner, for the tests that need it in this process
@@ -21,15 +27,19 @@ Connects to:
 #define BOOST_TEST_MODULE port_scanner
 
 #include "src/PortScanner.hpp"
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <map>
+#include <netdb.h>
 #include <optional>
 #include <poll.h>
 #include <regex>
@@ -50,6 +60,8 @@ namespace utf = boost::unit_test;
 static const std::string LOCALHOST = "127.0.0.1";
 static const std::string UNREACHABLE = "255.255.255.255";
 static const std::string NO_VALUE = "---";
+static const std::string IPV6_FIRST = "ipv6-first.test";
+static const std::string IPV6_ONLY = "ipv6-only.test";
 
 struct Row {
     std::string state;
@@ -61,6 +73,7 @@ struct Scan {
     int exit_code = EXIT_SUCCESS;
     std::chrono::duration<double> elapsed{};
     std::string output;
+    std::string errors;
     std::map<int, Row> rows;
 };
 
@@ -73,20 +86,43 @@ static std::string read_all(FILE* file) {
     return text;
 }
 
+static std::string read_file(const std::string& name) {
+    std::ostringstream text;
+    text << std::ifstream(name).rdbuf();
+    return text.str();
+}
+
+static std::string column(const std::string& line, std::size_t begin, std::size_t end) {
+    const std::string text = line.substr(begin, end - begin);
+    return text.substr(0, text.find_last_not_of(' ') + 1);
+}
+
 static Scan parse(const std::string& output) {
-    static const std::regex row(
-        "(\\d+)\t(?:\x1b\\[\\d+m)?([A-Z]+)(?:\x1b\\[0m)?\t([^\t\n]*)\t([^\n]*)\n");
+    static const std::regex color("\x1b\\[\\d+m");
     Scan result;
     result.output = output;
-    for (std::sregex_iterator it(output.begin(), output.end(), row), end; it != end; ++it) {
-        result.rows[std::stoi((*it)[1])] = {(*it)[2], (*it)[3], (*it)[4]};
+    std::istringstream lines(std::regex_replace(output, color, ""));
+    std::string header;
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("PORT ", 0) == 0) {
+            header = line;
+        } else if (!header.empty() && std::isdigit(static_cast<unsigned char>(line[0]))) {
+            const std::size_t state = header.find("STATE");
+            const std::size_t service = header.find("SERVICE");
+            const std::size_t banner = header.find("BANNER");
+            result.rows[std::stoi(line)] = {column(line, state, service),
+                                            column(line, service, banner), line.substr(banner)};
+        }
     }
     return result;
 }
 
 static Scan scan(const std::string& options, const std::string& limits = "") {
     const std::string scanner = utf::framework::master_test_suite().argv[1];
-    const std::string command = "exec 2>&1; " + limits + " '" + scanner + "' " + options;
+    char errors[] = "/tmp/port_scanner_XXXXXX";
+    close(mkstemp(errors));
+    const std::string command =
+        "exec 2>"s + errors + "; " + limits + " '" + scanner + "' " + options;
     const auto begin = std::chrono::steady_clock::now();
     FILE* pipe = popen(command.c_str(), "r");
     BOOST_TEST_REQUIRE(pipe != nullptr);
@@ -94,6 +130,8 @@ static Scan scan(const std::string& options, const std::string& limits = "") {
     const int status = pclose(pipe);
     result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
     result.elapsed = std::chrono::steady_clock::now() - begin;
+    result.errors = read_file(errors);
+    unlink(errors);
     return result;
 }
 
@@ -125,12 +163,19 @@ private:
     FILE* file;
 };
 
-static Scan scan_with(PortScanner& scanner, int port) {
+static Scan run(PortScanner& scanner) {
     StdoutCapture capture;
-    scanner.set_options(LOCALHOST, std::to_string(port), 1, 1);
+    const auto begin = std::chrono::steady_clock::now();
     scanner.start();
     scanner.run();
-    return parse(capture.text());
+    Scan result = parse(capture.text());
+    result.elapsed = std::chrono::steady_clock::now() - begin;
+    return result;
+}
+
+static Scan scan_with(PortScanner& scanner, int port, const std::string& host = LOCALHOST) {
+    scanner.set_options(host, std::to_string(port), 1, 1);
+    return run(scanner);
 }
 
 class Listener {
@@ -219,8 +264,10 @@ static bool ipv6_loopback_exists(utf::test_unit_id) {
 
 static bool source_port_is_the_scanned_port = false;
 static bool reset_arrives_first = false;
+static std::chrono::milliseconds time_to_connect{0};
 
 extern "C" int connect(int socket, const sockaddr* address, socklen_t size) {
+    std::this_thread::sleep_for(time_to_connect);
     if (source_port_is_the_scanned_port) {
         bind(socket, address, size);
     }
@@ -234,8 +281,26 @@ extern "C" int connect(int socket, const sockaddr* address, socklen_t size) {
     return result;
 }
 
+extern "C" int getaddrinfo(const char* node, const char* service, const addrinfo* hints,
+                           addrinfo** results) {
+    static const auto look_up =
+        reinterpret_cast<decltype(&getaddrinfo)>(dlsym(RTLD_NEXT, "getaddrinfo"));
+    if (node == nullptr || (node != IPV6_FIRST && node != IPV6_ONLY)) {
+        return look_up(node, service, hints, results);
+    }
+    addrinfo numeric{};
+    numeric.ai_flags = AI_NUMERICHOST;
+    numeric.ai_socktype = SOCK_STREAM;
+    const int error = look_up("::1", service, &numeric, results);
+    if (error != 0 || node == IPV6_ONLY) {
+        return error;
+    }
+    return look_up("127.0.0.1", service, &numeric, &(*results)->ai_next);
+}
+
 static void check_commands(const std::string& text) {
     static const std::string program = "./simplePortScanner ";
+    static const std::regex target("-i \\S+");
     int commands = 0;
     std::istringstream lines(text);
     for (std::string line; std::getline(lines, line);) {
@@ -244,8 +309,12 @@ static void check_commands(const std::string& text) {
             ++commands;
             BOOST_TEST_CONTEXT(command) {
                 BOOST_TEST_REQUIRE(command.rfind(program, 0) == 0);
-                BOOST_TEST(scan("--help " + command.substr(program.size())).exit_code ==
-                           EXIT_SUCCESS);
+                const std::string options = command.substr(program.size());
+                BOOST_TEST_REQUIRE(std::regex_search(options, target));
+                const Scan result = scan(std::regex_replace(options, target, "-i " + UNREACHABLE));
+                BOOST_TEST(result.exit_code == EXIT_SUCCESS);
+                BOOST_TEST(result.errors == "");
+                BOOST_TEST(!result.rows.empty());
             }
         }
     }
@@ -259,9 +328,7 @@ BOOST_AUTO_TEST_CASE(documented_commands_are_accepted) {
     const auto& arguments = utf::framework::master_test_suite();
     for (int i = 2; i < arguments.argc; ++i) {
         BOOST_TEST_CONTEXT(arguments.argv[i]) {
-            std::ostringstream document;
-            document << std::ifstream(arguments.argv[i]).rdbuf();
-            check_commands(document.str());
+            check_commands(read_file(arguments.argv[i]));
         }
     }
 }
@@ -304,9 +371,43 @@ BOOST_AUTO_TEST_CASE(bad_input_is_reported_and_nothing_is_scanned) {
             BOOST_TEST_CONTEXT(option << " " << value) {
                 const Scan result = scan(option + " " + value);
                 BOOST_TEST(result.exit_code == EXIT_FAILURE);
-                BOOST_TEST(result.output.find("simplePortScanner: ") == 0U);
-                BOOST_TEST(result.output.find("STATE") == std::string::npos);
+                BOOST_TEST(result.errors.find("simplePortScanner: ") == 0U);
+                BOOST_TEST(result.output == "");
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(output_that_cannot_be_written_is_an_error) {
+    const std::string full = std::strerror(ENOSPC);
+    const std::map<std::string, std::string> cases{
+        {"-i " + UNREACHABLE + " -p 1-3 > /dev/full", full},
+        {"-i " + UNREACHABLE + " -p 1-20000 > /dev/full", full},
+        {"--help > /dev/full", full},
+        {"-i " + UNREACHABLE + " -p 1-3 >&-", ""},
+        {"-i " + UNREACHABLE + " -p 1-20000 >&-", ""},
+        {"--help >&-", ""},
+    };
+    for (const auto& [options, reason] : cases) {
+        BOOST_TEST_CONTEXT(options) {
+            const Scan result = scan(options);
+            BOOST_TEST(result.exit_code == EXIT_FAILURE);
+            BOOST_TEST(
+                result.errors.find("simplePortScanner: cannot write the output: " + reason) == 0U);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(columns_line_up_whatever_they_hold) {
+    const std::map<int, std::string> services{
+        {5, NO_VALUE}, {25, "SMTP"}, {67, "DHCP server"}, {5432, "PostgreSQL"}, {65535, NO_VALUE}};
+    const Scan result = scan("-i " + UNREACHABLE + " -p 5,25,67,5432,65535");
+    BOOST_TEST(result.rows.size() == services.size());
+    for (const auto& [port, service] : services) {
+        BOOST_TEST_CONTEXT("port " << port) {
+            BOOST_TEST(result.rows.at(port).state == "FILTERED");
+            BOOST_TEST(result.rows.at(port).service == service);
+            BOOST_TEST(result.rows.at(port).banner == std::strerror(ENETUNREACH));
         }
     }
 }
@@ -322,6 +423,28 @@ BOOST_AUTO_TEST_CASE(timeout_is_a_number_of_seconds) {
     BOOST_TEST(result.rows.at(filtered.port()).banner == NO_VALUE);
     BOOST_TEST(result.elapsed.count() >= 3);
     BOOST_TEST(result.elapsed.count() < 10);
+}
+
+BOOST_AUTO_TEST_CASE(longest_timeout_that_the_help_allows_is_accepted) {
+    BOOST_TEST(scan("-e 255" + ports(closed_port())).exit_code == EXIT_SUCCESS);
+}
+
+BOOST_AUTO_TEST_CASE(timeout_covers_the_connection_and_the_banner) {
+    const Listener silent;
+    PortScanner scanner;
+    scanner.set_options(LOCALHOST, std::to_string(silent.port()), 1, 2);
+    time_to_connect = 1500ms;
+    const Scan result = run(scanner);
+    time_to_connect = 0ms;
+    BOOST_TEST(result.rows.at(silent.port()).state == "OPEN");
+    BOOST_TEST(result.elapsed.count() < 3);
+}
+
+BOOST_AUTO_TEST_CASE(help_names_the_defaults) {
+    const std::string help = scan("--help").output;
+    for (const std::string value : {"(=127.0.0.1)", "(=1-1024)", "(=100)", "(=2)"}) {
+        BOOST_TEST(help.find(value) != std::string::npos, value);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(ports_beyond_the_connection_limit_wait_their_turn) {
@@ -360,10 +483,28 @@ BOOST_AUTO_TEST_CASE(ipv6_address_is_scanned, *utf::precondition(ipv6_loopback_e
     BOOST_TEST(result.output.find("Scanning ::1 (::1)") == 0U);
 }
 
+BOOST_AUTO_TEST_CASE(name_with_both_kinds_of_address_is_scanned_over_ipv4) {
+    const Listener local;
+    PortScanner scanner;
+    const Scan result = scan_with(scanner, local.port(), IPV6_FIRST);
+    BOOST_TEST(result.rows.at(local.port()).state == "OPEN");
+    BOOST_TEST(result.output.find("Scanning " + IPV6_FIRST + " (127.0.0.1)") == 0U);
+}
+
+BOOST_AUTO_TEST_CASE(name_without_an_ipv4_address_is_scanned_over_ipv6,
+                     *utf::precondition(ipv6_loopback_exists)) {
+    const Listener local({boost::asio::ip::address_v6::loopback(), 0});
+    PortScanner scanner;
+    const Scan result = scan_with(scanner, local.port(), IPV6_ONLY);
+    BOOST_TEST(result.rows.at(local.port()).state == "OPEN");
+    BOOST_TEST(result.output.find("Scanning " + IPV6_ONLY + " (::1)") == 0U);
+}
+
 BOOST_AUTO_TEST_CASE(unreachable_target_is_filtered_and_says_why) {
-    const Row row = scan("-i " + UNREACHABLE + ports(443)).rows.at(443);
-    BOOST_TEST(row.state == "FILTERED");
-    BOOST_TEST(row.banner == std::strerror(ENETUNREACH));
+    const Scan result = scan("-i " + UNREACHABLE + ports(443));
+    BOOST_TEST(result.rows.at(443).state == "FILTERED");
+    BOOST_TEST(result.rows.at(443).banner == std::strerror(ENETUNREACH));
+    BOOST_TEST(result.output.find("Filtered ports: 1\n") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(only_open_and_closed_carry_color_codes) {
@@ -371,9 +512,10 @@ BOOST_AUTO_TEST_CASE(only_open_and_closed_carry_color_codes) {
     const std::string output = scan("-e 1" + ports(open.port())).output +
                                scan(ports(closed_port())).output +
                                scan("-i " + UNREACHABLE + ports(443)).output;
-    for (const std::string state : {"\x1b[32mOPEN\x1b[0m", "\x1b[31mCLOSED\x1b[0m", "FILTERED"}) {
+    for (const std::string state :
+         {"\x1b[32mOPEN\x1b[0m    ", "\x1b[31mCLOSED\x1b[0m  ", "FILTERED"}) {
         BOOST_TEST_CONTEXT(state) {
-            BOOST_TEST(output.find("\t" + state + "\t") != std::string::npos);
+            BOOST_TEST(output.find("  " + state + "  ") != std::string::npos);
         }
     }
 }
@@ -397,6 +539,30 @@ BOOST_AUTO_TEST_CASE(filtered_port_keeps_its_service_name) {
 
 BOOST_AUTO_TEST_CASE(answered_port_shows_its_service_name) {
     BOOST_TEST(scan("-e 1" + ports(22)).rows.at(22).service == "SSH");
+}
+
+BOOST_AUTO_TEST_CASE(well_known_ports_have_the_name_of_their_service) {
+    const std::map<int, std::string> services{
+        {21, "FTP"},         {22, "SSH"},         {23, "TelNet"},      {25, "SMTP"},
+        {53, "DNS"},         {67, "DHCP server"}, {68, "DHCP client"}, {80, "HTTP"},
+        {110, "POP3"},       {143, "IMAP"},       {161, "SNMP"},       {443, "HTTPS"},
+        {445, "SMB"},        {465, "SMTPS"},      {993, "IMAPS"},      {1080, "SOCKS"},
+        {1521, "ORACLE DB"}, {3306, "MySQL"},     {3389, "RDP"},       {5432, "PostgreSQL"},
+        {6379, "Redis"},
+    };
+    const Scan result = scan("-p 1-6379 -t 1000 -i " + UNREACHABLE);
+    BOOST_TEST(result.rows.size() == 6379U);
+    for (const auto& [port, row] : result.rows) {
+        const auto service = services.find(port);
+        BOOST_TEST(row.service == (service == services.end() ? NO_VALUE : service->second),
+                   "port " << port << " is called " << row.service);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(long_banner_is_cut_after_128_bytes) {
+    const BannerServer chatty(std::string(200, 'x'), 0ms);
+    const Scan result = scan(ports(chatty.port()));
+    BOOST_TEST(result.rows.at(chatty.port()).banner == std::string(128, 'x'));
 }
 
 BOOST_AUTO_TEST_CASE(banner_that_takes_a_round_trip_is_shown) {
@@ -426,15 +592,20 @@ BOOST_AUTO_TEST_CASE(running_out_of_descriptors_lowers_concurrency_once_and_miss
     for (const Listener& listener : open) {
         list += "," + std::to_string(listener.port());
     }
-    Scan result = scan("-e 1 -t 240 -p " + list, "ulimit -n 32;");
-    BOOST_TEST(result.exit_code == EXIT_SUCCESS);
-    BOOST_TEST(result.rows.size() == 240U);
-    for (const Listener& listener : open) {
-        BOOST_TEST(result.rows[listener.port()].state == "OPEN");
-    }
     const std::string notice = std::strerror(EMFILE) + ": concurrency reduced to "s;
-    BOOST_TEST_REQUIRE(result.output.find(notice) != std::string::npos);
-    BOOST_TEST(result.output.find(notice) == result.output.rfind(notice));
+    for (const std::string limit : {"32", "160"}) {
+        BOOST_TEST_CONTEXT("ulimit -n " << limit) {
+            Scan result = scan("-e 1 -t 240 -p " + list, "ulimit -n " + limit + ";");
+            BOOST_TEST(result.exit_code == EXIT_SUCCESS);
+            BOOST_TEST(result.rows.size() == 240U);
+            for (const Listener& listener : open) {
+                BOOST_TEST(result.rows[listener.port()].state == "OPEN");
+            }
+            BOOST_TEST_REQUIRE(result.errors.find(notice) != std::string::npos);
+            BOOST_TEST(result.errors.find(notice) == result.errors.rfind(notice));
+            BOOST_TEST(result.output.find("concurrency") == std::string::npos);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(scan_without_a_free_descriptor_fails_instead_of_looking_empty) {
@@ -450,12 +621,62 @@ BOOST_AUTO_TEST_CASE(one_scanner_can_run_several_scans) {
     const Listener open;
     const int closed = closed_port();
     PortScanner scanner;
-    BOOST_TEST(scan_with(scanner, open.port()).rows.at(open.port()).state == "OPEN");
+    const Scan first = scan_with(scanner, open.port());
+    BOOST_TEST(first.rows.at(open.port()).state == "OPEN");
+    BOOST_TEST(first.output.find("Open ports: 1\n") != std::string::npos);
     const Scan second = scan_with(scanner, closed);
     BOOST_TEST_REQUIRE(second.rows.count(closed) == 1U);
     BOOST_TEST(second.rows.at(closed).state == "CLOSED");
     BOOST_TEST(second.output.find("Open ports: 0\n") != std::string::npos);
     BOOST_TEST(second.output.find("Closed ports: 1\n") != std::string::npos);
+    scan_with(scanner, closed, UNREACHABLE);
+    const Scan fourth = scan_with(scanner, closed, UNREACHABLE);
+    BOOST_TEST(fourth.output.find("Filtered ports: 1\n") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(options_that_are_refused_change_nothing) {
+    const Listener open;
+    PortScanner scanner;
+    scan_with(scanner, open.port());
+    const std::map<std::string, std::function<void()>> refused{
+        {"host",
+         [&]() {
+             scanner.set_options("no-such-host.invalid", "1-3", 5, 5);
+         }},
+        {"ports",
+         [&]() {
+             scanner.set_options(UNREACHABLE, "1-3,80-", 5, 5);
+         }},
+        {"connections",
+         [&]() {
+             scanner.set_options(UNREACHABLE, "1-3", 0, 5);
+         }},
+        {"timeout",
+         [&]() {
+             scanner.set_options(UNREACHABLE, "1-3", 5, 256);
+         }},
+    };
+    for (const auto& [option, set_options] : refused) {
+        BOOST_TEST_CONTEXT(option) {
+            BOOST_CHECK_THROW(set_options(), std::exception);
+            const Scan again = run(scanner);
+            BOOST_TEST(again.output.find("Scanning 127.0.0.1 (127.0.0.1)") == 0U);
+            BOOST_TEST_REQUIRE(again.rows.size() == 1U);
+            BOOST_TEST(again.rows.begin()->first == open.port());
+            BOOST_TEST(again.rows.begin()->second.state == "OPEN");
+            BOOST_TEST(again.elapsed.count() < 4);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(refused_options_leave_the_connection_limit_alone) {
+    const FilteredPort first;
+    const FilteredPort second;
+    PortScanner scanner;
+    scanner.set_options(LOCALHOST,
+                        std::to_string(first.port()) + "," + std::to_string(second.port()), 1, 1);
+    BOOST_CHECK_THROW(scanner.set_options("no-such-host.invalid", "1", 9, 1), std::exception);
+    BOOST_TEST(run(scanner).elapsed.count() >= 2);
 }
 
 BOOST_AUTO_TEST_CASE(probe_that_connects_to_itself_is_closed) {

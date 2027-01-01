@@ -258,6 +258,7 @@ async def test_redis_that_never_answers_does_not_stop_detection(
         for _ in range(50):
             await pipeline.raw_queue.put(line)
         await pipeline.stop()
+        await dispatcher.stop()
     await manager.disconnect()
 
     async with sessions() as session:
@@ -274,11 +275,13 @@ async def test_attack_is_scored_while_geoip_fails(redis: aioredis.Redis) -> None
     """
     Path("GeoLite2-City.mmdb").write_bytes(city_database())
     geoip = GeoIPService("GeoLite2-City.mmdb", "downloads")
+    await geoip.start()
     reader = geoip._maxmind.city.reader
     assert reader is not None
     reader.close()
 
     results, stats = await _run([_line(ATTACK.split()[6], "8.8.8.8")], redis, geoip)
+    await geoip.stop()
 
     assert _severities(results) == ["HIGH"]
     assert results[0].geo is None
@@ -341,6 +344,7 @@ async def test_scan_is_stored_without_redis(
     for _ in range(20):
         await pipeline.raw_queue.put(SCAN)
     await pipeline.stop()
+    await dispatcher.stop()
 
     async with sessions() as session:
         assert len((await session.execute(select(ThreatEvent))).all()) == 20

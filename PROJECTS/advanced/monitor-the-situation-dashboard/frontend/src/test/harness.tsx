@@ -11,8 +11,11 @@
 //
 // Key exports:
 //   fakeBackend - Answers each request and returns the list of all requests
+//   USER, OTHER_USER - Two accounts as the backend sends them
+//   answerToLogin - Answer to a login, and to a refresh of the access token
 //   FakeSocket, useFakeSockets - WebSocket that a test opens, feeds and drops
 //   render, renderHook, submit - Show a component, run a hook, start a mutation
+//   fill, press - Type into a field, or click a button by its text
 //   settle, advance - Let what is pending finish, or let time pass
 //   tableRows - The text of each row in the tables of a page
 //
@@ -35,9 +38,44 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, vi } from 'vitest'
+import {
+  type TokenWithUserResponse,
+  type UserResponse,
+  UserRole,
+} from '@/api/types'
 import { apiClient } from '@/core/api'
 
 const FIRST_ERROR_STATUS = 400
+
+export const USER: UserResponse = {
+  id: '5f2b1c9e-8f0a-4c7e-9a52-0d3b8a6f1e47',
+  email: 'user@example.com',
+  name: 'User',
+  role: UserRole.USER,
+  tier: 'free',
+}
+
+export const OTHER_USER: UserResponse = {
+  ...USER,
+  id: '0c8f6f5e-3d0b-4e57-8a0e-1b7f2c9d4a63',
+  email: 'other@example.com',
+  name: 'Other',
+}
+
+export const answerToLogin = (
+  user: UserResponse,
+  access_token = `token of ${user.name}`
+): { data: TokenWithUserResponse } => ({
+  data: {
+    user,
+    tokens: {
+      access_token,
+      token_type: 'Bearer',
+      expires_in: 900,
+      expires_at: '2026-05-01T12:00:00Z',
+    },
+  },
+})
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -108,9 +146,10 @@ export class FakeSocket extends EventTarget {
   }
 
   async push(ch: string, data: unknown): Promise<void> {
+    const message = { ch, data, ts: new Date().toISOString() }
     await act(async () =>
       this.dispatchEvent(
-        new MessageEvent('message', { data: JSON.stringify({ ch, data }) })
+        new MessageEvent('message', { data: JSON.stringify(message) })
       )
     )
   }
@@ -169,6 +208,30 @@ export async function submit<Data, Input>(
 ): Promise<void> {
   const { mutate } = await renderHook(useAction)
   mutate(input)
+  await settle()
+}
+
+export async function fill(
+  within: HTMLElement,
+  field: string,
+  text: string
+): Promise<void> {
+  const input = within.querySelector<HTMLInputElement>(`#${field}`)
+  if (!input) throw new Error(`there is no field ${field}`)
+  const { set } =
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') ?? {}
+  await act(async () => {
+    set?.call(input, text)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+export async function press(within: HTMLElement, label: string): Promise<void> {
+  const button = [...within.querySelectorAll('button')].find(
+    ({ textContent }) => textContent === label
+  )
+  if (!button) throw new Error(`there is no button ${label}`)
+  await act(async () => button.click())
   await settle()
 }
 

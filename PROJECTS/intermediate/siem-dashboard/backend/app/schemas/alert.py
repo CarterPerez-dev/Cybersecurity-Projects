@@ -13,17 +13,15 @@ Key exports:
 
 Connects to:
   models/Alert.py - imports AlertStatus for the status field
-  config.py - reads DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+  schemas/common.py - extends Body and Page
   routes/alerts.py - passed to S()
 """
 
-from pydantic import BaseModel, Field
-
-from app.config import settings
 from app.models.Alert import AlertStatus
+from app.schemas.common import Body, Page
 
 
-class AlertStatusUpdate(BaseModel):
+class AlertStatusUpdate(Body):
     """
     Schema for transitioning an alert to a new status
     """
@@ -31,15 +29,9 @@ class AlertStatusUpdate(BaseModel):
     notes: str | None = None
 
 
-class AlertQueryParams(BaseModel):
+class AlertQueryParams(Page):
     """
     Filters for listing alerts
     """
-    page: int = Field(default = 1, ge = 1)
-    per_page: int = Field(
-        default = settings.DEFAULT_PAGE_SIZE,
-        ge = 1,
-        le = settings.MAX_PAGE_SIZE,
-    )
     status: str | None = None
     severity: str | None = None

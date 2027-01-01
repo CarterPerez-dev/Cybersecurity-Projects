@@ -13,9 +13,10 @@ An analyzer that fails does not stop the others. Its error goes into the
 report next to their findings, and Run returns an error, so a scan with
 gaps never passes as a clean one.
 
-The two filters differ in reach. A CIS control filter narrows what the
-scan is about, so it also narrows what the threshold sees. A severity
-filter and MaxTotalFindings only shorten the report.
+The filters differ in reach. Name patterns decide which containers are
+looked at. A CIS control filter narrows what the scan is about, so it also
+narrows what the threshold sees. A severity filter only shortens the report.
+The report counts what each of them left out.
 A file is a compose file if its name says YAML or JSON. Everything else
 is read as a Dockerfile, because docker build -f takes any name.
 
@@ -28,12 +29,13 @@ Docker client unless only files are scanned
 Connects to:
   main.go - calls New and Run, and exits with the code of an ExitError
   config/config.go - all scan options and filter logic
-  config/constants.go - DefaultWorkerCount, MaxWorkers, MaxTotalFindings,
-ExitFindings
+  config/constants.go - MaxWorkers, ExitFindings
   docker/client.go - Docker client passed to runtime analyzers
   analyzer/*.go - constructs and runs each Analyzer, collects Results
   report/reporter.go - NewReporter called with the output options
-  finding.go - Collection filtered and passed to Reporter
+  report/content.go - Content filters the findings for the Reporter, and
+notes the containers that were skipped
+  finding.go - Collection of the findings of all analyzers
 */
 
 package scanner
@@ -128,18 +130,29 @@ func (s *Scanner) Run(ctx context.Context) error {
 		return fmt.Errorf("scan interrupted: %w", context.Cause(ctx))
 	}
 
-	findings, failures := mergeResults(results)
-	findings = s.filterByControl(findings)
+	content, skipped := mergeResults(results)
+	content.SkipContainers(
+		"--include-container",
+		s.cfg.IncludeContainers,
+		skipped.NotIncluded,
+	)
+	content.SkipContainers(
+		"--exclude-container",
+		s.cfg.ExcludeContainers,
+		skipped.Excluded,
+	)
+	content.Filter("--cis", s.cfg.CISControls, s.isRequested)
+	inScope := content.Findings
+	content.Filter("--severity", s.cfg.Severity, s.isShown)
 
-	err := s.reporter.Report(s.filterBySeverity(findings), failures)
-	if err != nil {
+	if err := s.reporter.Report(content); err != nil {
 		return fmt.Errorf("generating report: %w", err)
 	}
 
-	if err := s.checkFailThreshold(findings); err != nil {
+	if err := s.checkFailThreshold(inScope); err != nil {
 		return err
 	}
-	if len(failures) > 0 {
+	if len(content.Failures) > 0 {
 		return errIncomplete
 	}
 	return nil
@@ -209,7 +222,7 @@ func (s *Scanner) runAnalyzers(
 	analyzers []analyzer.Analyzer,
 ) []analyzer.Result {
 	var g errgroup.Group
-	g.SetLimit(workerCount(s.cfg.Workers))
+	g.SetLimit(min(s.cfg.Workers, config.MaxWorkers))
 
 	results := make([]analyzer.Result, len(analyzers))
 	for i, a := range analyzers {
@@ -223,13 +236,6 @@ func (s *Scanner) runAnalyzers(
 	return results
 }
 
-func workerCount(requested int) int {
-	if requested <= 0 {
-		return config.DefaultWorkerCount
-	}
-	return min(requested, config.MaxWorkers)
-}
-
 func (s *Scanner) runAnalyzer(
 	ctx context.Context,
 	a analyzer.Analyzer,
@@ -238,6 +244,9 @@ func (s *Scanner) runAnalyzer(
 
 	result := analyzer.Result{Analyzer: a.Name()}
 	result.Findings, result.Error = a.Analyze(ctx)
+	if skipper, isSkipper := a.(analyzer.Skipper); isSkipper {
+		result.Skipped = skipper.Skipped()
+	}
 	if result.Error != nil {
 		s.logger.Warn(
 			"analyzer failed",
@@ -252,17 +261,19 @@ func (s *Scanner) runAnalyzer(
 
 func mergeResults(
 	results []analyzer.Result,
-) (findings finding.Collection, failures []error) {
+) (content report.Content, skipped analyzer.Skipped) {
 	for _, result := range results {
-		findings = append(findings, result.Findings...)
+		skipped.NotIncluded += result.Skipped.NotIncluded
+		skipped.Excluded += result.Skipped.Excluded
+		content.Findings = append(content.Findings, result.Findings...)
 		for _, err := range splitJoined(result.Error) {
-			failures = append(
-				failures,
+			content.Failures = append(
+				content.Failures,
 				fmt.Errorf("%s: %w", result.Analyzer, err),
 			)
 		}
 	}
-	return findings, failures
+	return content, skipped
 }
 
 func splitJoined(err error) []error {
@@ -275,44 +286,13 @@ func splitJoined(err error) []error {
 	return []error{err}
 }
 
-func (s *Scanner) filterByControl(
-	findings finding.Collection,
-) finding.Collection {
-	if len(s.cfg.CISControls) == 0 {
-		return findings
-	}
-
-	var filtered finding.Collection
-	for _, f := range findings {
-		if f.CISControl != nil &&
-			slices.Contains(s.cfg.CISControls, f.CISControl.ID) {
-			filtered = append(filtered, f)
-		}
-	}
-	return filtered
+func (s *Scanner) isRequested(f *finding.Finding) bool {
+	return f.CISControl != nil &&
+		slices.Contains(s.cfg.CISControls, f.CISControl.ID)
 }
 
-func (s *Scanner) filterBySeverity(
-	findings finding.Collection,
-) finding.Collection {
-	var filtered finding.Collection
-	for _, f := range findings {
-		if s.cfg.ShouldIncludeSeverity(f.Severity) {
-			filtered = append(filtered, f)
-		}
-	}
-
-	if len(filtered) > config.MaxTotalFindings {
-		s.logger.Warn(
-			"report shortened to the maximum number of findings",
-			"limit",
-			config.MaxTotalFindings,
-			"found",
-			len(filtered),
-		)
-		filtered = filtered[:config.MaxTotalFindings]
-	}
-	return filtered
+func (s *Scanner) isShown(f *finding.Finding) bool {
+	return s.cfg.ShouldIncludeSeverity(f.Severity)
 }
 
 func (s *Scanner) checkFailThreshold(findings finding.Collection) error {

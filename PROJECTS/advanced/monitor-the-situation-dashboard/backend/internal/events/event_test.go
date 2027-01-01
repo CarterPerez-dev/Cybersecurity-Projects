@@ -7,15 +7,21 @@ Tests for the events and their topics
 Tests:
   The topic, the source and the time of an event survive a trip through JSON
   IsValid accepts every topic in AllTopics and refuses an unknown one
+  AllTopics has the topics that the sources of the backend send, and no other
 
 Connects to:
   event.go, topic.go - the code under test
+  collectors - their sources are searched for what they send
 */
 
 package events_test
 
 import (
 	"encoding/json"
+	"io/fs"
+	"os"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,4 +62,36 @@ func TestAllTopics_AllValid(t *testing.T) {
 	for _, top := range all {
 		require.True(t, top.IsValid(), "topic %q should be valid", top)
 	}
+}
+
+var (
+	declaration = regexp.MustCompile(`(?m)^\t(Topic\w+) +Topic = "(\w+)"$`)
+	sending     = regexp.MustCompile(
+		`events\.Event\{\s+Topic: +events\.(Topic\w+),`)
+)
+
+func TestAllTopics_AreThoseThatTheBackendSends(t *testing.T) {
+	declared, err := os.ReadFile("topic.go")
+	require.NoError(t, err)
+	topics := map[string]events.Topic{}
+	for _, match := range declaration.FindAllStringSubmatch(
+		string(declared), -1) {
+		topics[match[1]] = events.Topic(match[2])
+	}
+
+	sources, sent := os.DirFS(".."), []events.Topic{}
+	require.NoError(t, fs.WalkDir(sources, ".",
+		func(path string, _ fs.DirEntry, err error) error {
+			if err != nil || !strings.HasSuffix(path, ".go") ||
+				strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			source, err := fs.ReadFile(sources, path)
+			for _, match := range sending.FindAllStringSubmatch(
+				string(source), -1) {
+				sent = append(sent, topics[match[1]])
+			}
+			return err
+		}))
+	require.ElementsMatch(t, events.AllTopics(), sent)
 }

@@ -100,21 +100,68 @@ With this flag, exceptions are returned as values, allowing partial results. Wit
 
 ### From Typed Text to a Name (`parse_name()` in `resolver.py`)
 ```python
+class BrowserCodec(dns.name.IDNA2008Codec):
+    def __init__(self) -> None:
+        super().__init__(uts_46=True, allow_pure_ascii=True)
+
+    def encode(self, label: str) -> bytes:
+        with suppress(dns.name.IDNAException):
+            return super().encode(label)
+
+        try:
+            return encode_as_typed(label)
+        except idna.IDNAError as e:
+            raise dns.name.IDNAException(idna_exception=e) from e
+
+
 def parse_name(domain: str) -> dns.name.Name:
-    try:
-        return dns.name.from_text(domain, idna_codec=dns.name.IDNA_2008_Practical)
-    except dns.name.IDNAException:
-        if IDNA_2003_REPLACED.isdisjoint(domain):
-            with suppress(dns.exception.DNSException):
-                return dns.name.from_text(domain, idna_codec=dns.name.IDNA_2003_Practical)
-        raise
+    if not domain.isascii() and has_escaped_byte(domain):
+        raise dns.name.BadEscape
+
+    text = rf"\{domain}" if domain == ZONE_SIGN else domain
+    return dns.name.from_text(text, idna_codec=BrowserCodec())
 ```
 
-This step decides which domain is asked, because letters outside ASCII have to be encoded first. `01-CONCEPTS.md` explains the two versions of IDNA and why the tool uses the one from 2008.
+This step decides which domain is asked, because letters outside ASCII have to be encoded first. `01-CONCEPTS.md` explains the two versions of IDNA and why the tool uses the one from 2008. dnspython splits the name at its dots and hands each part, a label, to the codec. So a name can have an emoji in one label and a `ß` in the next, and both come out right.
 
-That version rejects emoji, but domains with emoji exist, so for those the function falls back to IDNA 2003. This is safe only if the name has none of the characters in `IDNA_2003_REPLACED`: `ß` and its capital form, the Greek final `ς`, two invisible joiners, and a Mongolian hyphen. IDNA 2003 replaces or drops them, and the result is somebody else's domain. For such a name, and for one that both versions reject, the function raises the first exception. Its message names the character that is in the way.
+`allow_pure_ascii` leaves a label without other letters alone. Names such as `_dmarc.example.com` need that, because IDNA has no underscore.
 
-Both calls name their codec on purpose. The default of dnspython depends on whether the `idna` package is installed.
+`from_text()` reads a name as it is written in a zone file. A single `@` (`ZONE_SIGN`) stands for the zone itself there, and without a zone it would be the root. A list for `batch` that comes out of a zone file can have a line with nothing else, and the table would show the records of the root for it. The backslash takes the special meaning away. It also starts an escape code: `\032` is a space, and `\.` a dot inside a label. That stays as it is, because the output shows such names in the same way, and you can paste them back in.
+
+A code above `\127` is a byte that is no ASCII character. dnspython reads `\252` as this byte in a name that is all ASCII. If any other label has to be encoded, it takes the same code for the letter `ü`, and `b\252cher` would turn into `xn--bcher-kva`. `has_escaped_byte()` finds such a code, and the name is refused.
+
+**A label that IDNA 2008 rejects** gets a second chance:
+```python
+def is_kept(char: str) -> bool:
+    sent = idna.uts46_remap(char, std3_rules=False)
+    return not sent or sent.lower() == char.lower()
+
+
+def encode_as_typed(label: str) -> bytes:
+    sent = idna.uts46_remap(label, std3_rules=False)
+    if sent.isascii() or not all(map(is_kept, label)):
+        raise idna.IDNAError(f"{label!r} would turn into {sent!r}")
+
+    if sent.startswith(ENCODED_PREFIX):
+        raise idna.IDNAError(
+            f"{label!r} starts with {ENCODED_PREFIX} and is not encoded"
+        )
+
+    if not JOINERS.isdisjoint(sent):
+        raise idna.IDNAError(f"{label!r} has an invisible character in it")
+
+    idna.check_initial_combiner(sent)
+    if any(unicodedata.bidirectional(char) in RIGHT_TO_LEFT for char in sent):
+        idna.check_bidi(sent)
+
+    return ENCODED_PREFIX.encode() + sent.encode("punycode")
+```
+
+`uts46_remap()` does to a label what a browser does to it. If that changes nothing, the label is safe to send, whatever signs are in it. `is_kept()` allows for two changes. A capital letter becomes a small one. And some characters have no form of their own and are left out, such as the one that phones put behind an emoji to have it drawn in color.
+
+The other checks are those of a browser too. A label that starts with `xn--` is one that has already been encoded, so it consists of ASCII characters. If it has an `ü` in it as well, as in `xn--bücher-kva`, encoding it once more would lead to a name that nobody meant. A joiner is an invisible character that a few scripts need. In any other place it only makes a second name that looks like the first. An accent that is drawn on the letter before it must not come first. And where a script runs from right to left, a label that mixes both directions can be shown in another order than the one it is sent in.
+
+The obvious shortcut is a list of the characters that must not be in such a label. It is never complete. Unicode has more than 150,000 characters and gets new ones almost every year, so the function asks what happens to the label and not what is in it.
 
 ### Reverse DNS Lookup (`reverse_lookup()` in `resolver.py`)
 ```python
@@ -220,6 +267,8 @@ An answer section alone proves nothing. A cache fills it in too, and so does a n
 
 The bit is a claim, not a proof. Anyone who can answer in place of the server can also set it, and only DNSSEC can rule that out.
 
+It also says nothing about what is in the reply. A server that was set up for another zone sets the bit too, and so may one that only refers to other servers. Neither of them has the answer, so further down the hop loses the mark again.
+
 ### Following a CNAME
 ```python
 alias = find_alias(chain, zone)
@@ -258,6 +307,7 @@ if answer is not None:
 soa = find_soa(response)
 if soa is not None and not (soa.name.is_subdomain(zone)
                             and name.is_subdomain(soa.name)):
+    hop.is_authoritative = False
     hop.response = f"Lame: answers for zone '{name_text(soa.name)}'"
     continue
 
@@ -278,6 +328,7 @@ Before one of the two denials ends the trace, the SOA record has to show that th
 
 ### Following Referrals
 ```python
+hop.is_authoritative = False
 referral = find_referral(response, name, zone)
 if referral is None:
     hop.response = "Lame: no answer and no usable referral"
@@ -316,10 +367,10 @@ If querying `example.com` and the NS records point to `ns1.example.com`, you'd n
 ### Argument Parsing (`parse_record_types()` in `cli.py`)
 ```python
 def parse_record_types(types_str: str) -> list[RecordType]:
-    if types_str.upper() == "ALL":
+    if types_str.strip().upper() == "ALL":
         return list(ALL_RECORD_TYPES)
 
-    names = [name.strip() for name in types_str.upper().split(",")]
+    names = dict.fromkeys(name.strip() for name in types_str.upper().split(","))
     types = [RecordType(name) for name in names if name in RecordType]
 
     if not types:
@@ -337,31 +388,52 @@ def parse_record_types(types_str: str) -> list[RecordType]:
 
 This handles user input like `"A,MX,NS"` or `"all"`. An unknown type in a longer list generates a warning and is skipped. If no type is left, the command stops with exit code 2 before it sends anything. Falling back to a default would answer a question nobody asked.
 
+`dict.fromkeys()` drops a type that is named twice and keeps the order of the others, which a set would not. With `"A,A"`, the tool would otherwise send the question twice and count each record twice.
+
 `trace` has a check of its own, `trace_type_callback()`. A trace shows whatever record it finds as text and needs no code per type, so it accepts every type that DNS has and not only the ones in `RecordType`. `is_record_type()` in `resolver.py` asks dnspython, which knows them all.
+
+### Cleaning a Pasted Name (`target_callback()` in `cli.py`)
+```python
+def target_callback(value: str) -> str:
+    target = value.strip()
+    if not target:
+        raise typer.BadParameter("it is empty")
+
+    return target
+```
+
+A name that comes from a web page or a file often has white space around it, and a query can hold it. DNS would then be asked for a domain that ends with a space, and say that it does not exist. `strip()` also takes off the no-break space that web pages use, which looks like any other.
+
+`query`, `reverse`, `trace`, and `whois` declare their argument with `callback=target_callback`. What is left may be nothing at all, for example because a script passes a variable that is empty. An empty name stands for the root of DNS. The root has records, so `query` would give the script an answer that has nothing to do with its question.
+
+`batch` gets its names from a file. `read_domains()` strips each line and skips the empty ones.
 
 ### Checking the Server (`server_callback()` in `cli.py`)
 ```python
 def server_callback(value: str | None) -> str | None:
-    if value is not None:
-        try:
-            ipaddress.ip_address(value)
-        except ValueError:
-            raise typer.BadParameter(f"{value!r} is not an IP address") from None
+    if value is None:
+        return None
 
-    return value
+    server = value.strip()
+    try:
+        ipaddress.ip_address(server)
+    except ValueError:
+        raise typer.BadParameter(f"{value!r} is not an IP address") from None
+
+    return server
 ```
 
-`query`, `reverse`, and `batch` declare their `--server` option with `callback=server_callback`. Typer calls it while it reads the command line, so `--server dns.google` ends with a clear message and exit code 2 before anything is sent.
+`query`, `reverse`, and `batch` declare their `--server` option with `callback=server_callback`. Typer calls it while it reads the command line, so `--server dns.google` ends with a clear message and exit code 2 before anything is sent. A pasted address can have white space around it as well, so what the callback returns is the address without it. `trace_type_callback()` does the same for the type of a trace.
 
-`if value is not None` is not the same as `if value`. A script that runs `--server "$DNS"` with an empty variable passes an empty string. That is an error too. Asking the system's own server instead would answer from a place the user did not choose.
+`if value is None` is not the same as `if not value`. A script that runs `--server "$DNS"` with an empty variable passes an empty string. That is an error too. Asking the system's own server instead would answer from a place the user did not choose.
 
 ### Progress Indicators
 ```python
-with error_console.status(plain(f"Querying {domain}...")):
+with error_console.status(f"Querying {domain}..."):
     result = asyncio.run(lookup(domain, record_types, server, timeout))
 ```
 
-`status()` shows a spinner until the block ends and then removes it. It runs on `error_console`, so it never ends up in a file or pipe that collects the results. The `plain()` around the message matters: a spinner reads markup in a plain string even when the console has it turned off.
+`status()` shows a spinner until the block ends and then removes it. It runs on `error_console`, so it never ends up in a file or pipe that collects the results. The message holds whatever was typed. Rich would read markup in it even though the console has markup turned off, so `PlainConsole` in `output.py` replaces this method with one that makes text of the message first (see `02-ARCHITECTURE.md`).
 
 ### Reading the Domain List (`read_domains()` in `cli.py`)
 ```python
@@ -428,7 +500,7 @@ The check cannot promise anything, because the disk can fill up in the meantime.
 ### Batch Results and Exit Code (`batch()` in `cli.py`)
 ```python
 start_time = time.perf_counter()
-with error_console.status(plain(f"Querying {len(domains)} domains...")):
+with error_console.status(f"Querying {len(domains)} domains..."):
     results = asyncio.run(batch_lookup(domains, record_types, server, timeout))
 elapsed_ms = (time.perf_counter() - start_time) * 1000
 
@@ -460,7 +532,7 @@ def print_results_table(result: DNSResult) -> None:
             console.print(
                 Panel(
                     plain(f"No records found for {result.domain}", "yellow"),
-                    title="[yellow]Warning[/yellow]",
+                    title=fixed_label("[yellow]Warning[/yellow]"),
                     border_style="yellow",
                     expand=False,
                 )
@@ -501,6 +573,8 @@ def print_results_table(result: DNSResult) -> None:
 **Styles without markup:**
 A TXT record can contain anything, including `[/]`. Building the cell as `f"{value} [dim]...[/dim]"` would let the record write its own markup. `plain()` returns a `Text` object, which keeps the words and the styles apart, so the value is only ever text.
 
+The title of the panel goes through `fixed_label()`, which reads markup on purpose. Rich would read the markup of a plain string there as well, whatever the console says. A title with a name in it would therefore have to go through `plain()`.
+
 **Rich formatting features:**
 - `box=box.ROUNDED`: Rounded corners
 - `row_styles=["", "dim"]`: Alternating row colors for readability
@@ -531,19 +605,23 @@ The text is escaped at the last moment, when it is printed. `WhoisResult` and th
 
 ### Tree Visualization (`print_trace_result()` and `get_zone_label()` in `output.py`)
 ```python
-def get_zone_label(zone: str) -> str:
+def get_zone_label(zone: str, has_answered: bool) -> str:
     if zone == ".":
         return "[.] Root"
+    if "." not in zone:
+        return f"[{zone}.] TLD"
 
-    level = "Authoritative" if "." in zone else "TLD"
+    level = "Authoritative" if has_answered else "Zone"
     return f"[{zone}.] {level}"
 ```
 
 The label is printed with `plain()`, so its square brackets are only brackets. As markup, `[example.com.]` would be read as a style tag and disappear from the output.
 
 ```python
-for zone, hops in groupby(result.hops, key=lambda hop: hop.zone):
-    zone_node = tree.add(plain(get_zone_label(zone), "bold yellow"))
+for zone, group in groupby(result.hops, key=lambda hop: hop.zone):
+    hops = list(group)
+    label = get_zone_label(zone, hops[-1].is_authoritative)
+    zone_node = tree.add(plain(label, "bold yellow"))
 
     for hop in hops:
         # Add server under zone
@@ -558,6 +636,9 @@ for zone, hops in groupby(result.hops, key=lambda hop: hop.zone):
 
 **Zone grouping:**
 Multiple hops can query the same zone (trying different servers). `groupby()` puts neighbors with the same zone under one node. It does not merge zones that come up again later, so a trace that follows a CNAME shows its second walk from the root separately.
+
+**Who is authoritative:**
+A dot in the name of a zone says nothing about its place in the walk, because `co.uk` has one too. What counts is the last hop of the group. If its server had the answer, the walk was over in this zone. If it only referred to the next zone, or if no server of the zone was usable, the zone is just called a zone.
 
 The tree is printed even when the trace failed. The servers that were asked, and what each of them said, are what you need to find the broken one.
 
@@ -640,7 +721,7 @@ After an error there is no registration to explain, so only the host of an IP ad
 ```python
 URL_HOST = re.compile(r"(?:[^/?#]*://)?(?:[^/?#]*@)?(\[[^]]*]|[^/?#:]*)")
 
-host = domain.strip().lstrip(".").replace("\\", "/")
+host = domain.lstrip(".").replace("\\", "/")
 if not dns.inet.is_address(host) and (match := URL_HOST.match(host)):
     host = match[1].strip("[]")
 
@@ -650,7 +731,7 @@ if dns.inet.is_address(host):
 return parse_name(host), None
 ```
 
-People paste what they have, for example a link from a suspicious mail. White space around it goes first, because a copied line often ends with a line break. So does a dot in front, as in `.example.com`, which browsers show for a cookie that is valid for a domain and everything below it.
+People paste what they have, for example a link from a suspicious mail. `target_callback()` has already taken off the white space around it. A dot in front goes too, as in `.example.com`, which browsers show for a cookie that is valid for a domain and everything below it.
 
 The pattern skips the scheme and a user name, and it stops at the first character that ends a host: a slash, a question mark, a hash, or the colon before a port. Neither of the skipped parts may contain a slash, a question mark, or a hash. Otherwise `example.com/?next=https://other.example/` would lead to the wrong domain.
 
@@ -742,6 +823,16 @@ def load_json(url: str) -> tuple[Any, Message, str]:
 ```
 
 Whatever goes wrong becomes an `RdapError`, so the callers have one kind of failure to deal with. That includes building the request, which is why `fetch()` does it too. The address can come out of a record, and Python already refuses `https://[` before anything is sent.
+
+**Two headers:** Every request carries the same two:
+```python
+REQUEST_HEADERS = {
+    "Accept": f"{RDAP_TYPE}, application/json",
+    "User-Agent": "rdap-client",
+}
+```
+
+`Accept` asks for RDAP, because the same address can also have a page for browsers. Without the second line, `urllib` would introduce itself as `Python-urllib`, and the registry of `.org` answers every request under that name with 403. The tool would then ask WHOIS for every `.org` domain, and nobody would notice, because a refusal by RDAP is only shown if WHOIS fails too.
 
 **Status codes:** 404 gets an exception class of its own, because "I have no record of this domain" is an answer and every other error is not. `lookup_rdap()` turns it into an error that names the server. A busy server sends 429 and often a `Retry-After` header. `http_error_text()` passes that on: "429 Too Many Requests, try again in 60 seconds".
 
@@ -890,35 +981,35 @@ def lookup_whois(name: str) -> WhoisResult | None:
         return None
 
     result = WhoisResult(domain=name)
-    client = whois.NICClient()
+    client = WhoisClient()
     server = client.IANAHOST
 
     try:
-        server = in_time(client.choose_server, name)
+        server = client.choose_server(name)
         if server is None:
             return None
 
         text = ask_whois(client, name, server)
-        w = read_reply(name, text)
+        entry = read_reply(name, text)
 
         # A missing field is None (not all are present for all domains)
-        result.registrar = w.registrar
-        result.creation_date = w.creation_date
-        result.expiration_date = w.expiration_date
-        result.updated_date = w.updated_date
+        result.registrar = entry.get("registrar")
+        result.creation_date = entry.get("creation_date")
+        result.expiration_date = entry.get("expiration_date")
+        result.updated_date = entry.get("updated_date")
 
         # Handle status field (can be string or list)
-        status = w.status or []
+        status = entry.get("status") or []
         result.status = [status] if isinstance(status, str) else status
 
         # ... name servers, handled the same way ...
 
-        result.dnssec = first_value(w, "dnssec")
+        result.dnssec = first_value(entry, "dnssec")
         if result.dnssec is None and (line := DNSSEC_LINE.search(text)):
             result.dnssec = line[1]
 
         # The registrar only if something is missing and the registry names its server
-        result.registrant, result.registrant_country = read_registrant(w)
+        result.registrant, result.registrant_country = read_registrant(name, entry)
         is_complete = result.registrant and result.registrant_country
         if not is_complete and (registrar := REGISTRAR_SERVER.search(text)):
             ask_registrar(client, registrar[1], result)
@@ -932,18 +1023,48 @@ def lookup_whois(name: str) -> WhoisResult | None:
 ```
 
 **Three ways to get no answer:**
-The client of the library knows the servers of some endings and asks IANA for all others (`choose_server()`). If IANA names none, there is nobody to ask, and `lookup_whois()` returns `None`. A server that is known can be down, or it can hang up without a word, as some do after too many questions. `ask_whois()` treats an empty reply like a failed connection, so both become an error that names the server.
+The client of the library knows the servers of some endings and asks IANA for all others. If IANA names none, there is nobody to ask, and `lookup_whois()` returns `None`. A server that is known can be down, or it can hang up without a word, as some do after too many questions. `ask_whois()` treats an empty reply like a failed connection, so both become an error that names the server.
 
 None of the three says anything about the domain, so none of them may look like a domain that is free.
 
 A reply without a domain name in it is an error too. `read_reply()` raises the same exception for it that the library raises for a phrase it knows, such as `No match for`. The library does not know them all: "The queried object does not exist" is one that it takes for a record without any fields.
+
+**The right server for an ending (`WhoisClient`):**
+```python
+MISROUTED_ENDING = re.compile(r".+(?:id|hr)|bz|city|group|style|xn--p1acf")
+IANA_SERVER = re.compile(r"^whois:[ \t]+(\S+)", re.MULTILINE)
+
+
+class WhoisClient(whois.NICClient):
+    def choose_server(self, domain: str) -> str | None:
+        ending = domain.rpartition(".")[2]
+        server: str | None = None
+        if MISROUTED_ENDING.fullmatch(ending):
+            server = self.findwhois_iana(ending)
+        elif ending[:1].isalpha():
+            server = super().choose_server(domain)
+
+        return server
+
+    def findwhois_iana(self, tld: str) -> str | None:
+        line = IANA_SERVER.search(ask_whois(self, tld, self.IANAHOST))
+        return line[1] if line else None
+```
+
+`WhoisClient` is the client of the library with two methods replaced. The library does not get every ending right. It tests `domain.endswith("id")` without a dot, and that is true for `company.id` and for `company.bid`. So it takes a domain under `.bid`, `.madrid`, `.pid`, or `.android` to the registry of Indonesia, and by the same mistake one under `.ruhr` to the registry of Croatia. In its list of servers, `.bz`, `.city`, `.style`, and `.рус` (`xn--p1acf`) have the one of Russia, and `.group` has the one of a registrar, which only knows the domains that it sold itself.
+
+A server that has nothing to do with an ending has no record of any domain under it. That looks exactly like a domain that nobody has registered. So for these endings `choose_server()` asks IANA, which knows who runs what. For some of them, such as `.bz`, IANA names no WHOIS server, and then none is asked.
+
+No ending starts with a digit. Whoever types `1.2.3.400` meant an IP address and got a number wrong. The library would ask the registry that gives out IP addresses in North America, and it has no domains at all. So `choose_server()` names no server, and the tool says that it knows none.
+
+IANA answers over WHOIS as well, with a line such as `whois: whois.nic.io`. The library has a method for that question too, and it takes an empty reply for an ending without a server. `findwhois_iana()` therefore goes through `ask_whois()`, like every other question. If IANA hangs up without a word, the error names IANA and claims nothing about the ending.
 
 **Two servers for one domain (`ask_registrar()`):**
 ```python
 name = result.domain
 try:
     entry = read_reply(name, ask_whois(client, name, server))
-    registrant, country = read_registrant(entry)
+    registrant, country = read_registrant(name, entry)
     result.registrant = result.registrant or registrant
     result.registrant_country = result.registrant_country or country
 except Exception as e:
@@ -1010,22 +1131,16 @@ So `read_reply()` takes fields without a value out of the replies for these two 
 
 Other formats need the lines that are taken out here. In a `.uk` reply, `Registrant:` is a heading, and the name is on the line below it.
 
+A `.jp` reply has a heading like that too, `Contact Information:`, and `BLANK_FIELD` takes it out as well. That is just as important. The library looks for five details of the contact below it, and for a usual address this can take minutes. The tool shows none of them, and without the heading the library does not look for them.
+
 **Text that takes long to read:**
 ```python
-LONG_RUN = re.compile(r"\S{256,}|\s{256,}")
 DNSSEC_LINE = re.compile(r"^[ \t]*DNSSEC[ \t]*:[ \t]*(\S+)", re.IGNORECASE | re.MULTILINE)
 ```
 
 With `\s*` in place of the first `[ \t]*`, `DNSSEC_LINE` would find the same line. But `\s` also stands for a line break, and `^` fits at the start of every line. In a block of blank lines, the search would run to the end of the block from each of them, so ten times as many lines take a hundred times as long. 100,000 blank lines are only 100 KB, and they would take half a minute.
 
-The library has patterns with the same weakness. The one for mail addresses takes about 25 seconds for a single word of 50,000 letters. The deadline is no help here, because Python runs a pattern to its end before it lets another thread go on. So `ask_whois()` takes every word and every gap of more than 255 characters out of a reply before anything else reads it. The only words of that length in real replies are DNSSEC keys, and the tool does not show those.
-
-An ordinary reply can take long as well. A `.jp` reply can end with a contact, and for a usual one of 1 KB the library needs about 25 seconds. Its patterns for the mail address and four other details of the contact have this part, which is meant to skip any number of lines:
-```
-(?:^\s*.*\s+)*
-```
-
-The spaces in front of an address line can belong to `\s*` or to `.*`, so there are more than 30 ways to match a single line. Python tries the combinations for all lines until the rest of the pattern fits, so one more line in the address takes about 50 times as long. The tool shows nothing from the contact, and `read_reply()` cuts it off before the library sees it.
+A pattern of your own can be written so that this does not happen. The next section is about patterns that belong to somebody else.
 
 **Status field complexity:**
 Some registries return a single status string, others return a list. Normalize to always use a list.
@@ -1039,9 +1154,109 @@ The library has a function that does everything in one line. It also changes the
 | It writes the name in lower case, and Cherokee letters then have another encoding | `ᏣᎳᎩ.ws` | `xn--f9dt7l.ws` | `xn--tz9ata7l.ws` |
 | It cuts subdomains off without the rules for wildcards | `www.city.sapporo.jp` | `city.sapporo.jp` | `sapporo.jp` |
 
-Each of the names on the right can be the domain of somebody else. So `lookup_whois()` calls the client of the library (`NICClient`) and its parsers (`WhoisEntry.load()`) directly. The client gets the name that `registered_name()` has found, in the form in which it goes over the wire, and sends it as it is.
+Each of the names on the right can be the domain of somebody else. So `lookup_whois()` calls the client of the library (`NICClient`, in the form of `WhoisClient`) and its parsers (`WhoisEntry.load()`) directly. The client gets the name that `registered_name()` has found, in the form in which it goes over the wire, and sends it as it is.
 
 The parsers want the ending in Unicode. The registry of `.рф` has a format of its own, and the library has a parser for it, but it looks for `.рф` and not for `.xn--p1ai`. That is what `unicode_label()` is for here.
+
+### A Limit for Somebody Else's Patterns (`read_in_time()` in `whois_reader.py`)
+
+`python-whois` has about 900 patterns. This is the beginning of the one that finds a mail address in a `.eu` reply:
+```
+Technical: *Name: *[^\n\r]+\s*Organisation: *[^\n\r]+\s*Language: *
+```
+
+A space behind `Name:` can belong to ` *`, to `[^\n\r]+`, or to `\s*`. So there are 55 ways to divide ten spaces between the three. If the pattern does not fit in the end, Python has to try all of them, and the ways of one gap are combined with those of the next. The whole pattern has five such gaps. That makes 55 × 55 × 55 × 55 × 55 ways, about 500 million. A line with its words and ten spaces behind each has 97 characters, and Python needs about half a minute to find out that there is no mail address in it. With twenty spaces, there are 800 times as many ways, and it would need hours.
+
+An attack with a text like this is called ReDoS, which is short for "regular expression denial of service". A WHOIS server can send one. So can anybody on the way, because WHOIS is not encrypted.
+
+Four remedies come to mind, and none of them is enough here:
+
+1. **Write a better pattern.** This is the right thing to do for a pattern of your own. It would have to be done for all those of the library, and again after each update
+2. **Take the dangerous part out of a reply first.** A rule for that covers what its author has thought of, such as lines or gaps that are far too long. The line above has neither
+3. **Set a deadline in a thread**, as `in_time()` does. Python lets no other thread run until a search is over. The one that waits would not even notice that its time is up
+4. **Use an alarm signal.** It does end a search, just like Ctrl+C. But Python only handles signals in the main thread, so this fails in a program that looks up domains in several threads. Windows has no such signal at all
+
+What always works is to stop a whole process. The operating system can do that at any time, whatever the process is busy with. So every reply is read in one of its own:
+```python
+PROGRAM = f"""
+import json, sys
+sys.path, *question = json.load(sys.stdin.buffer)
+from {__name__} import main
+main(*question)
+"""
+
+
+def read_in_time(domain: str, text: str) -> dict[str, Any]:
+    question = json.dumps([module_folders(), READING_TIME, domain, text])
+    try:
+        reader = subprocess.run(
+            [sys.executable, "-P", "-c", PROGRAM],
+            input=question.encode(),
+            env=os.environ | {"PYTHONPATH": "", "PYTHON_COLORS": "0"},
+            capture_output=True,
+            check=True,
+            timeout=READING_TIME,
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError("its reply takes too long to read") from None
+    except subprocess.CalledProcessError as e:
+        output = e.stderr.decode(errors="replace").splitlines()
+        reason = output[-1] if output else e
+        raise RuntimeError(f"The reply could not be read: {reason}") from e
+    except OSError as e:
+        raise RuntimeError(f"The reply could not be read: {e}") from e
+
+    fields: dict[str, Any] | None
+    fields, error, is_missing = json.loads(reader.stdout, object_hook=restore_date)
+    if fields is None:
+        raise WhoisDomainNotFoundError(error) if is_missing else WhoisError(error)
+
+    return fields
+```
+
+`subprocess.run()` starts a second Python with `PROGRAM`, hands it the reply, and kills it if there is no answer after ten seconds. No ordinary reply needs that long. The library reads most of them in less than a millisecond, and the slowest ones, those for `.hk`, take up to a second or so. Starting the process takes less than a tenth of a second. That is also why this code has a file of its own. If the process had to import the rest of the tool, it would take two to three times as long to start.
+
+`TimeoutError` is an `OSError`, so `lookup_whois()` treats it like a server that is down and names the server. If the process cannot do its work, that is not the fault of the server. The error then has the last line that Python wrote, such as `ModuleNotFoundError: No module named 'whois'`. With `PYTHON_COLORS=0`, there are no color codes in it.
+
+**The process has to find the same modules as the tool, and nothing else:**
+```python
+def module_folders() -> list[str]:
+    own_folder = str(Path(__file__).parents[1])
+    folders = [folder for folder in sys.path if isinstance(folder, str) and folder]
+    return folders if own_folder in folders else [own_folder, *folders]
+```
+
+`sys.path` lists the folders in which Python looks for modules. The tool sends its list along, and `PROGRAM` takes it over before it imports anything else. Three details matter:
+
+- **An empty entry stands for the current folder.** Every Python shell has one. A file called `json.py` among your downloads would be run in place of the module with that name, so the entry is left out. `-P` and the empty `PYTHONPATH` keep Python from looking there before it has the list
+- **That entry can be the only one that leads to the tool.** It is if you start a Python shell in the source folder and nothing is installed. So the folder that this file came from is added in front if the list does not have it
+- **`PYTHONPATH` is no way to send the list.** It has a colon between two folders, so a folder with a colon in its name would become two that do not exist. JSON has no such problem
+
+**What goes back and forth is JSON.** `json.dumps()` writes every character outside ASCII as an escape code, so both sides understand each other whatever encoding the system has. JSON has no dates, and the library leaves a date as text if it only consists of digits. So `mark_date()` writes a real date as `{"isoformat": "2030-01-31T00:00:00+00:00"}`, and `restore_date()` makes a date of it again.
+
+**The other side** is `main()` in the same file:
+```python
+def main(limit: float, domain: str, text: str) -> None:
+    faulthandler.dump_traceback_later(2 * limit, exit=True)
+    try:
+        entry = WhoisEntry.load(domain, text)
+        answer = json.dumps([entry, None, False], default=mark_date)
+    except Exception as e:
+        is_missing = isinstance(e, WhoisDomainNotFoundError)
+        answer = json.dumps([None, str(e), is_missing])
+
+    sys.stdout.buffer.write(answer.encode())
+```
+
+The first line is for the case that the tool itself is killed while it waits. Nobody would be left to stop the process, and it could run for hours. `faulthandler` is made for finding out where a program hangs. Its clock is written in C and does not wait for Python, so no search can hold it up. With `exit=True` it ends the process, here after twice the time.
+
+**One limit is left in `ask_whois()`:**
+```python
+if len(reply) > MAX_REPLY_LENGTH:
+    raise ConnectionError(f"it sent more than {MAX_REPLY_LENGTH} characters")
+```
+
+The time limit covers the reading, and not what comes after it. If a domain does not exist, the error is the whole reply. The library finds that out at once, but Rich can need a minute to print 5 MB of text. A usual reply has less than 10,000 characters, so one with more than 65,536 is refused.
 
 ### Date Formatting (`format_date()` in `whois_lookup.py`)
 ```python
@@ -1079,7 +1294,7 @@ def network(monkeypatch: pytest.MonkeyPatch) -> FakeNetwork:
     return fake
 ```
 
-`autouse=True` applies this to every test, so no test can reach the internet by accident. A query to an address without a server times out. `network.resolv_conf` names `SYSTEM_RESOLVER` as the DNS server of the system, and a test can replace that text to see what happens on a machine without one.
+`autouse=True` applies this to every test, so no test can reach the internet by accident. A query to an address without a server times out. It does so at once and not after three seconds, so a test would not notice if the tool forgot to set a limit. `FakeNetwork` therefore looks at the limit of each query and fails the test if there is none. `network.resolv_conf` names `SYSTEM_RESOLVER` as the DNS server of the system, and a test can replace that text to see what happens on a machine without one.
 
 A test decides which server sits at which address:
 ```python
@@ -1110,6 +1325,8 @@ An address without a page refuses the connection, and so does WHOIS for a name w
 
 A page or a reply can also be an exception such as `TimeoutError("timed out")`, or an `Event`, which keeps the client waiting. That is how the deadline is tested. The `endless` fixture is a server that never finishes, so the outcome does not depend on how fast the machine is.
 
+The limit for reading a reply is tested in the same way. `test_reply_cannot_hold_the_tool()` in `test_whois.py` sets `READING_TIME` to half a second and has six replies that keep the library busy for far longer. No machine reads one of them that fast, so the test does not have to measure any time. The tests in `test_whois_reader.py` also ask the library directly and compare, because a reply must not mean something else after its way through another process.
+
 `test_registration_reads_the_same_over_both_services()` in `test_rdap.py` describes one registration twice, as RDAP and as WHOIS, and expects the same `WhoisResult` from both. It fails if either reader gets a name, a date, or a status wrong.
 
 ### Testing Async Functions (`TestLookup` in `test_resolver.py`)
@@ -1136,6 +1353,17 @@ async def test_timeout_is_an_error(self, timeout: float) -> None:
 ```
 
 No server is scripted here, so the query gets no reply. Failures are what a fake network is best at. You cannot ask a real root server to go down, but `del network.servers["198.41.0.4"]` does it in one line.
+
+### Testing Every Character (`TestParseName` in `test_resolver.py`)
+```python
+def test_character_between_letters_is_only_changed_by_idna_2008(self) -> None:
+    for char, sent in changed_characters("a", "b").items():
+        assert sent == idna.decode(idna.encode(f"a{char}b", uts46=True))
+```
+
+"No character turns into another one unnoticed" is a promise about all characters. A few examples cannot show that it holds, because the exceptions are where nobody looks for them. So `changed_characters()` puts each of the about 155,000 characters that Unicode has outside ASCII between two letters, and collects those that come out as something else. The test then compares them with what the `idna` package makes of the same label.
+
+With one name per character, the test would take several times as long. The function puts 16 characters into each name instead, and only cuts a name in half if it is refused or changed. Most scripts pass in one go, and the search ends at the single character that is responsible.
 
 ### Testing the Commands (`test_cli.py`)
 ```python

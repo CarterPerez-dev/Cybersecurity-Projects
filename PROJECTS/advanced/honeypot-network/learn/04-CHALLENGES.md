@@ -93,7 +93,7 @@ Compromised servers are frequently used as spam relays. Attackers scan for open 
 
 2. **Extract IOCs from captured emails**
    - Pull sender domain, all URLs in the body, and SHA-256 hashes of attachments
-   - The processor runs `intel.Extractor` on every event, and it already finds URLs in a field named `body`. Extend it for the sender domain and the hashes
+   - Storage runs `intel.Extractor` on every event, and it already finds URLs in a field named `body`. Extend it for the sender domain and the hashes
 
 3. **Test edge cases:**
    - What if the client sends STARTTLS? (respond with 454 and continue plaintext)
@@ -102,7 +102,7 @@ Compromised servers are frequently used as spam relays. Attackers scan for open 
 **Hints:**
 - SMTP is text-based like FTP; the `ftpd` package is a good structural reference
 - The DATA phase ends with a line containing only `.` (RFC 5321 Section 4.5.2)
-- Publish a file event with the raw email (capped at 5MB) in its `File` field, as `ftpd/upload.go` does. The processor stores it in the `captured_files` table
+- Publish a file event with the raw email (capped at 5MB) in its `File` field, as `ftpd/upload.go` does. Storage puts it into the `captured_files` table
 
 **Extra credit:**
 Parse the `Received:` headers to trace the email's path through relays. Extract the originating IP and add it as an IOC.
@@ -555,14 +555,14 @@ Feed Hive's STIX bundles into an OpenCTI instance for threat intelligence correl
 Make Hive sustain 10,000 events per second from concurrent brute force attacks across all six services without dropping events or degrading attacker responsiveness.
 
 **Current bottleneck:**
-The event processor's worker pool (4 goroutines) handles GeoIP lookup, MITRE detection, IOC extraction, and up to six kinds of sequential PostgreSQL writes per event (events, detections, credentials, files, IOCs, attacker upsert). Every write is its own transaction, so the ceiling depends on how fast the disk confirms a commit. In one test on two CPU cores, the four workers stored 2,400 to 4,700 events per second with the database in memory, but only 80 to 115 on a disk that took about 8 ms per commit.
+The four storage workers write up to six kinds of rows for every event (events, detections, credentials, files, IOCs, attacker upsert), in one transaction for each event. So the ceiling depends on how fast the disk confirms a commit, and on how many events touch the same rows, because a worker that needs a row waits until the one that has changed it commits. In one test on two CPU cores, the four workers stored 2,000 to 3,600 events per second with the database in memory. With 8 ms for each commit, it was 350 per second for logins from 200 addresses, and 110 for commands that all named the same URL.
 
 **Optimization approaches:**
 
 **Approach 1: Batch database inserts**
 - How: Buffer events for 100ms or 100 events (whichever comes first), then batch INSERT
 - Gain: PostgreSQL handles batch inserts 10-20x more efficiently than individual inserts
-- Tradeoff: Up to 100ms delay before events appear in the database
+- Tradeoff: Up to 100ms delay before events appear in the database, and one event that PostgreSQL refuses must not take the others of its batch along (`SaveRecord` solves that for the parts of one event)
 
 **Approach 2: Increase worker pool size**
 - How: Make worker count configurable, default to `runtime.NumCPU()`

@@ -4,8 +4,8 @@ entity.go
 
 Account as the database stores it, and the names of the roles and tiers
 
-TokenVersion goes up when all sessions of the account are ended. An access
-token with a lower version is refused from then on.
+TokenVersion goes up when all sessions of the account are ended. A login, a
+refresh or a change that has read the account before is refused from then on.
 
 Key exports:
   User - Row of users

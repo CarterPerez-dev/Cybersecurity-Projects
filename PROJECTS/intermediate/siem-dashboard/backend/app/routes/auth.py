@@ -5,8 +5,9 @@ auth.py
 Route handlers for the authentication API (/v1/auth)
 
 Mounts POST /register, POST /login, PATCH /me, and GET /me.
-Registration and login apply a stricter rate limit via Flask-Limiter
-in place of the global default.
+Registration, login, and a profile change, which takes the current
+password, apply a stricter rate limit via Flask-Limiter in place of the
+global default.
 
 Connects to:
   controllers/auth_ctrl.py - business logic
@@ -54,6 +55,7 @@ def login() -> Any:
 
 
 @auth_bp.patch("/me")
+@limiter.limit(settings.RATELIMIT_AUTH)
 @endpoint()
 @S(UpdateProfileRequest)
 @R()

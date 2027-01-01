@@ -11,10 +11,13 @@ The top-level encode(), decode(), and try_decode() functions route
 calls through the registry. Only try_decode() catches decoding errors.
 
 Every encoder takes any bytes and every decoder returns them unchanged.
-base64url and base32 are decoded with or without their padding, because
-JWTs and TOTP secrets are normally written without it. The URL decoder
-never rejects a malformed percent sequence, such as %zz or a lone %, and
-leaves it in the output as it is.
+Text is an error if any of it means nothing in its format: a character
+outside the alphabet, a length that no encoder produces, or a part of the
+padding. base64url and base32 may leave out all of it, as JWTs and TOTP
+secrets do. In hex, half a byte is an error, also when a separator leaves
+it, but wrapped text may go on in the next line in the middle of a byte.
+In URL encoding, no text is an error. A % that two hex digits do not
+follow is a percent sign, and attacks like %%35c depend on that.
 
 Key exports:
   encode() - Encode bytes to string for a given format
@@ -54,9 +57,9 @@ type DecoderFn = Callable[[str], bytes]
 
 def _restore_padding(text: str, block_size: int) -> str:
     """
-    Adds the = signs that are missing at the end of the last block
+    Adds the = signs after the last block of text that was written without any
     """
-    return text + "=" * (-len(text) % block_size)
+    return text if "=" in text else text + "=" * (-len(text) % block_size)
 
 
 def encode_base64(data: bytes) -> str:
@@ -83,7 +86,7 @@ def encode_base64url(data: bytes) -> str:
 
 def decode_base64url(data: str) -> bytes:
     """
-    Decodes base64url with or without padding, but rejects the + and / of base64
+    Decodes base64url with all of its padding or none, but rejects the + and / of base64
     """
     cleaned = "".join(data.split())
     if any(c in cleaned for c in "+/"):
@@ -105,7 +108,7 @@ def encode_base32(data: bytes) -> str:
 
 def decode_base32(data: str) -> bytes:
     """
-    Decodes base32 in either case, with or without padding
+    Decodes base32 in either case, with all of its padding or none
     """
     cleaned = "".join(data.split())
     return b64.b32decode(
@@ -124,12 +127,16 @@ def encode_hex(data: bytes) -> str:
 
 def decode_hex(data: str) -> bytes:
     """
-    Decodes hex in either case, with or without separators between the digits
+    Decodes hex in either case, with or without separators, which may not split a byte
     """
-    cleaned = "".join(data.split())
+    unwrapped = "".join(line.strip() for line in data.splitlines())
     for sep in HEX_SEPARATORS:
-        cleaned = cleaned.replace(sep, "")
-    return bytes.fromhex(cleaned)
+        unwrapped = unwrapped.replace(sep, " ")
+    groups = unwrapped.split()
+    decoded = bytes.fromhex("".join(groups))
+    if any(len(group) % 2 for group in groups):
+        raise ValueError("a separator splits a byte, every byte needs two digits")
+    return decoded
 
 
 def encode_url(data: bytes, *, form: bool = False) -> str:
@@ -143,7 +150,7 @@ def encode_url(data: bytes, *, form: bool = False) -> str:
 
 def decode_url(data: str, *, form: bool = False) -> bytes:
     """
-    Decodes percent-encoded text, and reads + as a space if form is set
+    Decodes percent sequences but keeps any other %, and reads + as a space if form is set
     """
     if form:
         return unquote_to_bytes(data.replace("+", " "))
@@ -180,8 +187,7 @@ def encode(data: bytes, fmt: EncodingFormat) -> str:
 
 def decode(data: str, fmt: EncodingFormat) -> bytes:
     """
-    Decodes text from the given format, and raises ValueError if it is not valid, but
-    url keeps malformed percent sequences as they are
+    Decodes text from the given format, and raises ValueError if it is not valid
     """
     _, decoder_fn = ENCODER_REGISTRY[fmt]
     return decoder_fn(data)

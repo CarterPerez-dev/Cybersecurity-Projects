@@ -5,9 +5,9 @@ ring_test.go
 Tests for the series in Redis, which runs in a container
 
 Tests:
-  Recent returns as many payloads as it is asked for
+  Recent returns as many payloads as it is asked for, the newest first
   Push deletes payloads that are older than the retention
-  Range returns what lies between two times, both included
+  Range returns what lies between two times, both included, the oldest first
 
 Connects to:
   ring.go - the code under test
@@ -21,33 +21,14 @@ import (
 	"testing"
 	"time"
 
-	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/redisring"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-func setupRedis(t *testing.T) *goredis.Client {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	rc, err := tcredis.Run(ctx, "redis:7-alpine")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = rc.Terminate(context.Background()) })
-
-	uri, err := rc.ConnectionString(ctx)
-	require.NoError(t, err)
-	opt, err := goredis.ParseURL(uri)
-	require.NoError(t, err)
-	c := goredis.NewClient(opt)
-	t.Cleanup(func() { _ = c.Close() })
-	return c
-}
-
 func TestRing_PushAndRecentRoundtrips(t *testing.T) {
-	c := setupRedis(t)
+	c := testdb.Redis(t)
 	r := redisring.New(c, redisring.Config{Retention: 24 * time.Hour})
 	ctx := context.Background()
 
@@ -67,11 +48,19 @@ func TestRing_PushAndRecentRoundtrips(t *testing.T) {
 
 	got, err := r.Recent(ctx, "test:key", 3)
 	require.NoError(t, err)
-	require.Len(t, got, 3)
+	require.Equal(t, []string{`{"i":0}`, `{"i":1}`, `{"i":2}`}, texts(got))
+}
+
+func texts(payloads [][]byte) []string {
+	out := []string{}
+	for _, payload := range payloads {
+		out = append(out, string(payload))
+	}
+	return out
 }
 
 func TestRing_RetentionPrunesOldEntries(t *testing.T) {
-	c := setupRedis(t)
+	c := testdb.Redis(t)
 	r := redisring.New(c, redisring.Config{Retention: 1 * time.Hour})
 	ctx := context.Background()
 
@@ -92,12 +81,11 @@ func TestRing_RetentionPrunesOldEntries(t *testing.T) {
 
 	got, err := r.Recent(ctx, "test:key", 100)
 	require.NoError(t, err)
-	require.Len(t, got, 1)
-	require.Equal(t, "now", string(got[0]))
+	require.Equal(t, []string{"now"}, texts(got))
 }
 
 func TestRing_RangeReturnsItemsWithinScoreWindow(t *testing.T) {
-	c := setupRedis(t)
+	c := testdb.Redis(t)
 	r := redisring.New(c, redisring.Config{Retention: 24 * time.Hour})
 	ctx := context.Background()
 
@@ -119,5 +107,5 @@ func TestRing_RangeReturnsItemsWithinScoreWindow(t *testing.T) {
 	to := now.UnixMilli()
 	got, err := r.Range(ctx, "test:key", from, to)
 	require.NoError(t, err)
-	require.Len(t, got, 4, "expected items in [now-3m, now] inclusive")
+	require.Equal(t, []string{"i=3", "i=2", "i=1", "i=0"}, texts(got))
 }

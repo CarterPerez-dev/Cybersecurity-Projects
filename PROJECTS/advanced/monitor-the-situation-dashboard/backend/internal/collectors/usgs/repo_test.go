@@ -6,7 +6,7 @@ Tests for the stored earthquakes, with a Postgres in a container
 
 Tests:
   A revision replaces the row, but only another magnitude counts as a change
-  RecentByMag lists the strongest quakes first
+  RecentByTime lists the latest quakes first
 
 Connects to:
   repo.go - the code under test
@@ -56,33 +56,33 @@ func TestRepo_UpsertOverwritesRevisions(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, changed)
 
-	got, err := repo.RecentByMag(ctx, 5)
+	got, err := repo.RecentByTime(ctx, 5)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.InDelta(t, 5.8, got[0].Mag, 0.0001)
 	require.Equal(t, "90 km SW of test", got[0].Place)
 }
 
-func TestRepo_RecentByMagOrdered(t *testing.T) {
+func TestRepo_RecentByTimeListsTheLatestQuakesFirst(t *testing.T) {
 	repo := usgs.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
-	for id, mag := range map[string]float64{
-		"small": 4.5, "huge": 7.8, "mid": 6.0,
+	for id, age := range map[string]time.Duration{
+		"yesterday": 24 * time.Hour, "now": 0, "earlier": time.Hour,
+		"last week": 7 * 24 * time.Hour,
 	} {
 		_, err := repo.Upsert(ctx, usgs.Row{
 			ID:         id,
-			OccurredAt: time.Now().UTC(),
-			Mag:        mag,
+			OccurredAt: time.Now().UTC().Add(-age),
 			Payload:    json.RawMessage(`{}`),
 		})
 		require.NoError(t, err)
 	}
 
-	got, err := repo.RecentByMag(ctx, 3)
+	got, err := repo.RecentByTime(ctx, 3)
 	require.NoError(t, err)
 	require.Len(t, got, 3)
-	require.Equal(t, "huge", got[0].ID)
-	require.Equal(t, "mid", got[1].ID)
-	require.Equal(t, "small", got[2].ID)
+	require.Equal(t, "now", got[0].ID)
+	require.Equal(t, "earlier", got[1].ID)
+	require.Equal(t, "yesterday", got[2].ID)
 }

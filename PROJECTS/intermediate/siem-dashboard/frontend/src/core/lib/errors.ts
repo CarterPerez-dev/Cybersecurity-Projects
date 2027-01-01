@@ -8,8 +8,10 @@
 // field-level details of a rejected form. transformAxiosError converts raw
 // Axios errors into ApiErrors whose message is the sentence the server
 // wrote for people or, for a rejected form, what is wrong with each field.
-// Also augments the React Query type registry, which makes ApiError the
-// error type of every query and mutation that does not name one.
+// A request that ran out of time has a code of its own, whether the browser
+// or the server gave up. Also augments the React Query type registry, which
+// makes ApiError the error type of every query and mutation that does not
+// name one.
 //
 // Key exports:
 //   ApiError - typed error class with getUserMessage() for toast display
@@ -21,10 +23,11 @@
 //   query.ts - imports ApiError and ApiErrorCode for retry logic
 // ===================
 
-import type { AxiosError } from 'axios'
+import { AxiosError } from 'axios'
 
 export const ApiErrorCode = {
   NETWORK_ERROR: 'NETWORK_ERROR',
+  TIMEOUT: 'TIMEOUT',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   AUTHENTICATION_ERROR: 'AUTHENTICATION_ERROR',
   AUTHORIZATION_ERROR: 'AUTHORIZATION_ERROR',
@@ -64,6 +67,8 @@ export class ApiError extends Error {
     const messages: Record<ApiErrorCode, string> = {
       [ApiErrorCode.NETWORK_ERROR]:
         'Unable to connect. Please check your connection.',
+      [ApiErrorCode.TIMEOUT]:
+        'The server took too long to answer. Please try again later.',
       [ApiErrorCode.VALIDATION_ERROR]: 'Please check your input and try again.',
       [ApiErrorCode.AUTHENTICATION_ERROR]:
         'Your session has expired. Please log in again.',
@@ -99,12 +104,14 @@ function describe(data: ApiErrorResponse | undefined): string | undefined {
 
 export function transformAxiosError(error: AxiosError<unknown>): ApiError {
   if (!error.response) {
-    return new ApiError('Network error', ApiErrorCode.NETWORK_ERROR, 0)
+    return error.code === AxiosError.ECONNABORTED
+      ? new ApiError('The server did not answer in time', ApiErrorCode.TIMEOUT, 0)
+      : new ApiError('Network error', ApiErrorCode.NETWORK_ERROR, 0)
   }
 
   const { status } = error.response
   const data = error.response.data as ApiErrorResponse | undefined
-  const message = describe(data) ?? 'An error occurred'
+  const message = describe(data) ?? `The server answered with status ${status}`
 
   const codeMap: Record<number, ApiErrorCode> = {
     400: ApiErrorCode.VALIDATION_ERROR,
@@ -117,7 +124,7 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
     500: ApiErrorCode.SERVER_ERROR,
     502: ApiErrorCode.SERVER_ERROR,
     503: ApiErrorCode.SERVER_ERROR,
-    504: ApiErrorCode.SERVER_ERROR,
+    504: ApiErrorCode.TIMEOUT,
   }
 
   const code = codeMap[status] || ApiErrorCode.UNKNOWN_ERROR

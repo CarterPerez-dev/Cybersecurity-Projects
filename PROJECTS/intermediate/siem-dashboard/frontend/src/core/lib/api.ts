@@ -9,7 +9,8 @@
 // attaches it as a Bearer header. When a request that carried a token comes
 // back as 401 the session is over, so the response interceptor calls
 // logout() and ProtectedRoute shows the login page. A 401 without a token is
-// a failed login and leaves the page alone. Every error is rethrown as an
+// a failed login and leaves the page alone. After a 403 the role may have
+// changed, so the account is loaded again. Every error is rethrown as an
 // ApiError via transformAxiosError.
 //
 // Key exports:
@@ -19,6 +20,8 @@
 // Connects to:
 //   errors.ts - transformAxiosError called in response interceptor
 //   auth.store.ts - reads accessToken and calls logout()
+//   query.ts - its queryClient loads the account again
+//   config.ts - REQUEST_TIMEOUT, longer than nginx waits for the backend
 // ===================
 
 import axios, {
@@ -26,9 +29,10 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios'
-import { HTTP_STATUS } from '@/config'
+import { HTTP_STATUS, QUERY_KEYS, REQUEST_TIMEOUT } from '@/config'
 import { useAuthStore } from '@/core/stores'
 import { transformAxiosError } from './errors'
+import { queryClient } from './query'
 
 export const getBaseURL = (): string => {
   return import.meta.env.VITE_API_URL ?? '/api'
@@ -36,7 +40,7 @@ export const getBaseURL = (): string => {
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: getBaseURL(),
-  timeout: 15000,
+  timeout: REQUEST_TIMEOUT,
   headers: { 'Content-Type': 'application/json' },
 })
 
@@ -56,9 +60,13 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError): Promise<never> => {
+    const status = error.response?.status
     const hadSession = error.config?.headers.Authorization !== undefined
-    if (error.response?.status === HTTP_STATUS.UNAUTHORIZED && hadSession) {
+    if (status === HTTP_STATUS.UNAUTHORIZED && hadSession) {
       useAuthStore.getState().logout()
+    }
+    if (status === HTTP_STATUS.FORBIDDEN) {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.AUTH.ME() })
     }
     return Promise.reject(transformAxiosError(error))
   }

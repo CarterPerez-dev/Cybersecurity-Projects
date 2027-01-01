@@ -20,7 +20,7 @@ Connects to:
   core/decorators/endpoint.py - User loaded from JWT sub claim
   controllers/auth_ctrl.py, controllers/admin_ctrl.py - CRUD operations
   schemas/auth.py - imports USERNAME_MIN, USERNAME_MAX
-  cli.py - calls create_user, find_by_username, set_role
+  cli.py - calls create_user, find_by_username, find_by_email, activate, set_role
 """
 
 from typing import Any

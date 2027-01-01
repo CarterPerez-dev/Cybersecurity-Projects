@@ -7,8 +7,8 @@
 // They describe what the backend has in dto.go, types.go and, for the artifact,
 // handler.go (ArtifactJSON), and have to change together with it. If a field of
 // the artifact is renamed there, nothing fails here, because all but kind are
-// optional. The form is checked with createTokenRequestSchema before it is
-// sent, except for metadata: the two schemas for that are not used.
+// optional. createTokenRequestSchema finds most mistakes in the form before it
+// is sent. The backend checks all of it again (dto.go, service.go), and more.
 //
 // Key exports:
 //   createTokenRequestSchema, CreateTokenInput - What the form sends
@@ -22,7 +22,7 @@
 //   index.tsx (landing) - offers the recipes in envfileIncludeKeySchema
 // ===================
 
-import { z } from 'zod'
+import { z } from './zod'
 
 export const tokenTypeSchema = z.enum([
   'webbug',
@@ -124,7 +124,7 @@ export const typeDescriptorSchema = z.object({
   name: z.string(),
   description: z.string(),
   artifact_kind: artifactKindSchema,
-  enabled: z.boolean().default(true),
+  enabled: z.boolean(),
   disabled_reason: z.string().optional(),
 })
 
@@ -132,10 +132,29 @@ export type TypeDescriptor = z.infer<typeof typeDescriptorSchema>
 
 export const typeDescriptorListSchema = z.array(typeDescriptorSchema)
 
-export type TypeDescriptorList = z.infer<typeof typeDescriptorListSchema>
-
 const MEMO_MAX_LENGTH = 256
 const FILENAME_MAX_LENGTH = 128
+
+const httpUrlSchema = z.url({
+  protocol: /^https?$/,
+  error: 'must be an http or https URL',
+})
+
+export const envfileIncludeKeySchema = z.enum(['aws', 'stripe', 'github', 'db'])
+
+export type EnvfileIncludeKey = z.infer<typeof envfileIncludeKeySchema>
+
+const CHANNEL_FIELDS = {
+  telegram: ['telegram_bot', 'telegram_chat'],
+  webhook: ['webhook_url'],
+} as const
+
+const METADATA_SCHEMAS: Partial<Record<TokenType, z.ZodType>> = {
+  slowredirect: z.object({ destination_url: httpUrlSchema }),
+  envfile: z.object({
+    include_keys: z.array(envfileIncludeKeySchema).min(1, 'choose at least one'),
+  }),
+}
 
 export const createTokenRequestSchema = z
   .object({
@@ -145,33 +164,19 @@ export const createTokenRequestSchema = z
     alert_channel: alertChannelSchema,
     telegram_bot: z.string().trim().optional(),
     telegram_chat: z.string().trim().optional(),
-    webhook_url: z.url({ protocol: /^https?$/ }).optional(),
+    webhook_url: httpUrlSchema.optional(),
     metadata: z.unknown().optional(),
     cf_turnstile_response: z.string().optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.alert_channel === 'telegram') {
-      if (!value.telegram_bot) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['telegram_bot'],
-          message: 'required when alert_channel is telegram',
-        })
-      }
-      if (!value.telegram_chat) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['telegram_chat'],
-          message: 'required when alert_channel is telegram',
-        })
+    for (const field of CHANNEL_FIELDS[value.alert_channel]) {
+      if (!value[field]) {
+        ctx.addIssue({ code: 'custom', path: [field], message: 'required' })
       }
     }
-    if (value.alert_channel === 'webhook' && !value.webhook_url) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['webhook_url'],
-        message: 'required when alert_channel is webhook',
-      })
+    const metadata = METADATA_SCHEMAS[value.type]?.safeParse(value.metadata)
+    for (const { path, message } of metadata?.error?.issues ?? []) {
+      ctx.addIssue({ code: 'custom', path: ['metadata', ...path], message })
     }
   })
 
@@ -184,19 +189,3 @@ export const createTokenResponseSchema = z.object({
 })
 
 export type CreateTokenResponse = z.infer<typeof createTokenResponseSchema>
-
-export const slowredirectMetadataSchema = z.object({
-  destination_url: z.url(),
-})
-
-export type SlowRedirectMetadata = z.infer<typeof slowredirectMetadataSchema>
-
-export const envfileIncludeKeySchema = z.enum(['aws', 'stripe', 'github', 'db'])
-
-export type EnvfileIncludeKey = z.infer<typeof envfileIncludeKeySchema>
-
-export const envfileMetadataSchema = z.object({
-  include_keys: z.array(envfileIncludeKeySchema),
-})
-
-export type EnvfileMetadata = z.infer<typeof envfileMetadataSchema>

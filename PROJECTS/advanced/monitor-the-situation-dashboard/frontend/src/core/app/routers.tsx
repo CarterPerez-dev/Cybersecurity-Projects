@@ -15,6 +15,7 @@
 // Connects to:
 //   App.tsx - renders the router
 //   protected-route.tsx - checks the login and the role
+//   route-error.tsx - takes the place of a page that cannot be loaded or shown
 //   config.ts - ROUTES has the addresses
 //   index.tsx - each page has one: dashboard, login, register, settings, admin
 // ===================
@@ -23,26 +24,27 @@ import { createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { UserRole } from '@/api/types'
 import { ROUTES } from '@/config'
 import { ProtectedRoute } from './protected-route'
+import { pageFile, RouteError } from './route-error'
 
 const routes: RouteObject[] = [
   {
     path: ROUTES.HOME,
-    lazy: () => import('@/pages/dashboard'),
+    lazy: pageFile(() => import('@/pages/dashboard')),
   },
   {
     path: ROUTES.LOGIN,
-    lazy: () => import('@/pages/login'),
+    lazy: pageFile(() => import('@/pages/login')),
   },
   {
     path: ROUTES.REGISTER,
-    lazy: () => import('@/pages/register'),
+    lazy: pageFile(() => import('@/pages/register')),
   },
   {
     element: <ProtectedRoute />,
     children: [
       {
         path: ROUTES.SETTINGS,
-        lazy: () => import('@/pages/settings'),
+        lazy: pageFile(() => import('@/pages/settings')),
       },
     ],
   },
@@ -51,14 +53,16 @@ const routes: RouteObject[] = [
     children: [
       {
         path: ROUTES.ADMIN.USERS,
-        lazy: () => import('@/pages/admin'),
+        lazy: pageFile(() => import('@/pages/admin')),
       },
     ],
   },
   {
     path: '*',
-    lazy: () => import('@/pages/dashboard'),
+    lazy: pageFile(() => import('@/pages/dashboard')),
   },
 ]
 
-export const router = createBrowserRouter(routes)
+export const router = createBrowserRouter([
+  { ErrorBoundary: RouteError, children: routes },
+])

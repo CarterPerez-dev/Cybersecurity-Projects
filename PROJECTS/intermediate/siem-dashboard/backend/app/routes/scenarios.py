@@ -40,7 +40,7 @@ def list_available() -> Any:
 @R()
 def list_running() -> Any:
     """
-    Return all active scenario runs
+    Return the active scenario runs, and how the latest ones ended
     """
     return scenario_ctrl.list_running()
 

@@ -7,12 +7,18 @@
 # Orchestrates 4 services on the vigil_dev bridge: postgres
 # (18-alpine on host port 16969 with default devpassword),
 # redis (8-alpine on host port 26969 with appendonly),
-# backend (FastAPI dev build on host port 36969 with quiet
-# gitpython, SKIP_AUTO_TRAIN toggle, and rotated container
-# logs because it writes a line per monitored request), and
-# frontend (Vite dev server on host port 46969 with source
-# bind-mount for HMR and an API proxy that adds the API key to
-# the dashboard's own requests)
+# backend (FastAPI dev build on host port 36969 with
+# SKIP_AUTO_TRAIN toggle, rotated container logs because it
+# writes a line per monitored request, and 60 seconds to finish
+# what it has read when it is stopped), and frontend (Vite dev
+# server on host port 46969 with source bind-mount for HMR and
+# an API proxy that adds the API key to the dashboard's own
+# requests)
+#
+# The API key of this stack is in the README, so it keeps no
+# website out whose name leads to this machine. Vite and the
+# backend only answer to names of their own and to the ones in
+# ALLOWED_ORIGINS, like the nginx of the production stack
 #
 # The backend's source directories are mounted one by one, and
 # not backend/ as a whole. Its models, training runs, and GeoIP
@@ -71,10 +77,10 @@ services:
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       API_KEY: ${API_KEY:-dev-test-key}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vigil}:${POSTGRES_PASSWORD:-devpassword}@postgres:5432/${POSTGRES_DB:-angelusvigil}
       REDIS_URL: redis://redis:6379
       NGINX_LOG_PATH: /var/log/nginx/access.log
-      GIT_PYTHON_REFRESH: quiet
       MODEL_DIR: /app/data/models
       SKIP_AUTO_TRAIN: ${SKIP_AUTO_TRAIN:-false}
       RAW_QUEUE_SIZE: ${RAW_QUEUE_SIZE:-1000}
@@ -86,6 +92,7 @@ services:
       ENSEMBLE_WEIGHT_RF: ${ENSEMBLE_WEIGHT_RF:-0.40}
       ENSEMBLE_WEIGHT_IF: ${ENSEMBLE_WEIGHT_IF:-0.20}
       AE_THRESHOLD_PERCENTILE: ${AE_THRESHOLD_PERCENTILE:-99.5}
+      TRAINING_THREADS: ${TRAINING_THREADS:-4}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-sqlite:///mlruns/mlflow.db}
     logging:
       driver: json-file
@@ -112,11 +119,12 @@ services:
     networks:
       - vigil_dev
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/ready"]
+      test: ["CMD", "curl", "-sS", "--fail-with-body", "http://localhost:8000/ready"]
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 180s
+      start_period: 600s
+    stop_grace_period: 60s
 
   frontend:
     build:
@@ -126,6 +134,7 @@ services:
     environment:
       VITE_API_TARGET: http://backend:8000
       API_KEY: ${API_KEY:-dev-test-key}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       CI: "true"
     ports:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-46969}:5173"

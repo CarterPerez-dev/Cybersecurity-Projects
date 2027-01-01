@@ -14,12 +14,12 @@
 // Connects to:
 //   index.tsx - renders one for each event
 //   event.ts - has the type of an event
-//   copy.ts - NOTIFY_TONE has the color for the status
+//   copy.ts - has the texts, and the color for the status
 // ===================
 
 import type { EventExtra, EventResponse, GeoView } from '@/api'
 import { Pill } from '@/components'
-import { NOTIFY_TONE } from './copy'
+import { MANAGE_COPY, NOTIFY_TONE } from './copy'
 import styles from './manage.module.scss'
 
 type EventRowProps = {
@@ -69,7 +69,7 @@ export function EventRow({ event, index }: EventRowProps): React.ReactElement {
       </div>
       {hasExtraDetails(event.extra) ? (
         <details className={styles.eventExtra}>
-          <summary>extra fingerprint</summary>
+          <summary>{MANAGE_COPY.EVENT_DETAILS}</summary>
           <pre className={styles.eventExtraBody}>
             {JSON.stringify(event.extra, null, 2)}
           </pre>

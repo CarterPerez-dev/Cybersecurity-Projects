@@ -5,18 +5,21 @@ jwt.go
 Signs and verifies the access tokens, and creates the refresh tokens
 
 An access token is a JWT with an ES256 signature. It is only accepted with the
-right issuer, audience and type, and until it expires. The public key is
+right issuer, audience and type, and until it expires. The claim sid says which
+session it belongs to. The public key comes from the private one and is
 published as a JWKS for other services. A refresh token is a random string.
 
 Key exports:
   JWTManager, NewJWTManager - Works with the private key of a PEM file
-  GenerateKeyPair - Writes a new pair of keys to two PEM files
+  AccessTokenData, RefreshTokenData - A new token, and when it expires
+  GeneratePrivateKey - Writes a new key to a PEM file
 
 Connects to:
   service.go - creates both tokens when somebody logs in or refreshes
   verifier.go - VerifyAccessToken() is the first of its checks
-  main.go - generates missing keys and serves GetJWKSHandler()
-  config.go - JWTConfig has the key paths, lifetimes, issuer and audience
+  main.go - generates a missing key and serves GetJWKSHandler()
+  sessions.ts - reads the claim sid to mark the session of the browser
+  config.go - JWTConfig has the key path, lifetimes, issuer and audience
   security.go - generates and hashes the refresh tokens
 */
 
@@ -35,7 +38,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,7 +50,11 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/middleware"
 )
 
-const kidLength = 8
+const (
+	kidLength = 8
+
+	claimSessionID = "sid"
+)
 
 type JWTManager struct {
 	privateKey jwk.Key
@@ -105,7 +111,7 @@ func NewJWTManager(cfg config.JWTConfig) (*JWTManager, error) {
 	}, nil
 }
 
-func GenerateKeyPair(privateKeyPath, publicKeyPath string) error {
+func GeneratePrivateKey(path string) error {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("generate key: %w", err)
@@ -125,45 +131,29 @@ func GenerateKeyPair(privateKeyPath, publicKeyPath string) error {
 		return fmt.Errorf("encode private key: %w", err)
 	}
 
-	if writeErr := os.WriteFile(
-		privateKeyPath,
-		privatePEM,
-		0o600,
-	); writeErr != nil {
+	if writeErr := os.WriteFile(path, privatePEM, 0o600); writeErr != nil {
 		return fmt.Errorf("write private key: %w", writeErr)
-	}
-
-	jwkPublic, err := jwkPrivate.PublicKey()
-	if err != nil {
-		return fmt.Errorf("derive public key: %w", err)
-	}
-
-	publicPEM, err := jwk.Pem(jwkPublic)
-	if err != nil {
-		return fmt.Errorf("encode public key: %w", err)
-	}
-
-	//nolint:gosec // G306: public key is intentionally world-readable
-	if writeErr := os.WriteFile(
-		publicKeyPath,
-		publicPEM,
-		0o644,
-	); writeErr != nil {
-		return fmt.Errorf("write public key: %w", writeErr)
 	}
 
 	return nil
 }
 
 type AccessTokenClaims struct {
-	UserID       string `json:"sub"`
-	TokenVersion int    `json:"token_version"`
+	UserID    string
+	SessionID string
+}
+
+type AccessTokenData struct {
+	Token     string
+	Lifetime  time.Duration
+	ExpiresAt time.Time
 }
 
 func (m *JWTManager) CreateAccessToken(
 	claims AccessTokenClaims,
-) (string, error) {
-	now := time.Now()
+) (*AccessTokenData, error) {
+	now := time.Now().UTC()
+	expiresAt := now.Add(m.config.AccessTokenExpire).Truncate(time.Second)
 
 	token, err := jwt.NewBuilder().
 		JwtID(uuid.New().String()).
@@ -171,21 +161,25 @@ func (m *JWTManager) CreateAccessToken(
 		Audience([]string{m.config.Audience}).
 		Subject(claims.UserID).
 		IssuedAt(now).
-		Expiration(now.Add(m.config.AccessTokenExpire)).
+		Expiration(expiresAt).
 		NotBefore(now).
-		Claim("token_version", claims.TokenVersion).
+		Claim(claimSessionID, claims.SessionID).
 		Claim("type", "access").
 		Build()
 	if err != nil {
-		return "", fmt.Errorf("build token: %w", err)
+		return nil, fmt.Errorf("build token: %w", err)
 	}
 
 	signed, err := jwt.Sign(token, jwt.WithKey(jwa.ES256(), m.privateKey))
 	if err != nil {
-		return "", fmt.Errorf("sign token: %w", err)
+		return nil, fmt.Errorf("sign token: %w", err)
 	}
 
-	return string(signed), nil
+	return &AccessTokenData{
+		Token:     string(signed),
+		Lifetime:  m.config.AccessTokenExpire,
+		ExpiresAt: expiresAt,
+	}, nil
 }
 
 func (m *JWTManager) VerifyAccessToken(
@@ -200,7 +194,7 @@ func (m *JWTManager) VerifyAccessToken(
 		jwt.WithAudience(m.config.Audience),
 	)
 	if err != nil {
-		if isTokenExpiredError(err) {
+		if errors.Is(err, jwt.TokenExpiredError()) {
 			return nil, fmt.Errorf("verify token: %w", core.ErrTokenExpired)
 		}
 		return nil, fmt.Errorf("verify token: %w", core.ErrTokenInvalid)
@@ -223,35 +217,19 @@ func (m *JWTManager) VerifyAccessToken(
 		)
 	}
 
-	var versionFloat float64
-	if err := token.Get("token_version", &versionFloat); err != nil {
+	var sessionID string
+	if err := token.Get(claimSessionID, &sessionID); err != nil {
 		return nil, fmt.Errorf(
-			"verify token: missing token_version claim: %w",
+			"verify token: missing %s claim: %w",
+			claimSessionID,
 			core.ErrTokenInvalid,
 		)
 	}
 
-	jti, _ := token.JwtID()
-	expiresAt, _ := token.Expiration()
-
 	return &middleware.AccessTokenClaims{
-		UserID:       subject,
-		TokenVersion: int(versionFloat),
-		JTI:          jti,
-		ExpiresAt:    expiresAt,
+		UserID:    subject,
+		SessionID: sessionID,
 	}, nil
-}
-
-func isTokenExpiredError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, jwt.TokenExpiredError()) {
-		return true
-	}
-	errStr := err.Error()
-	return strings.Contains(errStr, "exp") &&
-		strings.Contains(errStr, "not satisfied")
 }
 
 func deriveKeyID(publicKey jwk.Key) (string, error) {
@@ -278,10 +256,6 @@ func (m *JWTManager) GetJWKSHandler() http.HandlerFunc {
 	}
 }
 
-func (m *JWTManager) GetPublicKey() jwk.Key {
-	return m.publicKey
-}
-
 func (m *JWTManager) GetKeyID() string {
 	var kid string
 	//nolint:errcheck // key ID always set during NewJWTManager init
@@ -297,7 +271,7 @@ type RefreshTokenData struct {
 }
 
 func (m *JWTManager) CreateRefreshToken(
-	userID, familyID string,
+	familyID string,
 ) (*RefreshTokenData, error) {
 	token, err := core.GenerateRefreshToken()
 	if err != nil {
@@ -305,7 +279,7 @@ func (m *JWTManager) CreateRefreshToken(
 	}
 
 	hash := core.HashToken(token)
-	expiresAt := time.Now().Add(m.config.RefreshTokenExpire)
+	expiresAt := time.Now().UTC().Add(m.config.RefreshTokenExpire)
 
 	if familyID == "" {
 		familyID = uuid.New().String()
@@ -317,8 +291,4 @@ func (m *JWTManager) CreateRefreshToken(
 		ExpiresAt: expiresAt,
 		FamilyID:  familyID,
 	}, nil
-}
-
-func (m *JWTManager) VerifyRefreshTokenHash(token, storedHash string) bool {
-	return core.CompareTokenHash(token, storedHash)
 }

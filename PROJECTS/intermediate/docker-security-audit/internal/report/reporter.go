@@ -14,22 +14,23 @@ scan that fails before that must not cost the previous report.
 A report that could not be written completely is an error, or a full disk
 would look like a finished scan.
 
-Report takes the targets that could not be scanned next to the findings.
-Every format has to show them: a report without findings reads as an
-all-clear. For the same reason, a terminal or JUnit report that a severity
-filter left empty names the severities instead of saying that all is well.
-JSON and SARIF do not mention the filter.
+Every format has to show the whole Content, which includes the targets that
+could not be scanned and what the filters left out: a report without
+findings reads as an all-clear.
+
+Color codes only help somebody who looks at a terminal. In a file or a pipe
+they are garbage between the words, so usesColor looks at where the report
+goes. NO_COLOR and TERM=dumb are how a user or a terminal says no.
 
 Key exports:
-  Reporter - interface with Report(findings, failures) error
+  Reporter - interface with Report(content) error
   NewReporter - factory returning the correct implementation
 
 Connects to:
   scanner.go - calls NewReporter with the scan options
-  config/config.go - output format and file, quiet mode, severity filter,
-and tool version
+  config/config.go - output format and file, quiet mode, and tool version
+  content.go - Content, which every Reporter gets
   terminal.go, json.go, sarif.go, junit.go - implement Reporter
-  finding.go - Report() accepts finding.Collection
 */
 
 package report
@@ -43,11 +44,10 @@ import (
 	"strings"
 
 	"github.com/CarterPerez-dev/docksec/internal/config"
-	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
 type Reporter interface {
-	Report(findings finding.Collection, failures []error) error
+	Report(content Content) error
 }
 
 func NewReporter(cfg *config.Config) (Reporter, error) {
@@ -65,14 +65,13 @@ func NewReporter(cfg *config.Config) (Reporter, error) {
 }
 
 func selectFormat(cfg *config.Config) (func(w io.Writer) Reporter, error) {
-	switch cfg.Output {
+	switch strings.ToLower(strings.TrimSpace(cfg.Output)) {
 	case "terminal", "":
 		return func(w io.Writer) Reporter {
 			return &TerminalReporter{
-				w:          bufio.NewWriter(w),
-				colored:    cfg.OutputFile == "",
-				quiet:      cfg.Quiet,
-				severities: cfg.Severity,
+				w:       bufio.NewWriter(w),
+				colored: usesColor(w),
+				quiet:   cfg.Quiet,
 			}
 		}, nil
 	case "json":
@@ -85,11 +84,21 @@ func selectFormat(cfg *config.Config) (func(w io.Writer) Reporter, error) {
 		}, nil
 	case "junit":
 		return func(w io.Writer) Reporter {
-			return &JUnitReporter{w: w, severities: cfg.Severity}
+			return &JUnitReporter{w: w}
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported output format: %s", cfg.Output)
 	}
+}
+
+func usesColor(w io.Writer) bool {
+	file, isFile := w.(*os.File)
+	if !isFile || os.Getenv("NO_COLOR") != "" ||
+		os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 type fileReporter struct {
@@ -97,23 +106,10 @@ type fileReporter struct {
 	newReporter func(w io.Writer) Reporter
 }
 
-func (r *fileReporter) Report(
-	findings finding.Collection,
-	failures []error,
-) error {
+func (r *fileReporter) Report(content Content) error {
 	file, err := os.Create(r.path)
 	if err != nil {
 		return fmt.Errorf("creating output file: %w", err)
 	}
-	return errors.Join(
-		r.newReporter(file).Report(findings, failures),
-		file.Close(),
-	)
-}
-
-func describeEmptyReport(allClear string, severities []string) string {
-	if len(severities) == 0 {
-		return allClear
-	}
-	return "No findings with severity " + strings.Join(severities, " or ")
+	return errors.Join(r.newReporter(file).Report(content), file.Close())
 }

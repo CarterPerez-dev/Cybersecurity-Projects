@@ -4,17 +4,20 @@
 //
 // Hooks with which the admin page lists and changes the user accounts
 //
-// A change that worked shows a message and has the list loaded again. An answer
-// that does not match its schema counts as an error.
+// A change that worked shows a message and has the list loaded again. A refused
+// one shows the reason. An answer that does not match its schema counts as an
+// error. Admins can change their own name and role in the list too, so after an
+// update the account that is logged in is loaded again as well.
 //
 // Key exports:
-//   useAdminUsers, useAdminUser - One page of the list, or a single account
+//   useAdminUsers - One page of the list
 //   useAdminCreateUser, useAdminUpdateUser, useAdminDeleteUser - The changes
 //   adminQueries - Keys under which the answers are cached
 //
 // Connects to:
 //   user.types.ts, auth.types.ts - check the answers
-//   index.tsx - the admin page, which uses all hooks but useAdminUser
+//   useAuth.ts - authQueries, the key of the account that is logged in
+//   index.tsx - the admin page, which uses the hooks
 // ===================
 
 import {
@@ -37,14 +40,13 @@ import {
   UserResponseError,
 } from '@/api/types'
 import { API_ENDPOINTS, PAGINATION, QUERY_KEYS } from '@/config'
-import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import { apiClient, describeFailure, QUERY_STRATEGIES } from '@/core/api'
+import { authQueries } from './useAuth'
 
 export const adminQueries = {
-  all: () => QUERY_KEYS.ADMIN.ALL,
   users: {
     all: () => QUERY_KEYS.ADMIN.USERS.ALL(),
     list: (page: number, size: number) => QUERY_KEYS.ADMIN.USERS.LIST(page, size),
-    byId: (id: string) => QUERY_KEYS.ADMIN.USERS.BY_ID(id),
   },
 } as const
 
@@ -81,31 +83,6 @@ export const useAdminUsers = (
   return useQuery({
     queryKey: adminQueries.users.list(page, size),
     queryFn: () => fetchAdminUsers(page, size),
-    ...QUERY_STRATEGIES.standard,
-  })
-}
-
-const fetchAdminUserById = async (id: string): Promise<UserResponse> => {
-  const response = await apiClient.get<unknown>(
-    API_ENDPOINTS.ADMIN.USERS.BY_ID(id)
-  )
-  const data: unknown = response.data
-
-  if (!isValidUserResponse(data)) {
-    throw new UserResponseError(
-      USER_ERROR_MESSAGES.INVALID_USER_RESPONSE,
-      API_ENDPOINTS.ADMIN.USERS.BY_ID(id)
-    )
-  }
-
-  return data
-}
-
-export const useAdminUser = (id: string): UseQueryResult<UserResponse, Error> => {
-  return useQuery({
-    queryKey: adminQueries.users.byId(id),
-    queryFn: () => fetchAdminUserById(id),
-    enabled: id.length > 0,
     ...QUERY_STRATEGIES.standard,
   })
 }
@@ -147,7 +124,7 @@ export const useAdminCreateUser = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_CREATE
+          : describeFailure(USER_ERROR_MESSAGES.FAILED_TO_CREATE, error)
       toast.error(message)
     },
   })
@@ -186,12 +163,8 @@ export const useAdminUpdateUser = (): UseMutationResult<
 
   return useMutation({
     mutationFn: performAdminUpdateUser,
-    onSuccess: async (
-      data: UserResponse,
-      variables: AdminUpdateUserParams
-    ): Promise<void> => {
-      queryClient.setQueryData(adminQueries.users.byId(variables.id), data)
-
+    onSuccess: async (): Promise<void> => {
+      void queryClient.invalidateQueries({ queryKey: authQueries.me() })
       await queryClient.invalidateQueries({ queryKey: adminQueries.users.all() })
 
       toast.success(USER_SUCCESS_MESSAGES.UPDATED)
@@ -200,7 +173,7 @@ export const useAdminUpdateUser = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_UPDATE
+          : describeFailure(USER_ERROR_MESSAGES.FAILED_TO_UPDATE, error)
       toast.error(message)
     },
   })
@@ -215,19 +188,13 @@ export const useAdminDeleteUser = (): UseMutationResult<void, Error, string> => 
 
   return useMutation({
     mutationFn: performAdminDeleteUser,
-    onSuccess: async (_, id: string): Promise<void> => {
-      queryClient.removeQueries({ queryKey: adminQueries.users.byId(id) })
-
+    onSuccess: async (): Promise<void> => {
       await queryClient.invalidateQueries({ queryKey: adminQueries.users.all() })
 
       toast.success(USER_SUCCESS_MESSAGES.DELETED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof UserResponseError
-          ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_DELETE
-      toast.error(message)
+      toast.error(describeFailure(USER_ERROR_MESSAGES.FAILED_TO_DELETE, error))
     },
   })
 }

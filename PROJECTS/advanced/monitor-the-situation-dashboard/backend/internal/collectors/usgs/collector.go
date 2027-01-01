@@ -34,9 +34,8 @@ import (
 )
 
 const (
-	Name                 = "usgs"
-	defaultUSGSInterval  = time.Minute
-	defaultLogPlaceLimit = 64
+	Name                = "usgs"
+	defaultUSGSInterval = time.Minute
 
 	maxFeedAge = 15 * time.Minute
 )
@@ -83,8 +82,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	}
 	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
-
-func (c *Collector) Name() string { return Name }
 
 func (c *Collector) Run(ctx context.Context) error {
 	ticker := time.NewTicker(c.cfg.Interval)

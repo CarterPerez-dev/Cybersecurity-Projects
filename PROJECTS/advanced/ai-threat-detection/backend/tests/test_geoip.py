@@ -37,6 +37,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from geoip2.database import Reader
+from geoip2.models import City
 
 from app.core.enrichment import dbip as dbip_module
 from app.core.enrichment import geoip as geoip_module
@@ -44,6 +46,7 @@ from app.core.enrichment.dbip import ASN_FILENAME, CITY_FILENAME
 from app.core.enrichment.geoip import (
     MAX_AGE_SECONDS,
     MAXMIND_ASN_FILENAME,
+    DatabaseFile,
     GeoIPService,
     GeoResult,
 )
@@ -134,6 +137,16 @@ def _put(path: Path, content: bytes, age: float = 0.0) -> None:
     unfinished.replace(path)
 
 
+async def _started(new_service: NewService) -> GeoIPService:
+    """
+    A service that knows which databases there are
+    """
+    service = new_service()
+    async with asyncio.timeout(TIMEOUT_SECONDS):
+        await service.start()
+    return service
+
+
 async def _located(service: GeoIPService, country: str | None) -> GeoResult:
     """
     The first lookup that ends in this country, or in an unknown one
@@ -166,8 +179,9 @@ async def test_lookup_names_place_network_and_publisher(
     """
     _put(downloads / CITY_FILENAME, city_database())
     _put(downloads / ASN_FILENAME, asn_database())
+    service = await _started(new_service)
 
-    assert await new_service().lookup(PUBLIC_IP) == PLACE_AND_NETWORK
+    assert await service.lookup(PUBLIC_IP) == PLACE_AND_NETWORK
 
 
 async def test_one_database_is_enough(
@@ -180,10 +194,10 @@ async def test_one_database_is_enough(
     """
     _put(downloads / CITY_FILENAME, city_database())
     _put(downloads / ASN_FILENAME, asn_database(complete = False))
-    placed = await new_service().lookup(UNKNOWN_IP)
+    placed = await (await _started(new_service)).lookup(UNKNOWN_IP)
     _put(downloads / CITY_FILENAME, city_database(complete = False))
     _put(downloads / ASN_FILENAME, asn_database())
-    networked = await new_service().lookup(UNKNOWN_IP)
+    networked = await (await _started(new_service)).lookup(UNKNOWN_IP)
 
     assert placed is not None and networked is not None
     assert (placed.country, placed.asn, placed.source) == ("US", None, "DB-IP")
@@ -225,7 +239,7 @@ async def test_database_is_used_without_the_other(
     """
     _put(downloads / filename, content)
 
-    geo = await new_service().lookup(PUBLIC_IP)
+    geo = await (await _started(new_service)).lookup(PUBLIC_IP)
     assert geo is not None
     assert (geo.country, geo.asn, geo.source) == (country, asn, "DB-IP")
 
@@ -255,7 +269,7 @@ async def test_address_without_a_place_has_none(
     complete = ip != UNKNOWN_IP
     _put(downloads / CITY_FILENAME, city_database(complete = complete))
     _put(downloads / ASN_FILENAME, asn_database(complete = complete))
-    service = new_service()
+    service = await _started(new_service)
 
     assert await service.lookup(ip) is None
     assert await service.lookup(PUBLIC_IP) == PLACE_AND_NETWORK
@@ -267,7 +281,7 @@ async def test_lookup_without_a_database_has_no_result(
     """
     Requests are scored without a location
     """
-    assert await new_service().lookup(PUBLIC_IP) is None
+    assert await (await _started(new_service)).lookup(PUBLIC_IP) is None
 
 
 @pytest.mark.parametrize("has_networks", [False, True], ids = ["empty", "networks"])
@@ -643,7 +657,7 @@ async def test_lookup_under_way_survives_an_update(
     The replaced database stays open until its last lookup is done
     """
     _put(downloads / CITY_FILENAME, city_database("US"))
-    service = new_service()
+    service = await _started(new_service)
     file = service._dbip.city
     under_way, updated = threading.Event(), threading.Event()
     reader = file.reader
@@ -662,7 +676,6 @@ async def test_lookup_under_way_survives_an_update(
     lookup = asyncio.create_task(service.lookup(PUBLIC_IP))
     await asyncio.to_thread(under_way.wait, TIMEOUT_SECONDS)
 
-    await service.start()
     _put(downloads / CITY_FILENAME, city_database("DE"))
     async with asyncio.timeout(TIMEOUT_SECONDS):
         while file.reader is slow_reader:
@@ -672,3 +685,88 @@ async def test_lookup_under_way_survives_an_update(
     result = await lookup
     assert result is not None
     assert result.country == "US"
+
+
+@pytest.mark.usefixtures("quick_checks")
+async def test_event_loop_never_waits_for_a_database(
+    dbip_server: DbIpServer,
+    downloads: Path,
+    new_service: NewService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Opening one can mean waiting for the disk, and everything else would wait
+    too. That is at the start, after a download, and when somebody else has put
+    a file there
+    """
+    threads: dict[str, set[int]] = {}
+
+    class WatchedReader(Reader):
+        """
+        Reader that writes down in which threads each file is used
+        """
+        def __init__(self, path: Path) -> None:
+            self.users = threads.setdefault(path.name, set())
+            self.users.add(threading.get_ident())
+            super().__init__(path)
+
+        def city(self, ip: str) -> City:
+            """
+            Look a place up
+            """
+            self.users.add(threading.get_ident())
+            return super().city(ip)
+
+    monkeypatch.setattr(geoip_module, "Reader", WatchedReader)
+    _put(downloads / CITY_FILENAME, city_database("US"))
+    service = await _started(new_service)
+    assert threads.keys() == {CITY_FILENAME}
+
+    _put(downloads / CITY_FILENAME, city_database("DE"))
+    await _located(service, "DE")
+    async with asyncio.timeout(TIMEOUT_SECONDS):
+        while ASN_FILENAME not in threads:
+            await asyncio.sleep(CHECK_SECONDS)
+
+    assert threads.keys() == {CITY_FILENAME, ASN_FILENAME, "dbip-asn-lite.download"}
+    for name, users in threads.items():
+        assert threading.get_ident() not in users, name
+
+
+async def test_newest_database_wins_a_race(
+    downloads: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A thread can be slow to open a file that has been replaced since. Another
+    one that opens the new file must not be overtaken by it
+    """
+    path = downloads / CITY_FILENAME
+    file = DatabaseFile(path, Reader.city)
+    released = threading.Event()
+    open_file = file.open
+
+    def open_slowly(path: Path) -> Reader:
+        """
+        Open the file, and keep the first caller waiting afterwards
+        """
+        reader = open_file(path)
+        if reader.city(PUBLIC_IP).country.iso_code == "DE":
+            released.wait(TIMEOUT_SECONDS)
+        return reader
+
+    monkeypatch.setattr(file, "open", open_slowly)
+    _put(path, city_database("DE"))
+    slow = asyncio.create_task(asyncio.to_thread(file.load))
+    async with asyncio.timeout(TIMEOUT_SECONDS):
+        while file._version is None:
+            await asyncio.sleep(CHECK_SECONDS)
+    _put(path, city_database("FR"))
+    quick = asyncio.create_task(asyncio.to_thread(file.load))
+    await asyncio.wait({quick}, timeout = CHECK_SECONDS * 20)
+    released.set()
+    await asyncio.gather(slow, quick)
+
+    assert file.reader is not None
+    assert file.reader.city(PUBLIC_IP).country.iso_code == "FR"
+    file.close()

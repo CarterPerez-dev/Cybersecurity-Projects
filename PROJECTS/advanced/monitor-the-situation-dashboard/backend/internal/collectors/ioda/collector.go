@@ -105,8 +105,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	}
 }
 
-func (c *Collector) Name() string { return Name }
-
 func (c *Collector) Run(ctx context.Context) error {
 	lastRun, err := c.cfg.State.LastSuccess(ctx, Name)
 	if err != nil {

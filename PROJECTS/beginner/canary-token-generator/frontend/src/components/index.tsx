@@ -8,7 +8,7 @@
 export { Button } from './Button'
 export { CopyField } from './CopyField'
 export { DataRow } from './DataRow'
-export { FieldWrap, SelectField, TextareaField, TextField } from './Field'
+export { FieldWrap, TextareaField, TextField } from './Field'
 export { Glyph } from './Glyph'
 export { Halftone } from './Halftone'
 export { Pill } from './Pill'

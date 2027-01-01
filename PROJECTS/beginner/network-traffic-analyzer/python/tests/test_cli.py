@@ -10,12 +10,13 @@ the same signal as a terminal or a service manager, or stop reading its output.
 
 Tests:
   TestCapture - what a capture announces, reports, and saves
+  TestCaptureFilter - the filter options and what they become
   TestAnalyze - IPv6 traffic, JSON output, and incomplete files
   TestCaptureTime - duration and bandwidth follow the timestamps in the file
   TestFileNames - brackets in a file name are not taken for markup
   TestUnusualFrames - an ARP frame without addresses stops no report, export, or capture
   TestFailures - everyday mistakes end in one line on stderr and exit code 1, impossible
-    option values in a usage error
+    options in a usage error
 
 Connects to:
   conftest.py - provides the netanal and replay fixtures
@@ -46,7 +47,7 @@ from scapy.utils import wrpcap
 
 from netanal import main as cli
 from netanal.capture import CaptureEngine
-from netanal.export import export_to_json
+from netanal.export import export_to_json, load_from_json
 from tests.replay import (
     ARP_WITHOUT_ADDRESSES,
     CLIENT_TO_SERVER,
@@ -256,6 +257,90 @@ class TestCapture:
         assert f"Dropped Packets: {saved['dropped_packets']}" in result.stdout
 
 
+class TestCaptureFilter:
+    """
+    Tests for the options that choose what is captured
+    """
+    @pytest.mark.parametrize(
+        ("options",
+         "expected"),
+        [
+            ([],
+             None),
+            (["-f",
+              "tcp port 80 or udp"],
+             "tcp port 80 or udp"),
+            (["--protocol",
+              "dns"],
+             "(udp port 53 or tcp port 53)"),
+            (
+                ["-p",
+                 "TCP",
+                 "--port",
+                 0,
+                 "--host",
+                 "2001:db8::1"],
+                "(tcp) and port 0 and host 2001:db8::1"
+            ),
+            (
+                ["--host",
+                 "10.0.0.1",
+                 "-f",
+                 "tcp port 80 or udp"],
+                "(tcp port 80 or udp) and host 10.0.0.1",
+            ),
+            (
+                ["-p",
+                 "dns",
+                 "-f",
+                 "vlan 5"],
+                "(vlan 5) and (udp port 53 or tcp port 53)"
+            ),
+        ],
+    )
+    def test_reaches_the_socket(self, replay, netanal, options, expected):
+        """
+        Verify every option narrows the capture, and all of them hold at once
+        """
+        replay([HTTPS_FRAME])
+
+        result = netanal("capture", "-i", "lo", "-c", 1, *options)
+
+        assert result.exit_code == 0
+        assert FrameSocket.opened_with["filter"] == expected
+
+    @pytest.mark.parametrize(
+        ("option",
+         "value",
+         "reason"),
+        [
+            ("--port",
+             70000,
+             "Port must be 0-65535, got 70000"),
+            ("--host",
+             "10.0.0.256",
+             "Invalid IP address: 10.0.0.256"),
+            ("--host",
+             "fe80::1%eth0",
+             "BPF cannot filter by IPv6 zone: fe80::1%eth0"),
+            ("--protocol",
+             "other",
+             "BPF cannot filter by protocol OTHER"),
+        ],
+    )
+    def test_impossible_value(self, replay, netanal, option, value, reason):
+        """
+        Verify a value that no packet can match is an error in the command line
+        """
+        replay([HTTPS_FRAME])
+
+        result = netanal("capture", option, value)
+
+        assert result.exit_code == USAGE_ERROR
+        assert reason in result.stderr
+        assert FrameSocket.opened_with is None
+
+
 class TestAnalyze:
     """
     Tests for the analyze command
@@ -288,6 +373,25 @@ class TestAnalyze:
 
         assert report["total_packets"] == 2
         assert report["protocol_distribution"] == {"HTTPS": 2}
+
+    def test_json_output_and_export_can_be_read_back(
+        self,
+        netanal,
+        capture_file,
+        tmp_path
+    ):
+        """
+        Verify both hold the same statistics for a program that loads them
+        """
+        printed, exported = tmp_path / "printed.json", tmp_path / "exported.json"
+        printed.write_text(netanal("analyze", capture_file, "--json").stdout)
+        netanal("export", capture_file, "-o", exported)
+
+        statistics, no_packets = load_from_json(printed)
+
+        assert statistics.total_packets == 2
+        assert no_packets == []
+        assert load_from_json(exported)[0] == statistics
 
     def test_does_not_claim_to_know_what_was_dropped(self, netanal, capture_file):
         """
@@ -325,7 +429,22 @@ class TestAnalyze:
         assert cut.exit_code == 0
         assert "Warning" not in whole.stderr
         assert "Warning" not in cut.stdout
-        assert "ends in the middle of a packet" in " ".join(cut.stderr.split())
+        assert "is cut off or damaged after packet 2. " in " ".join(cut.stderr.split())
+
+    @pytest.mark.skipif(sys.platform == "win32", reason = "needs /dev/fd")
+    def test_incomplete_pipe_is_reported(self, netanal, capture_file):
+        """
+        Verify a capture that another program cut off is not taken for all of it
+        """
+        reader, writer = os.pipe()
+        os.write(writer, capture_file.read_bytes()[:-10])
+        os.close(writer)
+
+        result = netanal("analyze", f"/dev/fd/{reader}")
+        os.close(reader)
+
+        assert "Total Packets: 2" in result.stdout
+        assert "is cut off or damaged" in result.stderr
 
 
 class TestCaptureTime:
@@ -716,6 +835,59 @@ class TestFailures:
 
         assert reason in result.stderr
         assert result.stdout == ""
+
+    @pytest.mark.parametrize("options", [[], ["-t", "protocols"], ["-t", "bandwidth"]])
+    def test_chart_of_nothing(self, fails, tmp_path, monkeypatch, options):
+        """
+        Verify a capture without packets gives an error, and no file or empty chart
+        """
+        monkeypatch.chdir(tmp_path)
+        empty = write_capture(tmp_path / "empty.pcap", [0])
+        empty.write_bytes(empty.read_bytes()[: 24])
+
+        result = fails("chart", empty, *options)
+
+        assert "empty.pcap holds no packets" in result.stderr
+        assert list(tmp_path.iterdir()) == [empty]
+
+    @pytest.mark.parametrize(
+        ("options",
+         "misplaced"),
+        [
+            (["-o",
+              "wanted.png"],
+             "--output"),
+            (["-t",
+              "all",
+              "-o",
+              "wanted.png"],
+             "--output"),
+            (["-t",
+              "protocols",
+              "-d",
+              "wanted"],
+             "--output-dir"),
+        ],
+    )
+    def test_chart_option_that_does_not_fit_the_type(
+        self,
+        netanal,
+        capture_file,
+        tmp_path,
+        monkeypatch,
+        options,
+        misplaced,
+    ):
+        """
+        Verify it is a usage error, and that nothing is written somewhere else
+        """
+        monkeypatch.chdir(tmp_path)
+
+        result = netanal("chart", capture_file, *options)
+
+        assert result.exit_code == USAGE_ERROR
+        assert f"Invalid value for {misplaced}: " in " ".join(result.stderr.split())
+        assert list(tmp_path.iterdir()) == [capture_file]
 
     def test_capture_without_permission(self, fails, monkeypatch):
         """

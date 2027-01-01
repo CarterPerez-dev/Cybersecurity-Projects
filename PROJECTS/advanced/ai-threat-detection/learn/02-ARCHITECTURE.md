@@ -76,13 +76,13 @@ This document breaks down how AngelusVigil is designed and why each architectura
 
 **Alert Dispatcher (dispatcher.py)**
 - Purpose: Route scored requests to storage, real-time alerts, and logging
-- Responsibilities: Log all events as structured JSON, persist MEDIUM+ events to PostgreSQL, publish JSON alerts to Redis pub/sub, hold back repeated alerts for the same scan or flood, keep a sample of LOW requests as training data
+- Responsibilities: Log all events as structured JSON, publish JSON alerts for MEDIUM+ events to Redis pub/sub, persist these events to PostgreSQL or keep them until it is back, hold back repeated alerts for the same scan or flood and only count them, keep a sample of LOW requests as training data
 - Interface: `dispatch(scored) -> None` (async callback)
 
 **Redis (sliding windows + pub/sub + training samples)**
 - Purpose: Windowed feature store, real-time message broker, and home of the ordinary requests a retrain learns from
-- Responsibilities: Store per-IP sorted sets for behavioral aggregation, relay alert messages from backend to WebSocket clients, hold the newest 20,000 sampled feature vectors
-- Interface: Sorted sets for `WindowAggregator`, pub/sub for `AlertDispatcher` -> WebSocket relay, a list for `NormalSampler`
+- Responsibilities: Store per-IP sorted sets for behavioral aggregation, relay alert messages from backend to WebSocket clients, hold the newest 20,000 sampled feature vectors, count the threats that are not stored
+- Interface: Sorted sets for `WindowAggregator`, pub/sub for `AlertDispatcher` -> WebSocket relay, a list for `NormalSampler`, hashes for `stats_service`
 
 **PostgreSQL (event storage)**
 - Purpose: Persistent storage for threat events and model metadata
@@ -135,7 +135,7 @@ Step by step walkthrough of what happens when nginx writes a log line:
    6c. RuleEngine.score_request() → RuleResult (score + matched rules)
    6d. fuse + blend with rule score, never below the rule score
    Result: ScoredRequest (final_score, detection_mode, ml_scores,
-           model_version)
+           model_version, and the ID and time for its event)
        |
        v
 7. Stage 4 (_dispatch_worker):
@@ -143,10 +143,14 @@ Step by step walkthrough of what happens when nginx writes a log line:
    7a. Log structured event to stdout
    7b. If LOW: offer the feature vector to NormalSampler, done
    7c. If only behavioral rules matched, and they already raised an
-       alert for this client in the current 10 minutes: done
-   7d. create_threat_event() → INSERT into threat_events
-   7e. Publish WebSocketAlert JSON to Redis "alerts" channel,
-       even if the INSERT failed
+       alert for this client in the current 10 minutes: count it for
+       the statistics, done
+   7d. Publish WebSocketAlert JSON to Redis "alerts" channel
+   7e. Put the event on the list of those that wait for PostgreSQL
+       A task of its own stores them, while the next request is
+       dispatched: create_threat_event() → INSERT into threat_events
+       If PostgreSQL is away, they wait until it is back
+       If it refuses an event, count it for the statistics
        │
        ▼
 8. Redis pub/sub → WebSocket relay → React dashboard AlertFeed
@@ -156,6 +160,7 @@ Step by step walkthrough of what happens when nginx writes a log line:
 
 ```
 1. POST /models/retrain (API key required)
+   503 while PostgreSQL or Redis cannot be reached
    409 while another retrain is running
        │
        ▼
@@ -172,13 +177,15 @@ Step by step walkthrough of what happens when nginx writes a log line:
        │
        ▼
 4. TrainingOrchestrator.run(X, y) in a worker thread
-   4a. prepare_training_data() → stratified split + SMOTE
-   4b. train_autoencoder() on normal-only data (100 epochs)
+   4a. prepare_training_data() → 70% training, 15% validation, and
+       15% test data, and SMOTE for the training part
+   4b. train_autoencoder() on normal-only data (100 epochs). The
+       validation part decides when it stops and sets its threshold
    4c. train_random_forest() on labeled data (200 estimators)
    4d. train_isolation_forest() on normal-only data
        │
        ▼
-5. Export to a staging directory:
+5. Export to a staging directory, and from there to MLflow:
    ae.onnx, rf.onnx, if.onnx, scaler.json, threshold.json
        │
        ▼
@@ -186,17 +193,16 @@ Step by step walkthrough of what happens when nginx writes a log line:
    Quality gates: PR-AUC >= 0.85, F1 >= 0.80
        │
        ▼
-7. Log to MLflow (params, metrics, artifacts)
-       │
-       ▼
-8. Passed: move the files to MODEL_DIR, save their metadata
+7. Passed: move the files to MODEL_DIR, save their metadata
    Failed: leave the models in use and their metadata alone
        │
        ▼
-9. GET /models/status reports how the retrain ended in last_retrain
+8. GET /models/status reports how the retrain ended in last_retrain
    Backend restart loads new ONNX models
    Switches detection_mode from "rules" to "hybrid"
 ```
+
+**Why the files move last:** Every step before that can break off, because of a full disk, a database that MLflow cannot write to, or a bug. The old models are still in place then, and the retrain is reported as failed, with the error. "Failed the gates" is another result. It means that the validation worked and the new models are worse than allowed. MLflow gets the files before the validation starts, so they can be examined in both cases.
 
 **Why the labels come from rules and not from the final score:** The database only holds requests that alerted, so its lowest score is 0.50. Labeling by score would call every row an attack, and the models would learn that anything from this site is one. An alert that only the models or a behavioral rule raised is left out as well, because training on it would teach the models their own guess.
 
@@ -250,7 +256,7 @@ Centralized resource management. Every connection, file handle, and background t
 |  API Layer (api/)                            |
 |  - Route handlers, request validation        |
 |  - Depends on: Services, Schemas             |
-|  - Never touches: Database directly, Redis   |
+|  - Never touches: Queries, inference         |
 +----------------------------------------------+
                     |
                     v
@@ -266,7 +272,7 @@ Centralized resource management. Every connection, file handle, and background t
 |  Core Layer (core/)                          |
 |  - Detection, ingestion, features, alerts    |
 |  - Depends on: Redis, GeoIP, ONNX           |
-|  - Never touches: FastAPI, database directly |
+|  - Never touches: FastAPI, queries           |
 +----------------------------------------------+
                     |
                     v
@@ -281,24 +287,25 @@ Centralized resource management. Every connection, file handle, and background t
 ### What Lives Where
 
 **API Layer (api/):**
-- Files: `health.py`, `threats.py`, `stats.py`, `models_api.py`, `ingest.py`, `websocket.py`, `deps.py`
-- Imports from: `services/`, `schemas/`, `config`
-- Forbidden: Direct database queries, Redis operations, ML inference
+- Files: `health.py`, `threats.py`, `stats.py`, `models_api.py`, `ingest.py`, `websocket.py`, `deps.py`, `errors.py`
+- Imports from: `services/`, `schemas/`, `config`, the Redis client and the database sessions in `core/`, and `ml/` to start a retrain
+- Forbidden: Database queries, ML inference. A handler gets a database session or the Redis client and passes it on to a service, which knows what to ask
+- Exceptions: `health.py` checks whether PostgreSQL and Redis answer at all, and `websocket.py` relays a Redis channel to the browser. Neither has data that a service could prepare
 
 **Service Layer (services/):**
-- Files: `threat_service.py`, `stats_service.py`, `training_service.py`
-- Imports from: `models/`, SQLAlchemy types, Redis client (training samples)
+- Files: `threat_service.py`, `stats_service.py`, `model_service.py`, `training_service.py`
+- Imports from: `models/`, `schemas/`, `core/`, SQLAlchemy types, Redis client (training samples, threats that are only counted)
 - Forbidden: HTTP request/response handling, WebSocket management
 
 **Core Layer (core/):**
-- Files: Everything under `core/ingestion/`, `core/detection/`, `core/features/`, `core/alerts/`, `core/enrichment/`
+- Files: Everything under `core/ingestion/`, `core/detection/`, `core/features/`, `core/alerts/`, `core/enrichment/`, and the connections to PostgreSQL and Redis, the logging, and the migrations next to them
 - Imports from: Redis client, ONNX runtime, GeoIP library
-- Forbidden: HTTP framework imports, direct database access (dispatcher uses the service layer)
+- Forbidden: HTTP framework imports, database queries. The dispatcher uses the service layer. Two files work on the database itself: `database.py` hands out the sessions, and `migrations.py` creates the tables
 
 **Model Layer (models/):**
 - Files: `threat_event.py`, `model_metadata.py`, `base.py`
-- Imports from: `sqlmodel`, `uuid`, standard library
-- Forbidden: Business logic, framework dependencies
+- Imports from: `sqlmodel`, `sqlalchemy`, standard library
+- Forbidden: Business logic, dependencies on the other layers
 
 ## Data Models
 
@@ -318,7 +325,7 @@ class ThreatEvent(TimestampedModel, table=True):
     referer: str                # Credentials masked
     user_agent: str
     threat_score: float         # Indexed, 0.0-1.0
-    severity: str               # HIGH/MEDIUM/LOW, indexed
+    severity: str               # HIGH or MEDIUM, indexed
     component_scores: dict      # JSON: per-rule and per-model scores
     geo_country: str | None     # ISO code, a feature for the models
     geo_country_name: str | None
@@ -336,7 +343,7 @@ class ThreatEvent(TimestampedModel, table=True):
 ```
 
 **Key design decisions:**
-- An event has two times. `requested_at` comes from the log line, `created_at` is when the event was stored. They are seconds apart in live traffic, but a backlog after a downtime or a replayed log can be hours or months old. The threats table, the filters, and the statistics use `requested_at`, so old attacks don't look like an ongoing one. nginx logs whole seconds, and `created_at` keeps the events of one second in order
+- An event has two times. `requested_at` comes from the log line, `created_at` is when the backend detected the threat, also if PostgreSQL was away and the event could only be stored later. They are seconds apart in live traffic, but a backlog after a downtime or a replayed log can be hours or months old. The threats table, the filters, and the statistics use `requested_at`, so old attacks don't look like an ongoing one. nginx logs whole seconds, and `created_at` keeps the events of one second in order
 - `model_version` names the three models, for example `ae:3f1c0a9be2d4 rf:77ab01c2de35 if:09fd1e2a4b6c`. Each part is the `version` of a row in `model_metadata`, so you can still look up what an alert was scored with after a retrain has replaced the models
 - `feature_vector` is stored as JSON to enable model retraining from historical events without re-extracting features
 - `component_scores` stores both rule and ML per-model scores for explainability
@@ -375,7 +382,9 @@ The tables are defined twice: as models, which the code uses, and as Alembic rev
 
 `SQLModel.metadata.create_all` would be shorter, but it only creates what is missing. It never adds a column to a table that exists, so the first schema change would break every running installation.
 
-`tests/test_migrations.py` compares the result of the revisions with the models. If you change a model and forget the revision, it fails.
+`tests/test_migrations.py` compares the result of the revisions with the models. If you change a model and forget the revision, it fails. That covers tables, columns, types, defaults, keys, CHECK constraints, and indexes with their conditions. It does not notice a new exclusion constraint, another name of a primary key, or a comment.
+
+Alembic's autogenerate, which writes the revisions, sees less than that. It skips a changed primary key, another condition of an index, and a CHECK constraint without a name. The test asks for those as well, so you can't forget them, but you write them into the revision by hand.
 
 ## Security Architecture
 
@@ -417,7 +426,10 @@ Layer 4: Alert Dispatch + Human Review
 
 - `/threats`, `/stats`, `/models`, and `/ingest` require the `X-API-Key` header. The routers declare it once with `dependencies = [Depends(require_api_key)]`, so an endpoint added to them is protected as well
 - Health and readiness probes are unauthenticated (required for Docker healthchecks)
-- WebSocket endpoint is unauthenticated (it only streams alerts, not raw data)
+- The WebSocket streams addresses, paths, and queries, so it isn't open either. The usual protection of a browser doesn't apply to it: any website can open a socket to `localhost:46969` in the browser of someone who runs the dashboard, and no CORS preflight asks for permission. What the browser does send is the address of the page, in the `Origin` header, which a script can't change. `require_dashboard_or_api_key` compares it with the `Host` header, the address the socket was opened to, which both proxies pass on with its port. They are the same for the dashboard and differ for a page from anywhere else. A program sends no `Origin` and needs the API key
+- A page can make the two equal. Whoever owns `evil.example` can point that name to 127.0.0.1 while you look at their page, which is called DNS rebinding. For the browser, the page and the dashboard are the same site from then on. No preflight is needed, and the page may set any header. What it can't hide is its name, so only names that are known get an answer: `localhost`, `127.0.0.1`, `[::1]`, and the ones in `ALLOWED_ORIGINS`. nginx looks at the name before it serves a file or adds the key, and the Vite dev server does so before it passes a request on
+- The backend looks at the name once more. Vite lets a WebSocket through whatever the name is, and in the development stack the backend also has a port of its own. The key alone keeps nobody out there, because the one of the quick start is in the README. `require_own_name` refuses a name it doesn't know with a 421, before `require_api_key` looks at the key. An IP address is always fine, because nobody can point an address to another machine. The two probes answer to every name, since a monitor may know the container by another one. They return counters and states, but no address, path, or query. The pages that describe the API (`/docs`, `/redoc`, `/openapi.json`) answer to every name as well, and are the same in every installation
+- Behind a reverse proxy, the dashboard has a name of its own, and you have to enter its address in `ALLOWED_ORIGINS`. nginx, Vite, and the backend all read that variable
 - The browser never gets the key. The proxy in front of the API adds it: nginx (`infra/nginx/vigil.conf`) in production, the Vite dev server (`frontend/vite.config.ts`) in development
 - The proxy adds the key only to requests that carry `X-Requested-With: vigil-dashboard`, which the dashboard sets on all of its requests. Otherwise any website could post a form to `/api/models/retrain` through the browser of someone who runs the dashboard, and the proxy would sign it. A form can't set that header, and a script on another site can't either without permission from a CORS preflight, which neither proxy grants
 - The production backend container mounts the nginx log directory as read-only, preventing any write-back to the monitored system
@@ -443,7 +455,10 @@ A threat event takes 0.9 to 1.0 KB, including the 35-float feature vector, the J
 - Per-IP sliding window sorted sets (7 sets per tracked IP, 15-minute TTL)
 - Real-time alert pub/sub messages (ephemeral, no persistence needed)
 - One key per client, rule, and severity that marks a behavioral alert as raised (10-minute TTL)
-- Up to 20,000 feature vectors of ordinary requests for the next retrain, about 5 MB. These are the one thing here worth keeping, and both stacks run Redis with an append-only file
+- How many threats were detected but not stored, as one hash per day with a number for each minute (30-day TTL)
+- Up to 20,000 feature vectors of ordinary requests for the next retrain, about 5 MB
+
+The last two are worth keeping, so both stacks run Redis with an append-only file.
 
 **Why Redis:**
 Sorted sets with score-based range queries are perfect for sliding window aggregation. `ZCOUNT key <5min_ago> +inf` runs in O(log N) time. The pipeline feature batches all 7 ZADD + 7 ZREMRANGEBYSCORE + 7 EXPIRE + 5 ZCOUNT + 5 ZREVRANGEBYSCORE operations into a single round-trip.
@@ -462,7 +477,8 @@ Each tracked IP uses 7 sorted sets with a 15-minute TTL. With 50 members per set
 HOST=0.0.0.0               # Bind address
 PORT=8000                   # Backend port
 LOG_LEVEL=INFO              # DEBUG, INFO, WARNING, ERROR. INFO logs every scored request
-API_KEY=                    # Required by all endpoints but the probes and the WebSocket. Empty turns the check off
+API_KEY=                    # Required by all endpoints but the probes. Empty turns the check off
+ALLOWED_ORIGINS=            # Address of the dashboard behind a reverse proxy, for nginx and Vite as well
 
 # Database
 DATABASE_URL=postgresql+asyncpg://vigil:changeme@localhost:5432/angelusvigil
@@ -488,6 +504,7 @@ ENSEMBLE_WEIGHT_AE=0.40     # Must sum to 1.0
 ENSEMBLE_WEIGHT_RF=0.40
 ENSEMBLE_WEIGHT_IF=0.20
 AE_THRESHOLD_PERCENTILE=99.5   # Autoencoder anomaly threshold, applies to the next training
+TRAINING_THREADS=4          # More of them only wait for each other
 MLFLOW_TRACKING_URI=sqlite:///mlruns/mlflow.db
 ```
 
@@ -613,8 +630,8 @@ Every installation downloads 65 MB a month, and a location is less precise than 
 **Services:**
 - **postgres** (18-alpine): Persistent volume, healthcheck via `pg_isready`, 30s start period
 - **redis** (8-alpine): Custom `redis.conf` for tuning, AOF persistence, protected mode with a password (`REDIS_PASSWORD`). Without a password, protected mode refuses every client outside the container. The healthcheck runs `redis-cli -h redis ping`, which takes the same way as the backend, and looks for `PONG`
-- **backend**: Multi-stage Docker build with uv, reads nginx logs via read-only mount, 180s start period (allows initial model training). The healthcheck asks `/ready`, which fails without Redis or PostgreSQL. The answer also says whether the nginx log can be read. That alone does not make the backend unhealthy, because it still answers the dashboard and scores what is sent to `/ingest/batch`
-- **frontend**: Vite production build served by nginx, proxies `/api` and `/ws` to backend and adds the API key to the dashboard's requests
+- **backend**: Multi-stage Docker build with uv, reads nginx logs via read-only mount, 600s start period (the initial model training takes a minute or two, and longer on a busy machine). The healthcheck asks `/ready`, which fails without Redis or PostgreSQL. The answer also says whether the nginx log can be read. That alone does not make the backend unhealthy, because it still answers the dashboard and scores what is sent to `/ingest/batch`. Docker keeps the answer, so `docker inspect --format '{{json .State.Health}}' vigil-backend` shows which part is missing
+- **frontend**: Vite production build served by nginx, proxies `/api` and `/ws` to backend and adds the API key to the dashboard's requests. Answers only to names it knows
 - **geoip-updater**: MaxMind's program `geoipupdate`, which refreshes the GeoLite2 databases every 168 hours. The backend looks at the files once a minute and opens them when they are new, also the first ones, which may arrive after the backend has started. The profile `maxmind` makes the service optional. Compose leaves a service alone while its profile is not active, and that includes `docker compose down`. An updater that is still running after somebody has switched the profile off therefore has to be removed by its name
 
 **Networks:**
@@ -629,7 +646,7 @@ Every installation downloads 65 MB a month, and a location is less precise than 
 
 **The nginx logs** come from the host. `NGINX_LOG_DIR` is the directory that holds `access.log`, mounted read-only. It has to be the directory and not the file: a mounted file stays the same file after nginx has moved on to a new one. The backend runs as uid 1000, but Debian and Ubuntu let only root, `www-data`, and the group `adm` read nginx logs. `NGINX_LOG_GID=4` gives the container that group.
 
-**A site in another Compose stack** often logs to a named volume and reaches the dashboard over its own network. Both can be added without touching `compose.yml`. `certgames.compose.yml` does it for CertGames, a site that runs this way: it declares the volume and the network of the other stack as external, and `NGINX_LOG_DIR` then holds the name of the volume.
+**A site in another Compose stack** often logs to a named volume and reaches the dashboard over its own network. Both can be added without touching `compose.yml`. `certgames.compose.yml` does it for CertGames, a site that runs this way: it declares the volume and the network of the other stack as external, and `NGINX_LOG_DIR` then holds the name of the volume. `ALLOWED_ORIGINS` has to have the address of the dashboard, because its nginx turns every other name away.
 
 ## Error Handling Strategy
 
@@ -643,7 +660,11 @@ A part that fails costs what it contributes to the score. The request itself goe
 
 3. **ML inference errors** - ONNX session failures, shape mismatches. The requests of that batch are scored by the rules alone, and the failure is counted in `inference_errors`.
 
-4. **Dispatch errors** - PostgreSQL write failures, Redis pub/sub publish failures. Counted in `dispatch_errors`. If the write fails, the event is missing from the database but the live alert still goes out. If publishing fails, or isn't tried because of the breaker, the live feed misses that alert but the event is in the database.
+4. **Dispatch errors** - Redis pub/sub publish failures, and events that find no place in memory during an outage of PostgreSQL. Counted in `dispatch_errors`. If publishing fails, or isn't tried because of the breaker, the live feed misses that alert but the event is in the database.
+
+5. **Store errors** - Events that PostgreSQL refuses, for example because a number is too large for its column. Counted in `store_errors`. Such an event is missing from the database, but its live alert has gone out and the statistics count the threat.
+
+6. **PostgreSQL is away** - It is stopped, hangs, or takes no connection. That is no error of the event, so it waits in memory and is stored later. The pages can't wait, because somebody is looking at them. `Database` in `core/database.py` gives a request 3 seconds to get a connection and 10 seconds for everything, which is less than the 15 seconds the dashboard waits and the 30 of nginx. Then the API answers with 503 or 504 and the reason, and the page shows it. Only the first requests of an outage wait at all. As soon as one has failed, a task looks for PostgreSQL every two seconds, and everybody else is refused at once until it is back.
 
 ### Recovery Mechanisms
 
@@ -653,13 +674,22 @@ The tailer saves the inode of the file it reads and the offset behind the last l
 Some lines can't be recovered:
 - If the file it stopped in was deleted or compressed, the lines after the offset are gone. The tailer logs a warning and reads the new log from its start. If the log was rotated more than once while the backend was down, the files in between are skipped
 - `copytruncate` empties the log in place. The tailer notices that the file is shorter than its offset and starts over. If the log has grown past the old offset again by then, there is nothing to notice, and the lines before the offset are lost. The same happens if the file it stopped in was deleted and a new log got the same inode. The usual rotation, which renames the file and tells nginx to open a new one, doesn't have this gap
-- A backend that is killed loses the lines in its queues, about 1,800 at most. A normal shutdown finishes them first
+- A backend that is killed loses the lines in its queues, about 1,800 at most, and the events that wait for PostgreSQL. A normal shutdown finishes the lines first. During a flood of attacks that can take longer than the 10 seconds after which Docker kills a container, so both compose files set `stop_grace_period` to 60 seconds. If PostgreSQL is still away then, the waiting events are only counted for the statistics
 
 **Pipeline backpressure:**
-Each queue has a max size (1000/500/200/100). If a downstream stage falls behind, the upstream queue fills up and the `await queue.put()` call blocks the upstream worker. This prevents memory exhaustion and propagates backpressure all the way to the log tailer, which waits as well. The lines are still in the file, so a burst or a slow database delays alerts but doesn't lose them.
+Each queue has a max size (1000/500/200/100). If a downstream stage falls behind, the upstream queue fills up and the `await queue.put()` call blocks the upstream worker. This prevents memory exhaustion and propagates backpressure all the way to the log tailer, which waits as well. The lines are still in the file, so a burst delays alerts but doesn't lose them.
+
+**Events that wait for PostgreSQL:**
+A live alert doesn't wait for the database, and neither do the alerts behind it. The dispatcher publishes the alert, puts the event on a list in memory, and goes on with the next request. A task of its own stores the list in its order. Most of the time that takes a few milliseconds, and the list is empty again. If PostgreSQL is away, the task tries again every two seconds until it is back.
+
+The list has room for 1,000 events. Without that limit, an attacker could use up the memory. What a full list means depends on the reason:
+- PostgreSQL works, but the attacks come faster than it can store them. The dispatcher then waits for a place, and that is backpressure like between the stages. Alerts are delayed, and nothing gets lost
+- PostgreSQL is away. Nobody knows when there will be a place, so the alerts go on. An event without a place is counted for the statistics and in `dispatch_errors`
+
+An attempt can also fail after it has worked: PostgreSQL commits, and the answer gets lost. The dispatcher can't tell, so it tries again, and the event must not be there twice then. Every request gets the ID of its event when it is scored, before anybody tries to store it. A second attempt has the same ID, the primary key refuses it, and the dispatcher takes that for a yes. The time of detection is set in the same moment, so an event that had to wait doesn't look as if it had just happened.
 
 **Graceful degradation:**
-If ONNX models aren't available, the system runs in rules-only mode. If Redis is down, payloads are still detected and stored, but RATE_ANOMALY and HIGH_ERROR_RATE can't fire, because they need the history of the client. The dashboard loses its live feed then and connects again by itself. Without GeoIP databases, events are stored without a location, and a download that fails leaves the old ones in use. If the nginx log can't be read, the tailer tries again every two seconds and the API stays up. Each subsystem's failure is isolated from the others.
+If ONNX models aren't available, the system runs in rules-only mode. If PostgreSQL is away, detection and live alerts go on, and the pages say what is missing. If Redis is down, payloads are still detected and stored, but RATE_ANOMALY and HIGH_ERROR_RATE can't fire, because they need the history of the client. The dashboard loses its live feed then and connects again by itself, and `threats_detected` in the statistics falls back to the number of stored threats. Without GeoIP databases, events are stored without a location, and a download that fails leaves the old ones in use. If the nginx log can't be read, the tailer tries again every two seconds and the API stays up. Each subsystem's failure is isolated from the others.
 
 ## Extensibility
 
@@ -728,6 +758,7 @@ Quick map of where to find things:
 - `backend/app/core/ingestion/tailer.py` - Log file tailer with rotation and restart handling
 - `backend/app/core/enrichment/geoip.py` - Locations of addresses, and which databases they come from
 - `backend/app/core/enrichment/dbip.py` - Downloads the databases of DB-IP
+- `backend/app/core/database.py` - Sessions with a deadline, and what happens while PostgreSQL is away
 - `backend/app/core/migrations.py` - Applies the Alembic revisions at startup
 - `backend/app/core/detection/rules.py` - Rule engine: pattern rules, behavioral rules, and how they add up
 - `backend/app/core/features/patterns.py` - The 10 pattern rules

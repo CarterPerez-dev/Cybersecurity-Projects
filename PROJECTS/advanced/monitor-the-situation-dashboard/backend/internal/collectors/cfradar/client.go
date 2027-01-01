@@ -52,6 +52,7 @@ const (
 	sortByTime       = "TIME"
 	sortNewestFirst  = "DESC"
 	radarTimeLayout  = "2006-01-02T15:04:05"
+	maxAnswerBytes   = 4 << 20
 
 	outageDateRange = "4w"
 )
@@ -258,7 +259,7 @@ func fetch[T any](
 	query url.Values,
 ) (T, error) {
 	var env radarEnvelope[T]
-	if err := hx.GetJSON(ctx, path, query, &env); err != nil {
+	if err := hx.GetJSON(ctx, path, query, maxAnswerBytes, &env); err != nil {
 		return env.Result, err
 	}
 	if !env.Success {

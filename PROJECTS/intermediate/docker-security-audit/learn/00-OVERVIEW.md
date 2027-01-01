@@ -2,7 +2,7 @@
 
 ## What This Is
 
-A Go-based CLI tool that scans Docker environments for security misconfigurations and validates them against the CIS Docker Benchmark. It analyzes running containers, daemon settings, images, Dockerfiles, and docker-compose files to identify vulnerabilities like privileged containers, dangerous capabilities, Docker socket mounts, and hardcoded secrets.
+A Go-based CLI tool that scans Docker environments for security misconfigurations and validates them against the CIS Docker Benchmark. It analyzes containers, running or stopped, daemon settings, images, Dockerfiles, and docker-compose files to identify vulnerabilities like privileged containers, dangerous capabilities, Docker socket mounts, and hardcoded secrets.
 
 ## Why This Matters
 
@@ -35,6 +35,7 @@ This project teaches you how container security actually works under the hood. B
 
 **Tools and Techniques:**
 - **moby/buildkit parser** - the same parser Docker uses to understand Dockerfile syntax, giving you access to instruction metadata and line numbers for precise findings.
+- **mvdan.cc/sh parser** - a parser for shell scripts, which tells a command that runs `sudo` from one that only installs it, and a download that goes into a shell from one that goes into a file.
 - **CIS Benchmark mapping** - translating security controls into automated checks, including which controls the benchmark marks as Automated and which need a person to judge them.
 - **YAML node traversal** - navigating docker-compose files as structured data rather than text, handling both mapping and sequence formats for the same logical configuration.
 
@@ -124,7 +125,7 @@ docker-security-audit/
 ├── internal/
 │   ├── analyzer/
 │   │   ├── analyzer.go          # Analyzer interface
-│   │   ├── container.go         # Running container checks
+│   │   ├── container.go         # Checks of running and stopped containers
 │   │   ├── daemon.go            # Docker daemon config checks
 │   │   ├── image.go             # Image metadata and history checks
 │   │   ├── dockerfile.go        # Dockerfile static analysis
@@ -147,6 +148,7 @@ docker-security-audit/
 │   │   └── compose.go           # Compose port syntax
 │   ├── report/
 │   │   ├── reporter.go          # Reporter interface and factory
+│   │   ├── content.go           # What a report shows and leaves out
 │   │   ├── terminal.go          # Human-readable output
 │   │   ├── json.go              # Structured JSON output
 │   │   ├── sarif.go             # SARIF 2.1.0 format
@@ -155,7 +157,10 @@ docker-security-audit/
 │   │   ├── capabilities.go      # 41 Linux capabilities with risk levels
 │   │   ├── downloads.go         # Shell commands that run what they download
 │   │   ├── paths.go             # 200+ sensitive host paths
-│   │   └── secrets.go           # 100+ secret patterns and entropy
+│   │   ├── programs.go          # Programs that run or print their arguments
+│   │   ├── secrets.go           # 100+ secret patterns and entropy
+│   │   ├── shell.go             # Every command of a shell script
+│   │   └── sudo.go              # Shell commands that run sudo
 │   └── scanner/
 │       └── scanner.go           # Main scan orchestration
 ├── tests/                       # Fixture tests and the files they scan
@@ -185,7 +190,7 @@ Error: docker daemon not accessible: pinging docker daemon: failed to connect to
 Solution: Check that Docker is running (`docker ps` works), your user is in the `docker` group, or set `DOCKER_HOST` if using remote Docker. If `docker ps` works and docksec still fails, the `docker` command uses a context that docksec does not read. `docker context inspect --format '{{.Endpoints.docker.Host}}'` prints the address for `DOCKER_HOST`.
 
 **No findings on known vulnerable containers**
-Solution: Check your flags. `--severity high` shows only HIGH findings, not CRITICAL ones. `--file` without `--target` scans only the files. Use `--verbose` to see which analyzers run.
+Solution: Check your flags. `--severity high` shows only HIGH findings, not CRITICAL ones. The report then ends with a line like `Left out by --severity high: 3 findings (1 CRITICAL, 2 MEDIUM)`. There is one for `--include-container` and `--exclude-container` as well, with the number of containers. `--file` without `--target` scans only the files. Use `--verbose` to see which analyzers run.
 
 **Build fails with "module not found"**
 Solution: Run `go mod download` to fetch dependencies.

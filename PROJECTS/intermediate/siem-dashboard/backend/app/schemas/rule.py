@@ -17,11 +17,11 @@ Key exports:
   ThresholdConditions, SequenceConditions, AggregationConditions
 
 Connects to:
-  models/CorrelationRule.py - imports RuleType
+  models/CorrelationRule.py - imports RuleType, MAX_WINDOW_EVENTS
   models/LogEvent.py - imports Severity
   config.py - reads TIMELINE_DEFAULT_HOURS, RULE_TEST_MAX_HOURS
-  core/errors.py - calls field_errors
-  schemas/log_event.py - calls require_plain_name
+  core/errors.py - calls describe_errors
+  schemas/common.py - extends Body, calls require_plain_name
   controllers/rule_ctrl.py - calls check_conditions on update
   routes/rules.py - passed to S()
 """
@@ -30,20 +30,20 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     Field,
     ValidationError,
     model_validator,
 )
 
 from app.config import settings
-from app.core.errors import field_errors
-from app.models.CorrelationRule import RuleType
+from app.core.errors import describe_errors
+from app.models.CorrelationRule import MAX_WINDOW_EVENTS, RuleType
 from app.models.LogEvent import Severity
-from app.schemas.log_event import require_plain_name
+from app.schemas.common import Body, require_plain_name
 
 
-MAX_THRESHOLD = 10_000
+MAX_NAME_LENGTH = 100
+MAX_STEPS = 20
 MAX_WINDOW_SECONDS = 604_800
 CLEARABLE = frozenset({"mitre_tactic", "mitre_technique"})
 
@@ -65,11 +65,12 @@ FieldName = Annotated[
     AfterValidator(require_plain_name),
 ]
 EventFilter = Annotated[dict[FieldName, FilterValue], AfterValidator(_require_values)]
-Count = Annotated[int, Field(ge = 1, le = MAX_THRESHOLD)]
+RuleName = Annotated[str, Field(min_length = 1, max_length = MAX_NAME_LENGTH)]
+Count = Annotated[int, Field(ge = 1, le = MAX_WINDOW_EVENTS)]
 WindowSeconds = Annotated[int, Field(ge = 1, le = MAX_WINDOW_SECONDS)]
 
 
-class ThresholdConditions(BaseModel):
+class ThresholdConditions(Body):
     """
     Conditions for threshold-based correlation rules
     """
@@ -79,7 +80,7 @@ class ThresholdConditions(BaseModel):
     group_by: FieldName
 
 
-class SequenceStep(BaseModel):
+class SequenceStep(Body):
     """
     A single step in a sequence correlation rule
     """
@@ -87,16 +88,25 @@ class SequenceStep(BaseModel):
     count: Count = 1
 
 
-class SequenceConditions(BaseModel):
+class SequenceConditions(Body):
     """
     Conditions for sequence-based correlation rules
     """
-    steps: list[SequenceStep] = Field(min_length = 2)
+    steps: list[SequenceStep] = Field(min_length = 2, max_length = MAX_STEPS)
     window_seconds: WindowSeconds
     group_by: FieldName
 
+    @model_validator(mode = "after")
+    def require_steps_that_fit(self) -> SequenceConditions:
+        """
+        Refuse steps that need more events than the engine keeps for one source
+        """
+        if sum(step.count for step in self.steps) > MAX_WINDOW_EVENTS:
+            raise ValueError(f"the counts add up to more than {MAX_WINDOW_EVENTS}")
+        return self
 
-class AggregationConditions(BaseModel):
+
+class AggregationConditions(Body):
     """
     Conditions for aggregation-based correlation rules
     """
@@ -109,7 +119,7 @@ class AggregationConditions(BaseModel):
 
 
 CONDITION_SCHEMAS: dict[RuleType,
-                        type[BaseModel]] = {
+                        type[Body]] = {
                             RuleType.THRESHOLD: ThresholdConditions,
                             RuleType.SEQUENCE: SequenceConditions,
                             RuleType.AGGREGATION: AggregationConditions,
@@ -128,18 +138,15 @@ def check_conditions(
     try:
         checked = CONDITION_SCHEMAS[rule_type].model_validate(conditions)
     except ValidationError as exc:
-        problems = (
-            f"{error['field']}: {error['message']}" for error in field_errors(exc)
-        )
-        raise ValueError("; ".join(problems)) from exc
+        raise ValueError(describe_errors(exc)) from exc
     return checked.model_dump()
 
 
-class RuleCreateRequest(BaseModel):
+class RuleCreateRequest(Body):
     """
     Schema for creating a new correlation rule
     """
-    name: str = Field(min_length = 1)
+    name: RuleName
     description: str = ""
     rule_type: RuleType
     conditions: dict[str, Any]
@@ -157,11 +164,11 @@ class RuleCreateRequest(BaseModel):
         return self
 
 
-class RuleUpdateRequest(BaseModel):
+class RuleUpdateRequest(Body):
     """
     Schema for updating an existing correlation rule
     """
-    name: str | None = Field(default = None, min_length = 1)
+    name: RuleName | None = None
     description: str | None = None
     conditions: dict[str, Any] | None = None
     severity: Severity | None = None
@@ -180,7 +187,7 @@ class RuleUpdateRequest(BaseModel):
         }
 
 
-class RuleTestRequest(BaseModel):
+class RuleTestRequest(Body):
     """
     Schema for testing a rule against historical events
     """

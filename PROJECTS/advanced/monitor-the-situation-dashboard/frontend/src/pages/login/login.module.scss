@@ -3,7 +3,7 @@
 // login.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   position: relative;
@@ -122,11 +122,6 @@
     width: 17px;
     height: 17px;
   }
-}
-
-.error {
-  font-size: $font-size-xs;
-  color: $error-default;
 }
 
 .submit {

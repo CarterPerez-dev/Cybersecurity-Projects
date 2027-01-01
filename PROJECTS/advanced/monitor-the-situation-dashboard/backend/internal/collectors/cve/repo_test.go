@@ -7,7 +7,7 @@ Tests for the stored CVEs and scores, with a Postgres in a container
 Tests:
   An update returns the rating from before and does not erase the score
   The KEV flag follows the catalog
-  UpdateEPSS returns only the CVEs that rose to the threshold
+  UpdateEPSS stores all scores and returns the CVEs that rose to the threshold
   CVEs are counted by the hour in which they were published, for one day
   The recent CVEs are listed by their last change, the newest first
 
@@ -101,6 +101,8 @@ func TestRepo_UpsertUpdatesTheRowAndKeepsItsScore(t *testing.T) {
 	require.Equal(t,
 		&cve.Rating{CVSS: 5.0, EPSSPercentile: &percentile}, before)
 
+	require.WithinDuration(t,
+		modified.LastModified, stored.LastModified, time.Millisecond)
 	require.Equal(t, "HIGH", stored.Severity)
 	require.InDelta(t, 7.5, stored.CVSS, 0.0001)
 	require.JSONEq(t, `{"v": 2}`, string(stored.Payload))
@@ -153,15 +155,21 @@ func TestRepo_UpdateEPSSReturnsTheCVEsThatRoseToTheThreshold(t *testing.T) {
 	require.Equal(t, "CVE-2", risen[0].CveID)
 	require.True(t, risen[0].InKEV)
 
-	stored := map[string]*float64{}
+	stored := map[string]cve.Row{}
 	recent, err := repo.RecentByLastModified(ctx, 10)
 	require.NoError(t, err)
 	for _, row := range recent {
-		stored[row.CveID] = row.EPSSPercentile
+		stored[row.CveID] = row
 	}
-	require.InDelta(t, 0.97, *stored["CVE-1"], 0.0001)
-	require.InDelta(t, 0.2, *stored["CVE-3"], 0.0001)
-	require.Nil(t, stored["CVE-4"])
+	for id, percentile := range map[string]float64{
+		"CVE-1": 0.97, "CVE-2": 0.95, "CVE-3": 0.2,
+	} {
+		require.InDelta(t,
+			percentile, *stored[id].EPSSPercentile, 0.0001, id)
+		require.InDelta(t, percentile/2, *stored[id].EPSSScore, 0.0001, id)
+	}
+	require.Nil(t, stored["CVE-4"].EPSSPercentile)
+	require.Nil(t, stored["CVE-4"].EPSSScore)
 }
 
 func TestRepo_PublishedPerHourCountsEveryStoredCVE(t *testing.T) {

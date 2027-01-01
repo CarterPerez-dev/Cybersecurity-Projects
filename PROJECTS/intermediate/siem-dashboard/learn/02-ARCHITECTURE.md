@@ -78,7 +78,7 @@ The same code base, started with `flask engine run` (the `run_engine` command in
 Primary data store for everything that has to last. MongoEngine maps Python classes to five collections: `log_events`, `alerts`, `correlation_rules`, `users`, and `scenario_runs`. The indexes are defined in the `meta` dict of each model. A sixth collection, `installed`, holds a single marker that says the default rules were already added.
 
 **Redis**
-Two roles. First, it carries events between the processes: the Redis Streams `siem:logs` and `siem:alerts` connect log ingestion, the engine, and the SSE endpoints. Second, it backs the rate limiter, so all web workers count against the same limits.
+Two roles. First, it carries events between the processes: the Redis Streams `siem:logs` and `siem:alerts` connect log ingestion, the engine, and the SSE endpoints. Second, it backs the rate limiter, so all web workers count against the same limits. While Redis is away or refuses to count, each of them counts for itself.
 
 **React Frontend**
 Single page app with React 19 and TypeScript. TanStack Query hooks in `frontend/src/api/hooks/` own all data that comes from the server, and Zustand stores in `frontend/src/core/stores/` hold the session and the UI state. Two hooks in `useEventStream.ts` keep the live connections: `useLiveAlerts` on every page, and `useLiveLogs` while the log viewer is open.
@@ -100,7 +100,7 @@ This is the core pipeline. Every log event, whether from the scenario player or 
    │   Picks the normalizer for the source type, keeps the raw event
    │
    ├── Classify severity (app/engine/severity.py)
-   │   Event type lookup, then regex patterns, then default to info
+   │   Regex patterns on its text, at least what its event type stands for
    │
    ├── Store in MongoDB (LogEvent.create_event)
    │
@@ -120,11 +120,11 @@ This is the core pipeline. Every log event, whether from the scenario player or 
                 The page refreshes its list, at most once per second
 ```
 
-The stream only carries a summary (ID, time, source type, severity, event type, addresses, hostname, username, scenario run). It's enough to tell a browser that something happened. The engine loads the full event from MongoDB, because a rule may look at any field.
+The stream only carries a summary (ID, time, source type, severity, event type, addresses, hostname, username, scenario run), and `publish_event()` cuts every text in it after 128 characters. It's enough to tell a browser that something happened. The engine loads the full event from MongoDB, because a rule may look at any field.
 
-Storing and publishing are two separate steps, in this order. If MongoDB is down, nothing is published and the sender gets a 500 error. If Redis is down, the event is already in MongoDB, so it's accepted with a 201. An error would make the sender try again, and the event would be stored twice.
+Storing and publishing are two separate steps, in this order. If MongoDB is down, nothing is published and the sender gets a 503 error. If Redis is down or full, the event is already in MongoDB, so it's accepted with a 201. An error would make the sender try again, and the event would be stored twice.
 
-`store_event()` marks such an event with `is_waiting`, and `publish_waiting_events()` catches up. The engine calls it when it starts, after an error, and every `CORRELATION_SWEEP_SECONDS` (60 by default). It publishes the oldest waiting events first and at most 1,000 at a time (`STREAM_CATCH_UP_COUNT`), because the stream drops its oldest messages when it grows faster than the engine reads.
+`store_event()` marks such an event with `is_waiting`, and `publish_waiting_events()` catches up. The engine calls it when it starts, after an error, and every `CORRELATION_SWEEP_SECONDS` (60 by default). It publishes the oldest waiting events first and at most 1,000 at a time (`STREAM_CATCH_UP_COUNT`), because the stream drops its oldest messages when it grows faster than the engine reads. If that fails, the engine logs it and goes on with the new events, so one that can't be published never stops the detection.
 
 One gap is left. If the web process dies exactly between the two steps, the event is stored, but it's neither published nor marked. Then only a rule test finds it.
 
@@ -139,9 +139,9 @@ new -> acknowledged -> investigating -> resolved
 
 This is the usual path. The API doesn't enforce it, so an analyst can mark an obvious false positive right away or reopen an alert.
 
-When a rule fires, `CorrelationEngine._evaluate()` calls `Alert.create_from_rule()`, which saves the alert to MongoDB and publishes it to the `siem:alerts` stream. The alert references the matched event IDs, so analysts can see what triggered it. In the browser it shows up as a toast on whatever page is open, and the alert list and the dashboard refresh. If Redis can't take the alert, it's stored all the same. Then there's no toast, and the alert list shows it with its next regular refresh, at most ten seconds later.
+When a rule fires, `CorrelationEngine._apply()` calls `Alert.create_from_rule()`, which saves the alert to MongoDB and publishes it to the `siem:alerts` stream. The alert says how many events matched and references the newest 100 of them, so analysts can see what triggered it. In the browser it shows up as a toast on whatever page is open, and the alert list and the dashboard refresh. If Redis can't take the alert, it's stored all the same. Then there's no toast, and the alert list shows it with its next regular refresh, at most ten seconds later.
 
-Status changes go through `PATCH /v1/alerts/<id>/status`. `Alert.update_status()` records who acknowledged the alert (`acknowledged_by`, `acknowledged_at`) and when it was closed (`resolved_at`, for both closing statuses).
+Status changes go through `PATCH /v1/alerts/<id>/status`. `Alert.update_status()` records who acknowledged the alert (`acknowledged_by`, `acknowledged_at`) and when it was closed (`resolved_at`, for both closing statuses). Reopening it clears the closing time, and setting it back to `new` clears the acknowledgment too, so the fields always fit the status.
 
 ### Scenario Playback
 
@@ -164,6 +164,8 @@ Browser                 Web process               Engine
 ```
 
 Because the document is the only thing both sides share, start, pause, stop, and speed work no matter which web worker handles the request. The player rereads the document every half second while it waits, so a change takes effect even in the middle of a long delay.
+
+`GET /v1/scenarios/running` returns the active runs and those that ended within the last five minutes (`SCENARIO_ENDED_SECONDS`). That's how the page can say whether a run got to its end, and why one failed.
 
 ### Authentication Flow
 
@@ -224,6 +226,8 @@ followStream()                        stream_response()
 
 The events in the stream only tell the page that something changed. The data itself comes from the normal API: the alert hook refreshes the alert list and the dashboard, and the log hook refreshes the log list. That way there is one copy of the data in the browser, and a page that missed an event is still right after its next refresh.
 
+When Redis goes away, `_tail()` ends the response. The browser connects again at once and gets a 503, because `stream_response()` asks Redis for the newest message before it answers. The header then says "Connecting..." instead of "Live", and `followStream()` tries again every three seconds.
+
 ## Design Patterns
 
 ### Application Factory
@@ -264,7 +268,7 @@ def ingest_log() -> Any:
     return log_ctrl.ingest_log()
 ```
 
-`@endpoint` handles JWT extraction, user loading, role enforcement, and unexpected errors. `@S` (Schema) validates request data with Pydantic and stores the result on `g.validated`. `@R` (Response) turns the return value into JSON with the right status code. The two stream endpoints leave out `@R`, because they return a finished response.
+`@endpoint` handles JWT extraction, user loading, role enforcement, the time limit for database queries, and unexpected errors. `@S` (Schema) reads the body or the query string, validates it with Pydantic, and stores the result on `g.validated`. `@R` (Response) turns the return value into JSON with the right status code. The two stream endpoints leave out `@R`, because they return a finished response.
 
 The decorators execute from the outside in: endpoint runs first (auth check), then S (validation), then the function body, then R (serialization). If auth fails, validation never runs. If validation fails, the controller never executes. This fail-fast approach keeps controller code clean.
 
@@ -293,7 +297,7 @@ def _register(source_type: SourceType) -> Callable[[NormalizerFn], NormalizerFn]
 
 **Where it lives:** `CorrelationState` in `backend/app/engine/correlation.py`
 
-Sliding windows and cooldowns are plain dicts without locks. That's safe because only one thread ever touches them: the main thread of the engine. The rule test in the web process doesn't share this state either. It creates a `CorrelationState` of its own, uses it for one request, and throws it away.
+The events and the latest alerts of every group are in plain lists and dicts without locks. That's safe because only one thread ever touches them: the main thread of the engine. The rule test in the web process doesn't share this state either. It creates a `CorrelationState` of its own, uses it for one request, and throws it away.
 
 The price is that evaluation can't be spread over several threads or machines. For the throughput this project targets, that's fine.
 
@@ -384,7 +388,7 @@ class LogEvent(BaseDocument):
 - `scenario_run_id`: Links simulated events to the run that produced them. It's empty for real ones.
 - `is_waiting`: Set while an event still has to be published, because Redis couldn't take it. It's empty for all others.
 
-Nine single-field indexes cover the filters of the log viewer, the pivot queries, and the timeline. A tenth one on `is_waiting` is sparse, which means it only contains documents that have the field. Usually that's none, so asking for waiting events is cheap no matter how many events there are. The text search isn't covered. It looks for a substring in five fields, and an index only helps with the beginning of a value, so MongoDB has to go through all of them.
+Nine single-field indexes cover the filters of the log viewer, the pivot queries, and the timeline. The one on `event_type` also answers which types exist: `LogEvent.event_types()` lets MongoDB skip from one name to the next in it, and the log viewer offers the names in a list. Anyone who can send events can make up new types, so the list ends after 500 names (`EVENT_TYPES_MAX`), and `is_complete` in the answer says whether something is missing. Then the log viewer shows a text field in place of the list, which takes the exact name of any type. A tenth index on `is_waiting` is sparse, which means it only contains documents that have the field. Usually that's none, so asking for waiting events is cheap no matter how many events there are. The text search isn't covered. It looks for a substring in five fields, and an index only helps with the beginning of a value, so MongoDB has to go through all of them. No page uses it, only the API offers it.
 
 ### Alert
 
@@ -414,7 +418,7 @@ class Alert(BaseDocument):
     notes = StringField()
 ```
 
-Alerts link back to both the rule that generated them (`rule_id`) and the specific events that matched (`matched_event_ids`). The name, severity, and MITRE labels are copied from the rule, so an alert still makes sense after its rule was changed or deleted. `group_value` is what the matched events have in common, for example an IP or a hostname, and it's part of the title: `Brute force login [203.0.113.42]`.
+Alerts link back to both the rule that generated them (`rule_id`) and the events that matched. `matched_event_count` says how many there were, and `matched_event_ids` holds the newest 100 of them (`MAX_MATCHED_IDS`). Nobody reads more than that in an alert, and the list would otherwise grow with every attack, while MongoDB refuses a document of more than 16 MB. The name, severity, and MITRE labels are copied from the rule, so an alert still makes sense after its rule was changed or deleted. `group_value` is what the matched events have in common, for example an IP or a hostname, and it's part of the title: `Brute force login [203.0.113.42]`.
 
 `get_with_events()` loads the referenced events for the detail view. MongoDB doesn't do relational joins, so this is a second query by ID.
 
@@ -448,7 +452,7 @@ aggregation   event_filter, aggregation, aggregation_field, threshold,
               window_seconds, group_by
 ```
 
-`check_conditions()` in `backend/app/schemas/rule.py` validates them against the Pydantic schema for the rule type, both when a rule is created and when its conditions change. It returns the values converted, so `"threshold": "5"` is stored as the number 5. A threshold can be at most 10,000 and a window at most seven days. An `event_filter` with several fields means that all of them must match, and an empty one matches every event.
+`check_conditions()` in `backend/app/schemas/rule.py` validates them against the Pydantic schema for the rule type, both when a rule is created and when its conditions change. It returns the values converted, so `"threshold": "5"` is stored as the number 5. A threshold can be at most 10,000 (`MAX_WINDOW_EVENTS`), because the engine doesn't promise to keep more events of one group than that, and the counts of all steps of a sequence together have the same limit. There can be at most 20 steps (`MAX_STEPS`), because the engine remembers for every event which of them it can stand for. A window can be at most seven days long. An `event_filter` with several fields means that all of them must match, and an empty one matches every event.
 
 ### ScenarioRun
 
@@ -477,11 +481,11 @@ class ScenarioRun(BaseDocument):
 
 What the platform defends against:
 
-1. **Guessing passwords on the login endpoint.** In production, nginx allows 3 requests per second for login and registration, and Flask allows 10 per minute for each of them, counted per client address. `verify_password_timing_safe()` prevents username enumeration through timing differences.
+1. **Guessing passwords.** In production, nginx allows 3 requests per second for login and registration, and Flask allows 10 per minute for each of them, counted per client address. Changing a profile asks for the current password and has the same limit, or a stolen session would be enough to find it out. While Redis can't count, every web worker counts in its own memory instead, so there is always a limit. `verify_password_timing_safe()` prevents username enumeration through timing differences.
 
 2. **Unauthorized access to SIEM data.** Every API endpoint needs a valid token, except registration, login, `/v1/logs/ingest`, and `/health`. Role-based access control gates admin operations. The `endpoint()` decorator enforces this in one place, and it checks the account in the database on every request.
 
-3. **Locking everybody out.** `update_role()` in `admin_ctrl.py` checks `User.count_admins()` so that the last admin can't give up the role. Admins also can't deactivate or delete their own accounts.
+3. **Locking everybody out.** `update_role()` in `admin_ctrl.py` checks `User.count_admins()` so that the last admin can't give up the role. Admins also can't deactivate or delete their own accounts. If nobody gets in any more, `flask admin create` with the name of an existing account makes it an active admin again.
 
 4. **Tokens in log files.** `extract_bearer_token()` in `app/core/auth.py` accepts the token from the `Authorization` header only. A token in the URL is ignored, also for the streams, because URLs end up in access logs. The application's own error logs leave out local variables, since one of them could be a password (`configure_logging()` in `app/core/logs.py`).
 
@@ -491,7 +495,7 @@ What the platform defends against:
 
 7. **Input that turns into something else.** Search text is escaped before it goes into a MongoDB regex, and a playbook name is looked up in the list of bundled files instead of being used as a path. An event may contain keys like `_cls`, which MongoEngine would read as the name of a class. `JSONField` in `app/models/Base.py` keeps them as plain data. React escapes what it renders, and the Content Security Policy in `conf/nginx/security.conf` allows only the app's own scripts.
 
-8. **Events that can't be stored or shown.** One broken event must not take the others with it. `LogIngestRequest` in `backend/app/schemas/log_event.py` looks for broken Unicode, for more than 20 levels of nesting (`MAX_EVENT_DEPTH`), for times that don't exist in UTC, and for numbers like `1e999`, which would come back as `Infinity` and make the whole answer unreadable for a browser. The sender gets a 422 that says what is wrong with the event.
+8. **Input that can't be stored or shown.** One broken event must not take the others with it. Every JSON body is checked by `Body` in `backend/app/schemas/common.py`. It looks for broken Unicode, for more than 20 levels of nesting (`MAX_DEPTH`), for whole numbers that don't fit into 64 bits, and for numbers like `1e999`, which would come back as `Infinity` and make the whole answer unreadable for a browser. `LogIngestRequest` also refuses times that don't exist in UTC. The sender gets a 422 that says what is wrong.
 
 What's out of scope:
 
@@ -530,15 +534,19 @@ All documents that need to last: log events, alerts, correlation rules, users, s
 
 The `BaseDocument` class (`app/models/Base.py`) adds `created_at` and `updated_at` to every document and overrides `save()` to refresh the timestamp and to turn a violated unique index into a 409 answer. The `paginate()` class method provides the same offset-based pagination for all collections.
 
+It also makes sure that the indexes get created. MongoEngine does that when a process uses a model for the first time, and never again. If MongoDB doesn't answer at that moment, `_get_collection()` forgets what MongoEngine has prepared, so the next query tries again. That matters most for `users`: the unique indexes are what stops two registrations at the same moment from getting the same name. An index that MongoDB refuses, for example because two accounts already share a name, is reported in the log as `index_not_created` with its name, and the app runs without it. The others are created all the same, because `_create_indexes()` asks for them one by one. MongoEngine would stop at the first refusal.
+
 `LogEvent` has ten indexes, which is a lot for a collection that is written all the time. Every insert has to update nine of them, all except the one for waiting events. In return, filters and pivots stay fast, and an open log viewer asks for its list every few seconds.
 
 ### Redis: Streams and Rate Limits
 
 The two streams are capped at about 10,000 entries each. They're a buffer between the processes, not an archive: the events and alerts themselves are in MongoDB.
 
+Both Compose files give Redis 128 MB of memory (`--maxmemory`). Two full streams fit into that, even if a source makes every message as long as it can, because each text in a message is cut after 128 characters. The policy `volatile-ttl` says what happens if the memory is full anyway: Redis throws away keys that would expire soon. Those are the rate limit counters and never a stream. If that isn't enough, Redis refuses new messages, and the events wait in MongoDB like during an outage.
+
 Both Compose files start Redis with `--appendonly yes` and a volume. Redis writes every change to a log file and flushes it once per second, so the streams, the consumer group, and its list of unacknowledged messages survive a restart. A crash can cost the last second.
 
-The rate limit counters use the `moving-window` strategy of `flask-limiter`. The key is the client address and the endpoint, so 200 requests to the alert list don't use up the limit of the rule list. If Redis is down, requests pass without a limit (`RATELIMIT_SWALLOW_ERRORS`).
+The rate limit counters use the `moving-window` strategy of `flask-limiter`. The key is the client address and the endpoint, so 200 requests to the alert list don't use up the limit of the rule list. If Redis is down, still loading its data, or full, every web worker counts in its own memory and starts at zero (`SteadyStorage` in `backend/app/core/rate_limiting.py`). With the two workers of the production stack, a client then gets up to twice the limit. The log says `limits_per_process` and the reason when that begins, and `limits_shared` when Redis counts again.
 
 ## Configuration
 
@@ -550,12 +558,13 @@ All configuration flows through `backend/app/config.py` using Pydantic Settings:
 class Settings(BaseSettings):
     ...
     MONGO_URI: str = "mongodb://mongo:27017/siem"
-    MONGO_DB: str = "siem"
 
     REDIS_URL: str = "redis://redis:6379/0"
 
     DATABASE_TIMEOUT_SECONDS: float = 3.0
-    MONGO_QUERY_SECONDS: float = 25.0
+    REDIS_RETRY_SECONDS: float = 2.0
+    MONGO_QUERY_SECONDS: float = 20.0
+    MONGO_INDEX_SECONDS: float = 600.0
 
     SECRET_KEY: str = INSECURE_SECRET_KEY
     JWT_ALGORITHM: str = "HS256"
@@ -569,9 +578,9 @@ class Settings(BaseSettings):
     RATELIMIT_INGEST: str = "600/minute"
 ```
 
-There are 47 settings, and all of them have a default. The one default that isn't good enough for production is the `SECRET_KEY`, and the app refuses to start with it unless `DEBUG` is on. It also refuses to start when the settings contradict each other: waiting for new messages in a stream has to end before `DATABASE_TIMEOUT_SECONDS`, or a quiet stream would look like a server that hangs.
+There are 53 settings, and all of them have a default. The one default that isn't good enough for production is the `SECRET_KEY`, and the app refuses to start with it unless `DEBUG` is on. It also refuses to start when the settings contradict each other: waiting for new messages in a stream has to end before `DATABASE_TIMEOUT_SECONDS`, or a quiet stream would look like a server that hangs. And `MONGO_URI` has to end with the name of the database, because MongoEngine would otherwise pick one itself.
 
-The Compose files pass only a few of these to the containers: `SECRET_KEY`, `MONGO_URI`, `MONGO_DB`, `REDIS_URL`, `LOG_LEVEL`, and `DEBUG`. To change another setting, such as the cooldown, add it to the `environment` section of `x-backend`. The web process and the engine both use that section, so they always agree.
+The Compose files pass only a few of these to the containers: `SECRET_KEY`, `MONGO_URI`, `REDIS_URL`, `LOG_LEVEL`, and `DEBUG`. `MONGO_DB` in `.env` is not a setting of the app. The Compose files put it at the end of `MONGO_URI`. To change another setting, such as the cooldown, add it to the `environment` section of `x-backend`. The web process and the engine both use that section, so they always agree.
 
 ### Development vs Production
 
@@ -585,9 +594,11 @@ The Compose files pass only a few of these to the containers: `SECRET_KEY`, `MON
 
 **The engine works on one event at a time.** On one developer machine it got through 2,000 to 4,000 events per second with the six bundled rules, so it needed half a millisecond or less for each. Roughly a third of that went into loading the event from MongoDB, a third into the rules, and a third into acknowledging the event in Redis. The numbers will be different on your machine, but the point stays: the engine spends most of its time talking to the databases. If events arrive faster than it can handle them, the stream turns into a backlog. A challenge in [04-CHALLENGES.md](./04-CHALLENGES.md) is about that.
 
-**A sequence sometimes has to read its whole window.** Most of the time a rule decides from a few counters. One more event costs it less than 0.01 ms then, with 1,000 events in the window as well as with 20,000. But when every step of a sequence has enough events, and the new one is the last step or arrives late, only the order decides. Then `_sequence_met()` walks through the window, which took between 0.2 and 0.6 ms with 20,000 events in it.
+**Sometimes a rule has to read a whole window.** Most of the time it decides from a few counters. One more event costs it about 0.02 ms then, with 1,000 events in the group as well as with 10,000. But the counters cover everything the engine keeps of a group, which is more than one window. If they say that there are enough events for a threshold, enough different values, or enough events for every step of a sequence, the rule has to look at the events themselves: did they happen in order, and close enough together? With 10,000 events, that took up to 2 ms.
 
-**Some dashboard queries read everything.** `severity_breakdown()` and `top_sources()` group all events ever stored, without a time range. With millions of events, they become slow. `timeline_aggregation()` only looks at the period it draws, and the index on `timestamp` helps it.
+**Some dashboard queries read everything.** `severity_breakdown()` and `top_sources()` group all events ever stored, without a time range. With millions of events, they become slow, and after 20 seconds (`MONGO_QUERY_SECONDS`) their panel says that the database took too long. `timeline_aggregation()` only looks at the period it draws, and the index on `timestamp` helps it.
+
+**A rule test reads every event of its period.** A busy system has more events in a day than one request can evaluate. So a test ends after 15 seconds (`RULE_TEST_SECONDS`), and `is_complete` in its answer says whether it got to the newest events. It reads the events one batch at a time and forgets groups that are over, so its memory doesn't grow with the number of events. Each web worker runs one test at a time and answers a second one with a 409.
 
 **Every live stream holds a thread.** Each open tab keeps the alert stream open, and the log viewer adds a second one. A stream occupies a gunicorn thread for as long as it lasts. With two workers of 32 threads there's room for 64 requests at a time, so about 50 open tabs leave little for anything else. nginx allows six streams per client, so one visitor can't use them all up.
 
@@ -595,11 +606,13 @@ The Compose files pass only a few of these to the containers: `SECRET_KEY`, `MON
 
 **Rule caching.** The engine loads the enabled rules at most every `CORRELATION_RULE_CACHE_SECONDS` (30 seconds by default) instead of for every event. See `CorrelationEngine._enabled_rules()`. The price is that a new rule needs up to 30 seconds to take effect.
 
-**Small window entries.** A window doesn't keep events. It keeps the time and the ID of each one, plus its marks: the steps it can stand for in a sequence, or its value in an aggregation, cut to 1,024 characters. A flood of large events can't fill the memory of the engine with their full content.
+**Small events.** The engine doesn't keep whole events. It keeps the time and the ID of each one, plus its marks: the numbers of the steps it can stand for in a sequence, or a hash of its value in an aggregation. A group is known by a hash of its value for the same reason. That way a `KeptEvent` has the same size whatever a source sends, and a flood of large events can't fill the memory of the engine with their content. The conditions of a rule are kept once, although the engine loads them again every 30 seconds.
 
-**A running tally.** Each `Window` counts how many of its events carry each mark and updates the count when an event comes in or drops out. That's how a rule knows that it can't fire yet without looking at the events again.
+**No events that stay behind.** To keep nothing of an event is not enough, it has to go as well. MongoEngine gives a document a helper for every field with `choices`, such as `get_severity_display()`, and the helper holds the document. Python frees an object at once when nobody holds it, but not such a circle. That waits for the garbage collector, which counts objects and not bytes. An event with thousands of small fields fits into the 64 KB of a request and takes about a megabyte in memory, so a single sender could get the engine killed within half an hour, and it would forget every attack that was under way. `BaseDocument` in `backend/app/models/Base.py` leaves the helpers out, because nothing uses them.
 
-**Forgetting quiet groups.** Every address that ever sent a matching event gets a window. `CorrelationState.forget_quiet_groups()` runs once a minute. It drops a window when no event arrived in it for `window_seconds`, and a cooldown when it's over and its window is gone too.
+**A running tally.** Each `Group` counts how many of its events carry each mark and updates the count when an event comes in or drops out. That's how a rule knows that it can't fire yet without looking at the events again. A group gets its tally once it has as many events as its rule needs. Before that the answer is clear without one, and most groups never get any further. When half of the events it has covered are gone, the tally goes too and is counted anew the next time, because a dict in Python doesn't get smaller when its keys are deleted.
+
+**One place for each event.** Every address that ever sent a matching event is a group, and nothing says when a group is over: its next event may only be late. So `CorrelationState` counts what it keeps in all groups together. An event takes one place, even if many windows contain it, and so does an attack that was reported. When there are more than `CORRELATION_MAX_EVENTS` (200,000), those events go first around which nothing has happened for the longest time. The most expensive way to fill all places is one event per group, because each group brings some overhead along. Filled like that, with every place taken over again and again by new addresses, the engine needed about 255 MB in total. Compose gives it 512 MB.
 
 **Approximate stream trimming.** `XADD` with `approximate = True` lets Redis trim the stream when it's cheap to do so. The stream can hold slightly more than 10,000 entries, but no write has to wait for an exact cut.
 
@@ -679,13 +692,13 @@ Trade-off: the engine has to trust the timestamps of its sources. `normalize()` 
 
 The token proves who the user is, so there's no session table to maintain. The frontend stores it with Zustand (persisted to localStorage via the `persist` middleware in `frontend/src/core/stores/auth.store.ts`).
 
-The `endpoint()` decorator still loads the account from MongoDB on every request. That costs one query, and it means that deactivating a user or changing their role takes effect at once.
+The `endpoint()` decorator still loads the account from MongoDB on every request. That costs one query, and it means that deactivating a user or changing their role takes effect at once. The page needs a moment longer to show it. `useCurrentUser` loads the account when the app opens, when somebody comes back to its tab, and after the server has refused something with a 403, and then the menu fits the new role.
 
 Trade-off: a single token can't be revoked. If one is stolen, it works until it expires or the whole account is deactivated, and changing the password doesn't end sessions that already exist.
 
 ### Pydantic for Request Validation
 
-Every endpoint that takes a body or query parameters validates them through a Pydantic schema via the `@S` decorator. This catches bad data at the boundary, before it reaches controller logic, and the answer names each wrong field. The rule schemas are particularly interesting: `RuleCreateRequest` uses a `@model_validator` that validates the conditions according to the `rule_type`.
+Every endpoint that takes a body or query parameters validates them through a Pydantic schema via the `@S` decorator. This catches bad data at the boundary, before it reaches controller logic, and the answer names each wrong field. A field nobody knows is wrong too: without that, `{"enabeld": false}` would change nothing and still look like a success. Only the ingest endpoint accepts unknown fields, because they are part of the event. The rule schemas are particularly interesting: `RuleCreateRequest` uses a `@model_validator` that validates the conditions according to the `rule_type`.
 
 Trade-off: Pydantic adds a layer of indirection. The valid shape of a request is defined in `schemas/`, away from the route that uses it.
 
@@ -701,35 +714,50 @@ AppError (500)
 ├── ValidationError (422, includes field-level details)
 ├── AuthenticationError (401)
 ├── ForbiddenError (403)
-└── ConflictError (409)
+├── ConflictError (409)
+├── UnavailableError (503, a database can't be reached)
+└── TooSlowError (504, a database doesn't answer in time)
 ```
 
-All custom errors extend `AppError`, which carries a `status_code` and `message`. `register_error_handlers()` attaches one handler for all of them, so every error has the same shape: `{"error": "ErrorClassName", "message": "..."}`, plus `details` for validation errors. A second handler does the same for the errors Flask raises itself, such as 404 for an unknown path or 413 for a request that is too large.
+All custom errors extend `AppError`, which carries a `status_code` and `message`. `register_error_handlers()` attaches one handler for all of them, so every error has the same shape: `{"error": "ErrorClassName", "message": "..."}`, plus `details` for validation errors. A second handler does the same for the errors Flask and `@S` raise as HTTP errors, such as 404 for an unknown path, 413 for a request that is too large, 415 for a body without `Content-Type: application/json`, or 400 for one that isn't valid JSON.
 
-The `endpoint()` decorator adds a catch-all for unexpected exceptions. It logs the traceback via structlog and returns a generic 500. This prevents stack traces from leaking to the client.
+The `endpoint()` decorator adds a catch-all for unexpected exceptions. It logs the traceback via structlog and returns a generic 500. This prevents stack traces from leaking to the client. If MongoDB is the reason, the answer is a 503 or a 504, and the log gets a `database_unavailable` line.
 
-The engine has its own strategy. A rule that can't be evaluated is logged and left out until the rules are loaded again, so it never stops the others. Any other failure, like a lost database connection, stops the current batch. The engine waits a second and then starts over with the events it hasn't acknowledged. After that it publishes the events that were stored while Redis was away.
+The engine has its own strategy, and it depends on whether trying again can help. A rule that can't be evaluated, or whose alert can't be stored because something is wrong with it, fails the same way every time. It's logged (`rule_failed`) and left out until the rules are loaded again, so it never stops the others. A lost database connection passes, so it stops the current batch. The engine waits a second and then starts over with the events it hasn't acknowledged. After that it publishes the events that were stored while Redis was away.
+
+An outage can last for hours, and the engine tries again every second. A traceback for each attempt would bury everything else in the log. So an outage is two lines: `correlation_interrupted` with the reason when it begins, and `correlation_resumed` when it's over. If MongoDB isn't there yet when the engine starts, it waits and writes the same two lines. The scenario watcher does the same with `scenarios_interrupted` and `scenarios_resumed`, and every process that publishes events or alerts with `publishing_interrupted` and `publishing_resumed`. The class behind that is `Outage` in `backend/app/core/logs.py`. A traceback is left for what nobody expected.
 
 ### Databases That Don't Answer
 
-A server that was stopped usually refuses a connection at once. One that hangs says nothing, and without a limit every request would hang with it. So every wait has an end:
+A database can be away in three ways. It refuses connections, which is noticed at once. It hangs and says nothing. Or nobody knows its address any more. That's what happens to a container that was stopped: Docker removes its name, passes the question on to the name server of your network, and that one may take many seconds to say that it has never heard of `redis`. Without a limit, every request would wait along. So every wait has an end:
 
 ```
-Redis     accept a connection         3 seconds   DATABASE_TIMEOUT_SECONDS
-          answer a command            3 seconds   DATABASE_TIMEOUT_SECONDS
+Redis     all commands of a request   3 seconds   DATABASE_TIMEOUT_SECONDS
+          one command elsewhere       3 seconds   DATABASE_TIMEOUT_SECONDS
           new messages in a stream    2 seconds   STREAM_BLOCK_MS, SSE_BLOCK_MS
-MongoDB   be found                    3 seconds   DATABASE_TIMEOUT_SECONDS
-          finish an operation        25 seconds   MONGO_QUERY_SECONDS
-          answer the health check     3 seconds   DATABASE_TIMEOUT_SECONDS
+          look for it again     every 2 seconds   REDIS_RETRY_SECONDS
+MongoDB   finish an operation         3 seconds   DATABASE_TIMEOUT_SECONDS
+          all queries of a request   20 seconds   MONGO_QUERY_SECONDS
+          create the indexes         10 minutes   MONGO_INDEX_SECONDS
 ```
 
-MongoDB gets more time for its work, because a query over millions of events may really need it. It's still less than the 30 seconds nginx waits for the backend (`proxy_read_timeout`), so the backend gets to answer before nginx sends an error page of its own. The limits for Redis come from `redis_options()` in `backend/app/extensions.py`, for the main client as well as for the rate limiter, which has a connection of its own.
+Every operation on MongoDB has three seconds, and finding the server is part of it. That's too short for a query over millions of events, so `endpoint()` gives the queries of a request 20 seconds together. It does that after it has loaded the account of the user. By then MongoDB has just answered, so a server that is gone or hangs is noticed after three seconds on every request.
 
-While Redis hangs, an event is still accepted, but it takes six seconds: the rate limiter waits for three, gives up, and lets the request pass, and publishing waits for another three. While MongoDB hangs, the backend answers with a 500 after 25 seconds. Both work again as soon as the database does, without a restart.
+Redis is different, because the app gets along without it, and because one request talks to it several times: the rate limiter counts it, the event is published, and the limiter asks again for the headers of the answer. If each of these had three seconds, a request would soon take longer than anybody waits for it. It wouldn't even take a dead Redis. One that needs two seconds for every answer keeps each limit, and still costs a request with eight commands 16 seconds. So all commands of a request share the three seconds, and finding the server is part of them.
+
+Each process also remembers whether Redis was there a moment ago (`redis_watch` in `backend/app/extensions.py`). The first command without an answer in time marks it as away, and from then on every other one is refused at once: the limiter counts in memory, events are marked as waiting, new streams get a 503, and `/health` says `"redis": false`. In the background, a thread looks for Redis every two seconds. When it's fast enough for a request again, everybody uses it again.
+
+The limits build on each other, so that the answer comes from whoever knows the most about the problem. In the worst case, a request waits 3 seconds for Redis, 3 for the account, and 20 for its queries, which is 26 seconds. nginx waits 30 for the backend (`proxy_read_timeout`), and the browser waits 35 for nginx (`REQUEST_TIMEOUT` in `frontend/src/config.ts`).
+
+So a missing Redis costs three seconds once, for the requests that are under way at that moment. While MongoDB is away, every request that needs it gets a 503 or a 504 after three seconds. PyMongo looks for its servers in the background too, so requests don't have to wait for a slow name server. The one exception is a request whose connection breaks at the very moment MongoDB goes away. It may look for the server itself, and PyMongo has no limit for that. Both databases are used again as soon as they answer, without a restart.
 
 ### Frontend Error Handling
 
-The frontend mirrors this with `ApiError` in `frontend/src/core/lib/errors.ts`. The Axios response interceptor turns HTTP errors into `ApiError` instances with a code like `AUTHENTICATION_ERROR` or `VALIDATION_ERROR` and the message the server wrote. A 401 on a request that carried a token means the session is over, so the interceptor signs the user out. The query cache shows a toast when a background refresh fails.
+The frontend mirrors this with `ApiError` in `frontend/src/core/lib/errors.ts`. The Axios response interceptor turns HTTP errors into `ApiError` instances with a code like `AUTHENTICATION_ERROR` or `VALIDATION_ERROR` and the message the server wrote. A 401 on a request that carried a token means the session is over, so the interceptor signs the user out. After a 403 it has the account loaded again, because the role may have changed.
+
+A failed query is tried once more, unless the second answer would be the same or the first one already took too long. What happens then depends on what the page has. With older data on the screen, a toast says that the refresh failed. Without any, the page shows `Failure` from `frontend/src/core/app/page-state.tsx`: what is missing, the reason the server gave, and a button to try again. It never shows a zero for a number it doesn't know.
+
+A page that breaks, because of a bug or because its file didn't arrive, is replaced by `PageError` from the same file. The router puts it into the shell, so the menu and every other page keep working.
 
 ## Extensibility
 
@@ -759,35 +787,41 @@ def _normalize_dns(raw: dict[str, Any]) -> dict[str, Any]:
 
 1. Add the type to the `RuleType` enum in `backend/app/models/CorrelationRule.py`
 2. Add a Pydantic schema for its conditions in `backend/app/schemas/rule.py` and register it in `CONDITION_SCHEMAS`
-3. Write two functions in `backend/app/engine/correlation.py`. The first gets the conditions and the fields of an event and returns its marks, which are what the window should remember about it, or `None` if the rule doesn't care about the event. The second gets the conditions, the window, and the entry that was just added, and returns the matched entries, or `None`. These are the two for aggregations:
+3. Write two functions in `backend/app/engine/correlation.py`. The first gets the conditions and the fields of an event and returns its marks, which are what the group should remember about it, or `None` if the rule doesn't care about the event. The second gets the conditions, the group with the new event in it, and the places in `group.events` at which a window around that event can end. It returns the matched events, or `None`. These are the two for thresholds:
 
 ```python
-def _mark_value(
+def _mark_match(
     conditions: Conditions,
     fields: dict[str,
                  Any],
 ) -> tuple[Mark,
            ...] | None:
     ...
-    if not _matches(fields, conditions["event_filter"]):
-        return None
-    value = _as_text(fields.get(conditions["aggregation_field"]))
-    return () if value is None else (value,
-                                     )
+    return () if _matches(fields, conditions["event_filter"]) else None
 ...
-def _distinct_met(
+def _threshold_met(
     conditions: Conditions,
-    window: Window,
-    _latest: WindowEntry,
-) -> list[WindowEntry] | None:
+    group: Group,
+    ends: range,
+) -> list[KeptEvent] | None:
     ...
-    return window.entries if len(window.tally) >= conditions["threshold"] else None
+    needed = conditions["threshold"]
+    for end in reversed(ends):
+        first = end + 1 - needed
+        if first < 0:
+            return None
+        took = group.events[end].timestamp - group.events[first].timestamp
+        if took <= group.terms.window_seconds:
+            return group.window_to(end)
+    return None
 ```
 
 4. Register the pair as a `RuleLogic` in the `LOGIC` dict
 5. Add the type to `RuleType` in `frontend/src/api/types/common.types.ts`, and the option and a template to the form in `frontend/src/routes/rules/index.tsx`
 
-The marks are all that a window knows about an event besides its time and ID, so whatever the second function needs has to be in them. If it can work with `window.tally`, which says how many events carry each mark, it stays fast however full the window is.
+Usually `ends` is only the place of the new event. When an event arrives late, the events that happened after it can complete a window too. Begin with the last one, so that the alert tells how far the attack has got.
+
+The marks are all that a group knows about an event besides its time and ID, so whatever the second function needs has to be in them. A mark is a number, so that its size doesn't depend on what a source sends. For a text, take its hash. `group.tally_for()` says how many events carry each mark. If your function asks it first and only then looks at the events, it stays fast however many the group has.
 
 The rule test works for the new type without further changes, because it uses the same `evaluate_rule()`.
 
@@ -801,13 +835,15 @@ The rule test works for the new type without further changes, because it uses th
 
 ## Limitations
 
-**One engine.** The web workers can be scaled, the engine can't. Its windows live in memory, so a second one would only see part of the events. Fixing this would require splitting the events so that everything belonging to one group reaches the same engine.
+**One engine.** The web workers can be scaled, the engine can't. What it remembers lives in memory, so a second one would only see part of the events. Fixing this would require splitting the events so that everything belonging to one group reaches the same engine.
 
-**Windows start empty after a restart.** The engine gets back the events it hadn't acknowledged, but not the windows it had built up. A brute force attack that stood at nine attempts needs ten new ones. The same goes for a single rule when its conditions change.
+**Windows start empty after a restart.** The engine gets back the events it hadn't acknowledged, but not those it had already counted. A brute force attack that stood at nine attempts needs ten new ones. The same goes for a single rule when its conditions change.
 
 **The stream is a short buffer.** If the engine is down while more than about 10,000 events arrive, Redis drops the oldest before the engine has read them. They're still in MongoDB, and a rule test covers them, but they won't raise an alert.
 
-**Late events have limits.** An event that is older than the window of its group isn't counted once the group has newer events. That can happen when a log source was offline for hours. It can also happen after a long outage of Redis, because the engine publishes at most 1,000 waiting events per minute and new events don't wait for them. A rule test finds those events, because it replays everything in order. Late events from before an alert are ignored as well for as long as its window exists, so none of them can raise the same alert again.
+**Late events have limits.** For every time that sources are reporting about, the engine keeps the events of the last two windows. That covers a log source that is always a window behind the others, one that was offline for hours or days, several of them at once, and a long outage of Redis, after which the engine publishes at most 1,000 waiting events per minute while new events don't wait for them. But a late event can only count together with what is still there. Say one source reports the first five attempts of an attack on time, and the address goes on being busy, so that newer events push them out. When a second source delivers the other five an hour later, neither half reaches ten. Something similar can happen when two sources catch up at almost the same place in time. The engine can't tell them apart, and what the slower one has reported so far may go while the faster one moves on. A rule test finds these attacks, because it replays everything in order.
+
+**The memory of the engine is shared.** Once it keeps 200,000 events, new ones push out those that were quiet the longest. Whoever takes that many places can hide a slow attack behind them. The rate limit of the ingest endpoint makes that harder: it takes a crowd of machines, or one that prepares for hours. A real SIEM would also know which senders to trust, and give each of them only a share of the memory.
 
 **No event deduplication at the door.** If a log source sends the same event twice, for example after a network timeout, it's stored twice with two IDs and counts twice. A production system would let the source provide an ID or hash the raw event.
 
@@ -822,6 +858,7 @@ Backend core:
 - `backend/app/core/auth.py` - JWT and password operations
 - `backend/app/core/streaming.py` - Redis Streams and SSE
 - `backend/app/core/decorators/` - endpoint, S, R decorator stack
+- `backend/app/schemas/common.py` - What every request body has to pass
 - `backend/app/engine/pipeline.py` - The path every event takes
 - `backend/app/engine/normalizer.py` - Log normalization registry
 - `backend/app/engine/severity.py` - Severity classification
@@ -832,6 +869,8 @@ Backend core:
 
 Frontend core:
 - `frontend/src/config.ts` - API endpoints, query keys, routes
+- `frontend/src/core/app/router.tsx` - Pages, route guards, and what replaces a broken page
+- `frontend/src/core/app/page-state.tsx` - What a page shows without data
 - `frontend/src/core/lib/api.ts` - Axios client with interceptors
 - `frontend/src/core/lib/sse.ts` - Reads event streams with fetch
 - `frontend/src/core/stores/auth.store.ts` - Auth state with persistence

@@ -9,12 +9,14 @@ fake_network.py and checks what a person or a script sees: stdout, stderr,
 the exit code, and the files that batch writes.
 
 Tests:
-  TestJsonOutput - every --json command prints JSON that parses and nothing else
+  TestJsonOutput - every --json command prints complete JSON that parses, in color on a terminal
   TestExitCodes - failed lookups are shown and end with exit code 1
-  TestRecordTypeOption - unknown record types are skipped or rejected
+  TestTarget - a pasted name or address loses its white space, and an empty one is rejected
+  TestRecordTypeOption - unknown record types are skipped or rejected, and each counts once
   TestServerOption - only an IP address is accepted as a server
   TestBatch - columns, narrow terminals, failed cells, --output, and the JSON array
   TestBatchFiles - lists that cannot be read and results that cannot be written
+  TestShownValues - version, headings, tables, TTLs, times, dates, and the first name servers
   TestLongValues - tables wrap a value that does not fit and never cut it off
   TestRecipes - every shortcut in the justfile runs a command that exists
   TestTraceView - zone labels, failed hops, and the final line of a trace
@@ -23,8 +25,10 @@ Tests:
 
 Connects to:
   cli.py - app is run through the run fixture in conftest.py
-  output.py - print_json and all table output exercised here
+  output.py - both consoles, print_json, and all table output exercised here
   resolver.py - imports the result classes to print them with hostile text
+  whois_reader.py - READING_TIME is set low for a reply that takes far longer to read
+  __init__.py - imports __version__ for the test of --version
 """
 
 import json
@@ -36,6 +40,7 @@ import sys
 import time
 from collections.abc import Callable
 from io import StringIO
+from itertools import count
 from pathlib import Path
 
 import dns.message
@@ -45,11 +50,16 @@ import dns.reversename
 import pytest
 from typer.testing import Result
 
+from dnslookup import __version__, output, whois_reader
 from dnslookup.output import (
+    PlainConsole,
     console,
+    error_console,
+    plain,
     print_batch_results,
     print_json,
     print_results_table,
+    print_summary,
     print_trace_result,
 )
 from dnslookup.resolver import (
@@ -61,8 +71,11 @@ from dnslookup.resolver import (
     TraceResult,
 )
 from tests.fake_network import (
+    SLOW_REPLY,
     SYSTEM_RESOLVER,
+    WHOIS_REGISTRY,
     FakeNetwork,
+    Replies,
     Server,
     answers,
     delegates,
@@ -73,15 +86,23 @@ from tests.fake_network import (
 Run = Callable[..., Result]
 DomainFile = Callable[..., str]
 Just = Callable[..., list[str]]
+Show = Callable[[str], str]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-COLOR_TERMINAL = {"FORCE_COLOR": "1", "TERM": "xterm-256color"}
+COLOR_TERMINAL = {"FORCE_COLOR": "1", "NO_COLOR": "", "TERM": "xterm-256color"}
 
 ROOT = "198.41.0.4"
 REGISTRY = "192.0.2.1"
 NS1 = "192.0.2.11"
 NS2 = "192.0.2.12"
+
+TARGETS = {
+    "query": "example.com",
+    "trace": "www.shop.test",
+    "reverse": "203.0.113.11",
+    "whois": "https://example.com/about",
+}
 
 LONG_TXT = (
     "v=spf1 include:_spf.example.com include:mail.example.net include:relay.example.org "
@@ -90,6 +111,9 @@ LONG_TXT = (
 LONG_NAME = f"host-{'a' * 50}.pool-{'b' * 50}.customers.example.net"
 LONG_ADDRESS = "2001:db8:1111:2222:3333:4444:5555:6666"
 LONG_KEY = f"v=DKIM1;k=rsa;p={'MIIBIjANBgkqhkiG9w0B' * 11}"
+LONG_WORD = "a" * 60_000
+LONG_NUMBER = f"{'1' * 60_000}a"
+SOA_DATA = "300 IN SOA ns1.shop.test. admin.shop.test. 1 7200 3600 1209600 300"
 MARKUP = "[/] [hidden] [bold]x[/bold] :b: 2001:db8:1:b::10"
 ASCII_CONTROLS = "\x1b]0;owned\x07\x1b[2J\x1b[31m"
 CONTROLS = f"{ASCII_CONTROLS}\x9b2J\u202eknaB"
@@ -146,6 +170,13 @@ def table_column(text: str, index: int) -> str:
     return "".join(row[index] for row in table_cells(text)[1 :])
 
 
+def zone_labels(text: str) -> list[str]:
+    """
+    Take the first level out of a rendered trace, which has one branch per zone
+    """
+    return re.findall(r"^[├└]── (.+)", text, re.MULTILINE)
+
+
 @pytest.fixture(autouse = True)
 def servers(network: FakeNetwork, whois_replies: dict[str, str]) -> None:
     """
@@ -189,6 +220,33 @@ class TestJsonOutput:
     """
     Tests for the --json flag
     """
+    @pytest.fixture
+    def on_terminal(self, monkeypatch: pytest.MonkeyPatch) -> Show:
+        """
+        Prints JSON on a stand-in for a color terminal and returns what arrives there
+        """
+        class Terminal(StringIO):
+            """
+            Text buffer that claims to be a terminal
+            """
+            def isatty(self) -> bool:
+                return True
+
+        def show(payload: str) -> str:
+            """
+            Print to a terminal that nothing else is written to
+            """
+            terminal = Terminal()
+            monkeypatch.setattr(sys, "stdout", terminal)
+            monkeypatch.setattr(output, "console", PlainConsole())
+            print_json(payload)
+            return terminal.getvalue()
+
+        for variable, value in COLOR_TERMINAL.items():
+            monkeypatch.setenv(variable, value)
+
+        return show
+
     def test_query(self, run: Run) -> None:
         """
         A TXT value wider than the terminal survives unchanged
@@ -230,6 +288,68 @@ class TestJsonOutput:
             "(https://www.icann.org/epp#clientTransferProhibited)"
         )
 
+    def test_query_has_every_field(self, run: Run, network: FakeNetwork) -> None:
+        """
+        A script finds each fact under its own name, also one that the table leaves out
+        """
+        network.servers["192.0.2.99"] = answers(RECORDS)
+        options = ["--type", "MX", "--server", "192.0.2.99", "--json"]
+        data = json.loads(run("query", "example.com", *options).stdout)
+        assert data.pop("query_time_ms") >= 0
+        assert data.pop("records") == [
+            {
+                "type": "MX",
+                "value": "mx1.example.com",
+                "ttl": 300,
+                "priority": 10
+            },
+            {
+                "type": "MX",
+                "value": "mx2.example.com",
+                "ttl": 300,
+                "priority": 20
+            },
+        ]
+        assert data == {
+            "domain": "example.com",
+            "errors": [],
+            "nameserver": "192.0.2.99"
+        }
+
+    def test_trace_has_every_field(self, run: Run) -> None:
+        """
+        A script can follow the whole path, and only the last server has the answer
+        """
+        data = json.loads(run("trace", "www.shop.test", "--json").stdout)
+        assert data.pop("hops") == [
+            {
+                "zone": ".",
+                "server": "a.root-servers.net",
+                "server_ip": ROOT,
+                "response": "Referred to test servers",
+                "is_authoritative": False,
+            },
+            {
+                "zone": "test",
+                "server": "ns.nic.test",
+                "server_ip": REGISTRY,
+                "response": "Referred to shop.test servers",
+                "is_authoritative": False,
+            },
+            {
+                "zone": "shop.test",
+                "server": "ns1.shop.test",
+                "server_ip": NS1,
+                "response": "A: 203.0.113.50",
+                "is_authoritative": True,
+            },
+        ]
+        assert data == {
+            "domain": "www.shop.test",
+            "final_answer": "203.0.113.50",
+            "error": None
+        }
+
     def test_warning_goes_to_stderr(self, run: Run) -> None:
         """
         A skipped record type is mentioned without touching the JSON
@@ -258,25 +378,46 @@ class TestJsonOutput:
         )
         assert result.stdout == "[]\n"
 
-    def test_terminal_gets_unwrapped_json(
-        self,
-        monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_terminal_gets_json_in_color(self, on_terminal: Show) -> None:
+        """
+        A text, a number, and a bracket can be told apart at a glance
+        """
+        assert on_terminal('{"ttl": 300}') == (
+            "\x1b[1m{\x1b[0m"
+            '\x1b[32m"ttl"\x1b[0m: '
+            "\x1b[1;36m300\x1b[0m"
+            "\x1b[1m}\x1b[0m\n"
+        )
+
+    def test_text_in_json_has_one_color(self, on_terminal: Show) -> None:
+        """
+        A quote, a bracket, or a number in a value does not end the text it is in
+        """
+        value = json.dumps(f'"{MARKUP}" {{300}} \\')
+        assert f"\x1b[32m{value}\x1b[0m" in on_terminal(f'{{"value": {value}}}')
+
+    def test_terminal_gets_unwrapped_json(self, on_terminal: Show) -> None:
         """
         On a terminal only color codes may be added to the text
         """
-        class Terminal(StringIO):
-            """
-            Text buffer that claims to be a terminal
-            """
-            def isatty(self) -> bool:
-                return True
-
-        terminal = Terminal()
-        monkeypatch.setattr(sys, "stdout", terminal)
         payload = json.dumps({"value": f"{LONG_TXT} {MARKUP}"}, indent = 2)
-        print_json(payload)
-        assert re.sub(r"\x1b\[[\d;]*m", "", terminal.getvalue()) == f"{payload}\n"
+        shown = on_terminal(payload)
+        assert re.sub(r"\x1b\[[\d;]*m", "", shown) == f"{payload}\n"
+
+    @pytest.mark.parametrize("word", [LONG_WORD, LONG_NUMBER])
+    def test_word_that_ends_in_a_backslash_is_colored_at_once(
+        self,
+        on_terminal: Show,
+        word: str
+    ) -> None:
+        """
+        In JSON such a text ends in two backslashes and a quote, which looks like a text that goes on
+        """
+        payload = json.dumps({"domain": f"{word}\\"})
+        start = time.process_time()
+        shown = on_terminal(payload)
+        assert time.process_time() - start < 5
+        assert word in shown
 
 
 class TestExitCodes:
@@ -296,6 +437,7 @@ class TestExitCodes:
         result = run("query", "example.com", "--type", "CNAME")
         assert result.exit_code == 0
         assert "No records found for example.com" in result.stdout
+        assert re.search(r"No records found \(\d+ms\)", result.stdout)
 
     @pytest.mark.parametrize(
         ("server",
@@ -350,12 +492,30 @@ class TestExitCodes:
 
     def test_failed_whois(self, run: Run, whois_replies: dict[str, str]) -> None:
         """
-        A domain without WHOIS data exits with 1
+        A domain without WHOIS data exits with 1, and no empty table follows the reason
         """
         whois_replies["missing.com"] = 'No match for "MISSING.COM".'
         result = run("whois", "missing.com")
         assert result.exit_code == 1
         assert "No match for" in result.stdout
+        assert table_cells(result.stdout) == []
+
+    def test_whois_reply_that_takes_too_long(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        run: Run,
+        whois_replies: Replies
+    ) -> None:
+        """
+        A reply that nobody can read in time is a failed lookup like any other
+        """
+        monkeypatch.setattr(whois_reader, "READING_TIME", 0.5)
+        whois_replies["company.eu"] = SLOW_REPLY
+        result = run("whois", "company.eu", "--json")
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["error"] == (
+            f"{WHOIS_REGISTRY} gave no usable answer: its reply takes too long to read"
+        )
 
     @pytest.mark.parametrize("flags", [[], ["--json"]])
     def test_failed_batch(
@@ -373,6 +533,44 @@ class TestExitCodes:
         assert "203.0.113.10" in result.stdout
         assert "The DNS query name does not exist: missing.example." in result.stdout
         assert "1 of 2 domains had errors" in result.stderr
+
+
+class TestTarget:
+    """
+    Tests for the name or address that every command but batch is given
+    """
+    @pytest.mark.parametrize("space", [" ", "\t", "\r\n", "\N{NO-BREAK SPACE}"])
+    @pytest.mark.parametrize(("command", "target"), TARGETS.items())
+    def test_white_space_around_it_is_dropped(
+        self,
+        run: Run,
+        command: str,
+        target: str,
+        space: str
+    ) -> None:
+        """
+        A target that was copied from a web page or a file is found all the same
+        """
+        result = run(command, f"{space}{target}{space}", "--json")
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["domain"] == target
+
+    @pytest.mark.parametrize("target", ["", " \N{NO-BREAK SPACE}\n"])
+    @pytest.mark.parametrize("command", TARGETS)
+    def test_empty_one_is_rejected(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        command: str,
+        target: str
+    ) -> None:
+        """
+        A script with an empty variable gets an error and not the records of the root
+        """
+        result = run(command, target)
+        assert result.exit_code == 2
+        assert "it is empty" in result.stderr
+        assert network.queries == []
 
 
 class TestRecordTypeOption:
@@ -415,6 +613,52 @@ class TestRecordTypeOption:
         assert {record["type"]
                 for record in json.loads(result.stdout)["records"]} == {"MX"}
         assert len(network.queries) == 1
+
+    def test_type_that_is_named_twice_counts_once(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        Neither the servers nor the reader of the output get to see the repetition
+        """
+        result = run("query", "example.com", "--type", "MX,srv,mx, MX,SRV")
+        assert len(network.queries) == 1
+        assert "Found 2 record(s)" in result.stdout
+        assert result.stderr.count("Unknown record type 'SRV'") == 1
+
+    @pytest.mark.parametrize("space", [" ", "\N{NO-BREAK SPACE}"])
+    @pytest.mark.parametrize(
+        ("command",
+         "record_type",
+         "asked"),
+        [
+            ("query",
+             "MX",
+             ["MX"]),
+            ("query",
+             "ALL",
+             ALL_RECORD_TYPES),
+            ("trace",
+             "TXT",
+             ["TXT"]),
+        ],
+    )
+    def test_white_space_around_it_is_dropped(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        command: str,
+        record_type: str,
+        asked: list[str],
+        space: str
+    ) -> None:
+        """
+        A type that was copied from a table is the one in the table
+        """
+        run(command, "shop.test", "--type", f"{space}{record_type}{space}")
+        types = [query.message.question[0].rdtype for query in network.queries]
+        assert {dns.rdatatype.to_text(rdtype) for rdtype in types} == set(asked)
 
     @pytest.mark.parametrize("record_type", ["NOPE", "A,MX", "TYPE99999"])
     def test_type_that_dns_does_not_have_is_rejected_by_trace(
@@ -477,6 +721,7 @@ class TestServerOption:
         assert f"'{server}' is not an IP address" in message
         assert network.queries == []
 
+    @pytest.mark.parametrize("space", ["", " ", "\N{NO-BREAK SPACE}"])
     @pytest.mark.parametrize("server", ["192.0.2.99", "2001:db8::53"])
     @pytest.mark.parametrize("command", ["query", "reverse", "batch"])
     def test_ip_address_is_asked(
@@ -485,10 +730,11 @@ class TestServerOption:
         network: FakeNetwork,
         domain_file: DomainFile,
         command: str,
-        server: str
+        server: str,
+        space: str
     ) -> None:
         """
-        Both kinds of address work, and no other server is asked
+        Both kinds of address work, with or without white space, and no other server is asked
         """
         network.servers[server] = answers(RECORDS)
         target = {
@@ -496,7 +742,8 @@ class TestServerOption:
             "reverse": "203.0.113.11",
             "batch": domain_file("example.com"),
         }[command]
-        assert run(command, target, "--server", server).exit_code == 0
+        result = run(command, target, "--server", f"{space}{server}{space}")
+        assert result.exit_code == 0
         assert {query.server for query in network.queries} == {server}
 
 
@@ -628,20 +875,25 @@ class TestBatch:
         capsys: pytest.CaptureFixture[str]
     ) -> None:
         """
-        The longest address and the time of a dead server leave the domain in one piece
+        The longest address and lookups that ran out of time leave the domain in one piece
         """
         monkeypatch.setattr(console, "size", (80, 25))
+        others = [other for other in ALL_RECORD_TYPES if other != RecordType.A]
         result = DNSResult(
             domain = "example.com",
             records = [DNSRecord(RecordType.A,
                                  "192.168.100.200",
                                  300)],
             query_time_ms = 10002,
+            failed_types = others,
         )
         print_batch_results([result], ALL_RECORD_TYPES, elapsed_ms = 0)
-        cells = table_cells(capsys.readouterr().out)[1]
-        assert cells[: 2] == ["example.com", "192.168.100.200"]
-        assert cells[-1] == "10002ms"
+        assert table_cells(capsys.readouterr().out)[1] == [
+            "example.com",
+            "192.168.100.200",
+            *["err"] * len(others),
+            "10.0s"
+        ]
 
     @pytest.mark.parametrize("width", [70, 60, 40])
     def test_domain_is_readable_on_a_narrow_terminal(
@@ -709,6 +961,18 @@ class TestBatch:
         assert json.loads(result.stdout) == []
         assert json.loads(target.read_text()) == []
         assert "No domains found" in result.stderr
+        assert run("batch", path).stdout == ""
+
+    def test_usual_types_are_asked_for_by_default(
+        self,
+        run: Run,
+        domain_file: DomainFile
+    ) -> None:
+        """
+        A list without further options shows where the web and mail of each domain are
+        """
+        result = run("batch", domain_file("example.com"))
+        assert table_cells(result.stdout)[0] == ["Domain", "A", "MX", "NS", "Time"]
 
     def test_one_domain_is_still_an_array(
         self,
@@ -743,19 +1007,21 @@ class TestBatch:
 
     def test_footer_shows_the_time_of_the_whole_run(
         self,
+        monkeypatch: pytest.MonkeyPatch,
         run: Run,
         domain_file: DomainFile
     ) -> None:
         """
         Lookups that ran at the same time are not added up
         """
-        path = domain_file(*["example.com"] * 100)
-        start_time = time.perf_counter()
-        result = run("batch", path)
-        elapsed_ms = (time.perf_counter() - start_time) * 1000
-        footer = re.search(r"100 domains, \d+ total records in (\d+)ms", result.stdout)
+        clock = count()
+        monkeypatch.setattr(time, "perf_counter", lambda: next(clock) / 1000)
+        result = run("batch", domain_file(*["example.com"] * 100), "--type", "A")
+        in_each_row = [row[-1] for row in table_cells(result.stdout)[1 :]]
+        added_up = sum(int(shown.removesuffix("ms")) for shown in in_each_row)
+        footer = re.search(r"100 domains, 200 total records in (\d+)ms", result.stdout)
         assert footer
-        assert int(footer[1]) <= elapsed_ms
+        assert 200 < int(footer[1]) < added_up
 
 
 class TestBatchFiles:
@@ -921,6 +1187,28 @@ class TestBatchFiles:
         assert [entry["domain"]
                 for entry in json.loads(target.read_text())] == ["example.com"]
 
+    def test_path_of_the_results_stands_out(self, domain_file: DomainFile) -> None:
+        """
+        Whoever waits for a batch wants to know where its results are
+        """
+        path = domain_file("# none")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dnslookup",
+                "batch",
+                path,
+                "--output",
+                "results.json"
+            ],
+            env = os.environ | COLOR_TERMINAL,
+            capture_output = True,
+            text = True,
+            check = True,
+        )
+        assert "Results saved to \x1b[35mresults.json\x1b[0m" in result.stderr
+
     def test_results_that_cannot_be_saved_are_printed(
         self,
         run: Run,
@@ -950,6 +1238,211 @@ class TestBatchFiles:
                 for entry in json.loads(result.stdout)] == ["example.com"]
 
 
+class TestShownValues:
+    """
+    Tests for values that are shown in another form than they arrive in
+    """
+    @pytest.mark.parametrize("option", ["--version", "-v"])
+    def test_version(self, run: Run, option: str) -> None:
+        """
+        The version is all that is printed, and no command is needed for it
+        """
+        result = run(option)
+        assert result.exit_code == 0
+        assert result.stdout == f"dnslookup version {__version__}\n"
+
+    @pytest.mark.parametrize(
+        ("command",
+         "heading"),
+        [
+            ("query",
+             "DNS Lookup: example.com"),
+            ("reverse",
+             "Reverse Lookup: 203.0.113.11"),
+            ("trace",
+             "DNS Trace: www.shop.test"),
+            ("whois",
+             "WHOIS: https://example.com/about"),
+            ("batch",
+             "Batch Lookup: 2 domains"),
+        ],
+    )
+    def test_heading(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        command: str,
+        heading: str
+    ) -> None:
+        """
+        Whoever scrolls back finds out what a table is about
+        """
+        targets = TARGETS | {"batch": domain_file("example.com", "v6.example")}
+        result = run(command, targets[command])
+        assert result.stdout.splitlines()[1].endswith(f" {heading}")
+
+    def test_query_table(self, run: Run, network: FakeNetwork) -> None:
+        """
+        A mail server comes with its priority, and the last line names the server that was asked
+        """
+        network.servers["192.0.2.99"] = answers(RECORDS)
+        result = run("query", "example.com", "--type", "MX", "--server", "192.0.2.99")
+        assert table_cells(result.stdout) == [
+            ["Type",
+             "Value",
+             "TTL"],
+            ["MX",
+             "mx1.example.com (priority: 10)",
+             "5m"],
+            ["MX",
+             "mx2.example.com (priority: 20)",
+             "5m"],
+        ]
+        assert "Nameserver: 192.0.2.99" in result.stdout
+
+    def test_reverse_table(self, run: Run) -> None:
+        """
+        A hostname stands beside the address that leads to it
+        """
+        result = run("reverse", "203.0.113.12")
+        assert table_cells(result.stdout) == [
+            ["IP Address",
+             "Hostname",
+             "TTL"],
+            ["203.0.113.12",
+             "ho[/]st.example",
+             "5m"],
+        ]
+        assert "Found 1 record(s)" in result.stdout
+
+    @pytest.mark.parametrize(
+        ("ttl",
+         "shown"),
+        [
+            (59,
+             "59s"),
+            (60,
+             "1m"),
+            (300,
+             "5m"),
+            (3599,
+             "59m"),
+            (3600,
+             "1h"),
+            (86399,
+             "23h"),
+            (86400,
+             "1d"),
+            (172800,
+             "2d"),
+        ],
+    )
+    def test_ttl(self, run: Run, network: FakeNetwork, ttl: int, shown: str) -> None:
+        """
+        The largest unit that fits is enough to judge how long a record is kept
+        """
+        network.servers[SYSTEM_RESOLVER] = answers(f"v4.example. {ttl} IN A 192.0.2.80")
+        result = run("query", "v4.example", "--type", "A")
+        assert table_cells(result.stdout)[1] == ["A", "192.0.2.80", shown]
+
+    @pytest.mark.parametrize(
+        ("milliseconds",
+         "shown"),
+        [
+            (0.4,
+             "0ms"),
+            (999.4,
+             "999ms"),
+            (999.6,
+             "1.0s"),
+            (10002,
+             "10.0s"),
+            (120001,
+             "120.0s"),
+        ],
+    )
+    def test_time(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        milliseconds: float,
+        shown: str
+    ) -> None:
+        """
+        A lookup that waited for a dead server takes no more room than any other
+        """
+        record = DNSRecord(RecordType.A, "192.0.2.80", 300)
+        result = DNSResult("v4.example", [record], query_time_ms = milliseconds)
+        print_summary(result)
+        assert f"Found 1 record(s) in {shown}\n" in capsys.readouterr().out
+
+        print_batch_results([result], [RecordType.A], elapsed_ms = milliseconds)
+        batch = capsys.readouterr().out
+        assert table_cells(batch)[1][-1] == shown
+        assert f"1 domains, 1 total records in {shown}\n" in batch
+
+    @pytest.mark.parametrize(("servers", "rest"), [(4, []), (5, ["... and 1 more"])])
+    def test_name_servers_of_a_domain(
+        self,
+        run: Run,
+        whois_replies: Replies,
+        servers: int,
+        rest: list[str]
+    ) -> None:
+        """
+        A long list is cut short in the table, which says so, and complete in the JSON
+        """
+        names = [f"ns{i + 1}.example.net" for i in range(servers)]
+        lines = [f"Name Server: {name}" for name in names]
+        whois_replies["example.com"] = "\n".join(["Domain Name: EXAMPLE.COM", *lines])
+        rows = table_cells(run("whois", "example.com").stdout)
+        shown = [value for label, value in rows if label in ("Name Servers", "")]
+        assert shown == [*names[: 4], *rest]
+
+        data = json.loads(run("whois", "example.com", "--json").stdout)
+        assert data["name_servers"] == names
+
+    @pytest.mark.parametrize(
+        ("dates",
+         "in_table",
+         "in_json"),
+        [
+            ([],
+             "-",
+             None),
+            (["20240105"],
+             "20240105",
+             "20240105"),
+            (
+                ["1995-08-14T04:00:00Z",
+                 "2011-12-13T14:15:16Z"],
+                "1995-08-14",
+                "1995-08-14T04:00:00+00:00"
+            ),
+        ],
+        ids = ["missing",
+               "only digits",
+               "several"],
+    )
+    def test_creation_date(
+        self,
+        run: Run,
+        whois_replies: Replies,
+        dates: list[str],
+        in_table: str,
+        in_json: str | None
+    ) -> None:
+        """
+        A reply can have any number of dates, and python-whois leaves plain digits as they are
+        """
+        lines = [f"Creation Date: {date}" for date in dates]
+        whois_replies["example.com"] = "\n".join(["Domain Name: EXAMPLE.COM", *lines])
+        rows = table_cells(run("whois", "example.com").stdout)
+        assert ["Created", in_table] in rows
+
+        data = json.loads(run("whois", "example.com", "--json").stdout)
+        assert data["creation_date"] == in_json
+
+
 class TestLongValues:
     """
     Tests for values that are wider than their column
@@ -977,6 +1470,25 @@ class TestLongValues:
         network.servers[NS1] = replies(answer = f'shop.test. 300 IN TXT "{LONG_KEY}"')
         result = run("trace", "shop.test", "--type", "TXT")
         assert re.sub(r"[\s│]", "", result.stdout).count(LONG_KEY) == 2
+
+    @pytest.mark.parametrize("command", ["batch", "whois"])
+    def test_word_in_a_message(
+        self,
+        run: Run,
+        domain_file: DomainFile,
+        whois_replies: Replies,
+        command: str
+    ) -> None:
+        """
+        An error is shown at once, whatever a list or a server has put into it
+        """
+        whois_replies["missing.com"] = f'No match for "{LONG_WORD}".'
+        target = domain_file(LONG_WORD) if command == "batch" else "missing.com"
+        start = time.process_time()
+        result = run(command, target)
+        assert time.process_time() - start < 5
+        assert result.exit_code == 1
+        assert LONG_WORD in result.stdout.replace("\n", "")
 
     def test_whois_field(self, run: Run, whois_replies: dict[str, str]) -> None:
         """
@@ -1075,15 +1587,90 @@ class TestTraceView:
     """
     Tests for the tree that the trace command prints
     """
-    def test_every_zone_is_labeled(self, run: Run) -> None:
+    def test_every_zone_is_labeled(self, run: Run, network: FakeNetwork) -> None:
         """
         Each level shows its zone name and only the last one is called authoritative
         """
-        result = run("trace", "www.shop.test")
-        assert "[.] Root" in result.stdout
-        assert "[test.] TLD" in result.stdout
-        assert "[shop.test.] Authoritative" in result.stdout
+        network.servers[REGISTRY] = delegates({"co.test.": {"ns.co.test.": NS1}})
+        network.servers[NS1] = delegates({"shop.co.test.": {"ns.shop.co.test.": NS2}})
+        network.servers[NS2] = replies(
+            answer = "www.shop.co.test. 300 IN A 203.0.113.50"
+        )
+        result = run("trace", "www.shop.co.test")
+        assert zone_labels(result.stdout) == [
+            "[.] Root",
+            "[test.] TLD",
+            "[co.test.] Zone",
+            "[shop.co.test.] Authoritative",
+        ]
         assert "Resolution complete: 203.0.113.50" in result.stdout
+
+    @pytest.mark.parametrize(
+        ("last_reply",
+         "label"),
+        [
+            (replies(rcode = dns.rcode.NXDOMAIN),
+             "Authoritative"),
+            (
+                replies(answer = "www.shop.test. 300 IN CNAME edge.cdn.test."),
+                "Authoritative"
+            ),
+            (replies(rcode = dns.rcode.REFUSED),
+             "Zone"),
+            (replies(authority = f". {SOA_DATA}"),
+             "Zone"),
+            (
+                replies(
+                    answer = "www.shop.test. 300 IN A 198.51.100.66",
+                    authoritative = False
+                ),
+                "Zone"
+            ),
+        ],
+        ids = ["denial",
+               "alias",
+               "refusal",
+               "lame",
+               "intercepted answer"],
+    )
+    def test_zone_without_an_answer_is_not_called_authoritative(
+        self,
+        run: Run,
+        network: FakeNetwork,
+        last_reply: Server,
+        label: str
+    ) -> None:
+        """
+        It takes an answer from its own data, and "no such name" is one as well
+        """
+        network.servers[NS1] = network.servers[NS2] = last_reply
+        result = run("trace", "www.shop.test")
+        assert zone_labels(result.stdout)[2] == f"[shop.test.] {label}"
+
+    def test_zone_is_authoritative_if_its_second_server_has_the_answer(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        A dead server says nothing about its zone, so the last one that was asked decides
+        """
+        network.servers[NS2] = network.servers.pop(NS1)
+        result = run("trace", "www.shop.test")
+        assert zone_labels(result.stdout)[-1] == "[shop.test.] Authoritative"
+        assert "Total hops: 4" in result.stdout
+
+    def test_nameserver_without_an_address_is_shown(
+        self,
+        run: Run,
+        network: FakeNetwork
+    ) -> None:
+        """
+        A name that does not resolve is what to repair, so it is not left out
+        """
+        network.servers[REGISTRY] = delegates({"shop.test.": {"ns9.shop.test.": None}})
+        result = run("trace", "www.shop.test")
+        assert "ns9.shop.test (no address)" in result.stdout
 
     def test_failed_trace_still_shows_its_path(
         self,
@@ -1225,6 +1812,15 @@ class TestUntrustedText:
         """
         result = run(command, "no[/]pe", "--json", env = COLOR_TERMINAL)
         assert json.loads(result.stdout)["domain"] == "no[/]pe"
+
+    @pytest.mark.parametrize("shared", [console, error_console])
+    def test_message_beside_a_spinner(self, shared: PlainConsole) -> None:
+        """
+        A console shows any message as it is, and leaves one that has a style alone
+        """
+        styled = plain(MARKUP, "bold")
+        assert str(shared.status(MARKUP).renderable.text) == MARKUP
+        assert shared.status(styled).renderable.text is styled
 
     def test_command_line_messages(self, run: Run, tmp_path: Path) -> None:
         """

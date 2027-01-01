@@ -4,10 +4,11 @@ severity.py
 
 Severity classification for normalized log events
 
-Classifies events by first checking a fixed set of high-signal event
-types, then pattern-matching against pre-compiled regexes across four
-tiers (critical, high, medium, low). Called immediately after
-normalization for every ingested and scenario-generated event.
+Classifies events by matching their text, which includes the event type,
+against pre-compiled regexes across four tiers (critical, high, medium,
+low). A few event types whose name says nothing to a pattern have a
+severity of their own, and the text can only raise it. Called immediately
+after normalization for every ingested and scenario-generated event.
 
 Key exports:
   classify - returns a Severity string for a normalized event dict
@@ -88,42 +89,25 @@ SEVERITY_TIERS = [
      LOW_PATTERNS),
 ]
 
-HIGH_SEVERITY_EVENT_TYPES = frozenset(
-    {
-        "privilege_escalation",
-        "data_exfiltration",
-        "c2_communication",
-        "reverse_shell",
-    }
-)
-
-MEDIUM_SEVERITY_EVENT_TYPES = frozenset(
-    {
-        "login_failure",
-        "port_scan",
-        "firewall_deny",
-        "ids_alert",
-    }
-)
+EVENT_TYPE_SEVERITY = {
+    "c2_communication": Severity.HIGH,
+    "firewall_deny": Severity.MEDIUM,
+    "ids_alert": Severity.MEDIUM,
+}
 
 
 def classify(normalized: dict[str, Any]) -> str:
     """
-    Determine severity from event type and content pattern matching
+    Return the highest severity that the event type or the text stands for
     """
-    event_type = normalized.get("event_type", "")
-
-    if event_type in HIGH_SEVERITY_EVENT_TYPES:
-        return Severity.HIGH
-    if event_type in MEDIUM_SEVERITY_EVENT_TYPES:
-        return Severity.MEDIUM
-
+    by_type = EVENT_TYPE_SEVERITY.get(normalized.get("event_type", ""))
     searchable = _build_searchable_text(normalized)
 
     for severity, patterns in SEVERITY_TIERS:
-        for pattern in patterns:
-            if pattern.search(searchable):
-                return severity
+        if severity == by_type:
+            return severity
+        if any(pattern.search(searchable) for pattern in patterns):
+            return severity
 
     return Severity.INFO
 

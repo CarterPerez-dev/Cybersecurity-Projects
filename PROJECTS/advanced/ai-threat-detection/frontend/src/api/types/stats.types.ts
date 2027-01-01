@@ -2,16 +2,18 @@
 // © AngelaMos | 2026
 // stats.types.ts
 //
-// Zod schemas and types for dashboard statistics
+// Zod schemas and type for dashboard statistics
 //
 // Defines SeverityBreakdownSchema with high/medium/low
 // integer counts, IPStatEntrySchema and PathStatEntrySchema
 // for ranked lists with source_ip or path plus count, and
 // StatsResponseSchema combining time_range,
 // threats_stored, threats_detected, severity_breakdown,
-// top_source_ips, and top_attacked_paths. All types are
-// inferred from their schemas via z.infer. Connects to
-// api/hooks/useStats, pages/dashboard
+// top_source_ips, and top_attacked_paths. threats_detected
+// includes threats that are only counted. Everything else is
+// about stored ones, so low is always 0. StatsResponse is
+// inferred via z.infer. Connects to api/hooks/useStats,
+// pages/dashboard
 // ===================
 
 import { z } from 'zod'
@@ -41,7 +43,4 @@ export const StatsResponseSchema = z.object({
   top_attacked_paths: z.array(PathStatEntrySchema),
 })
 
-export type SeverityBreakdown = z.infer<typeof SeverityBreakdownSchema>
-export type IPStatEntry = z.infer<typeof IPStatEntrySchema>
-export type PathStatEntry = z.infer<typeof PathStatEntrySchema>
 export type StatsResponse = z.infer<typeof StatsResponseSchema>

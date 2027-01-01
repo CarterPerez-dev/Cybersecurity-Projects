@@ -14,7 +14,7 @@
 //   token.ts - has the type of the request and the schema of the answer
 // ===================
 
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { apiPost } from '../client'
 import {
   type CreateTokenInput,
@@ -23,17 +23,10 @@ import {
 } from '../types/token'
 
 const CREATE_TOKEN_PATH = '/tokens'
-const MANAGE_KEY_PREFIX = ['canary', 'manage'] as const
 
 export function useCreateToken() {
-  const queryClient = useQueryClient()
   return useMutation<CreateTokenResponse, Error, CreateTokenInput>({
     mutationFn: (body) =>
       apiPost(CREATE_TOKEN_PATH, body, createTokenResponseSchema),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({
-        queryKey: [...MANAGE_KEY_PREFIX, data.token.manage_id],
-      })
-    },
   })
 }

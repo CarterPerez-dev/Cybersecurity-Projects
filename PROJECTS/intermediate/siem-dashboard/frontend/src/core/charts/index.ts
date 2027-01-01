@@ -2,7 +2,7 @@
 // ©AngelaMos | 2026
 // index.ts
 //
-// Exports the chart theme and color maps under one path, @/core/charts
+// Exports the chart theme and severity colors under one path, @/core/charts
 // ===================
 
-export { chartTheme, SEVERITY_COLORS, STATUS_COLORS } from './theme'
+export { chartTheme, SEVERITY_COLORS } from './theme'

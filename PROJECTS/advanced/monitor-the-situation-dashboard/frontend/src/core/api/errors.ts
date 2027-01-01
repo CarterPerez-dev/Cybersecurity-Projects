@@ -17,7 +17,7 @@
 // Connects to:
 //   api.config.ts - turns every failure into an ApiError
 //   query.config.ts - decides by the code whether to try again
-//   useAlerts.ts, useAuth.ts and two more hooks - call describeFailure()
+//   useAlerts.ts, useAuth.ts and three more hooks - call describeFailure()
 //   index.tsx (settings) - looks for the code NOTIFICATIONS_DISABLED
 // ===================
 

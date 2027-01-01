@@ -137,16 +137,3 @@ func TestEvent_AttachGeoIP_OverwritesPriorValues(t *testing.T) {
 	require.Nil(t, e.GeoASN)
 	require.Nil(t, e.GeoASNOrg)
 }
-
-func TestEvent_AttachGeoIP_AddressableASNPointer(t *testing.T) {
-	t.Parallel()
-	e := &event.Event{}
-	e.AttachGeoIP(geoip.Lookup{ASN: 64512})
-	require.NotNil(t, e.GeoASN)
-	require.Equal(t, 64512, *e.GeoASN)
-
-	*e.GeoASN = 1
-	require.Equal(t, 1, *e.GeoASN,
-		"ASN pointer must be independently mutable, "+
-			"not aliasing the input Lookup")
-}

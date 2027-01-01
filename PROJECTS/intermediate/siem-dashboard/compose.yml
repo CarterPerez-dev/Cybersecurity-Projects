@@ -11,7 +11,6 @@ x-backend: &backend
   environment:
     SECRET_KEY: ${SECRET_KEY:?copy .env.example to .env and fill it in}
     MONGO_URI: mongodb://mongo:27017/${MONGO_DB:-siem}
-    MONGO_DB: ${MONGO_DB:-siem}
     REDIS_URL: redis://:${REDIS_PASSWORD:?copy .env.example to .env and fill it in}@redis:6379/0
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
     DEBUG: "false"
@@ -113,7 +112,12 @@ services:
     container_name: siem-redis
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    command: >-
+      redis-server
+      --appendonly yes
+      --maxmemory 128mb
+      --maxmemory-policy volatile-ttl
+      --requirepass ${REDIS_PASSWORD}
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     networks:

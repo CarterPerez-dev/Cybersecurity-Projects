@@ -24,6 +24,7 @@ Connects to:
 import threading
 import time
 from collections import defaultdict
+from dataclasses import replace
 
 from netanal.constants import CaptureDefaults
 from netanal.models import (
@@ -175,8 +176,7 @@ class StatisticsCollector:
 
     def get_statistics(self) -> CaptureStatistics:
         """
-        Get current capture statistics (thread-safe), in which the endpoints and
-        conversations keep counting
+        Get a snapshot of the statistics that no later packet changes (thread-safe)
         """
         with self._lock:
             return CaptureStatistics(
@@ -186,8 +186,14 @@ class StatisticsCollector:
                 total_bytes = self._total_bytes,
                 protocol_distribution = dict(self._protocol_counts),
                 protocol_bytes = dict(self._protocol_bytes),
-                endpoints = dict(self._endpoints),
-                conversations = dict(self._conversations),
+                endpoints = {
+                    address: replace(endpoint)
+                    for address, endpoint in self._endpoints.items()
+                },
+                conversations = {
+                    pair: replace(conversation)
+                    for pair, conversation in self._conversations.items()
+                },
                 bandwidth_samples = list(self._bandwidth_samples),
             )
 

@@ -18,6 +18,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useCollectorStatus, useRansomwareData } from '@/api/hooks'
+import { useNow } from '@/lib/useNow'
 import { victimKey } from '@/stores/ransomware'
 import { Panel } from './Panel'
 import styles from './RansomwarePanel.module.scss'
@@ -54,7 +55,7 @@ export function RansomwarePanel(): React.ReactElement {
   }, [flashKeys])
 
   const recent = items.slice(0, VICTIM_ROW_LIMIT)
-  const now = Date.now()
+  const now = useNow(MS_PER_MINUTE)
 
   return (
     <Panel

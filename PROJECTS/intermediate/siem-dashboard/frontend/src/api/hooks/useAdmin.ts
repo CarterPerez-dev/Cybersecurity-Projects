@@ -12,7 +12,6 @@
 //
 // Key exports:
 //   useAdminUsers - paginated user list
-//   useAdminUser - single user by ID
 //   useAdminUpdateRole - role change mutation
 //   useAdminDeactivateUser, useAdminActivateUser - status toggle mutations
 //   useAdminDeleteUser - permanent delete mutation
@@ -45,7 +44,6 @@ import { apiClient } from '@/core/lib'
 export const adminQueries = {
   all: () => QUERY_KEYS.ADMIN.ALL,
   users: (page: number, size: number) => QUERY_KEYS.ADMIN.USERS(page, size),
-  userById: (id: string) => QUERY_KEYS.ADMIN.USER_BY_ID(id),
 } as const
 
 export const useAdminUsers = (
@@ -63,21 +61,6 @@ export const useAdminUsers = (
       )
       return response.data
     },
-  })
-}
-
-export const useAdminUser = (
-  userId: string
-): UseQueryResult<UserResponse, Error> => {
-  return useQuery({
-    queryKey: adminQueries.userById(userId),
-    queryFn: async () => {
-      const response = await apiClient.get<UserResponse>(
-        API_ENDPOINTS.ADMIN.USER_BY_ID(userId)
-      )
-      return response.data
-    },
-    enabled: userId.length > 0,
   })
 }
 

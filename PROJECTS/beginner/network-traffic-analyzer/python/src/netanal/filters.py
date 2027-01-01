@@ -14,8 +14,6 @@ contain one is added in parentheses.
 Key exports:
   FilterBuilder - Fluent builder for BPF filter strings with input validation
   BPF_PROTOCOL_MAP - Maps Protocol enum values to their BPF expressions
-  combine_filters() - Joins a list of BPF strings with a logical operator
-  protocol_to_bpf() - Converts a single Protocol to its BPF expression
   validate_bpf_filter() - Checks a filter by compiling it for an interface
 
 Connects to:
@@ -23,6 +21,7 @@ Connects to:
   constants.py - imports PortRange for validation bounds, Ports for DNS, HTTP, and HTTPS filters
   exceptions.py - raises ValidationError for ports, IPs, networks, and protocols that cannot be filtered, CaptureError without libpcap
   capture.py - calls validate_bpf_filter() before it opens the capture socket
+  main.py - builds the filter from --protocol, --port, --host, and --filter
 """
 
 import ipaddress
@@ -237,30 +236,6 @@ class FilterBuilder:
         return self
 
 
-def protocol_to_bpf(proto: Protocol) -> str | None:
-    """
-    Convert Protocol enum to BPF filter expression
-    """
-    return BPF_PROTOCOL_MAP.get(proto)
-
-
-def combine_filters(
-    filters: list[str],
-    operator: Literal["and",
-                      "or"] = "and",
-) -> str | None:
-    """
-    Combine multiple BPF filter strings with logical operator
-    """
-    valid_filters = [f for f in filters if f.strip()]
-    if not valid_filters:
-        return None
-    if len(valid_filters) == 1:
-        return valid_filters[0]
-    wrapped = [f"({f})" for f in valid_filters]
-    return f" {operator} ".join(wrapped)
-
-
 def validate_bpf_filter(filter_str: str, interface: str | None = None) -> bool:
     """
     Check whether a BPF filter compiles for an interface, or for Ethernet without one
@@ -280,7 +255,5 @@ def validate_bpf_filter(filter_str: str, interface: str | None = None) -> bool:
 __all__ = [
     "BPF_PROTOCOL_MAP",
     "FilterBuilder",
-    "combine_filters",
-    "protocol_to_bpf",
     "validate_bpf_filter",
 ]

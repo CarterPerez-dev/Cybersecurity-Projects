@@ -11,9 +11,11 @@ processed before the statistics are returned, and the packets that were lost on
 the way, in the kernel or on a full queue, are counted. GracefulCapture wraps
 CaptureEngine as a context manager that turns SIGINT and SIGTERM into requests to
 stop, so Ctrl+C ends the capture and keeps its results. The next Ctrl+C ends the
-work on the queue as well, and what is left in it counts as lost. Linux hands a
-loopback capture every packet twice. l2socket() skips the copy that leaves, and
-IGNORE_OUTGOING keeps it out of the drop count, which start() reads once to reset it.
+work on the queue as well, and what is left in it counts as lost. Python handles
+signals in the main thread only, so in any other thread the capture leaves them
+alone. Linux hands a loopback capture every packet twice. l2socket() skips the
+copy that leaves, and IGNORE_OUTGOING keeps it out of the drop count, which
+start() reads once to reset it.
 
 Whatever makes a capture impossible is raised as a CaptureError or
 InvalidFilterError when the engine is created or started, not from a thread later.
@@ -114,6 +116,7 @@ class CaptureEngine:
         self._backlog_skipped = False
         self._deadline = math.inf
         self._dropped_packets = 0
+        self._kernel_counts_drops = False
         self._running = False
         self._count_lock = threading.Lock()
 
@@ -182,7 +185,7 @@ class CaptureEngine:
         self._running = True
 
         with self._count_lock:
-            self._read_kernel_drops()
+            self._add_kernel_drops()
             self._dropped_packets = 0
 
         self._stats.reset()
@@ -236,12 +239,13 @@ class CaptureEngine:
         """
         return f"Cannot capture on {self._interface}: {describe(error)}"
 
-    def _read_kernel_drops(self) -> int:
+    def _add_kernel_drops(self) -> None:
         """
-        Get the packets Linux had no room for since the last call, 0 on other systems
+        Add the packets Linux had no room for since the last call, which no other
+        system tells
         """
         if self._socket is None:
-            return 0
+            return
 
         try:
             counters = self._socket.ins.getsockopt(
@@ -250,16 +254,18 @@ class CaptureEngine:
                 struct.calcsize(PacketSocket.STATISTICS_FORMAT),
             )
         except (AttributeError, OSError):
-            return 0
+            self._kernel_counts_drops = False
+            return
         _received, dropped = struct.unpack(PacketSocket.STATISTICS_FORMAT, counters)
-        return int(dropped)
+        self._kernel_counts_drops = True
+        self._dropped_packets += int(dropped)
 
     def _close_socket(self) -> None:
         """
         Close the capture socket after a last look at its drop count
         """
         with self._count_lock:
-            self._dropped_packets += self._read_kernel_drops()
+            self._add_kernel_drops()
             if self._socket is not None:
                 self._socket.close()
                 self._socket = None
@@ -342,13 +348,15 @@ class CaptureEngine:
         return self._running
 
     @property
-    def dropped_packets(self) -> int:
+    def dropped_packets(self) -> int | None:
         """
         Get count of packets lost in the Linux kernel, on a full queue, or in a
-        backlog that was skipped
+        backlog that was skipped, and None instead of a 0 that nobody can vouch for
         """
         with self._count_lock:
-            self._dropped_packets += self._read_kernel_drops()
+            self._add_kernel_drops()
+            if not self._kernel_counts_drops and not self._dropped_packets:
+                return None
             return self._dropped_packets
 
 
@@ -370,8 +378,11 @@ class GracefulCapture:
         Set up signal handlers and start capture
         """
         self._interrupted = False
-        self._original_sigint = signal.signal(signal.SIGINT, self._handle_signal)
-        self._original_sigterm = signal.signal(signal.SIGTERM, self._handle_signal)
+        self._original_sigint = None
+        self._original_sigterm = None
+        if threading.current_thread() is threading.main_thread():
+            self._original_sigint = signal.signal(signal.SIGINT, self._handle_signal)
+            self._original_sigterm = signal.signal(signal.SIGTERM, self._handle_signal)
         try:
             self._engine.start()
         except BaseException:

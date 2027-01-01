@@ -2,102 +2,79 @@
 ©AngelaMos | 2026
 json_test.go
 
-Tests: the JSON document that scripts read
+Tests: the parts of the JSON document that depend on the findings
 
 Tests:
-  TestJSON_Finding - the fields of a finding, but not its timestamp, target
-ID, and column, and of its CIS control only the ID, title, and level
+  TestJSON_BareFinding - what a finding does not have is not in it either
   TestJSON_NothingFound - an empty list, never null
-  TestJSON_Failures - what was not scanned is in the document
+  TestJSON_TotalsCountUnlistedFindings - the limit shortens the list alone,
+and only if there are more
 
 Connects to:
   json.go - under test
-  reporter_test.go - the shared finding
+  reporter_test.go - renderAs, and the comparison of a whole document
 */
 
 package report
 
 import (
 	"encoding/json"
-	"errors"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/CarterPerez-dev/docksec/internal/config"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
-func writeJSON(
-	t *testing.T,
-	findings finding.Collection,
-	failures ...error,
-) (string, jsonReport) {
-	t.Helper()
+func TestJSON_BareFinding(t *testing.T) {
+	out := renderAs(t, "json", Content{
+		Findings: finding.Collection{privilegedWeb()},
+	})
 
-	var out strings.Builder
-	require.NoError(t, (&JSONReporter{w: &out}).Report(findings, failures))
-
-	var report jsonReport
-	require.NoError(t, json.Unmarshal([]byte(out.String()), &report))
-	return out.String(), report
-}
-
-func TestJSON_Finding(t *testing.T) {
-	full := privilegedWeb().
-		WithCategory("Docker Compose").
-		WithDescription("a < b & c").
-		WithRemediation("Remove it.").
-		WithReferences("https://docs.docker.com/").
-		WithLocation(&finding.Location{Path: "compose.yml", Line: 4}).
-		WithCISControl(&finding.CISControl{
-			ID: "5.5", Title: "No privileged containers", Level: 1,
-		})
-	bare := finding.New("X", "x", finding.SeverityLow, finding.Target{})
-
-	out, report := writeJSON(t, finding.Collection{full, bare})
-
-	assert.Equal(t, 2, report.Summary.Total)
-	assert.Equal(
-		t,
-		map[string]int{"CRITICAL": 1, "LOW": 1},
-		report.Summary.BySeverity,
-	)
-	require.Len(t, report.Findings, 2)
+	var report struct {
+		Findings []map[string]any `json:"findings"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.Len(t, report.Findings, 1)
 
 	written := report.Findings[0]
-	written.Timestamp = ""
-	assert.Equal(t, jsonFinding{
-		ID:          full.ID,
-		RuleID:      "CIS-5.5",
-		Title:       "Service 'web' runs in privileged mode",
-		Description: "a < b & c",
-		Severity:    "CRITICAL",
-		Category:    "Docker Compose",
-		Target:      jsonTarget{Type: "compose", Name: "compose.yml"},
-		Location:    &jsonLocation{Path: "compose.yml", Line: 4},
-		Remediation: "Remove it.",
-		References:  []string{"https://docs.docker.com/"},
-		CISControl: &jsonCIS{
-			ID: "5.5", Title: "No privileged containers", Level: 1,
-		},
+	delete(written, "id")
+	delete(written, "timestamp")
+	assert.Equal(t, map[string]any{
+		"rule_id":  "CIS-5.5",
+		"title":    "Service 'web' runs in privileged mode",
+		"severity": "CRITICAL",
+		"target":   map[string]any{"type": "compose", "name": "compose.yml"},
 	}, written)
-
-	assert.Contains(t, out, `"a < b & c"`)
-	assert.Nil(t, report.Findings[1].Location)
-	assert.Nil(t, report.Findings[1].CISControl)
 }
 
 func TestJSON_NothingFound(t *testing.T) {
-	out, report := writeJSON(t, nil)
-	assert.Zero(t, report.Summary.Total)
+	out := renderAs(t, "json", Content{})
+	assert.Contains(t, out, `"total": 0`)
 	assert.Contains(t, out, `"findings": []`)
-	assert.NotContains(t, out, "null")
-	assert.NotContains(t, out, `"errors"`)
+	for _, absent := range []string{"null", "left_out", "errors"} {
+		assert.NotContains(t, out, absent)
+	}
 }
 
-func TestJSON_Failures(t *testing.T) {
-	_, report := writeJSON(t, nil, errors.New("image: inspecting web"))
-	assert.Equal(t, []string{"image: inspecting web"}, report.Errors)
+func TestJSON_TotalsCountUnlistedFindings(t *testing.T) {
+	const limit = config.MaxListedFindings
+	common := finding.Collection{rated("common", finding.SeverityMedium)}
+
+	for found, omissions := range map[int]int{limit: 0, limit + 2: 1} {
+		var report jsonReport
+		out := renderAs(t, "json", Content{
+			Findings: slices.Repeat(common, found),
+		})
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		assert.Equal(t, jsonSummary{
+			Total:      found,
+			BySeverity: map[string]int{"MEDIUM": found},
+		}, report.Summary)
+		assert.Len(t, report.Findings, limit)
+		assert.Len(t, report.LeftOut, omissions)
+	}
 }

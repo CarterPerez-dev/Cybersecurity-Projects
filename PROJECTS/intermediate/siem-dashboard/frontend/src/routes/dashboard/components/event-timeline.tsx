@@ -9,14 +9,16 @@
 // bucket timestamp and event count on hover.
 //
 // Key components:
-//   EventTimeline - full-width area chart panel, accepts TimelineBucket[] and isLoading
+//   EventTimeline - full-width area chart panel, accepts the timeline query
 //
 // Connects to:
-//   dashboard/index.tsx - receives timeline data and loading state
+//   dashboard/index.tsx - passes the timeline query
 //   theme.ts - chartTheme for @visx styling
 //   dashboard.types.ts - TimelineBucket type
+//   page-state.tsx - Failure
 // ===================
 
+import type { UseQueryResult } from '@tanstack/react-query'
 import { curveMonotoneX } from '@visx/curve'
 import { ParentSize } from '@visx/responsive'
 import {
@@ -27,12 +29,12 @@ import {
   XYChart,
 } from '@visx/xychart'
 import type { TimelineBucket } from '@/api/types'
+import { Failure } from '@/core/app/page-state'
 import { chartTheme } from '@/core/charts'
 import styles from './event-timeline.module.scss'
 
 interface EventTimelineProps {
-  data: TimelineBucket[] | undefined
-  isLoading: boolean
+  query: UseQueryResult<TimelineBucket[], Error>
 }
 
 const NARROW_CHART = 480
@@ -40,15 +42,22 @@ const NARROW_CHART = 480
 const xAccessor = (d: TimelineBucket) => new Date(d.bucket)
 const yAccessor = (d: TimelineBucket) => d.count
 
-export function EventTimeline({
-  data,
-  isLoading,
-}: EventTimelineProps): React.ReactElement {
-  if (isLoading || !data || data.length === 0) {
+export function EventTimeline({ query }: EventTimelineProps): React.ReactElement {
+  const { data, error, isLoadingError, refetch } = query
+
+  if (!data) {
     return (
       <div className={styles.panel}>
         <h3 className={styles.title}>Event Timeline</h3>
-        <div className={styles.skeleton} />
+        {isLoadingError ? (
+          <Failure
+            title="The timeline could not be loaded"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : (
+          <div className={styles.skeleton} />
+        )}
       </div>
     )
   }

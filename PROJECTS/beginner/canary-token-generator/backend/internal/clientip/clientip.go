@@ -16,6 +16,7 @@ Key exports:
 Connects to:
   realip.go - uses Parse() on the headers, and Network() for the rate limits
   service.go (event) - DedupKey() has the network in it
+  spool.go - counts how many places a network has taken
   handler.go (mysql) - parses the address of whoever connects to the decoy
 */
 

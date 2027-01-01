@@ -366,6 +366,18 @@ func TestParsePorts(t *testing.T) {
 		`"[::1]:80:8080"`: {
 			HostIP: "::1", HostPort: "80", ContainerPort: "8080",
 		},
+		`"${PORT}:8080"`: {
+			HostPort: "${PORT}", ContainerPort: "8080",
+			IsAddressUnknown: true,
+		},
+		`"${PORT}"`:    {ContainerPort: "${PORT}", IsAddressUnknown: true},
+		`"80:${PORT}"`: {HostPort: "80", ContainerPort: "${PORT}"},
+		`"${IP}:80:8080"`: {
+			HostIP: "${IP}", HostPort: "80", ContainerPort: "8080",
+		},
+		"{target: 8080, published: '${PORT}'}": {
+			HostPort: "${PORT}", ContainerPort: "8080",
+		},
 		"{target: 8080, published: 80}": {
 			HostPort: "80", ContainerPort: "8080",
 		},

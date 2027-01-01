@@ -8,27 +8,33 @@ orchestration
 GET /health returns liveness status with uptime_seconds,
 pipeline_running flag, and per-stage pipeline_stats
 counters (parsed/enriched/scored/dispatched with error
-counts). GET /ready checks database
-connectivity (SELECT 1) and Redis ping, and returns 503 if
-either is down. It also reports whether the nginx log can be
-read and whether models are loaded. The backend is ready
-without them, because it scores lines sent to /ingest/batch,
-and the rules work alone. Both endpoints read from app.state
-set during lifespan
+counts, and store_errors for the events that the database
+refused later). GET /ready asks PostgreSQL and Redis a question
+at the same time, and returns 503 if either does not answer.
+Both have about two seconds for it, so the caller learns which
+one it is before the healthcheck in the compose files gives up.
+It also reports whether the nginx log can be read and whether
+models are loaded. The backend is ready without them, because
+it scores lines sent to /ingest/batch, and the rules work
+alone. Both endpoints read from app.state set during lifespan
 
 Connects to:
   factory.py            - app.state.startup_time,
-                           pipeline_running, db_engine,
-                           tailer
+                           pipeline_running, pipeline,
+                           dispatcher, database, tailer
+  core/alerts/
+    dispatcher          - AlertDispatcher.store_errors
+  core/database         - Database.answers()
   core/redis_manager    - redis_manager.ping()
   core/ingestion/tailer - LogTailer.is_reading
 """
 
+import asyncio
 import time
 
 from fastapi import APIRouter, Request, Response
-from sqlalchemy import text
 
+from app.core.database import Database
 from app.core.redis_manager import redis_manager
 
 
@@ -42,12 +48,16 @@ async def health(request: Request) -> dict[str, object]:
     """
     uptime = time.monotonic() - request.app.state.startup_time
     pipeline = getattr(request.app.state, "pipeline", None)
+    stats = {}
+    if pipeline is not None:
+        store_errors = request.app.state.dispatcher.store_errors
+        stats = {**pipeline.stats, "store_errors": store_errors}
     return {
         "status": "healthy",
         "uptime_seconds": round(uptime,
                                 2),
         "pipeline_running": request.app.state.pipeline_running,
-        "pipeline_stats": pipeline.stats if pipeline else {},
+        "pipeline_stats": stats,
     }
 
 
@@ -56,8 +66,10 @@ async def ready(request: Request, response: Response) -> dict[str, object]:
     """
     Readiness probe — checks all service dependencies
     """
-    redis_ok = await _check_redis()
-    database_ok = await _check_database(request)
+    database_ok, redis_ok = await asyncio.gather(
+        _check_database(request),
+        _check_redis(),
+    )
     tailer = getattr(request.app.state, "tailer", None)
     log_ok = tailer is not None and tailer.is_reading
 
@@ -90,14 +102,7 @@ async def _check_redis() -> bool:
 
 async def _check_database(request: Request) -> bool:
     """
-    Verify database engine is connected and responsive
+    Verify that there is a database, and that it is responsive
     """
-    engine = getattr(request.app.state, "db_engine", None)
-    if engine is None:
-        return False
-    try:
-        async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
-        return True
-    except Exception:
-        return False
+    database: Database | None = getattr(request.app.state, "database", None)
+    return database is not None and await database.answers()

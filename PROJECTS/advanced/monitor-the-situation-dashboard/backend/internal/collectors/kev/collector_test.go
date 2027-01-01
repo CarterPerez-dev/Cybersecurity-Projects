@@ -8,7 +8,8 @@ The rows are in a Postgres in a container. The catalogs are a recorded one, in
 which an entry, a date or the name of a field is changed.
 
 Tests:
-  An entry that is added is announced, one that changes is only stored
+  Every entry that is added is announced, wherever it is in the catalog, and one
+    that changes is only stored
   A catalog that is more than 30 days old fails the poll, but is stored
   A catalog in another format fails the poll and announces nothing
 
@@ -26,6 +27,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,10 +150,13 @@ func TestCollector_AnnouncesAdditionsAndStoresChanges(t *testing.T) {
 	require.Equal(t,
 		"Unknown", first.Vulnerabilities[0].KnownRansomwareCampaignUse)
 
+	const atTheTop, atTheEnd = "CVE-2026-99999", "CVE-2026-99998"
 	second := first
-	second.Vulnerabilities = append([]kev.Vulnerability{{
-		CveID: "CVE-2026-99999", DateAdded: "2026-12-28",
-	}}, first.Vulnerabilities...)
+	second.Vulnerabilities = slices.Concat(
+		[]kev.Vulnerability{{CveID: atTheTop, DateAdded: "2026-12-28"}},
+		first.Vulnerabilities,
+		[]kev.Vulnerability{{CveID: atTheEnd, DateAdded: "2026-12-28"}},
+	)
 	second.Vulnerabilities[1].KnownRansomwareCampaignUse = "Known"
 
 	repo := kev.NewRepo(testdb.New(t))
@@ -164,14 +169,15 @@ func TestCollector_AnnouncesAdditionsAndStoresChanges(t *testing.T) {
 		State:   &recordingState{},
 	}, func() bool { return fetcher.Polls() > 3 })
 
-	require.Equal(t, []string{"CVE-2026-99999"}, emitter.IDs(t))
+	require.Equal(t, []string{atTheTop, atTheEnd}, emitter.IDs(t))
 	stored, err := repo.RecentByDateAdded(context.Background(), 100)
 	require.NoError(t, err)
 	require.Len(t, stored, len(second.Vulnerabilities))
-	require.Equal(t, "CVE-2026-99999", stored[0].CveID)
-	require.Equal(t, first.Vulnerabilities[0].CveID, stored[1].CveID)
-	require.Equal(t, "Known", stored[1].RansomwareUse)
-	require.Contains(t, string(stored[1].Payload), `"Known"`)
+	require.Equal(t, atTheTop, stored[0].CveID)
+	require.Equal(t, atTheEnd, stored[1].CveID)
+	require.Equal(t, first.Vulnerabilities[0].CveID, stored[2].CveID)
+	require.Equal(t, "Known", stored[2].RansomwareUse)
+	require.Contains(t, string(stored[2].Payload), `"Known"`)
 }
 
 func TestCollector_AnOldCatalogIsAnErrorButItsEntriesCount(t *testing.T) {

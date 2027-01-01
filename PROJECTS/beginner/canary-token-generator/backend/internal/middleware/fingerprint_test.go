@@ -4,9 +4,6 @@ fingerprint_test.go
 
 Tests for the hash of a client, and for the headers that RealIP reads
 
-If a test sets no trusted proxies, every peer counts as one. The client is then
-the leftmost address in X-Forwarded-For.
-
 Tests:
   CF-Connecting-IP comes first, then X-Forwarded-For, X-Real-IP and the peer
   The headers of a peer that is not a trusted proxy are ignored
@@ -15,7 +12,8 @@ Tests:
 
 Connects to:
   fingerprint.go, realip.go - the code under test
-  realip_test.go, ratelimit_test.go - use newRequest() as well
+  realip_test.go - has trustPrivateRanges(), and uses newRequest() as well
+  ratelimit_test.go - uses newRequest() as well
 */
 
 package middleware_test
@@ -40,6 +38,7 @@ func newRequest(remote string, headers map[string]string) *http.Request {
 }
 
 func TestRealIP_Precedence(t *testing.T) {
+	trustPrivateRanges(t)
 	cases := []struct {
 		name    string
 		headers map[string]string
@@ -57,16 +56,16 @@ func TestRealIP_Precedence(t *testing.T) {
 			"203.0.113.10",
 		},
 		{
-			"XFF leftmost no CF",
+			"XFF, and its last address, if there is no CF",
 			map[string]string{
 				"X-Forwarded-For": "198.51.100.1, 198.51.100.7",
 				"X-Real-IP":       "192.0.2.99",
 			},
 			"127.0.0.1:9",
-			"198.51.100.1",
+			"198.51.100.7",
 		},
 		{
-			"XFF trailing comma falls through",
+			"XFF ends with a comma",
 			map[string]string{
 				"X-Forwarded-For": "198.51.100.1, ",
 				"X-Real-IP":       "192.0.2.99",
@@ -99,12 +98,12 @@ func TestRealIP_Precedence(t *testing.T) {
 		{"RemoteAddr loopback IPv6", nil, "[::1]:9", "::1"},
 		{"RemoteAddr no port fallback", nil, "127.0.0.1", "127.0.0.1"},
 		{
-			"XFF mixed IPv4+IPv6 leftmost",
+			"XFF ends with an IPv6 address",
 			map[string]string{
 				"X-Forwarded-For": "198.51.100.1, 2001:db8::dead",
 			},
 			"127.0.0.1:9",
-			"198.51.100.1",
+			"2001:db8::dead",
 		},
 		{
 			"CF trimmed",
@@ -162,6 +161,7 @@ func TestOptionalHeader(t *testing.T) {
 }
 
 func TestExtractFingerprint_DeterministicAndLength(t *testing.T) {
+	trustPrivateRanges(t)
 	r1 := newRequest("127.0.0.1:9", map[string]string{
 		"CF-Connecting-IP": "203.0.113.10",
 		"User-Agent":       "Mozilla/5.0",
@@ -179,6 +179,7 @@ func TestExtractFingerprint_DeterministicAndLength(t *testing.T) {
 }
 
 func TestExtractFingerprint_DifferentIPsDifferentFingerprints(t *testing.T) {
+	trustPrivateRanges(t)
 	a := middleware.ExtractFingerprint(newRequest(
 		"127.0.0.1:9",
 		map[string]string{

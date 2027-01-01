@@ -10,9 +10,9 @@ maps below 0.5, 3x threshold caps at 1.0, zero error maps
 to 0.0, negative IF score maps above 0.5, positive below
 0.5, and zero maps to 0.5. TestEnsembleFusion validates
 weighted average computation, all-zero scores fuse to 0.0,
-all-one scores fuse to 1.0, and two models with weights of
-their own. TestBlendScores validates ML/rule blending at
-various weights, and that two scores of 1.0 stay within 1.0.
+all-one scores fuse to 1.0, and the weight of a missing model
+does not count. TestBlendScores validates ML/rule blending at
+various weights, and that no input lifts the result over 1.0.
 TestClassifySeverity validates HIGH at >= 0.7, MEDIUM at
 [0.5, 0.7), LOW below 0.5
 
@@ -110,12 +110,18 @@ class TestEnsembleFusion:
 
     def test_partial_models(self) -> None:
         """
-        Two models with weights of their own fuse to their weighted average
+        The weight of a model without a score does not pull the others down
         """
-        scores = {"ae": 0.9, "rf": 0.7}
-        weights = {"ae": 0.5, "rf": 0.5}
-        expected = 0.9 * 0.5 + 0.7 * 0.5
+        scores = {"ae": 0.9, "rf": 0.6}
+        weights = {"ae": 0.4, "rf": 0.2, "if": 0.4}
+        expected = (0.9 * 0.4 + 0.6 * 0.2) / (0.4 + 0.2)
         assert abs(fuse_scores(scores, weights) - expected) < 1e-6
+
+    def test_no_models(self) -> None:
+        """
+        Without any score there is nothing to average
+        """
+        assert fuse_scores({}, {"ae": 0.4, "rf": 0.4, "if": 0.2}) == 0.0
 
 
 class TestBlendScores:
@@ -146,10 +152,10 @@ class TestBlendScores:
 
     def test_blend_clamped_to_one(self) -> None:
         """
-        Blended score does not exceed 1.0 when both inputs are 1.0
+        A model score that is too high cannot lift the result above 1.0
         """
-        result = blend_scores(ml_score = 1.0, rule_score = 1.0, ml_weight = 0.5)
-        assert result <= 1.0
+        result = blend_scores(ml_score = 1.4, rule_score = 1.0, ml_weight = 0.5)
+        assert result == 1.0
 
 
 class TestClassifySeverity:

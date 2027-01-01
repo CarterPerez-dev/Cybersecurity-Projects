@@ -18,7 +18,7 @@
 //   index.tsx (CopyField) - the field with the button
 // ===================
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import type { Artifact } from '@/api'
 import { CopyField, Pill } from '@/components'
@@ -78,9 +78,13 @@ function FileArtifact({
 }): React.ReactElement {
   const filename = artifact.filename ?? filenameFallback
   const contentType = artifact.content_type ?? 'application/octet-stream'
-  const href = useBase64ObjectUrl(artifact.content_b64, contentType)
+  const file = useMemo(
+    () => blobFromBase64(artifact.content_b64 ?? '', contentType),
+    [artifact.content_b64, contentType]
+  )
+  const href = useObjectUrl(file)
 
-  if (!href) {
+  if (file === null) {
     return <Pill tone="alarm">artifact unreadable</Pill>
   }
 
@@ -92,14 +96,16 @@ function FileArtifact({
           <span className={styles.fileName}>{filename}</span>
           <span className={styles.fileType}>{contentType}</span>
         </span>
-        <a
-          className={styles.downloadBtn}
-          href={href}
-          download={filename}
-          onClick={() => toast.success(`Issuing ${filename}`)}
-        >
-          download
-        </a>
+        {href ? (
+          <a
+            className={styles.downloadBtn}
+            href={href}
+            download={filename}
+            onClick={() => toast.success(`Issuing ${filename}`)}
+          >
+            download
+          </a>
+        ) : null}
       </div>
     </div>
   )
@@ -115,7 +121,11 @@ function TextArtifact({
   const filename = artifact.filename ?? filenameFallback
   const content = artifact.content ?? ''
   const contentType = artifact.content_type ?? 'text/plain'
-  const href = useTextObjectUrl(content, contentType)
+  const file = useMemo(
+    () => new Blob([content], { type: contentType }),
+    [content, contentType]
+  )
+  const href = useObjectUrl(file)
 
   return (
     <div className={styles.artifactStack}>
@@ -152,57 +162,27 @@ function ConnectionStringArtifact({
   )
 }
 
-function useBase64ObjectUrl(
-  b64: string | undefined,
-  contentType: string
-): string | null {
+function useObjectUrl(file: Blob | null): string | null {
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
-    if (!b64 || b64.length === 0) {
-      setUrl(null)
+    if (file === null) {
       return
     }
-    let created: string | null = null
-    try {
-      const bytes = base64ToBytes(b64)
-      const blob = new Blob([bytes], { type: contentType })
-      created = URL.createObjectURL(blob)
-      setUrl(created)
-    } catch (_err) {
-      setUrl(null)
-    }
-    return () => {
-      if (created !== null) {
-        URL.revokeObjectURL(created)
-      }
-    }
-  }, [b64, contentType])
-  return url
-}
-
-function useTextObjectUrl(content: string, contentType: string): string | null {
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => {
-    if (content.length === 0) {
-      setUrl(null)
-      return
-    }
-    const blob = new Blob([content], { type: contentType })
-    const next = URL.createObjectURL(blob)
+    const next = URL.createObjectURL(file)
     setUrl(next)
-    return () => {
-      URL.revokeObjectURL(next)
-    }
-  }, [content, contentType])
+    return () => URL.revokeObjectURL(next)
+  }, [file])
   return url
 }
 
-function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(b64)
-  const len = binary.length
-  const bytes = new Uint8Array(len)
-  for (let i = 0; i < len; i += 1) {
-    bytes[i] = binary.charCodeAt(i)
+function blobFromBase64(b64: string, type: string): Blob | null {
+  if (b64.length === 0) {
+    return null
   }
-  return bytes
+  try {
+    const bytes = Uint8Array.from(atob(b64), (char) => char.charCodeAt(0))
+    return new Blob([bytes], { type })
+  } catch (_err) {
+    return null
+  }
 }

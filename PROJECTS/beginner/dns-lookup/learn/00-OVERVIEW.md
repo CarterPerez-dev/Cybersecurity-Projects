@@ -66,7 +66,7 @@ Terminal Display
 
 The architecture separates concerns cleanly:
 - **CLI layer**: User interaction, argument parsing (`cli.py`)
-- **Resolution layer**: DNS protocol operations (`resolver.py`) and domain registrations (`rdap_lookup.py` and `whois_lookup.py`)
+- **Resolution layer**: DNS protocol operations (`resolver.py`) and domain registrations (`rdap_lookup.py`, `whois_lookup.py`, and `whois_reader.py`)
 - **Presentation layer**: Output formatting (`output.py`)
 
 ## Learning Path
@@ -78,7 +78,8 @@ This project teaches:
 4. **Error Handling**: Network timeouts, NXDOMAIN, SERVFAIL responses
 5. **Data Structures**: Modeling DNS records cleanly
 6. **Reading Untrusted JSON**: Taking what is usable out of a reply that a stranger wrote
-7. **Security Mindset**: Thinking like both defender and attacker
+7. **ReDoS in a Dependency**: Putting a limit on patterns that belong to somebody else
+8. **Security Mindset**: Thinking like both defender and attacker
 
 ## Quick Start Examples
 ```bash
@@ -107,11 +108,12 @@ dnslookup batch domains.txt --output results.json
 
 | File | Purpose | Lines of Code |
 |------|---------|---------------|
-| `resolver.py` | Core DNS logic | ~550 |
-| `cli.py` | Command interface | ~500 |
+| `resolver.py` | Core DNS logic | ~600 |
+| `cli.py` | Command interface | ~550 |
 | `output.py` | Terminal formatting | ~500 |
 | `rdap_lookup.py` | Registration lookup over RDAP | ~550 |
-| `whois_lookup.py` | WHOIS operations and the output of both | ~500 |
+| `whois_lookup.py` | WHOIS operations and the output of both | ~450 |
+| `whois_reader.py` | Reading of a WHOIS reply in a process that can be stopped | ~150 |
 
 ## Security Features
 

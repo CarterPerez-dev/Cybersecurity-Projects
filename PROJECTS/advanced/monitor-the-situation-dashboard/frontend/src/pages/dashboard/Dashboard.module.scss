@@ -167,9 +167,9 @@
   }
 }
 
-// ── ≤400px portrait: small phone (16 Pro and below) ──────────
+// ── ≤402px portrait: small phone (16 Pro and below) ──────────
 
-@media (width <= 400px) and (orientation: portrait) {
+@media (width <= 402px) and (orientation: portrait) {
   :root {
     --type-num-xl: 16px;
     --type-num-l:  13px;
@@ -240,9 +240,9 @@
   }
 }
 
-// ── Landscape ≤400px: very compact phone landscape ───────────
+// ── Landscape ≤402px: very compact phone landscape ───────────
 
-@media (height <= 400px) and (orientation: landscape) and (width >= 500px) {
+@media (height <= 402px) and (orientation: landscape) and (width >= 500px) {
   :root {
     --col-panel-width: 145px;
   }

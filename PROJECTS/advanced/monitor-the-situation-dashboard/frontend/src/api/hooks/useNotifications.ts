@@ -6,17 +6,20 @@
 //
 // useNotificationChannels loads the channels together with the state of the bot.
 // They are loaded again after every change and every test, because a test can
-// change whether a channel counts as invalid.
+// change whether a channel counts as invalid. A refused change shows the reason.
+// A new bot is stored even if Telegram does not accept its webhook, and only the
+// message after the registration says so.
 //
 // Key exports:
-//   useNotificationChannels, useTelegramStatus - All of it, or only the bot
+//   useNotificationChannels - The channels and the state of the bot
 //   useCreateChannel, useDeleteChannel, useTestChannel - Slack and Discord
 //   useRegisterTelegram, useUnlinkTelegram, useTestTelegram - Telegram
-//   notificationQueries - Keys under which the answers are cached
+//   notificationQueries - Key under which the answer is cached
 //
 // Connects to:
 //   notification.types.ts - checks what is loaded, has texts for the messages
-//   index.tsx - the settings page, which uses all hooks but useTelegramStatus
+//   errors.ts - describeFailure() adds the reason to a message
+//   index.tsx - the settings page, which uses the hooks
 // ===================
 
 import {
@@ -32,19 +35,16 @@ import {
   type ChannelResponse,
   type CreateChannelRequest,
   isValidChannelListResponse,
-  isValidTelegramStatus,
   NOTIFICATION_ERROR_MESSAGES,
   NOTIFICATION_SUCCESS_MESSAGES,
   type RegisterTelegramRequest,
   type RegisterTelegramResponse,
-  type TelegramStatusResponse,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
 import { apiClient, describeFailure } from '@/core/api'
 
 export const notificationQueries = {
   channels: () => QUERY_KEYS.NOTIFICATIONS.CHANNELS(),
-  telegramStatus: () => QUERY_KEYS.NOTIFICATIONS.TELEGRAM_STATUS(),
 } as const
 
 const fetchChannels = async (): Promise<ChannelListResponse> => {
@@ -68,30 +68,6 @@ export const useNotificationChannels = (): UseQueryResult<
     queryKey: notificationQueries.channels(),
     queryFn: fetchChannels,
     staleTime: 1000 * 30,
-  })
-}
-
-const fetchTelegramStatus = async (): Promise<TelegramStatusResponse> => {
-  const response = await apiClient.get<unknown>(
-    API_ENDPOINTS.NOTIFICATIONS.TELEGRAM_STATUS
-  )
-  const data: unknown = response.data
-
-  if (!isValidTelegramStatus(data)) {
-    throw new Error(NOTIFICATION_ERROR_MESSAGES.INVALID_RESPONSE)
-  }
-
-  return data
-}
-
-export const useTelegramStatus = (): UseQueryResult<
-  TelegramStatusResponse,
-  Error
-> => {
-  return useQuery({
-    queryKey: notificationQueries.telegramStatus(),
-    queryFn: fetchTelegramStatus,
-    staleTime: 1000 * 15,
   })
 }
 
@@ -143,8 +119,10 @@ export const useDeleteChannel = (): UseMutationResult<void, Error, string> => {
       })
       toast.success(NOTIFICATION_SUCCESS_MESSAGES.CHANNEL_DELETED)
     },
-    onError: (): void => {
-      toast.error(NOTIFICATION_ERROR_MESSAGES.DELETE_FAILED)
+    onError: (error: Error): void => {
+      toast.error(
+        describeFailure(NOTIFICATION_ERROR_MESSAGES.DELETE_FAILED, error)
+      )
     },
   })
 }
@@ -191,17 +169,23 @@ export const useRegisterTelegram = (): UseMutationResult<
 
   return useMutation({
     mutationFn: performRegisterTelegram,
-    onSuccess: (): void => {
+    onSuccess: ({ webhook_registered }): void => {
       void queryClient.invalidateQueries({
         queryKey: notificationQueries.channels(),
       })
-      void queryClient.invalidateQueries({
-        queryKey: notificationQueries.telegramStatus(),
-      })
-      toast.success(NOTIFICATION_SUCCESS_MESSAGES.TELEGRAM_REGISTERED)
+      if (webhook_registered) {
+        toast.success(NOTIFICATION_SUCCESS_MESSAGES.TELEGRAM_REGISTERED)
+      } else {
+        toast.error(NOTIFICATION_ERROR_MESSAGES.TELEGRAM_WEBHOOK_REFUSED)
+      }
     },
-    onError: (): void => {
-      toast.error(NOTIFICATION_ERROR_MESSAGES.REGISTER_TELEGRAM_FAILED)
+    onError: (error: Error): void => {
+      toast.error(
+        describeFailure(
+          NOTIFICATION_ERROR_MESSAGES.REGISTER_TELEGRAM_FAILED,
+          error
+        )
+      )
     },
   })
 }
@@ -219,13 +203,12 @@ export const useUnlinkTelegram = (): UseMutationResult<void, Error, void> => {
       void queryClient.invalidateQueries({
         queryKey: notificationQueries.channels(),
       })
-      void queryClient.invalidateQueries({
-        queryKey: notificationQueries.telegramStatus(),
-      })
       toast.success(NOTIFICATION_SUCCESS_MESSAGES.TELEGRAM_UNLINKED)
     },
-    onError: (): void => {
-      toast.error(NOTIFICATION_ERROR_MESSAGES.UNLINK_TELEGRAM_FAILED)
+    onError: (error: Error): void => {
+      toast.error(
+        describeFailure(NOTIFICATION_ERROR_MESSAGES.UNLINK_TELEGRAM_FAILED, error)
+      )
     },
   })
 }
@@ -248,9 +231,6 @@ export const useTestTelegram = (): UseMutationResult<void, Error, void> => {
     onSettled: (): void => {
       void queryClient.invalidateQueries({
         queryKey: notificationQueries.channels(),
-      })
-      void queryClient.invalidateQueries({
-        queryKey: notificationQueries.telegramStatus(),
       })
     },
   })

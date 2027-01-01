@@ -8,7 +8,8 @@ Tests:
   Without trusted proxies both headers are ignored
   With trusted proxies the address is counted from the right of the header
   With more proxies than addresses the first address counts
-  Without X-Forwarded-For it comes from X-Real-IP or from the connection
+  Without an address in X-Forwarded-For it comes from X-Real-IP or from the
+    connection
   All addresses of an IPv6 /64 network count as one client
   An IPv4 address in IPv6 form is the same client as without it
 
@@ -75,6 +76,14 @@ func TestClientIP_TrustedHopsOne_HonorsXRealIP(t *testing.T) {
 	r.Header.Set("X-Real-IP", "203.0.113.42")
 
 	require.Equal(t, "203.0.113.42", middleware.ClientIP(r, 1))
+}
+
+func TestClientIP_TrustedHopsOne_AnEmptyEntryIsNoAddress(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.5:54321"
+	r.Header.Set("X-Forwarded-For", "203.0.113.1, ")
+
+	require.Equal(t, "10.0.0.5", middleware.ClientIP(r, 1))
 }
 
 func TestKeyByClientIP_CountsAnIPv6NetworkAsOneClient(t *testing.T) {

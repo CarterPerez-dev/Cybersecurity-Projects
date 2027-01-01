@@ -4,9 +4,10 @@
 //
 // Dashboard route that composes the four main analytics panels
 //
-// Fires all four dashboard queries in parallel and passes data and loading
-// state down to each panel component. The two chart panels sit side-by-side
-// in a row below the full-width timeline.
+// Fires all four dashboard queries in parallel and passes each one down to
+// its panel, which shows the data, that it is loading, or why it cannot be
+// loaded. The two chart panels sit side-by-side in a row below the full-width
+// timeline.
 //
 // Key components:
 //   Component - lazy-loaded dashboard page; displayName "Dashboard"
@@ -36,11 +37,11 @@ export function Component(): React.ReactElement {
 
   return (
     <div className={styles.page}>
-      <StatCards data={overview.data} isLoading={overview.isLoading} />
-      <EventTimeline data={timeline.data} isLoading={timeline.isLoading} />
+      <StatCards query={overview} />
+      <EventTimeline query={timeline} />
       <div className={styles.row}>
-        <SeverityChart data={severity.data} isLoading={severity.isLoading} />
-        <TopSources data={topSources.data} isLoading={topSources.isLoading} />
+        <SeverityChart query={severity} />
+        <TopSources query={topSources} />
       </div>
     </div>
   )

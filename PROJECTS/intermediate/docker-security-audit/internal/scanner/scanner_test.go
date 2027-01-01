@@ -15,19 +15,25 @@ Tests:
   TestRun_FullDisk - a lost report is an error in every format
   TestRun_FilesNeedNoDaemon - files are scanned where Docker is not
   TestRun_FileKinds - any file name, and no file is skipped
-  TestRun_ThresholdSeesHiddenFindings - neither the severity filter nor
-the report limit can let a build pass
+  TestRun_ThresholdSeesHiddenFindings - the severity filter cannot let a
+build pass
+  TestRun_ManyFindings - more than a report lists: the worst is in it, and
+the totals and the threshold count all of them
+  TestRun_EveryFormatNamesTheFilters - terminal, JSON, SARIF, JUnit
   TestRun_ControlFilter - narrows the report and the threshold
   TestRun_ControlFilterKeepsRootUsers - root breaks the same control in
 every kind of file
   TestRun_UnreadServicesAreNotClean - include and extends in compose files
+  TestRun_StoppedContainersAreScanned - whatever docker ps -a lists
   TestRun_ContainerFilters - include and exclude patterns, with and without
-the slash that docker inspect prints
+the slash that docker inspect prints, and how many containers each leaves out
+of a scan that also looks at the daemon and the images
   TestRun_MissingContainerIsNotClean - every include pattern has to match
-  TestRun_ExcludedContainersAreNotAGap - nobody asked for them
+  TestRun_ExcludedContainersAreNotAGap - nobody asked for them, but the report
+is no all-clear without them
   TestRun_Quiet - totals without the findings
-  TestRunAnalyzers_Workers - how many analyzers run at once, for sensible
-numbers of workers and for others
+  TestRunAnalyzers_Workers - how many analyzers run at once, for as many
+workers as there may be and for more
   TestNew_MalformedPattern - a filter that can match nothing is an error
   TestNew_UncheckedControls - a control nothing looks at never passes
 
@@ -366,28 +372,17 @@ func TestRun_FileKinds(t *testing.T) {
 func TestRun_ThresholdSeesHiddenFindings(t *testing.T) {
 	daemon.Reset()
 
-	service := "    image: nginx:1.29\n"
-	var manyServices strings.Builder
-	manyServices.WriteString("services:\n")
-	for i := range config.MaxTotalFindings / 4 {
-		fmt.Fprintf(&manyServices, "  web%d:\n%s", i, service)
-	}
-	manyServices.WriteString("  last:\n" + service + "    privileged: yes\n")
-
-	for name, tc := range map[string]struct {
-		content, severity, failOn string
-	}{
-		"less severe filter": {otherwiseHardened, "medium", "medium"},
-		"same as the gate":   {otherwiseHardened, "high", "high"},
-		"report limit":       {manyServices.String(), "", "critical"},
+	for name, tc := range map[string]struct{ severity, failOn string }{
+		"less severe filter": {"medium", "medium"},
+		"same as the gate":   {"high", "high"},
 	} {
 		report, err := scan(t, func(cfg *config.Config) {
 			cfg.Targets = nil
-			cfg.Files = []string{writeFile(t, "compose.yml", tc.content)}
-			cfg.FailOn = tc.failOn
-			if tc.severity != "" {
-				cfg.Severity = []string{tc.severity}
+			cfg.Files = []string{
+				writeFile(t, "compose.yml", otherwiseHardened),
 			}
+			cfg.Severity = []string{tc.severity}
+			cfg.FailOn = tc.failOn
 		})
 
 		var exitErr *ExitError
@@ -395,6 +390,80 @@ func TestRun_ThresholdSeesHiddenFindings(t *testing.T) {
 		assert.Contains(t, exitErr.Message, "CRITICAL", name)
 		assert.NotContains(t, report, privilegedMark, name)
 		assert.NotContains(t, report, allClear, name)
+	}
+}
+
+func TestRun_ManyFindings(t *testing.T) {
+	const (
+		service            = "    image: nginx:1.29\n"
+		findingsPerService = 5
+		services           = config.MaxListedFindings/findingsPerService + 1
+		total              = services*findingsPerService + 1
+	)
+	daemon.Reset()
+
+	var content strings.Builder
+	content.WriteString("services:\n")
+	for i := range services - 1 {
+		fmt.Fprintf(&content, "  web%d:\n%s", i, service)
+	}
+	content.WriteString("  last:\n" + service + "    privileged: yes\n")
+	file := writeFile(t, "compose.yml", content.String())
+
+	for _, isQuiet := range []bool{false, true} {
+		report, err := scan(t, func(cfg *config.Config) {
+			cfg.Targets = nil
+			cfg.Files = []string{file}
+			cfg.Quiet = isQuiet
+			cfg.FailOn = "medium"
+		})
+
+		var exitErr *ExitError
+		require.ErrorAs(t, err, &exitErr)
+		assert.Equal(t, fmt.Sprintf(
+			"findings at or above MEDIUM severity: %d, the worst is CRITICAL",
+			total,
+		), exitErr.Message)
+
+		for _, want := range []string{
+			fmt.Sprintf("Total findings: %d\n", total), "CRITICAL: 1\n",
+		} {
+			assert.Equal(t, 1, strings.Count(report, want), want)
+		}
+		listed := strings.Count(report, "Service 'last' runs in privileged")
+		assert.Equal(t, !isQuiet, listed == 1, "quiet: %t", isQuiet)
+	}
+}
+
+func TestRun_EveryFormatNamesTheFilters(t *testing.T) {
+	daemon.Reset()
+	file := writeFile(t, "compose.yml", privilegedService)
+
+	for format, shown := range map[string]struct{ controls, severities string }{
+		"terminal": {
+			"Left out by --cis 5.10,5.11: 5 findings (1 CRITICAL, 4 MEDIUM)",
+			"Left out by --severity info,low: 1 finding (1 MEDIUM)",
+		},
+		"json": {`"by": "--cis 5.10,5.11"`, `"by": "--severity info,low"`},
+		"sarif": {
+			"Left out by --cis 5.10,5.11: 5 findings (1 CRITICAL, 4 MEDIUM)",
+			"Left out by --severity info,low: 1 finding (1 MEDIUM)",
+		},
+		"junit": {
+			`"Left out by --cis 5.10,5.11"`,
+			`"Left out by --severity info,low"`,
+		},
+	} {
+		report, err := scan(t, func(cfg *config.Config) {
+			cfg.Targets = nil
+			cfg.Files = []string{file}
+			cfg.Output = format
+			cfg.CISControls = []string{"5.10", "5.11"}
+			cfg.Severity = []string{"info", "low"}
+		})
+		require.NoError(t, err, format)
+		assert.Contains(t, report, shown.controls, format)
+		assert.Contains(t, report, shown.severities, format)
 	}
 }
 
@@ -419,7 +488,8 @@ func TestRun_ControlFilter(t *testing.T) {
 
 	report, err = scanFor("5.10", "low")
 	require.NoError(t, err)
-	assert.Contains(t, report, allClear)
+	assert.Contains(t, report, "No findings match the filters.")
+	assert.NotContains(t, report, allClear)
 }
 
 func TestRun_ControlFilterKeepsRootUsers(t *testing.T) {
@@ -470,25 +540,64 @@ func TestRun_UnreadServicesAreNotClean(t *testing.T) {
 	}
 }
 
+func TestRun_StoppedContainersAreScanned(t *testing.T) {
+	daemon.Reset()
+	for name, state := range map[string]*container.State{
+		"never-started": {Status: container.StateCreated},
+		"stopped":       {Status: container.StateExited},
+		"running":       {Status: container.StateRunning, Running: true},
+	} {
+		daemon.AddContainer(container.InspectResponse{
+			ID:         name + "-id",
+			Name:       "/" + name,
+			State:      state,
+			HostConfig: &container.HostConfig{Privileged: true},
+		})
+	}
+
+	report, err := scan(t, func(cfg *config.Config) {
+		cfg.CISControls = []string{"5.5"}
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, strings.Count(report, privilegedMark), report)
+}
+
 func TestRun_ContainerFilters(t *testing.T) {
 	daemon.Reset()
 	for _, name := range []string{"web-1", "web-2", "db"} {
 		addPrivilegedContainer(name)
 	}
 
+	leftOutBy := regexp.MustCompile("Left out by .*")
 	for _, tc := range []struct {
-		include, exclude, want []string
+		include, exclude, want, leftOut []string
 	}{
-		{nil, nil, []string{"web-1", "web-2", "db"}},
-		{nil, []string{"web-*"}, []string{"db"}},
-		{nil, []string{"web"}, []string{"web-1", "web-2", "db"}},
-		{[]string{"db"}, nil, []string{"db"}},
-		{[]string{"/db"}, nil, []string{"db"}},
-		{nil, []string{"/web-*"}, []string{"db"}},
-		{[]string{"d?", "web-1"}, nil, []string{"web-1", "db"}},
-		{[]string{"web-*"}, []string{"*-2"}, []string{"web-1"}},
+		{nil, nil, []string{"web-1", "web-2", "db"}, nil},
+		{nil, []string{"web-*"}, []string{"db"}, []string{
+			"Left out by --exclude-container web-*: 2 containers",
+		}},
+		{nil, []string{"web"}, []string{"web-1", "web-2", "db"}, []string{
+			"Left out by --exclude-container web: 0 containers",
+		}},
+		{[]string{"db"}, nil, []string{"db"}, []string{
+			"Left out by --include-container db: 2 containers",
+		}},
+		{[]string{"/db"}, nil, []string{"db"}, []string{
+			"Left out by --include-container /db: 2 containers",
+		}},
+		{nil, []string{"/web-*"}, []string{"db"}, []string{
+			"Left out by --exclude-container /web-*: 2 containers",
+		}},
+		{[]string{"d?", "web-1"}, nil, []string{"web-1", "db"}, []string{
+			"Left out by --include-container d?,web-1: 1 container",
+		}},
+		{[]string{"web-*"}, []string{"*-2", "db"}, []string{"web-1"}, []string{
+			"Left out by --include-container web-*: 1 container",
+			"Left out by --exclude-container *-2,db: 1 container",
+		}},
 	} {
 		report, err := scan(t, func(cfg *config.Config) {
+			cfg.Targets = nil
 			cfg.IncludeContainers = tc.include
 			cfg.ExcludeContainers = tc.exclude
 		})
@@ -500,8 +609,18 @@ func TestRun_ContainerFilters(t *testing.T) {
 				scanned = append(scanned, name)
 			}
 		}
-		assert.Equal(t, tc.want, scanned,
-			"include %v, exclude %v", tc.include, tc.exclude)
+		options := fmt.Sprintf(
+			"include %v, exclude %v",
+			tc.include,
+			tc.exclude,
+		)
+		assert.Equal(t, tc.want, scanned, options)
+		assert.Equal(
+			t,
+			tc.leftOut,
+			leftOutBy.FindAllString(report, -1),
+			options,
+		)
 	}
 }
 
@@ -533,7 +652,9 @@ func TestRun_MissingContainerIsNotClean(t *testing.T) {
 				len(tc.containers),
 			))
 		}
-		missing := regexp.MustCompile(`--include.* containers`)
+		missing := regexp.MustCompile(
+			`--include-container ".*" .* containers`,
+		)
 		assert.Equal(t, want, missing.FindAllString(report, -1))
 	}
 }
@@ -543,12 +664,17 @@ func TestRun_ExcludedContainersAreNotAGap(t *testing.T) {
 	addPrivilegedContainer("web-1")
 
 	for _, include := range [][]string{nil, {"web-*"}} {
-		report, err := scan(t, func(cfg *config.Config) {
-			cfg.IncludeContainers = include
-			cfg.ExcludeContainers = []string{"web-*"}
-		})
-		require.NoError(t, err)
-		assert.Contains(t, report, allClear)
+		for _, format := range []string{"terminal", "json", "sarif", "junit"} {
+			report, err := scan(t, func(cfg *config.Config) {
+				cfg.IncludeContainers = include
+				cfg.ExcludeContainers = []string{"web-*"}
+				cfg.Output = format
+			})
+			require.NoError(t, err)
+			assert.Contains(t, report, "--exclude-container web-*", format)
+			assert.NotContains(t, report, allClear, format)
+			assert.NotContains(t, report, "All security checks", format)
+		}
 	}
 }
 
@@ -596,11 +722,10 @@ func (g *gauge) change(by int) {
 
 func TestRunAnalyzers_Workers(t *testing.T) {
 	for requested, want := range map[int]int{
-		-5:                     config.DefaultWorkerCount,
-		0:                      config.DefaultWorkerCount,
-		1:                      1,
-		config.MaxWorkers:      config.MaxWorkers,
-		config.MaxWorkers * 10: config.MaxWorkers,
+		1:                         1,
+		config.DefaultWorkerCount: config.DefaultWorkerCount,
+		config.MaxWorkers:         config.MaxWorkers,
+		config.MaxWorkers * 10:    config.MaxWorkers,
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			g := &gauge{}

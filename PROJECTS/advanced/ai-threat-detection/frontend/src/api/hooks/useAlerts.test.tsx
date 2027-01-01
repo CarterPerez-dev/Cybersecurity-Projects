@@ -3,8 +3,9 @@
 // useAlerts.test.tsx
 //
 // Tests that a page holds one alert socket while it is open,
-// and none after it was left, and that it keeps what the
-// socket delivers
+// and none after it was left, and that it keeps the newest
+// alerts which the socket delivers. The socket goes to the
+// address behind which both proxies have the alerts
 //
 // Runs the real hook on a stand-in for the browser WebSocket
 // that counts live sockets. Like the real one, it reports
@@ -27,7 +28,7 @@ const OPENING_MS = 5
 const CLOSING_MS = 20
 const LONG_AFTER_MS = ALERTS.RECONNECT_MAX_MS * 2
 
-const ALERT = JSON.stringify({
+const ALERT = {
   event: 'threat',
   timestamp: '2026-12-22T15:00:00Z',
   source_ip: '203.0.113.7',
@@ -37,19 +38,21 @@ const ALERT = JSON.stringify({
   threat_score: 0.9,
   severity: 'HIGH',
   component_scores: {},
-})
+}
 
 class FakeSocket {
   static live: FakeSocket[] = []
   static created = 0
 
+  readonly url: string
   onopen: (() => void) | null = null
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
   private hasOpened = false
 
-  constructor() {
+  constructor(url: string) {
+    this.url = url
     FakeSocket.created += 1
     FakeSocket.live.push(this)
     setTimeout(() => {
@@ -82,9 +85,10 @@ const wait = (milliseconds: number): Promise<void> =>
     await vi.advanceTimersByTimeAsync(milliseconds)
   })
 
-const publishAlert = (): void =>
+const publishAlert = (message: object = ALERT): void =>
   act(() => {
-    for (const socket of FakeSocket.live) socket.onmessage?.({ data: ALERT })
+    const data = JSON.stringify(message)
+    for (const socket of FakeSocket.live) socket.onmessage?.({ data })
   })
 
 beforeEach(() => {
@@ -100,6 +104,17 @@ afterEach(() => {
 })
 
 describe('useAlerts', () => {
+  it.each([
+    ['http://localhost:46969', 'ws://localhost:46969/ws/alerts'],
+    ['https://vigil.example.com', 'wss://vigil.example.com/ws/alerts'],
+  ])('listens where a page of %s comes from', (page, socket) => {
+    vi.stubGlobal('location', new URL(page))
+    const { unmount } = renderHook(useAlerts)
+
+    expect(FakeSocket.live.map(({ url }) => url)).toEqual([socket])
+    unmount()
+  })
+
   it('shows an alert once when React mounts the page twice', async () => {
     const page = renderHook(useAlerts, { wrapper: StrictMode })
     await wait(CLOSING_MS)
@@ -145,6 +160,35 @@ describe('useAlerts', () => {
     page.unmount()
   })
 
+  it('keeps the newest alerts, and only so many', async () => {
+    const page = renderHook(useAlerts)
+    await wait(OPENING_MS)
+    for (let i = 1; i <= ALERTS.MAX_ITEMS + 3; i += 1) {
+      publishAlert({ ...ALERT, request_path: `/attack/${i}` })
+    }
+
+    const paths = page.result.current.alerts.map((alert) => alert.request_path)
+    expect(paths).toHaveLength(ALERTS.MAX_ITEMS)
+    expect(paths[0]).toBe(`/attack/${ALERTS.MAX_ITEMS + 3}`)
+    expect(paths.at(-1)).toBe('/attack/4')
+    page.unmount()
+  })
+
+  it.each([
+    ['of another kind', { ...ALERT, event: 'heartbeat' }],
+    ['without a score', { ...ALERT, threat_score: undefined }],
+    ['with a text for a score', { ...ALERT, threat_score: '0.9' }],
+  ])('ignores a message %s', async (_name, message) => {
+    const page = renderHook(useAlerts)
+    await wait(OPENING_MS)
+    publishAlert(message)
+    expect(page.result.current.alerts).toEqual([])
+
+    publishAlert()
+    expect(page.result.current.alerts).toHaveLength(1)
+    page.unmount()
+  })
+
   it('does not reconnect when the page is left during a retry', async () => {
     const page = renderHook(useAlerts)
     await wait(OPENING_MS)
@@ -157,7 +201,7 @@ describe('useAlerts', () => {
     expect(FakeSocket.created).toBe(1)
   })
 
-  it('reconnects with delays that grow until it succeeds', async () => {
+  it('reconnects with delays that grow up to a limit until it succeeds', async () => {
     const page = renderHook(useAlerts)
     await wait(OPENING_MS)
     expect(page.result.current.isConnected).toBe(true)
@@ -173,9 +217,11 @@ describe('useAlerts', () => {
       await wait(1)
       expect(FakeSocket.created).toBe(created + 1)
     }
-    await expectRetryAfter(ALERTS.RECONNECT_BASE_MS)
-    await expectRetryAfter(ALERTS.RECONNECT_BASE_MS * 2)
-    await expectRetryAfter(ALERTS.RECONNECT_BASE_MS * 4)
+    for (const doublings of [0, 1, 2, 3, 4]) {
+      await expectRetryAfter(ALERTS.RECONNECT_BASE_MS * 2 ** doublings)
+    }
+    await expectRetryAfter(ALERTS.RECONNECT_MAX_MS)
+    await expectRetryAfter(ALERTS.RECONNECT_MAX_MS)
 
     await wait(OPENING_MS)
     expect(page.result.current.isConnected).toBe(true)

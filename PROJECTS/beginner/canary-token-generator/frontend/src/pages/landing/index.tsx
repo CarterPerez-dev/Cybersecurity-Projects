@@ -6,15 +6,17 @@
 //
 // The form has sections for the type, the memo and the alert channel. Another
 // one follows for slowredirect and envfile, which have settings of their own,
-// and one for Turnstile if there is a site key. Once a token is created, the
-// result takes the place of the form.
+// and one for Turnstile if there is a site key. An error stands below its field,
+// and one that belongs to none above the button. Cloudflare takes the result of
+// a human check only once, so the check starts again if the backend refuses it.
+// Once a token is created, the result takes the place of the form.
 //
 // Key components:
 //   Component - The page, under the name that React Router looks for
 //
 // Connects to:
 //   routers.tsx - loads it for /
-//   form-state.ts - checks the form and sorts the errors by field
+//   form-state.ts - checks the form and has the errors by field
 //   type-picker.tsx, result.tsx, copy.ts - the cards, the result and the texts
 //   useTokenTypes.ts, useCreateToken.ts - load the types and create the token
 //   index.tsx (turnstile) - the human check
@@ -39,14 +41,15 @@ import {
   TextareaField,
   TextField,
 } from '@/components'
+import { ApiError, ApiErrorCode } from '@/core/api'
 import { getTurnstileSiteKey, Turnstile } from '@/core/turnstile'
 import { PAGE_COPY } from './copy'
 import {
-  buildSubmissionState,
-  FILE_KIND_TYPES,
+  DEFAULT_FILENAME,
   type FieldErrors,
   type FormState,
   INITIAL_FORM,
+  refusalOf,
   validateForm,
 } from './form-state'
 import styles from './landing.module.scss'
@@ -61,6 +64,7 @@ export function Component(): React.ReactElement {
   const [form, setForm] = useState<FormState>(INITIAL_FORM)
   const [errors, setErrors] = useState<FieldErrors>({})
   const [created, setCreated] = useState<CreateTokenResponse | null>(null)
+  const [refusedChecks, setRefusedChecks] = useState(0)
   const turnstileSiteKey = useMemo(() => getTurnstileSiteKey(), [])
 
   function patchForm(next: Partial<FormState>): void {
@@ -71,7 +75,7 @@ export function Component(): React.ReactElement {
     event.preventDefault()
     const result = validateForm(form)
     setErrors(result.errors)
-    if (!result.ok || !result.payload) {
+    if (result.payload === null) {
       toast.error('Some fields need attention')
       return
     }
@@ -81,8 +85,10 @@ export function Component(): React.ReactElement {
         toast.success('Specimen released')
       },
       onError: (error) => {
-        const submission = buildSubmissionState(error)
-        setErrors(submission.errors)
+        setErrors(refusalOf(error))
+        if (isRefusedCheck(error)) {
+          setRefusedChecks((count) => count + 1)
+        }
       },
     })
   }
@@ -116,18 +122,19 @@ export function Component(): React.ReactElement {
           <ResultView
             data={created}
             onAnother={handleAnother}
-            filenameFallback={form.filename || defaultFilename(form.type)}
+            filenameFallback={DEFAULT_FILENAME[form.type] ?? ''}
           />
         ) : (
           <FormView
             form={form}
             errors={errors}
             descriptors={typesQuery.data ?? []}
-            descriptorsLoading={typesQuery.isLoading}
-            descriptorsError={typesQuery.error}
+            descriptorsLoading={typesQuery.isFetching}
             turnstileSiteKey={turnstileSiteKey}
+            refusedChecks={refusedChecks}
             submitting={createMutation.isPending}
             onChange={patchForm}
+            onReload={() => typesQuery.refetch()}
             onSubmit={handleSubmit}
           />
         )}
@@ -144,15 +151,20 @@ export function Component(): React.ReactElement {
 
 Component.displayName = 'Landing'
 
+function isRefusedCheck(error: Error): boolean {
+  return error instanceof ApiError && error.code === ApiErrorCode.TURNSTILE_FAILED
+}
+
 type FormViewProps = {
   form: FormState
   errors: FieldErrors
   descriptors: TypeDescriptor[]
   descriptorsLoading: boolean
-  descriptorsError: Error | null
   turnstileSiteKey: string | null
+  refusedChecks: number
   submitting: boolean
   onChange: (next: Partial<FormState>) => void
+  onReload: () => void
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
 }
 
@@ -161,10 +173,11 @@ function FormView({
   errors,
   descriptors,
   descriptorsLoading,
-  descriptorsError,
   turnstileSiteKey,
+  refusedChecks,
   submitting,
   onChange,
+  onReload,
   onSubmit,
 }: FormViewProps): React.ReactElement {
   const showTypeMetadata = form.type === 'slowredirect' || form.type === 'envfile'
@@ -175,15 +188,22 @@ function FormView({
         errors={errors}
         descriptors={descriptors}
         descriptorsLoading={descriptorsLoading}
-        descriptorsError={descriptorsError}
         onChange={onChange}
+        onReload={onReload}
       />
       <AnnotateSection form={form} errors={errors} onChange={onChange} />
       <RouteSection form={form} errors={errors} onChange={onChange} />
       {showTypeMetadata ? (
         <ConfigSection form={form} errors={errors} onChange={onChange} />
       ) : null}
-      {turnstileSiteKey ? <VerifySection siteKey={turnstileSiteKey} /> : null}
+      {turnstileSiteKey ? (
+        <VerifySection key={refusedChecks} siteKey={turnstileSiteKey} />
+      ) : null}
+      {errors.form ? (
+        <p className={styles.errorBlock} role="alert">
+          {errors.form}
+        </p>
+      ) : null}
       <SubmitFooter submitting={submitting} />
     </form>
   )
@@ -198,7 +218,7 @@ type SectionPropsBase = {
 type SpeciesSectionProps = SectionPropsBase & {
   descriptors: TypeDescriptor[]
   descriptorsLoading: boolean
-  descriptorsError: Error | null
+  onReload: () => void
 }
 
 function SpeciesSection({
@@ -206,8 +226,8 @@ function SpeciesSection({
   errors,
   descriptors,
   descriptorsLoading,
-  descriptorsError,
   onChange,
+  onReload,
 }: SpeciesSectionProps): React.ReactElement {
   return (
     <Section
@@ -215,21 +235,23 @@ function SpeciesSection({
       title={PAGE_COPY.SECTION_01_TITLE}
       body={PAGE_COPY.SECTION_01_BODY}
     >
-      {descriptorsError ? (
-        <p className={styles.errorBlock}>
-          Could not load species catalog. Try again in a moment.
-        </p>
-      ) : descriptorsLoading ? (
-        <p className={styles.statusBlock}>Loading species catalog…</p>
-      ) : (
+      {descriptors.length > 0 ? (
         <TypePicker
           descriptors={descriptors}
           value={form.type}
           onChange={(t) => onChange({ type: t })}
           invalid={errors.type !== undefined}
         />
+      ) : descriptorsLoading ? (
+        <p className={styles.statusBlock}>Loading species catalog…</p>
+      ) : (
+        <Failure onRetry={onReload}>{PAGE_COPY.CATALOG_ERROR}</Failure>
       )}
-      {errors.type ? <p className={styles.fieldError}>{errors.type}</p> : null}
+      {errors.type ? (
+        <p className={styles.fieldError} role="alert">
+          {errors.type}
+        </p>
+      ) : null}
     </Section>
   )
 }
@@ -239,8 +261,6 @@ function AnnotateSection({
   errors,
   onChange,
 }: SectionPropsBase): React.ReactElement {
-  const showFilename =
-    form.type !== '' && FILE_KIND_TYPES.has(form.type as TokenType)
   return (
     <Section
       index={PAGE_COPY.SECTION_02_INDEX}
@@ -258,7 +278,7 @@ function AnnotateSection({
         error={errors.memo}
         hint={`${form.memo.length} / 256 characters`}
       />
-      {showFilename ? (
+      {form.type in DEFAULT_FILENAME ? (
         <FilenameField form={form} errors={errors} onChange={onChange} />
       ) : null}
     </Section>
@@ -277,7 +297,7 @@ function FilenameField({
       name="filename"
       value={form.filename}
       maxLength={128}
-      placeholder={defaultFilename(form.type)}
+      placeholder={DEFAULT_FILENAME[form.type]}
       onChange={(e) => onChange({ filename: e.target.value })}
       error={errors.filename}
       hint="What the bait file will be called when it lands somewhere it shouldn't."
@@ -293,7 +313,7 @@ function RouteSection({
   return (
     <Section
       index={PAGE_COPY.SECTION_03_INDEX}
-      title="ROUTE THE REPORT"
+      title={PAGE_COPY.SECTION_03_TITLE}
       body={PAGE_COPY.SECTION_03_BODY}
     >
       <ChannelToggle
@@ -379,6 +399,7 @@ function ConfigSection({
         <IncludeKeysPicker
           value={form.envfileIncludeKeys}
           onChange={(k) => onChange({ envfileIncludeKeys: k })}
+          error={errors['metadata.include_keys']}
         />
       )}
     </Section>
@@ -411,10 +432,28 @@ function VerifySection({ siteKey }: { siteKey: string }): React.ReactElement {
       title="VERIFY"
       body={PAGE_COPY.SECTION_05_BODY}
     >
-      <div className={styles.turnstile}>
-        <Turnstile siteKey={siteKey} />
-      </div>
+      <Turnstile
+        siteKey={siteKey}
+        className={styles.turnstile}
+        renderFailure={(retry) => (
+          <Failure onRetry={retry}>{PAGE_COPY.VERIFY_ERROR}</Failure>
+        )}
+      />
     </Section>
+  )
+}
+
+function Failure({
+  onRetry,
+  children,
+}: React.PropsWithChildren<{ onRetry: () => void }>): React.ReactElement {
+  return (
+    <div className={styles.failure} role="alert">
+      <p>{children}</p>
+      <Button variant="ghost" size="sm" onClick={onRetry}>
+        {PAGE_COPY.RETRY_LABEL}
+      </Button>
+    </div>
   )
 }
 
@@ -524,11 +563,13 @@ function ChannelOption({
 type IncludeKeysPickerProps = {
   value: EnvfileIncludeKey[]
   onChange: (next: EnvfileIncludeKey[]) => void
+  error?: string
 }
 
 function IncludeKeysPicker({
   value,
   onChange,
+  error,
 }: IncludeKeysPickerProps): React.ReactElement {
   function toggle(key: EnvfileIncludeKey): void {
     if (value.includes(key)) {
@@ -538,41 +579,33 @@ function IncludeKeysPicker({
     }
   }
   return (
-    <fieldset className={styles.keyGrid}>
-      <legend className={styles.srOnly}>Include keys</legend>
-      {ENVFILE_KEYS.map((key) => {
-        const checked = value.includes(key)
-        return (
-          <label key={key} className={styles.keyChip} data-selected={checked}>
-            <input
-              className={styles.srOnly}
-              type="checkbox"
-              name="envfile-keys"
-              value={key}
-              checked={checked}
-              onChange={() => toggle(key)}
-            />
-            <span className={styles.keyName}>{key}</span>
-          </label>
-        )
-      })}
-    </fieldset>
+    <>
+      <fieldset className={styles.keyGrid} data-invalid={error !== undefined}>
+        <legend className={styles.srOnly}>Include keys</legend>
+        {ENVFILE_KEYS.map((key) => {
+          const checked = value.includes(key)
+          return (
+            <label key={key} className={styles.keyChip} data-selected={checked}>
+              <input
+                className={styles.srOnly}
+                type="checkbox"
+                name="envfile-keys"
+                value={key}
+                checked={checked}
+                onChange={() => toggle(key)}
+              />
+              <span className={styles.keyName}>{key}</span>
+            </label>
+          )
+        })}
+      </fieldset>
+      {error ? (
+        <p className={styles.fieldError} role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
   )
-}
-
-function defaultFilename(type: TokenType | ''): string {
-  switch (type) {
-    case 'docx':
-      return 'Q4_Bonuses_2024.docx'
-    case 'pdf':
-      return 'Confidential_Report.pdf'
-    case 'kubeconfig':
-      return 'kubeconfig'
-    case 'envfile':
-      return '.env'
-    default:
-      return ''
-  }
 }
 
 function descriptorTitle(type: TokenType | ''): string {

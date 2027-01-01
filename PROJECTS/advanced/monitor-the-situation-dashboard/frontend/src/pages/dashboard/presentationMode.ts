@@ -5,7 +5,9 @@
 // Keys that turn the presentation mode on and off, and its place in localStorage
 //
 // F switches between both, except while somebody types into a text field.
-// Escape always turns the mode off. The choice is still there on the next visit.
+// Escape turns the mode off. Together with Ctrl, Cmd or Alt, both keys belong to
+// the browser, such as Ctrl+F for its search. The choice is still there on the
+// next visit, unless the browser blocks localStorage.
 //
 // Key exports:
 //   presentationMode - useGlobalShortcut() listens for the keys, readInitial()
@@ -20,15 +22,23 @@ import { useEffect } from 'react'
 import { STORAGE_KEYS } from '@/config'
 import { useUIStore } from '@/stores/ui'
 
+function storageIfAllowed(): Storage | undefined {
+  try {
+    return localStorage
+  } catch {
+    return undefined
+  }
+}
+
 function readInitial(): boolean {
-  return localStorage.getItem(STORAGE_KEYS.PRESENTATION_MODE) === '1'
+  return storageIfAllowed()?.getItem(STORAGE_KEYS.PRESENTATION_MODE) === '1'
 }
 
 function persist(on: boolean): void {
   if (on) {
-    localStorage.setItem(STORAGE_KEYS.PRESENTATION_MODE, '1')
+    storageIfAllowed()?.setItem(STORAGE_KEYS.PRESENTATION_MODE, '1')
   } else {
-    localStorage.removeItem(STORAGE_KEYS.PRESENTATION_MODE)
+    storageIfAllowed()?.removeItem(STORAGE_KEYS.PRESENTATION_MODE)
   }
 }
 
@@ -40,6 +50,10 @@ function isTypingInForm(target: EventTarget | null): boolean {
   )
 }
 
+function belongsToBrowser(e: KeyboardEvent): boolean {
+  return e.ctrlKey || e.metaKey || e.altKey
+}
+
 export const presentationMode = {
   readInitial,
   useGlobalShortcut(): void {
@@ -49,6 +63,7 @@ export const presentationMode = {
       setMode(readInitial())
 
       function onKey(e: KeyboardEvent): void {
+        if (e.repeat || belongsToBrowser(e)) return
         if (e.key === 'f' || e.key === 'F') {
           if (isTypingInForm(e.target)) return
           const next = !useUIStore.getState().presentationMode

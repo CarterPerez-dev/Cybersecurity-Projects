@@ -28,9 +28,12 @@ import itertools
 import os
 import platform
 import signal
+import socket
+import struct
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -123,6 +126,31 @@ def default_handlers():
     yield
     for signum, handler in previous.items():
         signal.signal(signum, handler)
+
+
+class CountingInput(socket.socket):
+    """
+    Socket that says how many packets found no room since it was last asked
+    """
+    losses = iter(())
+
+    def getsockopt(self, *_option):
+        """
+        Hand out the two counters of a packet socket, received and dropped
+        """
+        return struct.pack("II", 0, next(self.losses, 0))
+
+
+class CountingSocket(FrameSocket):
+    """
+    Capture socket that counts its losses like the one of Linux
+    """
+    def __init__(self, **options):
+        """
+        Put the counting socket in the place of the plain one
+        """
+        super().__init__(**options)
+        self.ins = CountingInput(fileno = self.ins.detach())
 
 
 class InterruptedWhileOpening(FrameSocket):
@@ -355,6 +383,32 @@ class TestNothingIsLost:
         assert stats.dropped_packets > 0
         assert stats.total_packets + stats.dropped_packets == 400
 
+    def test_losses_that_the_system_does_not_count_are_unknown(self, replay):
+        """
+        Verify there is no reassuring zero from a socket that cannot count
+        """
+        replay([HTTPS_FRAME] * 3)
+
+        stats = capture_packets(count = 3)
+
+        assert (stats.total_packets, stats.dropped_packets) == (3, None)
+
+    @pytest.mark.parametrize("dropped", [0, 7])
+    def test_losses_in_the_kernel_are_counted_once(self, replay, monkeypatch, dropped):
+        """
+        Verify a zero that the kernel vouches for is shown, and each loss added once
+        """
+        before_the_capture = 100
+        monkeypatch.setattr(
+            CountingInput,
+            "losses",
+            iter([before_the_capture,
+                  dropped])
+        )
+        replay([HTTPS_FRAME] * 3, source = CountingSocket)
+
+        assert capture_packets(count = 3).dropped_packets == dropped
+
     def test_wait_counts_packets_still_queued(self, replay):
         """
         Verify a callback slower than the traffic loses no packets
@@ -454,6 +508,32 @@ class TestSignalHandlers:
 
         assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
         assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+    @pytest.mark.usefixtures("default_handlers")
+    def test_left_alone_outside_of_the_main_thread(self, replay):
+        """
+        Verify a program can capture in a worker thread, where Python allows no handler
+        """
+        engine = CaptureEngine(CaptureConfig(packet_count = 1))
+        capture = GracefulCapture(engine)
+        seen = []
+
+        def run():
+            """
+            Capture one packet and note the handler that is active meanwhile
+            """
+            replay([HTTPS_FRAME])
+            with capture:
+                seen.append(signal.getsignal(signal.SIGINT))
+                return engine.wait().total_packets
+
+        in_main_thread = run()
+        with ThreadPoolExecutor() as pool:
+            in_worker_thread = pool.submit(run).result(SAFETY_TIMEOUT)
+
+        assert (in_main_thread, in_worker_thread) == (1, 1)
+        assert seen[0] is not signal.default_int_handler
+        assert seen[1] is signal.default_int_handler
 
     @pytest.mark.usefixtures("default_handlers")
     def test_restored_when_the_capture_cannot_start(self, monkeypatch):

@@ -6,8 +6,9 @@ Background writer that keeps sessions in the store
 
 The tracker reports a session from the goroutine that serves the
 client, before it has been greeted. Record therefore only queues a
-copy, and a database that stalls delays the journal instead of the
-honeypot. A single writer keeps the order, so the last thing stored
+copy, and a database that stalls or is away delays the journal
+instead of the honeypot. A write is repeated until the database
+takes it. A single writer keeps the order, so the last thing stored
 about a session is its end.
 */
 
@@ -20,6 +21,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
+	"github.com/CarterPerez-dev/hive/internal/outage"
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
@@ -69,14 +71,19 @@ func (j *Journal) Start(ctx context.Context) error {
 }
 
 func (j *Journal) save(ctx context.Context, sess *types.Session) {
-	ctx, cancel := context.WithTimeout(ctx, config.DefaultDBTimeout)
-	defer cancel()
-
-	if err := j.store.SaveSession(ctx, sess); err != nil {
+	err := outage.Outlast(ctx, func(ctx context.Context) error {
+		return j.store.SaveSession(ctx, sess)
+	}, j.wait)
+	if err != nil {
 		j.logger.Error().Err(err).
 			Str("session_id", sess.ID).
 			Msg("failed to persist session")
 	}
+}
+
+func (j *Journal) wait(err error) {
+	j.logger.Warn().Err(err).
+		Msg("the database is away, sessions wait for it")
 }
 
 func (j *Journal) Close() {

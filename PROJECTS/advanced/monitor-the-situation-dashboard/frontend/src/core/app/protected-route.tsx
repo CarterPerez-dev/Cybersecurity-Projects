@@ -4,10 +4,12 @@
 //
 // Route for pages that need a login, or a role as well
 //
-// Without a login it leads to the login page, and with another role to
-// /unauthorized. The auth store remembers the user, so the page is shown while
-// /auth/me is still loading, and it stays open if that request fails. The API
-// client ends the session when the backend refuses the refresh token.
+// The page is only shown after /auth/me has answered once, because the store may
+// remember a session that has ended or an old role. Until then it says that it is
+// loading, in the look of the login page and the settings. If /auth/me fails, the
+// user of the last login counts, and a page that is open stays open. Without a
+// login the route leads to the login page, which gets the address in state.from,
+// and with another role to /unauthorized.
 //
 // Key components:
 //   ProtectedRoute - Renders the routes below it, for allowedRoles if they are
@@ -15,8 +17,9 @@
 //
 // Connects to:
 //   routers.tsx - puts it around the settings and the admin page
-//   useAuth.ts - useCurrentUser() asks for /auth/me
+//   useAuth.ts - useCurrentUser() asks for /auth/me and updates the store
 //   auth.store.ts - has the user, the role and the state of the session
+//   index.tsx (login) - goes back to state.from after the login
 // ===================
 
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
@@ -24,6 +27,7 @@ import { useCurrentUser } from '@/api/hooks'
 import type { UserRole } from '@/api/types'
 import { ROUTES } from '@/config'
 import { useAuthStore } from '@/core/lib'
+import styles from './protected-route.module.scss'
 
 interface ProtectedRouteProps {
   allowedRoles?: UserRole[]
@@ -35,15 +39,14 @@ export function ProtectedRoute({
   redirectTo = ROUTES.LOGIN,
 }: ProtectedRouteProps): React.ReactElement {
   const location = useLocation()
-  const { isAuthenticated, isLoading, user } = useAuthStore()
+  const { isAuthenticated, user } = useAuthStore()
+  const { isFetched } = useCurrentUser()
 
-  const { isLoading: hydrating, isError: hydrationFailed } = useCurrentUser()
-
-  if (isLoading || (isAuthenticated && hydrating && user === null)) {
-    return <div>Loading…</div>
+  if (isAuthenticated && !isFetched) {
+    return <div className={styles.loading}>Loading…</div>
   }
 
-  if (!isAuthenticated || (hydrationFailed && user === null)) {
+  if (!isAuthenticated || user === null) {
     return (
       <Navigate
         to={redirectTo}
@@ -53,12 +56,7 @@ export function ProtectedRoute({
     )
   }
 
-  if (
-    allowedRoles !== undefined &&
-    allowedRoles.length > 0 &&
-    user !== null &&
-    !allowedRoles.includes(user.role)
-  ) {
+  if (allowedRoles !== undefined && !allowedRoles.includes(user.role)) {
     return <Navigate to={ROUTES.UNAUTHORIZED} replace />
   }
 

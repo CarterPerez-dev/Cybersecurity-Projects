@@ -7,12 +7,12 @@ Tests for the cache in front of a service, with a Redis in a container
 Tests:
   The service is asked once per address, also if it does not know the address
   An error is not remembered, so the next lookup asks again
-  The service still answers when Redis is gone
+  The service still answers when Redis is gone, and soon if it hangs
   Every answer is kept for a week
 
 Connects to:
   cached.go - the code under test
-  testdb.go - starts Redis
+  testdb.go, silent_redis.go - start Redis, or stand in for one that hangs
 */
 
 package enrich_test
@@ -25,6 +25,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/config"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
@@ -72,6 +74,25 @@ func TestCached_AsksTheServiceOncePerAddress(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, verdict{Country: "DE"}, v)
 	require.Equal(t, 2, asked["192.0.2.1"])
+}
+
+func TestCached_AsksTheServiceSoonIfRedisHangs(t *testing.T) {
+	const belowTheTimeoutsOfTheClient = 4 * time.Second
+	client, err := core.NewRedis(t.Context(), config.RedisConfig{
+		URL: testdb.NewSilentRedis(t, nil).URL,
+	})
+	require.NoError(t, err)
+	defer client.Close()
+	cached := enrich.NewCached(client.Client, "test:",
+		func(context.Context, string) (verdict, error) {
+			return verdict{Country: "DE"}, nil
+		}, errors.New("unknown"))
+
+	started := time.Now()
+	v, err := cached.Lookup(t.Context(), "192.0.2.1")
+	require.NoError(t, err)
+	require.Equal(t, verdict{Country: "DE"}, v)
+	require.Less(t, time.Since(started), belowTheTimeoutsOfTheClient)
 }
 
 func TestCached_KeepsEveryAnswerForAWeek(t *testing.T) {

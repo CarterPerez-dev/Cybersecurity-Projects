@@ -11,7 +11,8 @@ Tests:
   The list comes in pages of 100 tokens at most, each with both of its links
   An offset that is negative or no whole number is a 400
   Disable and enable switch a token, and an unknown one is a 404
-  GET cannot disable a token, and a database error is a 500
+  GET cannot disable a token
+  A query that Postgres refuses is a 500, and one without an answer a 503
 
 Connects to:
   handler.go, dto.go - the code under test
@@ -23,16 +24,17 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/admin"
@@ -234,30 +236,61 @@ func TestAdmin_GetStats_HappyPath(t *testing.T) {
 	require.Equal(t, int64(1), byChan[token.ChannelWebhook])
 }
 
-func TestAdmin_GetStats_TokenCountFails_500(t *testing.T) {
-	repo := newFakeTokenRepo()
-	repo.countErr = errors.New("db down")
-	events := &fakeEventRepo{}
-	h := admin.NewHandler(repo, events, fakeURLBuilder{}, quietLogger())
-	r := newRouter(h)
-
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stats", nil))
-
-	require.Equal(t, http.StatusInternalServerError, w.Code)
-	require.Contains(t, w.Body.String(), `"INTERNAL_ERROR"`)
+func routerOn(tokens *fakeTokenRepo, events *fakeEventRepo) chi.Router {
+	return newRouter(admin.NewHandler(
+		tokens, events, fakeURLBuilder{}, quietLogger(),
+	))
 }
 
-func TestAdmin_GetStats_EventCountFails_500(t *testing.T) {
-	repo := newFakeTokenRepo()
-	events := &fakeEventRepo{err: errors.New("redis down")}
-	h := admin.NewHandler(repo, events, fakeURLBuilder{}, quietLogger())
-	r := newRouter(h)
+func everyQueryFailingWith(err error) map[string][]chi.Router {
+	works := &fakeEventRepo{}
+	return map[string][]chi.Router{
+		"GET /stats": {
+			routerOn(&fakeTokenRepo{countErr: err}, works),
+			routerOn(&fakeTokenRepo{countByTypeErr: err}, works),
+			routerOn(&fakeTokenRepo{countByChannelErr: err}, works),
+			routerOn(&fakeTokenRepo{}, &fakeEventRepo{err: err}),
+		},
+		"GET /tokens": {
+			routerOn(&fakeTokenRepo{listErr: err}, works),
+			routerOn(&fakeTokenRepo{countErr: err}, works),
+		},
+		"POST /tokens/repoerr01a/disable": {
+			routerOn(&fakeTokenRepo{setEnabledErr: err}, works),
+		},
+	}
+}
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stats", nil))
+func TestAdmin_SaysWhetherTheDatabaseRefusesOrIsAway(t *testing.T) {
+	for _, tc := range []struct {
+		err        error
+		status     int
+		code, says string
+	}{
+		{
+			&pgconn.PgError{Code: "42P01"}, http.StatusInternalServerError,
+			"INTERNAL_ERROR", "internal server error",
+		},
+		{
+			context.DeadlineExceeded, http.StatusServiceUnavailable,
+			"SERVICE_UNAVAILABLE",
+			"the database does not answer, try again later",
+		},
+	} {
+		for request, routers := range everyQueryFailingWith(tc.err) {
+			method, path, _ := strings.Cut(request, " ")
+			t.Run(request+" "+tc.code, func(t *testing.T) {
+				for _, r := range routers {
+					w := httptest.NewRecorder()
+					r.ServeHTTP(w, httptest.NewRequest(method, path, nil))
 
-	require.Equal(t, http.StatusInternalServerError, w.Code)
+					require.Equal(t, tc.status, w.Code)
+					require.JSONEq(t, `{"success":false,"error":{"code":"`+
+						tc.code+`","message":"`+tc.says+`"}}`, w.Body.String())
+				}
+			})
+		}
+	}
 }
 
 func TestAdmin_ListTokens_DefaultPagination(t *testing.T) {
@@ -416,22 +449,6 @@ func TestAdmin_ListTokens_LimitCappedAt100(t *testing.T) {
 		"limit=500 must be capped to maxPageSize=100")
 }
 
-func TestAdmin_ListTokens_RepoError_500(t *testing.T) {
-	repo := newFakeTokenRepo()
-	repo.listErr = errors.New("db down")
-	h := admin.NewHandler(
-		repo,
-		&fakeEventRepo{},
-		fakeURLBuilder{},
-		quietLogger(),
-	)
-	r := newRouter(h)
-
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/tokens", nil))
-	require.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
 func TestAdmin_DisableToken_HappyPath(t *testing.T) {
 	repo := newFakeTokenRepo()
 	repo.tokens = []token.Token{
@@ -523,30 +540,6 @@ func TestAdmin_DisableToken_NotFound_404(t *testing.T) {
 	))
 	require.Equal(t, http.StatusNotFound, w.Code)
 	require.Contains(t, w.Body.String(), `"NOT_FOUND"`)
-}
-
-func TestAdmin_DisableToken_RepoError_500(t *testing.T) {
-	repo := newFakeTokenRepo()
-	repo.tokens = []token.Token{
-		seedToken("repoerr01a", token.TypeWebbug, token.ChannelWebhook),
-	}
-	repo.setEnabledErr = errors.New("db error")
-	h := admin.NewHandler(
-		repo,
-		&fakeEventRepo{},
-		fakeURLBuilder{},
-		quietLogger(),
-	)
-	r := newRouter(h)
-
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(
-		http.MethodPost,
-		"/tokens/repoerr01a/disable",
-		nil,
-	))
-	require.Equal(t, http.StatusInternalServerError, w.Code)
-	require.Contains(t, w.Body.String(), `"INTERNAL_ERROR"`)
 }
 
 func TestAdmin_DisableToken_GetIsNotRouted(t *testing.T) {

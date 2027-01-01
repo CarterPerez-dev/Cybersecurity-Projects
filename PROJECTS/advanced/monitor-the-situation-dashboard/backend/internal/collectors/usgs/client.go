@@ -42,6 +42,7 @@ const (
 	defaultUSGSBurst   = 5
 	defaultUSGSBudget  = 5
 	defaultUSGSBreaker = 60 * time.Second
+	maxFeedBytes       = 16 << 20
 	lonLatDepth        = 3
 )
 
@@ -130,7 +131,9 @@ type Geometry struct {
 
 func (c *Client) Fetch(ctx context.Context) (Feed, error) {
 	var feed Feed
-	if err := c.hx.GetJSON(ctx, pathQuakes2_5_day, nil, &feed); err != nil {
+	if err := c.hx.GetJSON(
+		ctx, pathQuakes2_5_day, nil, maxFeedBytes, &feed,
+	); err != nil {
 		return Feed{}, fmt.Errorf("fetch usgs feed: %w", err)
 	}
 	if len(feed.Features) == 0 {

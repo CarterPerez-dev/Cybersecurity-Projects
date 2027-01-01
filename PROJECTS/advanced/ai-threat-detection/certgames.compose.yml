@@ -11,6 +11,18 @@
 #
 #   NGINX_LOG_DIR=certgames_nginx_logs
 #
+# The dashboard answers to no name that it does not know, so
+# .env has to have the address that the browser shows as well:
+#
+#   ALLOWED_ORIGINS=https://vigil.example.com
+#
+# That is all if the other nginx passes the Host header on, for
+# example with proxy_set_header Host $http_host. Otherwise it
+# asks for the dashboard under the name of its container, which
+# has to be in the list then, too:
+#
+#   ALLOWED_ORIGINS=https://vigil.example.com,http://vigil-frontend
+#
 # Usage: docker compose -f compose.yml -f certgames.compose.yml up -d
 # With COMPOSE_FILE=compose.yml:certgames.compose.yml in .env
 # as well, every command and recipe reads both files. Connects

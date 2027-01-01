@@ -297,7 +297,7 @@ def chain_cmd(
             intermediates.append((step_fmt, encoded))
             current = encoded.encode("utf-8")
 
-        final = intermediates[-1][1] if intermediates else ""
+        _, final = intermediates[-1]
         print_chain_result(intermediates, final)
     except (typer.BadParameter, BrokenPipeError):
         raise
@@ -310,6 +310,9 @@ def _parse_chain_steps(raw: str) -> list[EncodingFormat]:
     """
     Turns the comma-separated names of --steps into formats, or rejects an unknown one
     """
+    if not raw.strip():
+        raise typer.BadParameter("At least one step is required.")
+
     formats: list[EncodingFormat] = []
     valid_names = ", ".join(f.value for f in EncodingFormat)
 
@@ -322,8 +325,5 @@ def _parse_chain_steps(raw: str) -> list[EncodingFormat]:
                 f"Unknown format '{cleaned}'. "
                 f"Valid formats: {valid_names}"
             ) from None
-
-    if not formats:
-        raise typer.BadParameter("At least one step is required.")
 
     return formats

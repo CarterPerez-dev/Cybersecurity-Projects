@@ -9,7 +9,8 @@ database that hangs. The tests that have to wait use the clock of synctest.
 
 Tests:
   A store that hangs holds up no session, and gets the start and the end later
-  A write that hangs is given up, and the next one goes through
+  A write that hangs is repeated until the session is stored
+  The end of the program ends the wait for the database
   A session that finds the queue full is lost, and the log names it
   A closed journal ignores sessions
 
@@ -23,6 +24,7 @@ package session
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -95,23 +97,42 @@ func TestStalledStoreHoldsUpNoSession(t *testing.T) {
 	assert.Empty(t, log.String())
 }
 
-func TestHangingWriteIsGivenUp(t *testing.T) {
+func TestHangingWriteIsRepeatedUntilTheSessionIsStored(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var log bytes.Buffer
 		tracker, journal, store := journaledTracker(&log)
 		go func() { _ = journal.Start(t.Context()) }()
 
 		first := startSession(tracker)
-		time.Sleep(config.DefaultDBTimeout + time.Second)
+		time.Sleep(3 * config.DefaultDBTimeout)
 		synctest.Wait()
-		assert.Contains(t, log.String(), first.ID)
+		assert.Equal(t, 1, strings.Count(log.String(), "\n"))
+		assert.Contains(t, log.String(), "the database is away")
 
-		close(store.release)
 		second := startSession(tracker)
+		close(store.release)
+		journal.Close()
+		time.Sleep(config.DefaultDBTimeout)
+		synctest.Wait()
+		require.Len(t, store.saved, 2)
+		assert.Equal(t, first.ID, store.saved[0].ID)
+		assert.Equal(t, second.ID, store.saved[1].ID)
+	})
+}
+
+func TestTheEndOfTheProgramEndsTheWaitForTheDatabase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		tracker, journal, _ := journaledTracker(&log)
+		ctx, stop := context.WithCancel(t.Context())
+		go func() { _ = journal.Start(ctx) }()
+
+		lost := startSession(tracker)
+		time.Sleep(config.DefaultDBTimeout + config.DefaultDBRetryInterval/2)
+		stop()
 		journal.Close()
 		synctest.Wait()
-		require.Len(t, store.saved, 1)
-		assert.Equal(t, second.ID, store.saved[0].ID)
+		assert.Contains(t, log.String(), lost.ID)
 	})
 }
 

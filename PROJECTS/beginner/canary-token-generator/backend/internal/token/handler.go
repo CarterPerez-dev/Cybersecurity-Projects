@@ -7,17 +7,21 @@ HTTP handlers for new tokens, for the manage page and for hits
 Hits come in with any method, on /c/{id}, /k/{id} and the paths below them.
 HandleTrigger stores the event before it answers, also if the client has hung
 up. An unknown ID gets the 1x1 GIF, and under /k/ every ID gets the answer of
-the kubeconfig generator. Only tests use RegisterAPIRoutes: main.go mounts
-GetTypes and CreateToken itself, the second behind rate limits and Turnstile.
+the kubeconfig generator. If Postgres does not say within five seconds whether
+the ID exists, the answer is the same, and the hit is looked up again later. The
+API answers 503 then. Only tests use RegisterAPIRoutes: main.go mounts GetTypes
+and CreateToken itself, the second behind rate limits and Turnstile.
 
 Key exports:
   Handler, NewHandler - All handlers of the token package
   EventRecorder, EventQuery, FingerprintRecorder, DedupCounter - Access to hits
+  FindHit - Looks up a token and makes the event for a hit on it
 
 Connects to:
   main.go (canary) - creates the handler and mounts its routes
   service.go - creates, finds and deletes tokens
   repository.go (event), service.go (event) - read what the manage page shows
+  database.go - CanWorkLater() decides between 500 and 503
   pixel.go - PixelResponse() is the answer when no generator has one
   token.ts - artifactSchema has to change together with ArtifactJSON
 */
@@ -29,7 +33,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -40,6 +43,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/core"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
 )
@@ -49,7 +53,6 @@ const (
 	urlParamLinkID  = "link_id"
 
 	headerContentType = "Content-Type"
-	headerLocation    = "Location"
 	contentTypeJSON   = "application/json"
 
 	errorCodeValidation     = "VALIDATION_ERROR"
@@ -59,6 +62,7 @@ const (
 	errorCodeGenerateFailed = "GENERATE_FAILED"
 	errorCodeNotFound       = "NOT_FOUND"
 	errorCodeBadCursor      = "BAD_CURSOR"
+	errorCodeUnavailable    = "SERVICE_UNAVAILABLE"
 
 	respMessageValidation     = "request validation failed"
 	respMessageBadJSON        = "invalid JSON body"
@@ -67,14 +71,22 @@ const (
 	respMessageUnknownType    = "unknown token type"
 	respMessageNotFound       = "not found"
 	respMessageBadCursor      = "invalid cursor"
-	respMessageWebhookRefused = "webhook_url must be http or https, without " +
-		"credentials, on a host that resolves to a public address. " +
+	respMessageDatabaseAway   = "the database does not answer, try again later"
+	respMessageWebhookRefused = "webhook_url must be a complete http or " +
+		"https address, without credentials, with a % only in codes such " +
+		"as %20, and on a host that resolves to a public address. " +
 		"A self-hosted server can allow private addresses with " +
 		"WEBHOOK_ALLOW_PRIVATE_HOSTS=true."
+	respMessageDestinationURL = "destination_url must begin with http:// " +
+		"or https://"
+	respMessageIncludeKeys = "include_keys must name at least one of aws, " +
+		"stripe, github and db"
 	respMessageUnstorableValue = "a field holds a character or a number " +
 		"the database cannot store, for example a NUL character"
 
-	fieldWebhookURL = "webhook_url"
+	fieldWebhookURL     = "webhook_url"
+	fieldDestinationURL = "metadata." + metadataDestinationURL
+	fieldIncludeKeys    = "metadata." + metadataIncludeKeys
 
 	kubeconfigPathPrefix = "/k/"
 
@@ -90,8 +102,11 @@ const (
 	queryParamLimit  = "limit"
 )
 
+type FindHit func(ctx context.Context) (*Token, *event.Event, error)
+
 type EventRecorder interface {
 	Record(ctx context.Context, t *Token, evt *event.Event) error
+	RecordLater(tokenID, sourceIP string, at time.Time, find FindHit)
 }
 
 type FingerprintRecorder interface {
@@ -122,7 +137,7 @@ type Handler struct {
 	eventQuery          EventQuery
 	dedupCounter        DedupCounter
 	logger              *slog.Logger
-	mysqlEnabled        bool
+	disabled            map[Type]string
 }
 
 func NewHandler(
@@ -132,7 +147,7 @@ func NewHandler(
 	eventQuery EventQuery,
 	dedupCounter DedupCounter,
 	logger *slog.Logger,
-	mysqlEnabled bool,
+	disabled map[Type]string,
 ) *Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -144,7 +159,7 @@ func NewHandler(
 		eventQuery:          eventQuery,
 		dedupCounter:        dedupCounter,
 		logger:              logger,
-		mysqlEnabled:        mysqlEnabled,
+		disabled:            disabled,
 	}
 }
 
@@ -167,7 +182,7 @@ func (h *Handler) RegisterTriggerRoutes(r chi.Router) {
 }
 
 func (h *Handler) GetTypes(w http.ResponseWriter, _ *http.Request) {
-	h.writeJSON(w, http.StatusOK, envelopeData(TypeDescriptors(h.mysqlEnabled)))
+	h.writeJSON(w, http.StatusOK, envelopeData(TypeDescriptors(h.disabled)))
 }
 
 func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
@@ -179,9 +194,9 @@ func (h *Handler) CreateToken(w http.ResponseWriter, r *http.Request) {
 		))
 		return
 	}
-	if req.Type == TypeMySQL && !h.mysqlEnabled {
+	if reason, isDisabled := h.disabled[req.Type]; isDisabled {
 		h.writeJSON(w, http.StatusBadRequest, envelopeError(
-			errorCodeValidation, mysqlDisabledReason,
+			errorCodeValidation, reason,
 		))
 		return
 	}
@@ -211,6 +226,7 @@ func (h *Handler) HandleTrigger(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	came := time.Now().UTC()
 	ctx, cancel := outliveClient(r)
 	defer cancel()
 
@@ -218,10 +234,14 @@ func (h *Handler) HandleTrigger(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.WarnContext(ctx, "trigger lookup failed",
 			"token_id", id, "error", err)
+		if core.CanWorkLater(err) {
+			h.recordLater(id, came, r)
+		}
 	}
 
-	evt, resp := h.answer(ctx, tok, r)
+	evt, resp := h.answer(ctx, id, tok, r)
 	if evt != nil && h.events != nil {
+		evt.TriggeredAt = came
 		if recErr := h.events.Record(ctx, tok, evt); recErr != nil {
 			h.logger.WarnContext(ctx, "record event failed",
 				"error", recErr, "token_id", id)
@@ -238,8 +258,27 @@ func outliveClient(r *http.Request) (context.Context, context.CancelFunc) {
 	)
 }
 
+func (h *Handler) recordLater(id string, came time.Time, r *http.Request) {
+	if h.events == nil {
+		return
+	}
+	visit := r.Clone(context.Background())
+	visit.Body = http.NoBody
+	h.events.RecordLater(id, middleware.RealIP(r), came, func(
+		ctx context.Context,
+	) (*Token, *event.Event, error) {
+		tok, err := h.svc.GetByID(ctx, id)
+		if err != nil || tok == nil {
+			return nil, nil, err
+		}
+		evt, _ := h.answer(ctx, id, tok, visit)
+		return tok, evt, nil
+	})
+}
+
 func (h *Handler) answer(
 	ctx context.Context,
+	id string,
 	tok *Token,
 	r *http.Request,
 ) (*event.Event, *TriggerResponse) {
@@ -250,7 +289,7 @@ func (h *Handler) answer(
 	evt, resp, err := gen.Trigger(ctx, tok, r)
 	if err != nil {
 		h.logger.WarnContext(ctx, "trigger generator failed",
-			"error", err, "path", r.URL.Path)
+			"error", err, "token_id", id)
 		return nil, PixelResponse()
 	}
 	return evt, resp
@@ -282,10 +321,8 @@ func (h *Handler) GetManage(w http.ResponseWriter, r *http.Request) {
 	tok, err := h.svc.GetByLinkID(r.Context(), linkID)
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "manage: get by link id",
-			"error", err, "link_id", linkID)
-		h.writeJSON(w, http.StatusInternalServerError, envelopeError(
-			errorCodeInternalError, respMessageInternalError,
-		))
+			"error", err)
+		h.writeFailure(w, err)
 		return
 	}
 	if tok == nil {
@@ -303,9 +340,7 @@ func (h *Handler) GetManage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "manage: read events",
 			"error", err, "token_id", tok.ID)
-		h.writeJSON(w, http.StatusInternalServerError, envelopeError(
-			errorCodeInternalError, respMessageInternalError,
-		))
+		h.writeFailure(w, err)
 		return
 	}
 	resp.Token.CanDelete = tok.ManageID == linkID
@@ -328,11 +363,8 @@ func (h *Handler) DeleteManage(w http.ResponseWriter, r *http.Request) {
 			))
 			return
 		}
-		h.logger.ErrorContext(r.Context(), "manage: delete",
-			"error", err, "manage_id", manageID)
-		h.writeJSON(w, http.StatusInternalServerError, envelopeError(
-			errorCodeInternalError, respMessageInternalError,
-		))
+		h.logger.ErrorContext(r.Context(), "manage: delete", "error", err)
+		h.writeFailure(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -358,7 +390,7 @@ func (h *Handler) manageResponse(
 	}
 	if list.HasMore {
 		resp.Page = ManagePage{
-			NextCursor: strconv.FormatInt(list.NextCursor, 10),
+			NextCursor: list.NextCursor.String(),
 			HasMore:    true,
 		}
 	}
@@ -380,16 +412,12 @@ func (h *Handler) manageResponse(
 	return resp, nil
 }
 
-func parseCursor(raw string) (int64, error) {
+func parseCursor(raw string) (event.Cursor, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return 0, nil
+		return event.Cursor{}, nil
 	}
-	v, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || v < 0 {
-		return 0, fmt.Errorf("invalid cursor: %q", raw)
-	}
-	return v, nil
+	return event.ParseCursor(raw)
 }
 
 func parseLimit(raw string) int {
@@ -469,12 +497,14 @@ func (h *Handler) writeCreateError(
 		h.writeJSON(w, http.StatusBadRequest, envelopeError(
 			errorCodeUnknownType, respMessageUnknownType,
 		))
-	case errors.Is(err, ErrInvalidMetadata),
-		errors.Is(err, ErrInvalidDestinationURL),
-		errors.Is(err, ErrInvalidIncludeKeys):
+	case errors.Is(err, ErrInvalidMetadata):
 		h.writeJSON(w, http.StatusBadRequest, envelopeError(
 			errorCodeValidation, err.Error(),
 		))
+	case errors.Is(err, ErrInvalidDestinationURL):
+		h.refuseField(w, fieldDestinationURL, respMessageDestinationURL)
+	case errors.Is(err, ErrInvalidIncludeKeys):
+		h.refuseField(w, fieldIncludeKeys, respMessageIncludeKeys)
 	case errors.Is(err, ErrUnstorableValue):
 		h.writeJSON(w, http.StatusBadRequest, envelopeError(
 			errorCodeValidation, respMessageUnstorableValue,
@@ -482,10 +512,7 @@ func (h *Handler) writeCreateError(
 	case errors.Is(err, ErrWebhookURLRefused):
 		h.logger.InfoContext(r.Context(), "create token: webhook refused",
 			"error", err)
-		h.writeJSON(w, http.StatusBadRequest, envelopeFieldErrors(
-			errorCodeValidation, respMessageWebhookRefused,
-			map[string]string{fieldWebhookURL: respMessageWebhookRefused},
-		))
+		h.refuseField(w, fieldWebhookURL, respMessageWebhookRefused)
 	case errors.Is(err, ErrGenerateFailed):
 		h.logger.ErrorContext(r.Context(), "create token: generator",
 			"error", err)
@@ -498,10 +525,26 @@ func (h *Handler) writeCreateError(
 		))
 	default:
 		h.logger.ErrorContext(r.Context(), "create token", "error", err)
-		h.writeJSON(w, http.StatusInternalServerError, envelopeError(
-			errorCodeInternalError, respMessageInternalError,
-		))
+		h.writeFailure(w, err)
 	}
+}
+
+func (h *Handler) refuseField(w http.ResponseWriter, field, message string) {
+	h.writeJSON(w, http.StatusBadRequest, envelopeFieldErrors(
+		errorCodeValidation, message, map[string]string{field: message},
+	))
+}
+
+func (h *Handler) writeFailure(w http.ResponseWriter, err error) {
+	if core.CanWorkLater(err) {
+		h.writeJSON(w, http.StatusServiceUnavailable, envelopeError(
+			errorCodeUnavailable, respMessageDatabaseAway,
+		))
+		return
+	}
+	h.writeJSON(w, http.StatusInternalServerError, envelopeError(
+		errorCodeInternalError, respMessageInternalError,
+	))
 }
 
 func (h *Handler) writeJSON(
@@ -526,11 +569,6 @@ func (h *Handler) writeTriggerResponse(
 	}
 	if resp.ContentType != "" {
 		w.Header().Set(headerContentType, resp.ContentType)
-	}
-	if resp.RedirectURL != "" {
-		w.Header().Set(headerLocation, resp.RedirectURL)
-		w.WriteHeader(resp.StatusCode)
-		return
 	}
 	w.WriteHeader(resp.StatusCode)
 	if len(resp.Body) > 0 {

@@ -6,14 +6,23 @@ endpoint() decorator for auth, role enforcement, and error boundary
 
 Wraps route handlers with JWT extraction and user loading onto flask.g,
 optional role checking against g.current_user.role, and a catch-all
-exception handler that returns JSON 500 instead of an HTML traceback.
+exception handler that returns JSON 500 instead of an HTML traceback. A
+database that is gone or too slow is a 503 or a 504 with a reason. For a
+write, MongoEngine reports an error of its own, and the reason is the error
+that led to it.
+
+Loading the account is the first question to MongoDB and has the short
+limit of every operation, so a server that is gone or hangs is noticed
+there. What the handler asks after that may take MONGO_QUERY_SECONDS in
+total, because a query over many events can really need them.
 
 Key exports:
   endpoint - factory returning a decorator; params are auth_required and roles
 
 Connects to:
+  config.py - reads MONGO_QUERY_SECONDS
   core/auth.py - calls decode_access_token, extract_bearer_token
-  core/errors.py - raises AuthenticationError, ForbiddenError; catches AppError
+  core/errors.py - raises its errors for sessions, roles and databases; catches AppError
   models/User.py - loads user by ID from JWT sub claim
   routes/ - applied to every route handler
 """
@@ -22,11 +31,21 @@ import functools
 from typing import Any
 from collections.abc import Callable, Sequence
 
+import pymongo
 import structlog
 from flask import g, jsonify
+from mongoengine import OperationError
+from pymongo.errors import ConnectionFailure, ExecutionTimeout, NetworkTimeout
 from werkzeug.exceptions import HTTPException
 
-from app.core.errors import AppError, AuthenticationError, ForbiddenError
+from app.config import settings
+from app.core.errors import (
+    AppError,
+    AuthenticationError,
+    ForbiddenError,
+    TooSlowError,
+    UnavailableError,
+)
 from app.core.auth import decode_access_token, extract_bearer_token
 from app.models.User import User
 
@@ -52,10 +71,20 @@ def endpoint(
                 _resolve_auth(effective_auth)
                 if roles is not None:
                     _enforce_roles(roles)
-                return fn(*args, **kwargs)
+                budget = settings.MONGO_QUERY_SECONDS if effective_auth else None
+                with pymongo.timeout(budget):
+                    return fn(*args, **kwargs)
             except (AppError, HTTPException):
                 raise
-            except Exception:
+            except Exception as exc:
+                outage = _database_outage(exc)
+                if outage is not None:
+                    logger.error(
+                        "database_unavailable",
+                        endpoint = fn.__name__,
+                        error = str(exc),
+                    )
+                    raise outage from exc
                 logger.exception(
                     "unhandled_error",
                     endpoint = fn.__name__,
@@ -68,6 +97,18 @@ def endpoint(
         return wrapper
 
     return decorator
+
+
+def _database_outage(exc: Exception) -> AppError | None:
+    """
+    Tell if MongoDB is too slow or gone, and None if something else failed
+    """
+    reason = exc.__context__ if isinstance(exc, OperationError) else exc
+    if isinstance(reason, NetworkTimeout | ExecutionTimeout):
+        return TooSlowError()
+    if isinstance(reason, ConnectionFailure):
+        return UnavailableError()
+    return None
 
 
 def _resolve_auth(required: bool) -> None:

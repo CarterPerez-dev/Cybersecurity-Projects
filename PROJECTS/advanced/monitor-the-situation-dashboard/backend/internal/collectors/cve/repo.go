@@ -7,7 +7,9 @@ SQL for the CVEs and their scores
 Upsert stores a CVE and also returns the rating that it had before. If the new
 row has no EPSS score, the stored one stays. UpdateEPSS writes many scores at
 once and returns the CVEs that rose to a threshold. Whether a CVE is in the KEV
-catalog is looked up in kev_entries every time.
+catalog is looked up in kev_entries every time. A row whose last change is dated
+in the future counts neither as the newest change nor as a recent CVE, or it
+would stop the feed and stay at the top of the list, until NVD corrects it.
 
 Key exports:
   Repo, NewRepo - Reads and writes cve_events
@@ -69,8 +71,10 @@ func (r *Repo) NewestChange(
 	fallback time.Time,
 ) (time.Time, error) {
 	var newest time.Time
-	if err := r.db.GetContext(ctx, &newest,
-		`SELECT COALESCE(max(last_modified), $1) FROM cve_events`,
+	if err := r.db.GetContext(ctx, &newest, `
+		SELECT COALESCE(max(last_modified), $1)
+		  FROM cve_events
+		 WHERE last_modified <= now()`,
 		fallback,
 	); err != nil {
 		return time.Time{}, fmt.Errorf("newest cve change: %w", err)
@@ -214,6 +218,7 @@ func (r *Repo) RecentByLastModified(
 	err := r.db.SelectContext(ctx, &rows, `
 		SELECT`+rowColumns+`
 		  FROM cve_events c
+		 WHERE c.last_modified <= now()
 		 ORDER BY c.last_modified DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("recent cves: %w", err)

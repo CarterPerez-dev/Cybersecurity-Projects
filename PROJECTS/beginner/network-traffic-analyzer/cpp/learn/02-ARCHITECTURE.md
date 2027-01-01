@@ -128,9 +128,9 @@ Every packet and byte counter is a `uint64_t`. A 32-bit byte counter would start
 
 `update_ip_stats()` sorts the hosts the way `--sort` and `--order` ask for. Hosts with equal traffic are put in the order of their addresses. The hosts come out of a hash map in no particular order, and without this rule equal ones could change places from one refresh to the next.
 
-Bandwidth is sampled in one of two ways, never both: `update_bandwidth()` by the clock during a live capture, `sample_arrivals()` by the packet timestamps of a file. Both end in `record_bandwidth()`. For a file, `add_arrival()` keeps the time and size of every frame until the end, because the frames may have to be sorted. That takes 16 bytes per frame.
+Bandwidth is sampled in one of two ways, never both: `update_bandwidth()` by the clock during a live capture, `sample_arrivals()` by the packet timestamps of a file. Both end in `record_bandwidth()`. When a live capture is over, `finish_bandwidth()` adds a sample for the packets that came after the last full second. For a file, `add_arrival()` keeps the time and size of every frame until the end, because the frames may have to be sorted. That takes 16 bytes per frame.
 
-`export_csv()` and `export_json()` throw if their file cannot be written. `main.cpp` calls `check_export_path()` before the screen opens, so a wrong path is reported at the start and not after an hour of capturing. It opens the file for appending, which leaves the content alone, and removes it again if it was not there before. A named pipe is not checked: its reader would take the end of the check for the end of the data. The times in both exports are seconds since 1970. Seconds on `steady_clock` count from an arbitrary moment, often the last boot, and nobody could tell later when a sample was taken.
+`export_csv()` and `export_json()` throw if their file cannot be written. `run()` catches that, writes the other file and reports every failure at the end. `main.cpp` calls `check_export_path()` before the screen opens, so a wrong path is reported at the start and not after an hour of capturing. It opens the file for appending, which leaves the content alone, and removes it again if it was not there before. A named pipe is not checked: its reader would take the end of the check for the end of the data. The times in both exports are seconds since 1970. Seconds on `steady_clock` count from an arbitrary moment, often the last boot, and nobody could tell later when a sample was taken.
 
 ### View (`include/TUI/view.hpp`, `src/TUI/view.cpp`)
 
@@ -175,7 +175,7 @@ Thin wrapper around `Boost.Program_options`. Defines all CLI options in the cons
 |------|---------|-------------|
 | `-i`, `--interface` | first one that `--interfaces` lists | Network interface |
 | `-c`, `--count` | `0` (unlimited) | Packet count limit |
-| `-t`, `--time` | `INT_MAX` | Capture duration (seconds) |
+| `-t`, `--time` | `INT_MAX` | Duration of a live capture (seconds) |
 | `-r`, `--offline` | — | Read from pcap file |
 | `-f`, `--filter` | — | Filters as `key:value` or BPF expressions (composing, multiple) |
 | `-s`, `--sort` | `bytes` | Sort the top IP addresses by `bytes`, `packets`, or `ip` |
@@ -183,7 +183,7 @@ Thin wrapper around `Boost.Program_options`. Defines all CLI options in the cons
 | `-n`, `--limit` | `43` | Number of packets in the packet list |
 | `--csv` / `--json` | — | Export paths |
 
-Values that make no sense are rejected while the options are parsed. `--count`, `--time`, and `--limit` have a notifier that refuses negative numbers. `--sort` and `--order` are read directly into the enums `SortField` and `SortOrder`, so no other part of the program can meet an unknown value.
+Values that make no sense are rejected while the options are parsed. `--count`, `--time`, and `--limit` have a notifier that refuses negative numbers. `--sort` and `--order` are read directly into the enums `SortField` and `SortOrder`, so no other part of the program can meet an unknown value. `--interface` and `--time` are refused next to `--offline`, because a file has no network interface and is read to its end. Without the message, somebody who asked for five seconds of a file would take the whole file for these five seconds.
 
 A word without an option in front of it is an error too. Boost skips it by default, and `sudo ./network-traffic-analyzer traffic.pcap` would then start a live capture instead of reading the file.
 
@@ -210,7 +210,7 @@ PcapCapture::start()
 PcapCapture::callback() → got_packet()
   get_ether_type(packet)             ETHERTYPE_IP or ETHERTYPE_IPV6, after any VLAN tags
   IPv4(captured, wire_len)           constructor parses headers
-    IP_class::parse_transport()        choose the TCP/UDP/ICMPv6 handler
+    IP_class::parse_transport()        choose the handler for TCP, UDP, ICMP or ICMPv6
     IP_class::handle_tcp()             ports, payload, payload_len
 PcapCapture::record()
   Packet packetView(...)             constructor runs get_application_protocol(payload)
@@ -222,6 +222,7 @@ PcapCapture::record()
 main.cpp, application_thread
   update_tables()                    update_packets(), update_transport_stats(), ...
   stats.update_bandwidth()           takes a sample once a second
+  stats.finish_bandwidth()           only after the time limit, a sample for the rest
   View::render(stats.get_snapshot(), ...) → Element
   store in current_render under render_mtx, PostEvent to FTXUI
   ↓
@@ -231,7 +232,7 @@ main.cpp, application_thread
   ↓
 User: q
 main.cpp, run()
-  join application_thread, capture.stop(), write the exports
+  join application_thread, capture.stop(), stats.finish_bandwidth(), write the exports
 ```
 
 ### Offline Analysis
@@ -250,9 +251,9 @@ main.cpp, run()
 
 ### Errors
 
-Everything that keeps the program from doing its job is thrown as an exception, from wherever it is found: an unknown option, a filter that does not compile, a missing file, a device that cannot be opened, an export that cannot be written. `main()` has the only handler. It prints `Error: ` with the message and returns 1.
+Everything that keeps the program from doing its job is thrown as an exception, from wherever it is found: an unknown option, a filter that does not compile, a missing file, a device that cannot be opened. `main()` catches it, prints `Error: ` with the message and returns 1.
 
-A capture that breaks off in the middle is different, because the packets before the break are worth keeping. `run_loop()` stores the reason, the footer shows it, the exports are written, and only then does `run()` throw an exception with it.
+At the end of a capture that would be too early, because the packets are worth keeping. `run()` therefore collects what goes wrong from then on: an export that cannot be written, and the reason why a capture broke off, which `run_loop()` has stored and the footer has shown. Every export gets its turn, then each error is printed in the same form, and the exit code is 1.
 
 ## Design Decisions
 

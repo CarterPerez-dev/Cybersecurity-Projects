@@ -4,10 +4,10 @@
 //
 // Axios client for the API, which checks with Zod what comes back
 //
-// A failed request becomes an ApiError, with the code and the message of the
-// backend or with a code for the status. An answer that does not fit its schema
-// becomes one too. The timeout of 15 seconds covers the longest waits for a new
-// token in the backend, 10 for Cloudflare and 5 to look up the webhook's host.
+// A failed request becomes an ApiError, with what the backend has said or with
+// a code for the status. An answer that does not fit its schema becomes one too.
+// The timeout has to be longer than the 12 seconds in which the backend answers
+// (server.request_timeout), or its reason would come too late.
 //
 // Key exports:
 //   apiGet, apiPost, apiDelete - Requests, of which the last returns nothing
@@ -18,6 +18,7 @@
 //   error.ts, errors.ts - have the schemas of the envelope, and ApiError
 //   index.tsx (turnstile) - provides the token for CF-Turnstile-Response
 //   useCreateToken.ts and the other three hooks - send their requests with it
+//   deployment_test.go - compares REQUEST_TIMEOUT_MS with the backend's limit
 // ===================
 
 import axios, {
@@ -69,22 +70,18 @@ export function setTurnstileTokenProvider(
 
 function transformAxiosError(error: AxiosError<unknown>): ApiError {
   if (!error.response) {
-    return new ApiError('Network error', ApiErrorCode.NETWORK_ERROR, 0)
+    return new ApiError(error.message, ApiErrorCode.NETWORK_ERROR, 0)
   }
   const { status, data } = error.response
 
   const parsed = apiErrorEnvelopeSchema.safeParse(data)
   if (parsed.success) {
-    return new ApiError(
-      parsed.data.error.message,
-      parsed.data.error.code,
-      status,
-      parsed.data.error.fields
-    )
+    const { code, ...answer } = parsed.data.error
+    return new ApiError(error.message, code, status, answer)
   }
 
   const fallback = STATUS_FALLBACK_CODE[status] ?? ApiErrorCode.UNKNOWN_ERROR
-  return new ApiError('Request failed', fallback, status)
+  return new ApiError(error.message, fallback, status)
 }
 
 apiClient.interceptors.request.use(

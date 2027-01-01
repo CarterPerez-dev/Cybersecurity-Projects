@@ -18,6 +18,7 @@
 //   auth.store.ts - reads current user ID for self-protection logic
 //   auth.types.ts - UserResponse type
 //   admin.types.ts - UserRole type
+//   page-state.tsx - Failure
 // ===================
 
 import { useState } from 'react'
@@ -37,12 +38,13 @@ import {
 } from '@/api/hooks'
 import type { UserResponse, UserRole } from '@/api/types'
 import { PAGINATION } from '@/config'
+import { Failure } from '@/core/app/page-state'
 import { useAuthStore } from '@/core/stores'
 import styles from './admin.module.scss'
 
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
-  const { data, isLoading } = useAdminUsers({
+  const { data, error, isPending, isLoadingError, refetch } = useAdminUsers({
     page,
     per_page: PAGINATION.DEFAULT_SIZE,
   })
@@ -50,36 +52,45 @@ export function Component(): React.ReactElement {
   return (
     <div className={styles.page}>
       <div className={styles.toolbar}>
-        <span className={styles.count}>{data?.total ?? 0} users</span>
+        <span className={styles.count}>{data && `${data.total} users`}</span>
       </div>
 
-      <table className={styles.table}>
-        <thead>
-          <tr>
-            <th className={styles.th}>Username</th>
-            <th className={styles.th}>Email</th>
-            <th className={styles.th}>Role</th>
-            <th className={styles.th}>Status</th>
-            <th className={styles.th}>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {isLoading
-            ? Array.from({ length: 5 }, (_, i) => (
+      {isLoadingError ? (
+        <Failure
+          title="The users could not be loaded"
+          error={error}
+          onRetry={refetch}
+        />
+      ) : (
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th className={styles.th}>Username</th>
+              <th className={styles.th}>Email</th>
+              <th className={styles.th}>Role</th>
+              <th className={styles.th}>Status</th>
+              <th className={styles.th}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {isPending ? (
+              Array.from({ length: 5 }, (_, i) => (
                 <tr key={`skel-${i}`}>
                   <td className={styles.skeleton} colSpan={5} />
                 </tr>
               ))
-            : data?.items.map((user) => <UserRow key={user.id} user={user} />)}
-          {!isLoading && data?.items.length === 0 && (
-            <tr>
-              <td className={styles.empty} colSpan={5}>
-                No users found
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
+            ) : data.items.length === 0 ? (
+              <tr>
+                <td className={styles.empty} colSpan={5}>
+                  No users found
+                </td>
+              </tr>
+            ) : (
+              data.items.map((user) => <UserRow key={user.id} user={user} />)
+            )}
+          </tbody>
+        </table>
+      )}
 
       {data !== undefined && data.pages > 1 && (
         <div className={styles.pagination}>

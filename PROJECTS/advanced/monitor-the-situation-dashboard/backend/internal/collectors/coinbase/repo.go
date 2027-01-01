@@ -4,15 +4,16 @@ repo.go
 
 SQL for the minute bars of the prices
 
-UpsertMinute stores a bar, or replaces the one that is there for the same
-minute. MinutesSince returns the bars of one symbol, the oldest first.
+UpsertMinute stores a bar. If there is one for the same minute already, because
+the backend was restarted in the middle of it, both become one. MinutesSince
+returns the bars of one symbol, the oldest first.
 
 Key exports:
   Repo, NewRepo - Reads and writes btc_eth_minute
   MinuteBar - The prices of a minute, and the 24-hour volume at its end
 
 Connects to:
-  collector.go - stores the closed bars and loads the last hour at startup
+  collector.go - stores the bars and loads the last hour at startup
   aggregator.go - builds the bars
   retention.go - deletes the bars after 90 days
 */
@@ -49,9 +50,8 @@ func (r *Repo) UpsertMinute(ctx context.Context, b MinuteBar) error {
 		INSERT INTO btc_eth_minute (symbol, minute, open, high, low, close, volume_24h_at_close)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (symbol, minute) DO UPDATE SET
-			open                = EXCLUDED.open,
-			high                = EXCLUDED.high,
-			low                 = EXCLUDED.low,
+			high                = GREATEST(btc_eth_minute.high, EXCLUDED.high),
+			low                 = LEAST(btc_eth_minute.low, EXCLUDED.low),
 			close               = EXCLUDED.close,
 			volume_24h_at_close = EXCLUDED.volume_24h_at_close`,
 		b.Symbol, b.Minute, b.Open, b.High, b.Low, b.Close, b.Volume24hAtClose,

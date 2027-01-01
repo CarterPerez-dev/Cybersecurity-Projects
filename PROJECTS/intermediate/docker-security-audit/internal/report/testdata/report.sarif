@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "docksec",
+          "version": "1.4.2",
+          "informationUri": "https://github.com/CarterPerez-dev/docksec",
+          "rules": [
+            {
+              "id": "CIS-4.9",
+              "name": "CIS-4.9",
+              "shortDescription": {
+                "text": "Ensure that COPY is used instead of ADD in Dockerfiles"
+              },
+              "fullDescription": {
+                "text": "COPY is more predictable."
+              },
+              "help": {
+                "text": "Use COPY."
+              },
+              "helpUri": "https://docs.docker.com/build/building/best-practices/#add-or-copy",
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "docker",
+                  "CIS",
+                  "CIS-4.9"
+                ],
+                "security-severity": "3.0"
+              }
+            },
+            {
+              "id": "CIS-5.5",
+              "name": "CIS-5.5",
+              "shortDescription": {
+                "text": "Ensure that privileged containers are not used"
+              },
+              "fullDescription": {
+                "text": "Privileged containers have all capabilities."
+              },
+              "help": {
+                "text": "Do not use --privileged."
+              },
+              "helpUri": "https://docs.docker.com/privileged/",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "docker",
+                  "CIS",
+                  "CIS-5.5"
+                ],
+                "security-severity": "9.5"
+              }
+            },
+            {
+              "id": "DS-IMG-PRIVPORT",
+              "name": "DS-IMG-PRIVPORT",
+              "shortDescription": {
+                "text": "Image exposes privileged ports: 80"
+              },
+              "fullDescription": {
+                "text": "Only matters with --network host."
+              },
+              "help": {
+                "text": "Use a port above 1023."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "docker"
+                ],
+                "security-severity": "1.0"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "CIS-4.9",
+          "ruleIndex": 0,
+          "level": "note",
+          "message": {
+            "text": "Ensure that COPY is used instead of ADD in Dockerfiles: ADD does more than its name says."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Dockerfile"
+                },
+                "region": {
+                  "startLine": 3
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "813eac5500d5676f86e69250dc5837f2"
+          },
+          "properties": {
+            "security-severity": "3.0"
+          }
+        },
+        {
+          "ruleId": "CIS-5.5",
+          "ruleIndex": 1,
+          "level": "error",
+          "message": {
+            "text": "Ensure that privileged containers are not used: Full access to <every> device & file."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docker/container/web"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "45f82d8cb10dc0a96ecf860322249841"
+          },
+          "properties": {
+            "security-severity": "9.5"
+          }
+        },
+        {
+          "ruleId": "DS-IMG-PRIVPORT",
+          "ruleIndex": 2,
+          "level": "note",
+          "message": {
+            "text": "Image exposes privileged ports: 80: Only matters with --network host."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "docker/image/web:1.4"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "primaryLocationLineHash": "c6811078224383bba9eb9792cc02c36a"
+          },
+          "properties": {
+            "security-severity": "1.0"
+          }
+        }
+      ],
+      "invocations": [
+        {
+          "executionSuccessful": false,
+          "endTimeUtc": "2000-01-01T00:00:00Z",
+          "toolExecutionNotifications": [
+            {
+              "level": "error",
+              "message": {
+                "text": "image: inspecting image api: timeout"
+              }
+            },
+            {
+              "level": "note",
+              "message": {
+                "text": "Left out by --exclude-container test-*,ci-*: 4 containers"
+              }
+            },
+            {
+              "level": "note",
+              "message": {
+                "text": "Left out by --severity critical,low,info: 3 findings (1 HIGH, 2 MEDIUM)"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

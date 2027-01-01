@@ -13,7 +13,7 @@
 //
 // Connects to:
 //   useAdmin.ts - loads the users and sends the changes
-//   auth.types.ts - UserRole and UserResponse
+//   auth.types.ts, user.types.ts - types and roles, and the text for a failure
 //   routers.tsx - loads the page for users with the role admin
 // ===================
 
@@ -26,7 +26,7 @@ import {
   useAdminUsers,
 } from '@/api/hooks'
 import type { UserResponse } from '@/api/types'
-import { UserRole } from '@/api/types'
+import { USER_ERROR_MESSAGES, UserRole } from '@/api/types'
 import { PAGINATION } from '@/config'
 import styles from './admin.module.scss'
 
@@ -40,7 +40,7 @@ export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
   const [modal, setModal] = useState<ModalState>({ type: 'closed' })
 
-  const { data, isLoading } = useAdminUsers({
+  const { data, isPending, isLoadingError } = useAdminUsers({
     page,
     size: PAGINATION.DEFAULT_SIZE,
   })
@@ -100,9 +100,15 @@ export function Component(): React.ReactElement {
         </div>
 
         <div className={styles.tableBody}>
-          {isLoading && <div className={styles.loading}>Loading...</div>}
+          {isPending && <div className={styles.loading}>Loading...</div>}
 
-          {!isLoading && data?.items.length === 0 && (
+          {isLoadingError && (
+            <div className={styles.empty}>
+              {USER_ERROR_MESSAGES.FAILED_TO_LOAD}
+            </div>
+          )}
+
+          {data?.items.length === 0 && (
             <div className={styles.empty}>No users found</div>
           )}
 

@@ -5,10 +5,11 @@
 // Alert list page with status filtering, detail panel, and lifecycle actions
 //
 // STATUS_TABS drives a tab bar that filters alerts by lifecycle state.
-// Clicking an alert row toggles an inline detail panel showing matched log
-// events and status transition buttons. AlertDetailPanel uses useAlertDetail
-// to fetch the full alert with matched events, and useUpdateAlertStatus to
-// patch the status. AlertCard and InfoField are internal helper components.
+// Clicking an alert row toggles an inline detail panel showing the newest of
+// the matched log events and status transition buttons. AlertDetailPanel uses
+// useAlertDetail to fetch the full alert with matched events, and
+// useUpdateAlertStatus to patch the status. AlertCard and InfoField are
+// internal helper components.
 //
 // Key components:
 //   Component - lazy-loaded alerts page; displayName "Alerts"
@@ -17,6 +18,7 @@
 //   useAlerts.ts - paginated alert list with status filtering
 //   alert.types.ts - Alert type
 //   config.ts - ALERT_STATUS_LABELS, SEVERITY_LABELS
+//   page-state.tsx - Failure
 // ===================
 
 import { useState } from 'react'
@@ -24,7 +26,10 @@ import { LuChevronLeft, LuChevronRight, LuX } from 'react-icons/lu'
 import { useAlertDetail, useAlerts, useUpdateAlertStatus } from '@/api/hooks'
 import type { Alert } from '@/api/types'
 import { ALERT_STATUS_LABELS, SEVERITY_LABELS } from '@/config'
+import { Failure } from '@/core/app/page-state'
 import styles from './alerts.module.scss'
+
+const SHOWN_EVENTS = 20
 
 const STATUS_STYLE: Record<string, string> = {
   new: styles.statusNew,
@@ -48,7 +53,7 @@ export function Component(): React.ReactElement {
   const [statusFilter, setStatusFilter] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  const { data, isLoading } = useAlerts({
+  const { data, error, isPending, isLoadingError, refetch } = useAlerts({
     page,
     per_page: 25,
     ...(statusFilter && { status: statusFilter }),
@@ -73,14 +78,20 @@ export function Component(): React.ReactElement {
       </div>
 
       <div className={styles.list}>
-        {isLoading ? (
+        {isPending ? (
           Array.from({ length: 5 }, (_, i) => (
             <div key={`skel-${i}`} className={styles.cardSkeleton} />
           ))
-        ) : data?.items.length === 0 ? (
+        ) : isLoadingError ? (
+          <Failure
+            title="The alerts could not be loaded"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : data.items.length === 0 ? (
           <div className={styles.empty}>No alerts found</div>
         ) : (
-          data?.items.map((alert) => (
+          data.items.map((alert) => (
             <AlertCard
               key={alert.id}
               alert={alert}
@@ -181,18 +192,27 @@ function AlertDetailPanel({
   alertId: string
   onClose: () => void
 }): React.ReactElement {
-  const { data, isLoading } = useAlertDetail(alertId)
+  const { data, error, isLoadingError, refetch } = useAlertDetail(alertId)
   const updateStatus = useUpdateAlertStatus(alertId)
 
-  if (isLoading || !data) {
+  if (!data) {
     return (
       <div className={styles.detail}>
-        <div className={styles.detailSkeleton} />
+        {isLoadingError ? (
+          <Failure
+            title="The alert could not be loaded"
+            error={error}
+            onRetry={refetch}
+          />
+        ) : (
+          <div className={styles.detailSkeleton} />
+        )}
       </div>
     )
   }
 
-  const { alert, matched_events } = data
+  const { alert } = data
+  const events = data.matched_events.slice(0, SHOWN_EVENTS)
 
   const statusActions = [
     { status: 'acknowledged', label: 'Acknowledge' },
@@ -252,13 +272,13 @@ function AlertDetailPanel({
         ))}
       </div>
 
-      {matched_events.length > 0 && (
+      {events.length > 0 && (
         <div className={styles.matchedEvents}>
           <h4 className={styles.matchedTitle}>
-            Matched Events ({matched_events.length})
+            Matched Events ({events.length} of {alert.matched_event_count})
           </h4>
           <div className={styles.eventList}>
-            {matched_events.slice(0, 20).map((event) => (
+            {events.map((event) => (
               <div key={event.id} className={styles.eventRow}>
                 <span className={styles.eventTime}>
                   {new Date(event.timestamp).toLocaleTimeString([], {

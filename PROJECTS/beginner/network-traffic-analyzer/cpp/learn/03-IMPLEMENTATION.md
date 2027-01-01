@@ -11,13 +11,13 @@ int main(int argc, char **argv) {
 	try {
 		return run(argc, argv);
 	} catch (const std::exception &e) {
-		std::cerr << "Error: " << e.what() << '\n';
+		report(e.what());
 		return EXIT_FAILURE;
 	}
 }
 ```
 
-A mistyped option, a missing file, or a device that cannot be opened is an everyday mistake, and the code that notices it throws an exception. An exception without a handler ends the program with a core dump, so there is one here that turns each of them into a line of text and exit code 1. The rest of this section is `run()`.
+`report()` prints `Error: ` and the message on stderr. A mistyped option, a missing file, or a device that cannot be opened is an everyday mistake, and the code that notices it throws an exception. An exception without a handler ends the program with a core dump, so there is one here that turns each of them into a line of text and exit code 1. The rest of this section is `run()`.
 
 ### Initialization
 
@@ -174,6 +174,9 @@ application_thread = std::thread([&] {
 
 		update_tables(stats);
 		stats.update_bandwidth();
+		if (capture_finished) {
+			stats.finish_bandwidth();
+		}
 
 		ftxui::Element new_frame = View::render(stats.get_snapshot(), source, filterString, state, position);
 		{
@@ -202,29 +205,49 @@ The loop updates stats, builds a new FTXUI element tree from the snapshot, swaps
 ```cpp
 std::signal(SIGINT, SIG_IGN);
 std::signal(SIGTERM, SIG_IGN);
+std::signal(SIGPIPE, SIG_IGN);
 screen.Loop(component);
 ```
 
 This does not turn Ctrl+C off. While `Loop()` runs, FTXUI has its own handlers for both signals, and they close the screen. What `SIG_IGN` changes is the time after that. FTXUI puts back what it found, and without these lines that would be the default: end the program on the spot. The update thread can still sleep for up to 200 ms then, and the exports are not written yet. A second Ctrl+C is all it would take to lose them.
 
+`SIGPIPE` comes when an export goes into a named pipe and its reader leaves early, as `head` does. By default it ends the program without a word, and the other export with it. Ignored, it becomes an error of the write, which is reported like a full disk.
+
 ### After the Screen Closes
 
 ```cpp
 capture.stop();
+if (!isOffline) {
+	stats.finish_bandwidth();
+}
 
+std::vector<std::string> failures;
+const auto attempt = [&failures](const std::function<void()> &write) {
+	try {
+		write();
+	} catch (const std::exception &e) {
+		failures.emplace_back(e.what());
+	}
+};
 if (parser.vm.contains("csv")) {
-	stats.export_csv(parser.vm["csv"].as<std::string>());
+	attempt([&] { stats.export_csv(parser.vm["csv"].as<std::string>()); });
 }
 if (parser.vm.contains("json")) {
-	stats.export_json(parser.vm["json"].as<std::string>());
+	attempt([&] { stats.export_json(parser.vm["json"].as<std::string>()); });
+}
+if (!capture.get_error().empty()) {
+	failures.push_back(source + ": " + capture.get_error());
 }
 
-if (!capture.get_error().empty()) {
-	throw std::runtime_error(source + ": " + capture.get_error());
+for (const std::string &failure : failures) {
+	report(failure);
 }
+return failures.empty() ? EXIT_SUCCESS : EXIT_FAILURE;
 ```
 
-The order keeps what was captured: the exports are written first, then an error that ended the capture early sets the exit code. A script can tell from the exit code that the numbers are incomplete.
+A live capture cannot be repeated, so nothing that goes wrong here may cost more than it has to. A disk can fill up during a long capture. Then the CSV file fails, and the JSON file may still have a chance on another disk. If the exception left `run()` at the first failure, nobody would even try.
+
+An error that ended the capture early is in the same list, behind the exports. A script can tell from the exit code that the numbers are incomplete.
 
 ---
 
@@ -376,7 +399,13 @@ void PcapCapture::record(const IP_class &ip, IPVersion version, uint32_t total_l
 
 ```cpp
 const auto header = read_header<ip>(data);
-if (!header || header->ip_v != IPVERSION || static_cast<std::size_t>(header->ip_hl) * 4U < sizeof(ip)) {
+if (!header || header->ip_v != IPVERSION) {
+	return;
+}
+const std::size_t header_len = static_cast<std::size_t>(header->ip_hl) * 4U;
+const std::size_t total_len =
+	header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
+if (header_len < sizeof(ip) || header_len > total_len) {
 	return;
 }
 valid = true;
@@ -384,14 +413,19 @@ src = to_text(AF_INET, header->ip_src);
 dst = to_text(AF_INET, header->ip_dst);
 ```
 
-`ip_hl * 4`: the Internet Header Length field is 4 bits, measured in 32-bit words. Minimum value is 5 (= 20 bytes, no options). Cast to bytes by multiplying by 4. With a smaller value the header contradicts itself, and the constructor returns while `valid` is still false.
+`ip_hl * 4`: the Internet Header Length field is 4 bits, measured in 32-bit words. Minimum value is 5 (= 20 bytes, no options). Cast to bytes by multiplying by 4.
+
+`ntohs()` converts from network byte order (big-endian) to host byte order. All multi-byte fields in network protocols are big-endian.
+
+The length field holds what the sender wrote into it. `std::min()` limits it to the bytes that were on the wire, so a small packet cannot claim a large payload.
+
+A total length of 0 can appear in captures made on the machine that sends the packet. The kernel hands one large packet to the network card and lets the card split it, and libpcap sees it before that. The length on the wire takes the place of the missing one.
+
+A header of fewer than 20 bytes contradicts itself, and so does one that is longer than the packet it belongs to. A router has to discard such a packet ([RFC 1812, section 5.2.2](https://www.rfc-editor.org/rfc/rfc1812#section-5.2.2)). The constructor returns while `valid` is still false, and the frame is counted as skipped.
 
 `to_text()` calls `inet_ntop()`, which turns an address into text like `192.168.1.1` or `2001:db8::1`.
 
 ```cpp
-const std::size_t total_len =
-	header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
-const std::size_t header_len = std::min(static_cast<std::size_t>(header->ip_hl) * 4U, total_len);
 parse_transport({
 	.protocol = header->ip_p,
 	.later_fragment = (ntohs(header->ip_off) & IP_OFFMASK) != 0,
@@ -400,11 +434,7 @@ parse_transport({
 });
 ```
 
-`ntohs()` converts from network byte order (big-endian) to host byte order. All multi-byte fields in network protocols are big-endian.
-
-The length field holds what the sender wrote into it. `std::min()` limits it to the bytes that were on the wire, so a small packet cannot claim a large payload.
-
-A total length of 0 can appear in captures made on the machine that sends the packet. The kernel hands one large packet to the network card and lets the card split it, and libpcap sees it before that. The length on the wire takes the place of the missing one.
+The subtraction is safe because of the check above. Both numbers are unsigned, and a header longer than the packet would make the result enormous.
 
 ### `parse_transport()`
 
@@ -423,6 +453,9 @@ void IP_class::parse_transport(const Segment &segment) {
 		break;
 	case TransportProtocol::UDP:
 		handle_udp(segment);
+		break;
+	case TransportProtocol::ICMP:
+		set_payload(segment, sizeof(icmphdr));
 		break;
 	case TransportProtocol::ICMP6:
 		set_payload(segment, sizeof(icmp6_hdr));
@@ -576,6 +609,8 @@ std::sort(tps.begin(), tps.end(), [](const auto &a, const auto &b) { return a.se
 
 Can't sort `unordered_map` in place — copy to a vector first, then sort. The lambda compares by packet count descending. Each row is then formatted with `std::format("{:.2f}", ...)` for MB and percentage values. The column header is "Bytes (MB)": 600,000 bytes appear as `0.57`, which nobody could read without the unit.
 
+`update_application_stats()` builds its table in the same way, but its column is called "Payload (MB)". An application is counted by what it sent, without the headers around it. The percentages compare that with all bytes on the wire, so they do not add up to 100.
+
 ### `update_ip_stats()`
 
 ```cpp
@@ -619,6 +654,25 @@ The UI thread calls this on every refresh, but it only samples once per second (
 
 Two clocks do two different jobs. `steady_clock` never jumps, so it measures how much time went by. `system_clock` knows the date, so it labels the sample in the export.
 
+### `finish_bandwidth()`
+
+```cpp
+const auto rest = static_cast<double>(snapshot.total_b - last_b);
+if (rest == 0.0) {
+	return;
+}
+const double elapsed = duration<double>(steady_clock::now() - last_tick).count();
+last_b = snapshot.total_b;
+record_last_second({
+	.timestamp = duration<double>(system_clock::now().time_since_epoch()).count(),
+	.bytes_per_sec = rest / std::max(elapsed, SAMPLE_INTERVAL),
+});
+```
+
+`update_bandwidth()` waits for a full second, and a capture almost never ends on one. Whatever came after the last sample would be in the total and nowhere in the history. A capture that `q` ends after 0.8 seconds would have no history at all.
+
+`run()` calls this after the capture has stopped. The update thread has already done it if the time limit was reached. The second call finds that `last_b` has caught up with the total, and nothing is counted twice.
+
 ### `sample_arrivals()`
 
 The counterpart for pcap files. `got_packet()` hands the timestamp of every frame to `add_arrival()`, and `add_packet()` fills in the bytes. `start_offline()` calls `sample_arrivals()` after the last one:
@@ -643,14 +697,18 @@ for (const Arrival &arrival : sorted) {
 	}
 	interval_bytes += arrival.bytes;
 }
-record_bandwidth({.timestamp = interval_end, .bytes_per_sec = interval_bytes / SAMPLE_INTERVAL});
+record_last_second({.timestamp = interval_end, .bytes_per_sec = interval_bytes / SAMPLE_INTERVAL});
 ```
 
 As long as arrivals belong to the current second, their bytes are added up. The first one behind it closes the second and samples them. This only works in the order of time, which a file does not guarantee, and that is why nothing can be sampled before the file has been read.
 
 If more whole seconds went by, they were silent. They become one sample and not one each, because the timestamps come from the file: two packets that claim to be ten years apart would otherwise add 300 million samples. The last second has no arrival behind it, so it is sampled after the loop.
 
+### `record_last_second()`
+
 ```cpp
+record_bandwidth(measured);
+
 auto &history = snapshot.bandwidth_history;
 if (history.size() > 1) {
 	const BandwidthPoint &last_whole_second = history[history.size() - 2];
@@ -659,7 +717,7 @@ if (history.size() > 1) {
 }
 ```
 
-The file ends somewhere inside that last second. Its bytes are divided by a whole second all the same, because dividing by the milliseconds that it really lasted would report an absurd peak. The result can be too low, though: 10 packets per second look like 2 if the file ends after 0.2 seconds. So the number above the graph is the one of the second before, and the graph does not go down at its end. It does go up if there was more traffic than before, and the maximum counts that too.
+A file ends somewhere inside its last second, and a live capture does too. The bytes are divided by a whole second all the same, because dividing by the milliseconds that it really lasted would report an absurd peak. The result can be too low, though: 10 packets per second look like 2 if the end comes after 0.2 seconds. So the number above the graph is the one of the second before, and the graph does not go down at its end. It does go up if there was more traffic than before, and the maximum counts that too.
 
 ### `record_bandwidth()`
 

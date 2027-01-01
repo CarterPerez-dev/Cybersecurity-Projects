@@ -5,9 +5,9 @@ logs.py
 Route handlers for the log events API (/v1/logs)
 
 Mounts GET on the prefix itself, GET /<log_id>, POST /ingest,
-GET /search, GET /stream (SSE), and GET /pivot. The ingest endpoint is
-unauthenticated to support direct log shipping from sources, with a
-rate limit of its own that leaves room for a busy source.
+GET /event-types, GET /search, GET /stream (SSE), and GET /pivot. The
+ingest endpoint is unauthenticated to support direct log shipping from
+sources, with a rate limit of its own that leaves room for a busy source.
 
 Connects to:
   controllers/log_ctrl.py - business logic
@@ -66,6 +66,16 @@ def ingest_log() -> Any:
     Ingest a raw log event into the pipeline
     """
     return log_ctrl.ingest_log()
+
+
+@logs_bp.get("/event-types")
+@endpoint()
+@R()
+def event_types() -> Any:
+    """
+    Return the event types that exist, and whether the list is complete
+    """
+    return log_ctrl.event_types()
 
 
 @logs_bp.get("/search")

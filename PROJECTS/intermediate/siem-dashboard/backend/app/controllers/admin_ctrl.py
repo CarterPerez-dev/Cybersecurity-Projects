@@ -6,15 +6,16 @@ Business logic for admin user management
 
 Handles paginated user listing, single user lookup, role changes
 with last-admin guard, and soft and hard delete with self-action
-prevention. All operations are admin-only, enforced at the route
-layer via the endpoint() decorator.
+prevention. Asking for a role or a status that an account already has is
+no error. All operations are admin-only, enforced at the route layer via
+the endpoint() decorator.
 
 Key exports:
   list_users, get_user, update_role, deactivate_user, activate_user, delete_user
 
 Connects to:
   models/User.py - CRUD and role operations
-  core/errors.py - raises ForbiddenError, NotFoundError
+  core/errors.py - raises ForbiddenError
   schemas/auth.py - uses UserResponse for serialization
   routes/admin.py - called from route handlers
 """
@@ -23,7 +24,7 @@ from typing import Any
 
 from flask import g
 
-from app.core.errors import ForbiddenError, NotFoundError
+from app.core.errors import ForbiddenError
 from app.models.User import User, UserRole
 from app.schemas.auth import UserResponse
 
@@ -113,9 +114,6 @@ def activate_user(user_id: str) -> dict[str, Any]:
     Re-enable a previously deactivated user
     """
     target = User.get_by_id(user_id)
-    if target.is_active:
-        raise NotFoundError("User is already active")
-
     target.activate()
     return UserResponse(
         id = str(target.id),

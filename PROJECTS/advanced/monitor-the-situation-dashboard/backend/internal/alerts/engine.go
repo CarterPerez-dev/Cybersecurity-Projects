@@ -14,7 +14,8 @@ Key exports:
   Notifier, ChannelLoader - Interfaces through which it reaches the channels
 
 Connects to:
-  dispatcher.go - calls Evaluate() for every event of the bus
+  dispatcher.go - waits for the first load of the rules, and then calls
+    Evaluate() for every event of the bus
   queue.go, outbox.go - hold the waiting work of each user
   predicate.go, cooldown.go, message.go - decide what is sent and write the text
   repository.go - loads the rules and stores the history
@@ -84,6 +85,8 @@ type Engine struct {
 	retryInterval time.Duration
 	retryWindow   time.Duration
 	rules         atomic.Pointer[ruleIndex]
+	loaded        chan struct{}
+	markLoaded    func()
 	evaluations   *userQueue
 	outbox        *outbox
 	sendSlots     chan struct{}
@@ -109,6 +112,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 	if cfg.RetryWindow <= 0 {
 		cfg.RetryWindow = defaultRetryWindow
 	}
+	loaded := make(chan struct{})
 	e := &Engine{
 		repo:          cfg.Repo,
 		notifier:      cfg.Notifier,
@@ -118,6 +122,8 @@ func NewEngine(cfg EngineConfig) *Engine {
 		reloadTick:    cfg.ReloadTick,
 		retryInterval: cfg.RetryInterval,
 		retryWindow:   cfg.RetryWindow,
+		loaded:        loaded,
+		markLoaded:    sync.OnceFunc(func() { close(loaded) }),
 		evaluations:   newUserQueue(),
 		sendSlots:     make(chan struct{}, maxSends),
 	}
@@ -127,19 +133,19 @@ func NewEngine(cfg EngineConfig) *Engine {
 }
 
 func (e *Engine) RefreshLoop(ctx context.Context) error {
-	if err := e.reload(ctx); err != nil {
-		e.logger.Warn("alerts: initial reload failed", "err", err)
-	}
+	defer e.markLoaded()
 	t := time.NewTicker(e.reloadTick)
 	defer t.Stop()
 	for {
+		if err := e.reload(ctx); err != nil {
+			e.logger.Warn("alerts: reload failed", "err", err)
+		} else {
+			e.markLoaded()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
-			if err := e.reload(ctx); err != nil {
-				e.logger.Warn("alerts: reload failed", "err", err)
-			}
 		}
 	}
 }
@@ -228,7 +234,7 @@ func (e *Engine) evaluateRules(
 
 func (e *Engine) deliver(ctx context.Context, batch []alert) {
 	rule := batch[0].rule
-	channels, err := e.loader.LoadChannels(ctx, rule.UserID)
+	channels, err := e.loadChannels(ctx, rule.UserID)
 	if err != nil {
 		e.logger.Warn("alerts: load channels failed",
 			"rule_id", rule.ID, "user_id", rule.UserID, "err", err)
@@ -271,6 +277,19 @@ func (e *Engine) deliver(ctx context.Context, batch []alert) {
 	cooldownCtx, cancelCooldown := settling(ctx)
 	defer cancelCooldown()
 	e.cooldowns.Shorten(cooldownCtx, undelivered, failureCooldown)
+}
+
+func (e *Engine) loadChannels(
+	ctx context.Context,
+	userID string,
+) ([]Channel, error) {
+	channels, err := e.loader.LoadChannels(ctx, userID)
+	if err == nil || ctx.Err() == nil {
+		return channels, err
+	}
+	forTheHistory, cancel := settling(ctx)
+	defer cancel()
+	return e.loader.LoadChannels(forTheHistory, userID)
 }
 
 func settling(ctx context.Context) (context.Context, context.CancelFunc) {

@@ -22,11 +22,11 @@ target_link_libraries(simplePortScanner PRIVATE
     Boost::program_options
 )
 
-# The tests imitate a firewall with a full listen backlog and wrap connect(), which relies on Linux.
+# The tests imitate a firewall with a full listen backlog and wrap connect() and getaddrinfo(), which relies on Linux.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     enable_testing()
     add_executable(portScannerTest tests/test_port_scanner.cpp)
-    target_link_libraries(portScannerTest PRIVATE portScanner)
+    target_link_libraries(portScannerTest PRIVATE portScanner ${CMAKE_DL_LIBS})
     add_test(NAME port_scanner
         COMMAND portScannerTest -- $<TARGET_FILE:simplePortScanner>
             README.md

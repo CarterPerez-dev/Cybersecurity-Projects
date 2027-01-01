@@ -5,15 +5,16 @@
 // Application-wide constants for the SIEM dashboard frontend
 //
 // Centralizes all API endpoint paths, React Query cache keys, client-side
-// route paths, localStorage keys, cache timing config, HTTP status codes,
-// pagination defaults, and display label maps. Hooks and pages import from
-// here instead of defining URLs inline.
+// route paths, localStorage keys, cache timing config, the time limit of a
+// request, HTTP status codes, pagination defaults, and display label maps.
+// Hooks and pages import from here instead of defining URLs inline.
 //
 // Key exports:
-//   API_ENDPOINTS - all backend route paths, static and parameterized
+//   API_ENDPOINTS - backend route paths, static and parameterized
 //   QUERY_KEYS - structured cache key factories for React Query
 //   ROUTES - client-side navigation path constants
 //   QUERY_CONFIG - stale time, GC time, and retry settings
+//   REQUEST_TIMEOUT - how long the browser waits for an answer
 //   STORAGE_KEYS - localStorage key names for persisted stores
 // ===================
 
@@ -42,8 +43,7 @@ export const API_ENDPOINTS = {
   LOGS: {
     LIST: `/${API_VERSION}/logs`,
     BY_ID: (id: string) => `/${API_VERSION}/logs/${id}`,
-    INGEST: `/${API_VERSION}/logs/ingest`,
-    SEARCH: `/${API_VERSION}/logs/search`,
+    EVENT_TYPES: `/${API_VERSION}/logs/event-types`,
     STREAM: `/${API_VERSION}/logs/stream`,
     PIVOT: `/${API_VERSION}/logs/pivot`,
   },
@@ -56,7 +56,6 @@ export const API_ENDPOINTS = {
   RULES: {
     LIST: `/${API_VERSION}/rules`,
     CREATE: `/${API_VERSION}/rules`,
-    BY_ID: (id: string) => `/${API_VERSION}/rules/${id}`,
     UPDATE: (id: string) => `/${API_VERSION}/rules/${id}`,
     DELETE: (id: string) => `/${API_VERSION}/rules/${id}`,
     TEST: (id: string) => `/${API_VERSION}/rules/${id}/test`,
@@ -91,8 +90,7 @@ export const QUERY_KEYS = {
     LISTS: () => [...QUERY_KEYS.LOGS.ALL, 'list'] as const,
     LIST: (params: object) => [...QUERY_KEYS.LOGS.LISTS(), params] as const,
     BY_ID: (id: string) => [...QUERY_KEYS.LOGS.ALL, 'detail', id] as const,
-    SEARCH: (query: string, page: number, size: number) =>
-      [...QUERY_KEYS.LOGS.ALL, 'search', { query, page, size }] as const,
+    EVENT_TYPES: () => [...QUERY_KEYS.LOGS.ALL, 'event-types'] as const,
     PIVOT: (params: object) => [...QUERY_KEYS.LOGS.ALL, 'pivot', params] as const,
   },
   ALERTS: {
@@ -103,7 +101,6 @@ export const QUERY_KEYS = {
   RULES: {
     ALL: ['rules'] as const,
     LIST: () => [...QUERY_KEYS.RULES.ALL, 'list'] as const,
-    BY_ID: (id: string) => [...QUERY_KEYS.RULES.ALL, 'detail', id] as const,
   },
   SCENARIOS: {
     ALL: ['scenarios'] as const,
@@ -114,7 +111,6 @@ export const QUERY_KEYS = {
     ALL: ['admin'] as const,
     USERS: (page: number, size: number) =>
       [...QUERY_KEYS.ADMIN.ALL, 'users', { page, size }] as const,
-    USER_BY_ID: (id: string) => [...QUERY_KEYS.ADMIN.ALL, 'user', id] as const,
   },
 } as const
 
@@ -148,10 +144,12 @@ export const QUERY_CONFIG = {
     LONG: 1000 * 60 * 60,
   },
   RETRY: {
-    DEFAULT: 3,
+    DEFAULT: 1,
     NONE: 0,
   },
 } as const
+
+export const REQUEST_TIMEOUT = 1000 * 35
 
 export const HTTP_STATUS = {
   OK: 200,
@@ -170,7 +168,6 @@ export const HTTP_STATUS = {
 export const PAGINATION = {
   DEFAULT_PAGE: 1,
   DEFAULT_SIZE: 25,
-  MAX_SIZE: 100,
 } as const
 
 export const SEVERITY_LABELS: Record<string, string> = {
@@ -196,7 +193,3 @@ export const SCENARIO_STATUS_LABELS: Record<string, string> = {
   paused: 'Paused',
   error: 'Error',
 }
-
-export type ApiEndpoint = typeof API_ENDPOINTS
-export type QueryKey = typeof QUERY_KEYS
-export type Route = typeof ROUTES

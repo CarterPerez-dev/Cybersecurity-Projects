@@ -97,6 +97,23 @@
   overflow-x: auto;
 }
 
+.reload {
+  align-self: flex-start;
+  padding: $space-2 $space-3;
+  color: $color-ink-soft;
+  border: $hairline;
+  transition: color $duration-fast $ease,
+    border-color $duration-fast $ease;
+
+  @include plate-type($font-size-2xs);
+  @include focus-plate;
+
+  &:hover {
+    color: $color-ink;
+    border-color: $color-ink;
+  }
+}
+
 .loading {
   @include plate-type($font-size-xs);
 

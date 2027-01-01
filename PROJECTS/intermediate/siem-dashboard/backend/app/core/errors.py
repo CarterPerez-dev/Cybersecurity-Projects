@@ -5,15 +5,16 @@ errors.py
 Application exception hierarchy and Flask error handler registration
 
 Defines AppError and subclasses (NotFoundError, ValidationError,
-AuthenticationError, ForbiddenError, ConflictError), each carrying
-an HTTP status code. register_error_handlers attaches JSON handlers
-for all AppError subclasses, for the errors Flask raises itself such
-as 404, 405 and 413, and for 500.
+AuthenticationError, ForbiddenError, ConflictError, UnavailableError,
+TooSlowError), each carrying an HTTP status code. register_error_handlers
+attaches JSON handlers for all AppError subclasses, for the errors Flask
+raises itself such as 404, 405 and 413, and for 500.
 
 Key exports:
   AppError - base exception with status_code and message
   NotFoundError, ValidationError, AuthenticationError, ForbiddenError, ConflictError
-  field_errors - describes what Pydantic refused, field by field
+  UnavailableError, TooSlowError - a database that is gone, and one that is slow
+  field_errors, describe_errors - what Pydantic refused, as a list and in one line
   register_error_handlers - attaches handlers to the Flask app
 
 Connects to:
@@ -21,7 +22,7 @@ Connects to:
   models/Base.py - raises NotFoundError from get_by_id, ConflictError from save
   core/decorators/endpoint.py - catches AppError, raises auth and forbidden errors
   core/decorators/schema.py - raises ValidationError on Pydantic failure
-  schemas/rule.py - calls field_errors
+  schemas/rule.py, cli.py - call describe_errors
 """
 
 from typing import Any
@@ -99,6 +100,22 @@ class ConflictError(AppError):
     message = "Resource already exists"
 
 
+class UnavailableError(AppError):
+    """
+    Raised when a database cannot be reached
+    """
+    status_code = 503
+    message = "The database cannot be reached"
+
+
+class TooSlowError(AppError):
+    """
+    Raised when a database does not answer in time
+    """
+    status_code = 504
+    message = "The database took too long to answer"
+
+
 def field_errors(exc: PydanticValidationError) -> list[dict[str, str]]:
     """
     One entry per problem, without the prefix Pydantic puts in front of
@@ -111,6 +128,16 @@ def field_errors(exc: PydanticValidationError) -> list[dict[str, str]]:
             "type": error["type"],
         } for error in exc.errors()
     ]
+
+
+def describe_errors(exc: PydanticValidationError) -> str:
+    """
+    One line with every problem, for whoever cannot be shown a list
+    """
+    return "; ".join(
+        f"{error['field']}: {error['message']}" if error["field"] else error["message"]
+        for error in field_errors(exc)
+    )
 
 
 def register_error_handlers(app: Flask) -> None:

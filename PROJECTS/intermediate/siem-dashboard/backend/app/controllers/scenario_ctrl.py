@@ -36,9 +36,9 @@ def list_available() -> list[dict[str, Any]]:
 
 def list_running() -> list[Any]:
     """
-    Return all active scenario runs
+    Return the active scenario runs, and how the latest ones ended
     """
-    return ScenarioRun.get_active_runs()
+    return ScenarioRun.get_current_runs()
 
 
 def start_scenario() -> ScenarioRun:

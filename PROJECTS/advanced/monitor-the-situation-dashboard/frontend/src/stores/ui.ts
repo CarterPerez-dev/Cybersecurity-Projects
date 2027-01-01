@@ -30,7 +30,6 @@ export interface AlertState {
 interface UIStore {
   presentationMode: boolean
   setPresentationMode: (on: boolean) => void
-  togglePresentationMode: () => void
 
   alerts: AlertState[]
   showAlert: (a: AlertState) => void
@@ -44,8 +43,6 @@ interface UIStore {
 export const useUIStore = create<UIStore>((set) => ({
   presentationMode: false,
   setPresentationMode: (on) => set({ presentationMode: on }),
-  togglePresentationMode: () =>
-    set((s) => ({ presentationMode: !s.presentationMode })),
 
   alerts: [],
   showAlert: (a) => set(({ alerts }) => ({ alerts: upsertById(alerts, a) })),

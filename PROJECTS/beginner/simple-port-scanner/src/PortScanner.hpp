@@ -36,6 +36,9 @@ private:
     static const uint16_t MAX_PORT = 65535;
     static const int MAX_TIMEOUT = 255;
     static const std::size_t BANNER_SIZE = 128;
+    static const int PORT_WIDTH = 5;
+    static const int STATE_WIDTH = 8;
+    static const int SERVICE_WIDTH = 11;
     static constexpr const char* RED = "\033[31m";
     static constexpr const char* GREEN = "\033[32m";
     static constexpr const char* RESET = "\033[0m";
@@ -77,6 +80,8 @@ private:
 
     static std::uint16_t parse_port(const std::string& text);
     static std::set<std::uint16_t> parse_ports(const std::string& list);
+    static void print_row(const std::string& port, const State& state, const std::string& service,
+                          const std::string& banner);
 
     void setup_queue();
     void scan();

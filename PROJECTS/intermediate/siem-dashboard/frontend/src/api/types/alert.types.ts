@@ -6,8 +6,8 @@
 //
 // Exports the main alertSchema for paginated list data, alertDetailSchema
 // that includes matched log events, and the lighter streamAlertEventSchema
-// used by the SSE feed. Each schema has a companion type alias and runtime
-// type guard.
+// used by the SSE feed. Each schema has a companion type alias, and
+// isValidStreamAlertEvent checks an event of the feed before it is shown.
 //
 // Key exports:
 //   alertSchema, Alert - full alert document type
@@ -72,14 +72,6 @@ export interface AlertQueryParams {
   per_page?: number
   status?: string
   severity?: string
-}
-
-export const isValidAlert = (data: unknown): data is Alert => {
-  return alertSchema.safeParse(data).success
-}
-
-export const isValidAlertDetail = (data: unknown): data is AlertDetail => {
-  return alertDetailSchema.safeParse(data).success
 }
 
 export const isValidStreamAlertEvent = (

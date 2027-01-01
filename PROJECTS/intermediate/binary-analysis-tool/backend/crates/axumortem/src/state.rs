@@ -55,6 +55,7 @@ impl AppState {
 
     pub fn without_database() -> Self {
         const UNREACHABLE: &str = "postgres://nobody@127.0.0.1:1/none";
-        Self::for_test(PgPool::connect_lazy(UNREACHABLE).unwrap())
+        let pool = crate::db::pool_options().connect_lazy(UNREACHABLE);
+        Self::for_test(pool.unwrap())
     }
 }

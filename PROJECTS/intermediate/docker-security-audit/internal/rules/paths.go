@@ -5,7 +5,7 @@ paths.go
 Sensitive host path and container socket definitions with severity ratings
 
 DockerSocketPaths covers container runtime sockets (Docker, containerd,
-CRI-O, Podman, CRI-dockerd, rkt). SensitiveHostPaths covers system
+CRI-O, Podman, CRI-dockerd). SensitiveHostPaths covers system
 config, kernel interfaces, CI/CD runner dirs, cloud agent dirs,
 secrets managers, databases, and more.
 
@@ -94,10 +94,6 @@ var DockerSocketPaths = map[string]PathInfo{
 	"/run/cri-dockerd.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "CRI-dockerd socket. Docker CRI implementation.",
-	},
-	"/run/rkt/api-service.sock": {
-		Severity:    finding.SeverityCritical,
-		Description: "rkt container runtime socket.",
 	},
 }
 
@@ -204,7 +200,7 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityHigh,
 		Description: "CRI-O runtime configuration.",
 	},
-	"/etc/podman": {
+	"/etc/containers": {
 		Severity:    finding.SeverityHigh,
 		Description: "Podman configuration directory.",
 	},
@@ -498,9 +494,9 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityCritical,
 		Description: "Device mapper volume.",
 	},
-	"/dev/loop": {
+	"/dev/loop-control": {
 		Severity:    finding.SeverityHigh,
-		Description: "Loop devices. Mount filesystem images.",
+		Description: "Loop device control. Mount filesystem images.",
 	},
 	"/dev/tty": {
 		Severity:    finding.SeverityMedium,
@@ -638,11 +634,11 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityCritical,
 		Description: "k0s Kubernetes distribution data.",
 	},
-	"/var/lib/k3s": {
+	"/var/lib/rancher/k3s": {
 		Severity:    finding.SeverityCritical,
 		Description: "k3s Kubernetes distribution data.",
 	},
-	"/var/lib/microk8s": {
+	"/var/snap/microk8s": {
 		Severity:    finding.SeverityCritical,
 		Description: "MicroK8s data directory.",
 	},
@@ -778,9 +774,9 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityCritical,
 		Description: "Conjur configuration.",
 	},
-	"/run/secrets-store-csi": {
+	"/run/secrets-store-csi-providers": {
 		Severity:    finding.SeverityCritical,
-		Description: "Secrets Store CSI driver mount point.",
+		Description: "Sockets of the Secrets Store CSI providers.",
 	},
 
 	"/var/lib/istio": {

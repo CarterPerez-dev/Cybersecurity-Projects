@@ -10,7 +10,8 @@ with X-rays.
 
 Tests:
   Every poll sends one event with the last reading of each feed
-  The class of a flare comes from the right channel of the X-rays
+  The class of a flare comes from the right channel of the X-rays, goes from B to
+    X, and is cut off after the first decimal
   A reading that is too old fails the poll and disappears from the event
   A Kp that is missing or too old is asked for again every minute
   A feed that fails, or that has no reading, does not stop the others
@@ -242,6 +243,32 @@ func TestCollector_ClassifiesAFlareInTheFileOfNOAA(t *testing.T) {
 		require.Equal(t, "B6.0", payload["xray_class"])
 		require.InDelta(t, 6.0e-7, payload["xray_flux"], 1e-9)
 	})
+}
+
+func TestCollector_NamesTheClassOfEveryFlare(t *testing.T) {
+	const (
+		limitAs32BitFloat = float32(1e-4)
+		flareAs32BitFloat = float32(4.2e-5)
+		justBelowALimit   = 9.99923940980807e-07
+	)
+	for flux, class := range map[float64]any{
+		1.29e-3: "X12.9", 1.2e-3: "X12.0", 1e-4: "X1.0",
+		9.99e-5: "M9.9", 9.9e-5: "M9.9", 4.19e-5: "M4.1", 1e-5: "M1.0",
+		9.99e-6: "C9.9", 9.9e-6: "C9.9", 1e-6: "C1.0",
+		9.9e-7: "B9.9", 1e-7: "B1.0",
+		9.9e-8:                     nil,
+		justBelowALimit:            "B9.9",
+		float64(limitAs32BitFloat): "X1.0",
+		float64(flareAs32BitFloat): "M4.2",
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			emt, _ := collect(t, &fakeFetcher{xray: []swpc.XrayTick{
+				{TimeTag: time.Now(), Flux: flux, Energy: flareChannel},
+			}}, time.Second)
+			payload := emt.lastPayload(t)
+			require.Equal(t, class, payload["xray_class"], "%g", flux)
+		})
+	}
 }
 
 func TestCollector_LeavesOutReadingsThatAreTooOldAndReportsThem(t *testing.T) {

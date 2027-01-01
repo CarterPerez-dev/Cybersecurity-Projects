@@ -4,9 +4,11 @@
 //
 // Panel with the Kp index, the solar wind and the X-ray flux of the sun
 //
-// A value that the backend leaves out, because its reading is too old, is shown
-// as a dash. A Kp of 7 or more and an X-ray flux of class M or X are highlighted.
-// KpBar draws the Kp index as a bar of nine segments.
+// Bz says how far the magnetic field of the solar wind points north or, with a
+// minus, south. Far to the south it opens the field of the earth to a storm. So
+// a Bz of -10 nT or less is highlighted, like a Kp of 7 or more and an X-ray flux
+// of class M or X. A value that the backend leaves out, because its reading is
+// too old, is shown as a dash. KpBar draws the Kp index as nine segments.
 //
 // Connects to:
 //   useSpaceWeather.ts - last readings from the snapshot or the WebSocket
@@ -33,7 +35,13 @@ const KP_SEGMENT_KEYS = [
 const KP_ELEVATED_THRESHOLD = 7
 const KP_DECIMALS = 1
 const DENSITY_DECIMALS = 2
-const XRAY_FLUX_DECIMALS = 1
+const BZ_ELEVATED_THRESHOLD_NT = -10
+const BZ_FORMAT = new Intl.NumberFormat('en-US', {
+  signDisplay: 'exceptZero',
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+})
+const XRAY_FLUX_DECIMALS = 2
 const XRAY_ELEVATED_PATTERN = /^[MX]/
 
 export function SpaceWeatherPanel(): React.ReactElement {
@@ -41,6 +49,8 @@ export function SpaceWeatherPanel(): React.ReactElement {
   const { isStale, lastTickAt } = useCollectorStatus('swpc')
 
   const kpElevated = sw.kp !== undefined && sw.kp >= KP_ELEVATED_THRESHOLD
+  const bzElevated =
+    sw.bz_gsm !== undefined && sw.bz_gsm <= BZ_ELEVATED_THRESHOLD_NT
   const xrayElevated =
     sw.xray_class !== undefined && XRAY_ELEVATED_PATTERN.test(sw.xray_class)
   return (
@@ -71,6 +81,12 @@ export function SpaceWeatherPanel(): React.ReactElement {
           {sw.density !== undefined
             ? `${sw.density.toFixed(DENSITY_DECIMALS)} p/cc`
             : '—'}
+        </span>
+      </div>
+      <div className={styles.row}>
+        <span className={styles.label}>Bz GSM</span>
+        <span className={bzElevated ? styles.elevated : styles.value}>
+          {sw.bz_gsm !== undefined ? `${BZ_FORMAT.format(sw.bz_gsm)} nT` : '—'}
         </span>
       </div>
       <div className={styles.row}>

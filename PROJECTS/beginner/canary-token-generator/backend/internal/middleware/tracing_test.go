@@ -8,13 +8,14 @@ RequestID and Logger run after Tracing here, as in main.go. Each of them passes
 on a copy of the request, and the span has to get the name of the route anyway.
 
 Tests:
-  The span is named after the route
+  The span is named after the route, and no attribute has the ID in the path
   A request that the caller skips has no span
   A traceparent header does not put the span into the trace of the visitor
 
 Connects to:
   tracing.go - the code under test
   request_id.go, logging.go - the two in between
+  logging_test.go - has secretRoutes()
 */
 
 package middleware_test
@@ -60,9 +61,7 @@ func tracedRouter() http.Handler {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	r.HandleFunc("/healthz", func(http.ResponseWriter, *http.Request) {})
-	r.Route("/api", func(api chi.Router) {
-		api.Get("/m/{link_id}", func(http.ResponseWriter, *http.Request) {})
-	})
+	r.Group(secretRoutes(func(http.ResponseWriter, *http.Request) {}))
 	return r
 }
 
@@ -71,11 +70,37 @@ func TestTracing_NamesTheSpanAfterTheRoute(t *testing.T) {
 
 	tracedRouter().ServeHTTP(
 		httptest.NewRecorder(),
-		httptest.NewRequest(http.MethodGet, "/api/m/9b1d2c8a", nil),
+		httptest.NewRequest(http.MethodGet, "/api/m/"+manageID, nil),
 	)
 
 	require.Len(t, spans.Ended(), 1)
 	require.Equal(t, "GET /api/m/{link_id}", spans.Ended()[0].Name())
+}
+
+func TestTracing_SendsNoIDToTheCollector(t *testing.T) {
+	for _, path := range []string{
+		"/api/m/" + manageID,
+		"/api/m/" + manageID + "/events",
+		"/m/" + manageID,
+		"/c/" + canaryID,
+		"/k/" + canaryID + "/api/v1/pods",
+	} {
+		t.Run(path, func(t *testing.T) {
+			spans := recordSpans(t)
+
+			tracedRouter().ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequest(http.MethodGet, path, nil),
+			)
+
+			require.Len(t, spans.Ended(), 1)
+			require.NotEmpty(t, spans.Ended()[0].Attributes())
+			for _, sent := range spans.Ended()[0].Attributes() {
+				require.NotContains(t, sent.Value.Emit(), manageID)
+				require.NotContains(t, sent.Value.Emit(), canaryID)
+			}
+		})
+	}
 }
 
 func TestTracing_LeavesOutWhatTheCallerSkips(t *testing.T) {
@@ -92,7 +117,7 @@ func TestTracing_LeavesOutWhatTheCallerSkips(t *testing.T) {
 func TestTracing_AVisitorCannotJoinATrace(t *testing.T) {
 	const visitorsTrace = "0af7651916cd43dd8448eb211c80319c"
 	spans := recordSpans(t)
-	r := httptest.NewRequest(http.MethodGet, "/api/m/9b1d2c8a", nil)
+	r := httptest.NewRequest(http.MethodGet, "/api/m/"+manageID, nil)
 	r.Header.Set("traceparent", "00-"+visitorsTrace+"-b7ad6b7169203331-01")
 
 	tracedRouter().ServeHTTP(httptest.NewRecorder(), r)

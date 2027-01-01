@@ -14,6 +14,7 @@ Tests:
   The stacks publish their ports on 127.0.0.1 only
   nginx sends the security headers with every page, and serves the public keys
   It limits visitors by their address, which only the tunnel may tell it
+  It waits longer for an answer than the backend may take
 
 Connects to:
   config.go - Load() is under test
@@ -181,6 +182,22 @@ func TestNginx_CountsAndNamesVisitorsByTheAddressItSees(t *testing.T) {
 	require.Len(t, regexp.MustCompile(
 		`limit_(req|conn)_zone +\$visitor_network `).
 		FindAllString(readConf(t, "nginx/nginx.prod.conf"), -1), 2)
+}
+
+func TestNginx_WaitsLongerThanAnAnswerMayTake(t *testing.T) {
+	setBackendEnv(t, prodStack)
+	cfg, err := config.Load(configPath)
+	require.NoError(t, err)
+	timeout := regexp.MustCompile(
+		`location /api/ \{[^}]*proxy_read_timeout +(\w+);`)
+	for _, site := range []string{"nginx/prod.nginx", "nginx/dev.nginx"} {
+		found := timeout.FindStringSubmatch(readConf(t, site))
+		require.Len(t, found, 2, site)
+		patience, err := time.ParseDuration(found[1])
+		require.NoError(t, err)
+		require.Greater(t, patience, cfg.Server.RequestTimeout,
+			"the visitor would get a page of nginx and no answer of the API")
+	}
 }
 
 func TestNginx_ServesThePublicKeys(t *testing.T) {

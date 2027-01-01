@@ -9,6 +9,7 @@ HIVE_TEST_DATABASE_URL, all but the test for the pool are skipped. The recipe
 test-db of the Justfile starts one in Docker.
 
 Tests:
+  Closing the store waits only for a while for a connection that is in use
   Every month finds its partitions, also if several sensors create them at once
   Events and sessions come back as they were stored, in a stable order
   Names, passwords and files may hold any bytes, and a name any length
@@ -67,6 +68,20 @@ func openStore(t *testing.T) *PgxStore {
 		StartedAt: time.Now().UTC(),
 	}))
 	return s
+}
+
+func TestCloseWaitsOnlyForAWhileForAConnectionInUse(t *testing.T) {
+	s := openStore(t)
+	conn, err := s.pool.Acquire(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(conn.Release)
+
+	started := time.Now()
+	s.Close()
+	assert.InDelta(t,
+		config.DefaultDBCloseTimeout.Seconds(),
+		time.Since(started).Seconds(), 1,
+	)
 }
 
 func newEvent(id string, at time.Time) *types.Event {

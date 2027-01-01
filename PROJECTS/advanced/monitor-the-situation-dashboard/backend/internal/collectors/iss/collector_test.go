@@ -9,14 +9,15 @@ days of polls take no time. The one for restarts uses the real client and the
 real store, with local servers and a Redis in a container.
 
 Tests:
-  The position is sent every ten seconds
+  The position is sent every ten seconds, with the names that the page reads
   A position that cannot be fetched, or that stands still, fails the poll
   The orbit is downloaded once a day, and not at all without Redis
+  A download that fails is recorded for the orbit, not for the position
   After a restart the orbit is not asked for again, whatever the answer was
 
 Connects to:
   collector.go, tle_store.go - the code under test
-  client_test.go - has orbitServer() and the recorded answers
+  client_test.go - has orbitServer(), orbitAt() and the recorded position
   testdb.go - starts Redis
 */
 
@@ -24,9 +25,12 @@ package iss_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +49,7 @@ type fakeFetcher struct {
 	posErr       error
 	standsStill  bool
 	lastPosition time.Time
+	tleErr       error
 	tleN         int
 }
 
@@ -56,13 +61,14 @@ func (f *fakeFetcher) FetchPosition(context.Context) (iss.Position, error) {
 		f.lastPosition = time.Now()
 	}
 	return iss.Position{
+		Latitude: -51.6, Longitude: 7, Altitude: 420, Velocity: 27600,
 		Timestamp: f.lastPosition.Unix(), FetchedAt: time.Now().UTC(),
 	}, nil
 }
 
 func (f *fakeFetcher) FetchTLE(context.Context) (iss.TLE, error) {
 	f.tleN++
-	return iss.TLE{Line1: "1 25544U test", Line2: "2 25544 test"}, nil
+	return iss.TLE{Line1: "1 25544U test", Line2: "2 25544 test"}, f.tleErr
 }
 
 type fakeStore struct {
@@ -98,17 +104,16 @@ func (e *fakeEmitter) Emit(ev events.Event) {
 	e.events = append(e.events, ev)
 }
 
-type recordingState struct {
-	successes int
-	failures  []string
+const worked = "worked"
+
+type outcomes map[string][]string
+
+func (o outcomes) RecordSuccess(_ context.Context, name string, _ int64) {
+	o[name] = append(o[name], worked)
 }
 
-func (s *recordingState) RecordSuccess(context.Context, string, int64) {
-	s.successes++
-}
-
-func (s *recordingState) RecordError(_ context.Context, _, msg string) {
-	s.failures = append(s.failures, msg)
+func (o outcomes) RecordError(_ context.Context, name, msg string) {
+	o[name] = append(o[name], msg)
 }
 
 func run(t *testing.T, cfg iss.CollectorConfig, d time.Duration) {
@@ -121,7 +126,7 @@ func run(t *testing.T, cfg iss.CollectorConfig, d time.Duration) {
 
 func TestCollector_EmitsThePositionEveryTenSeconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		emitter, state := &fakeEmitter{}, &recordingState{}
+		emitter, state := &fakeEmitter{}, outcomes{}
 		run(t, iss.CollectorConfig{
 			Fetcher:  &fakeFetcher{},
 			TLEStore: &fakeStore{},
@@ -132,14 +137,20 @@ func TestCollector_EmitsThePositionEveryTenSeconds(t *testing.T) {
 		require.Len(t, emitter.events, 6)
 		for _, ev := range emitter.events {
 			require.Equal(t, events.TopicISSPosition, ev.Topic)
+			sent, isJSON := ev.Payload.(json.RawMessage)
+			require.True(t, isJSON)
+			require.JSONEq(t, fmt.Sprintf(`{"latitude":-51.6,"longitude":7,
+				"altitude":420,"velocity":27600,"timestamp":%d,
+				"fetched_at":%q}`, ev.Timestamp.Unix(),
+				ev.Timestamp.Format(time.RFC3339)), string(sent))
 		}
-		require.Equal(t, recordingState{successes: 6}, *state)
+		require.Equal(t, slices.Repeat([]string{worked}, 6), state[iss.Name])
 	})
 }
 
 func TestCollector_AFailedPositionRecordsState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		emitter, state := &fakeEmitter{}, &recordingState{}
+		emitter, state := &fakeEmitter{}, outcomes{}
 		run(t, iss.CollectorConfig{
 			Fetcher:  &fakeFetcher{posErr: errors.New("upstream 503")},
 			TLEStore: &fakeStore{},
@@ -148,8 +159,9 @@ func TestCollector_AFailedPositionRecordsState(t *testing.T) {
 		}, time.Second)
 
 		require.Empty(t, emitter.events)
-		require.Equal(t,
-			recordingState{failures: []string{"upstream 503"}}, *state)
+		require.Equal(t, outcomes{
+			iss.Name: {"upstream 503"}, iss.OrbitName: {worked},
+		}, state)
 	})
 }
 
@@ -157,7 +169,7 @@ func TestCollector_APositionThatStandsStillIsNotShownAsTheCurrentOne(
 	t *testing.T,
 ) {
 	synctest.Test(t, func(t *testing.T) {
-		emitter, state := &fakeEmitter{}, &recordingState{}
+		emitter, state := &fakeEmitter{}, outcomes{}
 		run(t, iss.CollectorConfig{
 			Fetcher:  &fakeFetcher{standsStill: true},
 			TLEStore: &fakeStore{},
@@ -167,9 +179,11 @@ func TestCollector_APositionThatStandsStillIsNotShownAsTheCurrentOne(
 
 		const polls, inFiveMinutes = 60, 31
 		require.Len(t, emitter.events, inFiveMinutes)
-		require.Equal(t, inFiveMinutes, state.successes)
-		require.Len(t, state.failures, polls-inFiveMinutes)
-		require.Contains(t, state.failures[0], "iss position: none since")
+		require.Len(t, state[iss.Name], polls)
+		require.Equal(t, worked, state[iss.Name][inFiveMinutes-1])
+		for _, outcome := range state[iss.Name][inFiveMinutes:] {
+			require.Contains(t, outcome, "iss position: none since")
+		}
 	})
 }
 
@@ -178,30 +192,54 @@ func TestCollector_DownloadsTheOrbitOnceADay(t *testing.T) {
 	for name, tc := range map[string]struct {
 		reservedFor time.Duration
 		reserveErr  error
+		tleErr      error
 		runs        time.Duration
 		downloads   int
+		outcomes    []string
 	}{
-		"first start":       {runs: 2*day + time.Minute, downloads: 3},
-		"restart":           {reservedFor: 6 * time.Hour, runs: 5 * time.Hour},
-		"due after a while": {6 * time.Hour, nil, 7 * time.Hour, 1},
-		"redis is down":     {0, errors.New("no answer"), 2 * day, 0},
+		"first start": {
+			runs: 2*day + time.Minute, downloads: 3,
+			outcomes: []string{worked, worked, worked},
+		},
+		"restart": {reservedFor: 6 * time.Hour, runs: 5 * time.Hour},
+		"due after a while": {
+			reservedFor: 6 * time.Hour, runs: 7 * time.Hour, downloads: 1,
+			outcomes: []string{worked},
+		},
+		"redis is down": {
+			reserveErr: errors.New("no answer"), runs: day + time.Minute,
+			outcomes: []string{"no answer", "no answer"},
+		},
+		"celestrak refuses": {
+			tleErr: errors.New("client error 403"), runs: day + time.Minute,
+			downloads: 2,
+			outcomes:  []string{"client error 403", "client error 403"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				fetcher := &fakeFetcher{}
+				fetcher := &fakeFetcher{tleErr: tc.tleErr}
 				store := &fakeStore{
 					reservedUntil: time.Now().Add(tc.reservedFor),
 					reserveErr:    tc.reserveErr,
 				}
+				state := outcomes{}
 				run(t, iss.CollectorConfig{
-					PositionInterval: time.Hour,
-					Fetcher:          fetcher,
-					TLEStore:         store,
-					Emitter:          &fakeEmitter{},
-					State:            &recordingState{},
+					Fetcher:  fetcher,
+					TLEStore: store,
+					Emitter:  &fakeEmitter{},
+					State:    state,
 				}, tc.runs)
 				require.Equal(t, tc.downloads, fetcher.tleN)
-				require.Len(t, store.saved, tc.downloads)
+				require.Equal(t, tc.outcomes, state[iss.OrbitName])
+				saved := 0
+				for _, outcome := range tc.outcomes {
+					if outcome == worked {
+						saved++
+					}
+				}
+				require.Len(t, store.saved, saved)
+				require.NotContains(t, state[iss.Name], "client error 403")
 			})
 		})
 	}
@@ -240,7 +278,7 @@ func startAndStop(t *testing.T, rdb *redis.Client, celestrak string) {
 			}),
 			TLEStore: iss.NewTLEStore(rdb),
 			Emitter:  emitted,
-			State:    &recordingState{},
+			State:    outcomes{},
 		}).Run(ctx)
 	}()
 	for range 2 {
@@ -255,12 +293,13 @@ func startAndStop(t *testing.T, rdb *redis.Client, celestrak string) {
 }
 
 func TestCollector_ARestartDoesNotAskForTheOrbitAgain(t *testing.T) {
+	today := orbitAt(time.Now())
 	for name, tc := range map[string]struct {
 		status   int
 		answer   string
 		isStored bool
 	}{
-		"after a download": {http.StatusOK, recordedTLE, true},
+		"after a download": {http.StatusOK, inAnswer(today), true},
 		"after a refusal":  {http.StatusForbidden, "blocked", false},
 		"after an outage":  {http.StatusServiceUnavailable, "", false},
 	} {
@@ -276,8 +315,8 @@ func TestCollector_ARestartDoesNotAskForTheOrbitAgain(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.isStored, isStored)
 			if isStored {
-				require.Equal(t, recordedLine1, tle.Line1)
-				require.Equal(t, recordedLine2, tle.Line2)
+				require.Equal(t, today.Line1, tle.Line1)
+				require.Equal(t, today.Line2, tle.Line2)
 			}
 		})
 	}

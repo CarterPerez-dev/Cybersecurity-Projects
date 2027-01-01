@@ -133,7 +133,7 @@ warn_required_dynamic_aliases = true
 
 [tool.pylint.main]
 py-version = "3.14"
-jobs = 4
+jobs = 1
 load-plugins = [
     "pylint_pydantic",
     "pylint_per_file_ignores",

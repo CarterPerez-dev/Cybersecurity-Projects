@@ -12,6 +12,7 @@ network-traffic-analyzer/python/
 │   ├── main.py              # Typer CLI commands (capture, analyze, export, chart)
 │   ├── capture.py           # Producer-consumer packet capture engine
 │   ├── analyzer.py          # Protocol dissection using Scapy layers
+│   ├── capture_file.py      # Notices when the end of a capture file is missing
 │   ├── filters.py           # Type-safe BPF filter builder
 │   ├── statistics.py        # Thread-safe statistics aggregation
 │   ├── models.py            # Data models (PacketInfo, Protocol, CaptureStatistics)
@@ -24,12 +25,13 @@ network-traffic-analyzer/python/
 │   ├── replay.py              # Capture socket that delivers prepared frames
 │   ├── conftest.py            # Fixtures that capture from it and run commands without root
 │   ├── test_capture.py        # Capture engine and signal handling tests
-│   ├── test_loopback.py       # Tests on the real loopback interface, skipped without root
+│   ├── test_loopback.py       # Tests on the real loopback interface, run by just test-live
 │   ├── test_analyzer.py       # Protocol identification and pcap tests
+│   ├── test_capture_file.py   # Tests with capture files that are cut off or damaged
 │   ├── test_statistics.py     # Capture time and bandwidth sample tests
 │   ├── test_cli.py            # Command output and error message tests
-│   ├── test_output.py         # Tests for tables in narrow terminals and names with brackets
-│   ├── test_visualization.py  # Bandwidth chart test
+│   ├── test_output.py         # Tests for tables in narrow terminals, names with brackets, and units
+│   ├── test_visualization.py  # Tests for the bandwidth chart and the protocol colors
 │   ├── test_export.py         # Tests for reading exports back and for files that fail
 │   ├── test_filters.py        # FilterBuilder and filter validation tests
 │   ├── test_justfile.py       # Tests that recipes pass their arguments on, skipped without just
@@ -72,6 +74,7 @@ class CaptureEngine:
         self._backlog_skipped = False
         self._deadline = math.inf
         self._dropped_packets = 0
+        self._kernel_counts_drops = False
         self._running = False
         self._count_lock = threading.Lock()
 ```
@@ -124,8 +127,7 @@ def start(self) -> None:
     self._running = True
 
     with self._count_lock:
-        # What the kernel dropped while the socket was set up is not a loss
-        self._read_kernel_drops()
+        self._add_kernel_drops()
         self._dropped_packets = 0
 
     self._stats.reset()
@@ -177,7 +179,7 @@ Daemon threads automatically exit when main program exits. Non-daemon threads wo
 
 ### Step 3: The Capture Socket
 
-In `capture.py` (shortened, without the comment):
+In `capture.py`:
 
 ```python
 def _open_socket(self) -> SuperSocket:
@@ -259,9 +261,9 @@ network → kernel buffer → Scapy's thread → queue → consumer thread
 The second loss happens in our own code, where counting it is easy. The first one happens out of sight, and it is the one to expect under load: Scapy dissects each packet before it reaches the queue, and without `--verbose` that takes several times as long as everything behind the queue. A counter that only knew the queue would show a reassuring 0 while half of the traffic is missing. The kernel keeps count, though, and tells whoever asks:
 
 ```python
-def _read_kernel_drops(self) -> int:
+def _add_kernel_drops(self) -> None:
     if self._socket is None:
-        return 0
+        return
 
     try:
         counters = self._socket.ins.getsockopt(
@@ -270,14 +272,28 @@ def _read_kernel_drops(self) -> int:
             struct.calcsize(PacketSocket.STATISTICS_FORMAT),
         )
     except (AttributeError, OSError):
-        return 0
+        self._kernel_counts_drops = False
+        return
     _received, dropped = struct.unpack(PacketSocket.STATISTICS_FORMAT, counters)
-    return int(dropped)
+    self._kernel_counts_drops = True
+    self._dropped_packets += int(dropped)
 ```
 
-Reading the counter sets it back to 0, so every result is added to `_dropped_packets`. The `dropped_packets` property does that, and so does `_close_socket()` at the end of a capture. `start()` reads the counter once and ignores the result. While Scapy sets up the socket, its buffer has almost no room, and what does not fit then arrived before the capture began.
+Reading the counter sets it back to 0, so every result is added to `_dropped_packets`. The `dropped_packets` property calls the method, and so does `_close_socket()` at the end of a capture. `start()` calls it once and then sets the sum to 0. While Scapy sets up the socket, its buffer has almost no room, and what does not fit then arrived before the capture began.
 
-The option exists on Linux only. On macOS and Windows the method returns 0, and `dropped_packets` covers the queue alone.
+The option exists on Linux only. On macOS and Windows nobody knows what the kernel has dropped, and a 0 would claim that it was nothing:
+
+```python
+@property
+def dropped_packets(self) -> int | None:
+    with self._count_lock:
+        self._add_kernel_drops()
+        if not self._kernel_counts_drops and not self._dropped_packets:
+            return None
+        return self._dropped_packets
+```
+
+`None` leaves the line out of the summary. If the queue was full, the number is shown on every system, because these packets are lost for certain.
 
 ### Step 6: Ending the Capture
 
@@ -331,6 +347,16 @@ def request_stop(self, skip_backlog: bool = False) -> None:
 ```
 
 `GracefulCapture` calls it in a signal handler, and that rules out the obvious tool for the job. `threading.Event` looks right, but `set()` takes a lock. Python runs a signal handler between two steps of whatever the main thread is doing, and that can be the handler of the signal before. If the first handler has the lock when the second one asks for it, the second one waits forever, and the first one never gets to release it. After that, neither Ctrl+C nor SIGTERM ends the program. Two signals within a tenth of a millisecond are enough, and `uv` forwards a SIGTERM about that fast. Assigning to an attribute takes no lock. Nobody sleeps until the flag changes, `_wait_for_sniffer()` looks at it every tenth of a second, so nothing an event could do is missing.
+
+Python runs signal handlers in the main thread and lets no other thread install one. `capture_packets()` in a worker thread would end in a ValueError before the first packet, although a capture needs no signals to work. So `GracefulCapture` installs its handlers only if it runs in the main thread:
+
+```python
+if threading.current_thread() is threading.main_thread():
+    self._original_sigint = signal.signal(signal.SIGINT, self._handle_signal)
+    self._original_sigterm = signal.signal(signal.SIGTERM, self._handle_signal)
+```
+
+In any other thread, Ctrl+C remains the business of the program that started the capture.
 
 ## Building Protocol Identification
 
@@ -518,7 +544,7 @@ def _close_interval(self) -> None:
 
 `record_packet()` calls `_check_bandwidth_sample()` before it counts the packet. While packets belong to the current interval, nothing happens. The first one behind its end closes it: `_close_interval()` turns what was counted into bytes/sec and packets/sec and resets the counters.
 
-The other two `if`s handle a pause. The second one records the first silent second, and the third one jumps to the last silent second and records that too. Two zeros are enough for a chart to draw the line along the bottom. One sample per silent second would draw the same line, but the timestamps can come from a file, and two packets that claim to be ten years apart would then add 300 million samples.
+The other two `if`s handle a pause. The second one records the first silent second, and the third one jumps to the last silent second and records that too. If the session begins with the pause, the first `if` has already recorded a silent second before them. Two or three zeros are enough for a chart to draw the line along the bottom. One sample per silent second would draw the same line, but the timestamps can come from a file, and two packets that claim to be ten years apart would then add 300 million samples.
 
 The time comes from the packets and not from the clock. A pcap file is read much faster than it was recorded, and in a live capture the consumer can lag behind the traffic. Neither changes which second a packet belongs to.
 
@@ -548,6 +574,26 @@ def get_comparable_samples(self) -> list[BandwidthSample]:
 ```
 
 A sample carries the time at which its interval ends. If that is later than the end of the capture, the sample does not cover the whole interval, and its rate only says how much traffic there was at least. That is good enough to be the peak: somebody who sees a flood and presses Ctrl+C has captured it in the last, incomplete second, and it has to be in the report. It is not good enough to be the minimum. The JSON export contains every sample, together with `end_time`, so a script can make the same distinction.
+
+### Handing Out a Snapshot
+
+`get_statistics()` can be called while the capture is still running, and the result has to stay what it was at that moment:
+
+```python
+def get_statistics(self) -> CaptureStatistics:
+    with self._lock:
+        return CaptureStatistics(
+            total_packets = self._total_packets,
+            protocol_distribution = dict(self._protocol_counts),
+            endpoints = {
+                address: replace(endpoint)
+                for address, endpoint in self._endpoints.items()
+            },
+            # ... the other fields in the same way
+        )
+```
+
+`dict()` is a copy, but only of the dictionary. For counters that is enough, because an `int` never changes. The endpoints are objects, and both dictionaries would refer to the same ones. After the next packet the old result would still have the old total, next to an endpoint that has already sent more than this total. `replace()` from `dataclasses` creates a new object with the same values.
 
 ## BPF Filter Building
 
@@ -617,7 +663,7 @@ def _validate_port(port_number: int) -> None:
 Port must be 0-65535. IP must parse with `ipaddress.ip_address()`. Fails fast with clear errors before passing to kernel.
 
 **What Python accepts and BPF does not**
-Validation with `ipaddress` alone is not enough, because it accepts more than libpcap. People write `192.168.1.5/24` for the network their own address is in, and `10.0.0.0/255.0.0.0` is an old notation for `10.0.0.0/8`. libpcap refuses both. `_normalize_network()` turns them into `192.168.1.0/24` and `10.0.0.0/8`, the one form that compiles. An address like `fe80::1%eth0` raises a ValidationError. The part behind the `%` tells your own machine which interface to use, no packet contains it, and BPF cannot look for it.
+Validation with `ipaddress` alone is not enough, because it accepts more than libpcap. People write `192.168.1.5/24` for the network their own address is in, and `10.0.0.0/255.0.0.0` is an old notation for `10.0.0.0/8`. libpcap refuses both. `_normalize_network()` turns them into `192.168.1.0/24` and `10.0.0.0/8`, which it accepts. An address like `fe80::1%eth0` raises a ValidationError. The part behind the `%` tells your own machine which interface to use, no packet contains it, and BPF cannot look for it.
 
 **Nothing is left out silently**
 `_protocol_expression()` raises a ValidationError for `Protocol.OTHER`, for which BPF has no expression. Ignoring it would be the worst answer: a builder without conditions means "no filter", so a request for the odd packets would capture everything.
@@ -635,6 +681,33 @@ FilterBuilder().host("10.0.0.53").raw("port 80 or port 443").build()
 
 Without parentheses the result would be `host 10.0.0.53 and port 80 or port 443`. BPF reads that as `(host 10.0.0.53 and port 80) or port 443`, which matches the HTTPS traffic of every host on the network. So everything that can contain an operator of its own is wrapped: raw expressions, and protocols such as `udp port 53 or tcp port 53`.
 
+**Where the values come from**
+`netanal capture --protocol dns --host 192.168.1.1` is the builder behind a command line. In `main.py` (shortened):
+
+```python
+def _build_filter(
+    protocol: Protocol | None,
+    port: int | None,
+    host: str | None,
+    expression: str | None,
+) -> str | None:
+    if protocol is None and port is None and host is None:
+        return expression
+
+    builder = FilterBuilder().raw(expression or "")
+    try:
+        if protocol is not None:
+            builder.protocol(protocol)
+        # ... the same for port and host
+    except ValidationError as e:
+        raise typer.BadParameter(str(e)) from e
+    return builder.build()
+```
+
+The expression comes first for the sake of `vlan`. A VLAN tag moves everything behind it by four bytes, and `vlan 5` tells BPF to look for the rest of the filter there. So `(vlan 5) and (udp port 53 or tcp port 53)` finds tagged DNS, and the other way around libpcap refuses the filter.
+
+`typer.BadParameter` turns the message of the builder into a usage error with exit code 2, like every other option with an impossible value. `if port:` would be shorter than `if port is not None:`, and it would ignore `--port 0`. An expression without other options is returned untouched, so that an error can repeat it the way it was typed.
+
 ## Data Flow Example
 
 Let's trace a complete request through the system.
@@ -649,6 +722,9 @@ Let's trace a complete request through the system.
 @_report_errors()
 def capture(
     interface: str | None = None,
+    protocol: Protocol | None = None,
+    port: int | None = None,
+    host: str | None = None,
     filter_expr: str | None = None,
     count: int | None = None,
     timeout: float | None = None,
@@ -660,9 +736,9 @@ def capture(
 At this point:
 - Typer has parsed command line arguments
 - interface = "lo", count = 5, verbose = True
-- Need to validate permissions and create capture config
+- Need to build the filter, validate permissions, and create capture config
 
-The permission check comes first:
+`_build_filter()` returns None here, because no option asks for a filter. The permission check comes next:
 ```python
 can_capture, msg = check_capture_permissions()
 if not can_capture:
@@ -677,7 +753,7 @@ Config creation:
 ```python
 config = CaptureConfig(
     interface = interface,
-    bpf_filter = filter_expr,
+    bpf_filter = bpf_filter,
     packet_count = count,
     timeout_seconds = timeout,
 )
@@ -789,12 +865,20 @@ For a missing file Python raises `FileNotFoundError`, for a text file Scapy rais
 def _reading(filepath: str) -> Generator[None]:
     try:
         yield
-    except (OSError, EOFError, zlib.error, Scapy_Exception) as e:
+    except READ_ERRORS as e:
         raise AnalysisError(f"Cannot read {filepath}: {describe(e)}") from e
 
-def analyze_pcap_file(filepath: str) -> list[PacketInfo]:
-    with _reading(filepath), PcapReader(filepath) as reader:
-        return [extract_packet_info(packet) for packet in reader]
+def analyze_pcap_file(filepath: str) -> tuple[list[PacketInfo], bool]:
+    with _reading(filepath), Path(filepath).open("rb") as raw:
+        file = CaptureFile(raw)
+        reader = PcapReader(file)
+        packets: list[PacketInfo] = []
+        try:
+            for packet in reader:
+                packets.append(extract_packet_info(packet))
+        except READ_ERRORS:
+            return packets, False
+        return packets, file.is_complete()
 ```
 
 The CLI then has one thing left to do, and one place to do it. A context manager made with `@contextmanager` also works as a decorator, so every command gets it with a single line:
@@ -812,7 +896,44 @@ def _report_errors() -> Generator[None]:
 
 `print_error()` writes to stderr. That matters for `netanal analyze traffic.pcap --json | jq`: if the file cannot be read, `jq` gets no input and the message still reaches the terminal.
 
-The tuple in `_reading()` names the errors that a bad file causes, and nothing else. `except Exception` would be shorter, and it would report a typo in the analyzer as an unreadable file.
+`READ_ERRORS` in `capture_file.py` is the tuple `(OSError, EOFError, zlib.error, Scapy_Exception)`. It names the errors that a bad file causes, and nothing else. `except Exception` would be shorter, and it would report a typo in the analyzer as an unreadable file.
+
+The same errors mean two different things. While `PcapReader` is created, they say that this is no capture. Behind the first packet they say that the rest of one is damaged. Then the packets up to there are returned, and False says that they are not all.
+
+### Files That Break Off
+
+Most of the time there is no exception at all, because Scapy takes a file that breaks off for a file that ends. `CaptureFile` finds out the difference. It has the `read()` that Scapy needs, and looks at everything on its way through:
+
+```python
+# capture_file.py
+def _follow(self, data: bytes) -> None:
+    while data:
+        if self._body_left:
+            step = min(self._body_left, len(data))
+            self._body_left -= step
+        else:
+            step = self._header_size - len(self._header)
+            self._header += data[: step]
+            if len(self._header) == self._header_size:
+                self._body_left = self._get_body_size(self._header)
+                self._header = b""
+        data = data[step :]
+```
+
+A capture file is a chain of headers and bodies. As long as `_body_left` is not 0, the bytes belong to a packet and are only counted. Then the next header is collected, and once it is complete, it says how long its body is. Scapy may read the file in pieces of any size, the result is the same.
+
+`_get_body_size` changes with the format. The first header of the file shows whether it is a pcap file, in which 16 bytes come before every packet, or a pcapng file, in which every block starts with its type and its length. Both can be written by a machine with the other byte order.
+
+```python
+def is_complete(self) -> bool:
+    try:
+        has_more = bool(self._file.read(1))
+    except READ_ERRORS:
+        return False
+    return not (has_more or self._header or self._body_left)
+```
+
+Half a header or a body with missing bytes means that the file was cut. If there is more to read, Scapy has given up on a block that it did not understand. A file that was cut exactly between two packets looks like a whole one to everybody, and nothing in it could tell the difference.
 
 ### Permission Errors
 
@@ -1170,7 +1291,7 @@ capture.py:
 │   ├── start/stop/wait        # Public lifecycle methods
 │   ├── request_stop           # Ends a capture without waiting for it, safe in a signal handler
 │   ├── _open_socket           # Opens the capture socket or raises the reason
-│   ├── _read_kernel_drops     # Asks Linux for packets it had no room for
+│   ├── _add_kernel_drops      # Asks Linux for packets it had no room for
 │   └── Properties             # interface, statistics, is_running, dropped_packets
 ├── GracefulCapture            # Context manager for signal handling
 ├── capture_packets            # One capture in a single call
@@ -1184,7 +1305,7 @@ We separate concerns:
 
 This makes testing easier. You can test permission checking without starting a capture. The capture tests need no root either: `tests/replay.py` replaces the classes that open a raw socket, and the engine and Scapy's sniffing loop run on prepared frames.
 
-What the kernel does cannot be replayed that way: delivering loopback packets twice, and dropping packets that it has no room for. `tests/test_loopback.py` checks both with real datagrams on the loopback interface. These tests are skipped without root, `sudo .venv/bin/pytest` runs them too.
+What the kernel does cannot be replayed that way: delivering loopback packets twice, and dropping packets that it has no room for. `tests/test_loopback.py` checks both with real datagrams on the loopback interface. Capturing needs root, so an ordinary `just test` skips them. `just test-live` runs them as root of a network of their own, which every user may create on most Linux systems. If yours does not allow it, as Ubuntu does not, use `sudo .venv/bin/pytest`.
 
 ### Naming Conventions
 
@@ -1222,16 +1343,12 @@ Want to detect BitTorrent traffic? Here's the process:
 3. **Add color mapping** in `constants.py`
    ```python
    class ProtocolColors:
-       RICH: Final[dict[str, str]] = {
-           # ... existing colors
-           "BITTORRENT": "red",
-       }
-
        HEX: Final[dict[str, str]] = {
            # ... existing colors
            "BITTORRENT": "#ff0000",
        }
    ```
+   The console and the charts share this palette. Rich shows the nearest color that the terminal has.
 
 4. **Add BPF filter support** in `filters.py`
    ```python

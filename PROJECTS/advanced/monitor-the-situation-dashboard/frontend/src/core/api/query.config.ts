@@ -6,17 +6,19 @@
 //
 // By default a failed query is tried again three times, but not after an error
 // that would only come back, such as a 404. If it fails while there is older
-// data, a toast says so, except for the queries of the dashboard. A failed
-// mutation shows a toast if it does not handle the error itself.
+// data, a toast says so, except for the queries of the dashboard. Several that
+// fail for the same reason share one toast. A failed mutation shows one if it
+// does not handle the error itself.
 //
 // Key exports:
 //   queryClient - The client, with the defaults for queries and mutations
-//   QUERY_STRATEGIES, QueryStrategy - When data of a kind is loaded again
+//   QUERY_STRATEGIES - When data of a kind is loaded again
 //
 // Connects to:
 //   config.ts - QUERY_CONFIG has the times
 //   errors.ts - ApiError has the code of the error and the text for the toast
 //   snapshot.ts, useFeed.ts and four more hooks - choose a strategy
+//   api.config.ts - has everything loaded again when the account changes
 //   App.tsx - gives the client to the app
 // ===================
 
@@ -57,7 +59,7 @@ const handleQueryCacheError = (
       error instanceof ApiError
         ? error.getUserMessage()
         : 'Background update failed'
-    toast.error(message)
+    toast.error(message, { id: message })
   }
 }
 
@@ -80,17 +82,6 @@ export const QUERY_STRATEGIES = {
   standard: {
     staleTime: QUERY_CONFIG.STALE_TIME.USER,
     gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
-  },
-  frequent: {
-    staleTime: QUERY_CONFIG.STALE_TIME.FREQUENT,
-    gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
-    refetchInterval: QUERY_CONFIG.STALE_TIME.FREQUENT,
-  },
-  static: {
-    staleTime: QUERY_CONFIG.STALE_TIME.STATIC,
-    gcTime: QUERY_CONFIG.GC_TIME.LONG,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
   },
   auth: {
     staleTime: QUERY_CONFIG.STALE_TIME.USER,
@@ -122,8 +113,6 @@ export const QUERY_STRATEGIES = {
     meta: QUIET,
   },
 } as const
-
-export type QueryStrategy = keyof typeof QUERY_STRATEGIES
 
 export const queryClient = new QueryClient({
   defaultOptions: {

@@ -53,7 +53,9 @@ dnslookup query example.com
 
 `query` and `batch` take a list of the record types above, such as `--type A,MX`. `trace` takes a single type, which can be any that DNS has, such as `--type CAA`.
 
-International names are looked up the way a browser does it. `faß.de` and `fass.de` are two different domains, and you get the one you typed.
+International names are looked up the way a browser does it. `faß.de` and `fass.de` are two different domains, and you get the one you typed. Names with emoji work too. A name with a sign that cannot be sent as it is, such as `½` or a no-break space in the middle, is refused, and the error says why. The [concepts module](https://github.com/CarterPerez-dev/Cybersecurity-Projects/blob/main/PROJECTS/beginner/dns-lookup/learn/01-CONCEPTS.md#international-and-lookalike-names) has the rules.
+
+White space around a pasted name, address, or record type does not matter.
 
 The list for `batch` is a UTF-8 text file with one domain per line. Empty lines and lines that start with `#` are skipped.
 
@@ -85,9 +87,18 @@ A lookup that failed is listed under `errors` (`error` for `trace` and `whois`) 
 |-----------|---------|
 | `0` | Every lookup was answered, even if the domain has no record of that type |
 | `1` | A lookup failed, the name does not exist, `reverse`, `trace`, or `whois` found nothing, or a file cannot be read or written |
-| `2` | The command line was invalid, for example `--type NOPE` or `--server dns.google` |
+| `2` | The command line was invalid, for example `--type NOPE`, `--server dns.google`, or an empty name |
 
 `batch` exits with `1` if any domain had an error, and still prints or saves the results of all the others. It checks the `--output` path before the first lookup. If saving fails anyway, for example because the disk is full, it prints the JSON so that the results are not lost.
+
+## Upgrading from 0.2
+
+- **Names:** `query`, `trace`, and `reverse` drop white space around a name or an address, as `whois` and `batch` already did. An empty name ends these three and `whois` with exit code `2`. A name with emoji, or with a sign that IDNA 2008 rejects, is sent as you typed it or refused. Version 0.2.0 sent some of these names as another one, so its results for them can belong to another domain. It also looked up a single `@` as the root of DNS, and now that is a name like any other. An escape code above `\127` is refused in a name with letters outside ASCII, where 0.2.0 took it for a letter
+- **`whois`:** For `.android`, `.bid`, `.bz`, `.city`, `.group`, `.madrid`, `.pid`, `.ruhr`, `.style`, and `.рус`, only the WHOIS server that IANA names is asked, if there is one. Version 0.2.0 could ask the server of another ending. If it told you that a domain is not there, look it up again. A WHOIS server could also keep 0.2.0 busy for hours with a short reply. Now each reply is read in a second Python process, which the tool starts and stops itself. After 10 seconds the lookup fails with a reason
+- **`trace`:** Only the zone whose server had the answer is called authoritative. In the JSON, `is_authoritative` follows the same rule: it is `false` for a server that only refers to others or answers for another zone
+- **`--type` and `--server`:** White space around the value is dropped. A type that is named twice is asked and counted once
+- **Times:** From one second on, the output shows seconds, such as `10.0s`. The JSON still has milliseconds
+- **Colors:** Numbers, addresses, links, file names, and quoted names inside an error or a warning have no color of their own any more
 
 ## Learn
 

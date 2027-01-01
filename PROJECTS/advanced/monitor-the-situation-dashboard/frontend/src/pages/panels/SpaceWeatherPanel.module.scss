@@ -25,10 +25,6 @@
   color: var(--fg-1);
 }
 
-.muted {
-  color: var(--fg-3);
-}
-
 .elevated {
   color: var(--amber);
 }
@@ -55,4 +51,15 @@
 
 .kpSegElevated {
   background: var(--amber);
+}
+
+@media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
+  .row {
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 8px;
+  }
+
+  .label {
+    grid-column: 1 / -1;
+  }
 }

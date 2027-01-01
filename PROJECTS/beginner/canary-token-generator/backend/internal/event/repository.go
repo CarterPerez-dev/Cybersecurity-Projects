@@ -4,10 +4,13 @@ repository.go
 
 Queries for the events table
 
-Postgres sets the ID and the time of a new event, and Insert reads both back. A
-fingerprint is merged into the last hit of the same token and address, and never
-replaces a recorded key. PruneToLimit keeps a tenth of the limit for the oldest
-events, so that a flood cannot push out the first visit.
+Insert stores a hit and counts it for its token in one step. The second time it
+does neither, because it has seen the HitID before. A fingerprint is merged into
+the last hit of the same token and address before it was sent, and never replaces
+a recorded key. PruneToLimit keeps a tenth of the limit for the oldest events, so
+that a flood cannot push out the first visit. Wherever the order of events
+matters, their time decides and not the ID, because a hit from an outage is
+stored after later ones.
 
 Key exports:
   Repository, NewRepository - All queries, on one connection pool
@@ -31,6 +34,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -52,18 +56,34 @@ func NewRepository(db *sqlx.DB) *Repository {
 }
 
 const insertSQL = `
-INSERT INTO events (
-    token_id, source_ip, user_agent, referer,
-    geo_country, geo_region, geo_city, geo_asn, geo_asn_org, geo_source,
-    extra, notify_status
-) VALUES (
-    :token_id, :source_ip, :user_agent, :referer,
-    :geo_country, :geo_region, :geo_city, :geo_asn, :geo_asn_org, :geo_source,
-    :extra, :notify_status
+WITH hit AS (
+    INSERT INTO events (
+        hit_id, token_id, triggered_at, source_ip, user_agent, referer,
+        geo_country, geo_region, geo_city, geo_asn, geo_asn_org, geo_source,
+        extra, notify_status
+    ) VALUES (
+        :hit_id, :token_id, :triggered_at, :source_ip, :user_agent, :referer,
+        :geo_country, :geo_region, :geo_city, :geo_asn, :geo_asn_org,
+        :geo_source, :extra, :notify_status
+    )
+    ON CONFLICT (hit_id) DO NOTHING
+    RETURNING id, token_id, triggered_at
+), counted AS (
+    UPDATE tokens
+       SET trigger_count = trigger_count + 1,
+           last_triggered = GREATEST(last_triggered, hit.triggered_at)
+      FROM hit
+     WHERE tokens.id = hit.token_id
 )
-RETURNING id, triggered_at`
+SELECT id FROM hit`
 
 func (r *Repository) Insert(ctx context.Context, e *Event) error {
+	if e.HitID == "" {
+		e.HitID = uuid.NewString()
+	}
+	if e.TriggeredAt.IsZero() {
+		e.TriggeredAt = time.Now().UTC()
+	}
 	if e.NotifyStatus == "" {
 		e.NotifyStatus = NotifyPending
 	}
@@ -82,7 +102,8 @@ func (r *Repository) Insert(ctx context.Context, e *Event) error {
 		}
 	}()
 
-	if err := stmt.GetContext(ctx, e, e); err != nil {
+	err = stmt.GetContext(ctx, &e.ID, e)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("insert event: %w", err)
 	}
 	return nil
@@ -95,13 +116,13 @@ const selectColumns = `
     extra, notify_status, notified_at`
 
 type ListOptions struct {
-	Cursor int64
+	Cursor Cursor
 	Limit  int
 }
 
 type ListResult struct {
 	Events     []Event
-	NextCursor int64
+	NextCursor Cursor
 	HasMore    bool
 }
 
@@ -115,9 +136,9 @@ func (r *Repository) ListByToken(
 	q := `SELECT ` + selectColumns + `
             FROM events
            WHERE token_id = $1
-             AND ($2 = 0 OR id < $2)
-           ORDER BY id DESC
-           LIMIT $3`
+             AND ($3::bigint = 0 OR (triggered_at, id) < ($2::timestamptz, $3))
+           ORDER BY triggered_at DESC, id DESC
+           LIMIT $4`
 
 	var events []Event
 	err := r.db.SelectContext(
@@ -125,7 +146,8 @@ func (r *Repository) ListByToken(
 		&events,
 		q,
 		tokenID,
-		opts.Cursor,
+		opts.Cursor.TriggeredAt,
+		opts.Cursor.ID,
 		opts.Limit+1,
 	)
 	if err != nil {
@@ -137,9 +159,10 @@ func (r *Repository) ListByToken(
 		events = events[:opts.Limit]
 	}
 
-	var next int64
+	var next Cursor
 	if hasMore && len(events) > 0 {
-		next = events[len(events)-1].ID
+		last := events[len(events)-1]
+		next = Cursor{TriggeredAt: last.TriggeredAt, ID: last.ID}
 	}
 
 	return ListResult{
@@ -178,6 +201,7 @@ func (r *Repository) AttachFingerprint(
 	ctx context.Context,
 	tokenID, sourceIP string,
 	fingerprint json.RawMessage,
+	sentAt time.Time,
 	window time.Duration,
 ) error {
 	q := `
@@ -187,19 +211,20 @@ UPDATE events
      SELECT id FROM events
       WHERE token_id = $1
         AND source_ip = $2::inet
-        AND triggered_at >= NOW() - $4::interval
-      ORDER BY id DESC
+        AND triggered_at BETWEEN $4 AND $5
+      ORDER BY triggered_at DESC, id DESC
       LIMIT 1
  )
    AND jsonb_typeof($3::jsonb) = 'object'
-   AND octet_length(extra::text) < $5`
+   AND octet_length(extra::text) < $6`
 	res, err := r.db.ExecContext(
 		ctx,
 		q,
 		tokenID,
 		sourceIP,
 		[]byte(fingerprint),
-		fmt.Sprintf("%d milliseconds", window.Milliseconds()),
+		sentAt.Add(-window),
+		sentAt,
 		mergeableExtraBytes,
 	)
 	if err != nil {
@@ -216,13 +241,13 @@ UPDATE events
 }
 
 func (r *Repository) UpdateNotifyStatus(
-	ctx context.Context, eventID int64, status NotifyStatus, sentAt *time.Time,
+	ctx context.Context, e *Event, status NotifyStatus, sentAt *time.Time,
 ) error {
 	q := `
 UPDATE events
    SET notify_status = $2, notified_at = $3
- WHERE id = $1`
-	res, err := r.db.ExecContext(ctx, q, eventID, status, sentAt)
+ WHERE hit_id = $1`
+	res, err := r.db.ExecContext(ctx, q, e.HitID, status, sentAt)
 	if err != nil {
 		return fmt.Errorf("update notify status: %w", err)
 	}

@@ -9,16 +9,18 @@ location with another URI scheme than the checkout, and it rates every
 result by its rule.
 
 Tests:
-  TestSARIF_NoFindings - empty lists, which the schema requires
+  TestSARIF_NoFindings - a successful run with empty lists, which the schema
+requires
   TestSARIF_RuleDescribesItsWorstFinding - in whatever order they come
   TestSARIF_CriticalScore - above 9.0, the limit GitHub documents
   TestSARIF_Locations - escaped URIs without a scheme for every kind of
 target
   TestSARIF_Fingerprints - one per finding, the same on every scan
-  TestSARIF_Version - the version of the tool that ran
+  TestSARIF_Version - the version of the tool that ran, if it is known
 
 Connects to:
   sarif.go - under test
+  reporter_test.go - the comparison of a whole document
 */
 
 package report
@@ -47,7 +49,7 @@ func writeSARIF(
 
 	var out strings.Builder
 	reporter.w = &out
-	require.NoError(t, reporter.Report(findings, nil))
+	require.NoError(t, reporter.Report(Content{Findings: findings}))
 
 	var report sarifReport
 	require.NoError(t, json.Unmarshal([]byte(out.String()), &report))
@@ -76,6 +78,7 @@ func TestSARIF_NoFindings(t *testing.T) {
 	out, _ := writeSARIF(t, SARIFReporter{})
 	assert.Contains(t, out, `"rules": []`)
 	assert.Contains(t, out, `"results": []`)
+	assert.Contains(t, out, `"executionSuccessful": true`)
 	assert.NotContains(t, out, "null")
 }
 

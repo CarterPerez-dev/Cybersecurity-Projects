@@ -317,7 +317,7 @@ func TestStackWaitsForTheLastEventsToBeStored(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, grace,
 		config.DefaultAPIDrainTimeout+config.DefaultShutdownTimeout+
-			config.DefaultStreamDrainTimeout,
+			config.DefaultStreamDrainTimeout+config.DefaultDBCloseTimeout,
 	)
 }
 

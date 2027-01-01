@@ -7,7 +7,7 @@ The transparent 1x1 GIF that hits get when nobody should notice the answer
 Clone returns a copy, so that no response can change the bytes of another.
 
 Key exports:
-  Clone, Len - The 43 bytes, and how many there are
+  Clone - The 43 bytes of the image
   ContentType - MIME type of the image
 
 Connects to:
@@ -29,8 +29,4 @@ const ContentType = "image/gif"
 
 func Clone() []byte {
 	return slices.Clone(transparentGIF)
-}
-
-func Len() int {
-	return len(transparentGIF)
 }

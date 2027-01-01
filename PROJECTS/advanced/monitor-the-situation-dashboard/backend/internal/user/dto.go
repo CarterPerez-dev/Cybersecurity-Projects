@@ -6,7 +6,8 @@ Bodies of the requests and responses of the user API
 
 A field that a request can leave out is a pointer. nil keeps the value of an
 account, and gives a new one the default. Normalize corrects a page below 1 to
-1 and a page size below 1 to 20, and allows 100 accounts a page at most.
+1 and a page size below 1 to 20, and allows 100 accounts a page at most. No page
+is so high that the number of accounts before it does not fit into an int.
 
 Key exports:
   UpdateUserRequest, UpdateEmailRequest - Changes to the own account
@@ -17,20 +18,17 @@ Key exports:
 Connects to:
   handler.go - decodes the requests and checks their validate tags
   service.go - applies the requests
-  repository.go - List() reads ListUsersParams
+  repository.go - List() reads ListUsersParams, Update() the changes
 */
 
 package user
 
 import (
+	"math"
 	"time"
 )
 
-type CreateUserRequest struct {
-	Email    string `json:"email"    validate:"required,email,max=255"`
-	Password string `json:"password" validate:"required,min=8,max=128"`
-	Name     string `json:"name"     validate:"required,min=1,max=100"`
-}
+const maxPage = math.MaxInt32
 
 type UpdateUserRequest struct {
 	Name *string `json:"name,omitempty" validate:"omitempty,min=1,max=100"`
@@ -65,10 +63,6 @@ type UserResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-type UserListResponse struct {
-	Users []UserResponse `json:"users"`
-}
-
 type ListUsersParams struct {
 	Page     int    `json:"page"`
 	PageSize int    `json:"page_size"`
@@ -78,9 +72,7 @@ type ListUsersParams struct {
 }
 
 func (p *ListUsersParams) Normalize() {
-	if p.Page < 1 {
-		p.Page = 1
-	}
+	p.Page = min(max(p.Page, 1), maxPage)
 	if p.PageSize < 1 {
 		p.PageSize = 20
 	}

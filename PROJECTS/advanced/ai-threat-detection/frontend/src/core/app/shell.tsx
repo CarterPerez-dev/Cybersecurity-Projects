@@ -8,16 +8,15 @@
 // Renders a collapsible sidebar with NavLink items
 // (Dashboard, Threats, Models), a mobile hamburger menu
 // toggle with overlay dismiss, a header showing the current
-// page title, and a main content area wrapped in
-// ErrorBoundary and Suspense. Sidebar collapsed state
-// persists via the Zustand UIStore. ShellErrorFallback
-// displays caught errors and ShellLoading is the placeholder
-// for a page that suspends. None does, and the router renders
-// a lazy route only once it is loaded
+// page title, and a main content area for the page. Sidebar
+// collapsed state persists via the Zustand UIStore.
+// PageLoading stands in until the first page has arrived, and
+// PageError for a page that broke or whose file is gone. Its
+// Retry reloads the document, because the router asks for the
+// file of a page only once. Connects to core/app/routers,
+// core/lib, components/load-error
 // ===================
 
-import { Suspense } from 'react'
-import { ErrorBoundary } from 'react-error-boundary'
 import {
   LuChevronLeft,
   LuChevronRight,
@@ -26,7 +25,8 @@ import {
   LuMenu,
   LuShield,
 } from 'react-icons/lu'
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useRouteError } from 'react-router-dom'
+import { LoadError } from '@/components/load-error'
 import { ROUTES } from '@/config'
 import { useUIStore } from '@/core/lib'
 import styles from './shell.module.scss'
@@ -37,17 +37,17 @@ const NAV_ITEMS = [
   { path: ROUTES.MODELS, label: 'Models', icon: LuCpu },
 ]
 
-function ShellErrorFallback({ error }: { error: unknown }): React.ReactElement {
-  const message = error instanceof Error ? error.message : String(error)
+export function PageError(): React.ReactElement {
   return (
-    <div className={styles.error}>
-      <h2>Something went wrong</h2>
-      <pre>{message}</pre>
-    </div>
+    <LoadError
+      subject="this page"
+      error={useRouteError()}
+      onRetry={() => window.location.reload()}
+    />
   )
 }
 
-function ShellLoading(): React.ReactElement {
+export function PageLoading(): React.ReactElement {
   return <div className={styles.loading}>Loading...</div>
 }
 
@@ -127,11 +127,7 @@ export function Shell(): React.ReactElement {
         </header>
 
         <main className={styles.content}>
-          <ErrorBoundary FallbackComponent={ShellErrorFallback}>
-            <Suspense fallback={<ShellLoading />}>
-              <Outlet />
-            </Suspense>
-          </ErrorBoundary>
+          <Outlet />
         </main>
       </div>
     </div>

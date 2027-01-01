@@ -30,10 +30,10 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/mysql"
 )
 
-func newMySQLToken(id string) *token.Token {
+func newMySQLToken() *token.Token {
 	return &token.Token{
-		ID:           id,
-		ManageID:     "manage-" + id,
+		ID:           "abc",
+		ManageID:     "manage-abc",
 		Type:         token.TypeMySQL,
 		Memo:         "unit test mysql",
 		AlertChannel: token.ChannelWebhook,
@@ -41,54 +41,36 @@ func newMySQLToken(id string) *token.Token {
 	}
 }
 
+func newGenerator() *mysql.Generator {
+	return mysql.New("canary.example.com", 13306)
+}
+
 func TestGenerator_TypeIsMySQL(t *testing.T) {
-	require.Equal(t, token.TypeMySQL, mysql.New().Type())
+	require.Equal(t, token.TypeMySQL, newGenerator().Type())
 }
 
-func TestGenerate_ArtifactKindIsConnectionString(t *testing.T) {
-	g := mysql.New()
-	art, err := g.Generate(context.Background(), newMySQLToken("abc"), "")
-	require.NoError(t, err)
-	require.Equal(t, generators.KindConnectionString, art.Kind)
-}
-
-func TestGenerate_ConnectionStringDefaultLocalhost(t *testing.T) {
-	g := mysql.New()
-	art, err := g.Generate(context.Background(), newMySQLToken("abc"), "")
-	require.NoError(t, err)
-	require.Equal(
-		t,
-		"mysql://canary_abc@localhost:3306/internal_db",
-		art.ConnectionString,
-	)
-}
-
-func TestGenerate_ConnectionStringCustomAddress(t *testing.T) {
-	g := mysql.NewWithAddress("canary.example.com", 13306)
-	art, err := g.Generate(context.Background(), newMySQLToken("xyz"), "")
-	require.NoError(t, err)
-	require.Equal(
-		t,
-		"mysql://canary_xyz@canary.example.com:13306/internal_db",
-		art.ConnectionString,
-	)
-}
-
-func TestGenerate_UsernamePrefixIsCanary_(t *testing.T) {
-	g := mysql.New()
-	art, err := g.Generate(context.Background(), newMySQLToken("probeid"), "")
-	require.NoError(t, err)
-	require.Contains(
-		t,
-		art.ConnectionString,
-		"canary_probeid@",
-		"username must be canary_+token.ID for TCP-side lookup parity",
-	)
+func TestGenerate_PutsThePublicAddressIntoTheConnectionString(t *testing.T) {
+	for host, want := range map[string]string{
+		"canary.example.com": "mysql://canary_abc@canary.example.com:13306/" +
+			"internal_db",
+		"2001:db8::7": "mysql://canary_abc@[2001:db8::7]:13306/internal_db",
+	} {
+		t.Run(host, func(t *testing.T) {
+			art, err := mysql.New(host, 13306).Generate(
+				context.Background(), newMySQLToken(), "",
+			)
+			require.NoError(t, err)
+			require.Equal(t, generators.Artifact{
+				Kind:             generators.KindConnectionString,
+				ConnectionString: want,
+			}, art)
+		})
+	}
 }
 
 func TestGenerate_PersistsMySQLUsernameInMetadata(t *testing.T) {
-	g := mysql.New()
-	tok := newMySQLToken("abc")
+	g := newGenerator()
+	tok := newMySQLToken()
 	require.Empty(t, tok.Metadata, "fresh token has no metadata yet")
 
 	_, err := g.Generate(context.Background(), tok, "")
@@ -106,8 +88,8 @@ func TestGenerate_PersistsMySQLUsernameInMetadata(t *testing.T) {
 }
 
 func TestGenerate_PreservesExistingMetadataFields(t *testing.T) {
-	g := mysql.New()
-	tok := newMySQLToken("abc")
+	g := newGenerator()
+	tok := newMySQLToken()
 	tok.Metadata = json.RawMessage(`{"existing_field":"keep_me","other":42}`)
 
 	_, err := g.Generate(context.Background(), tok, "")
@@ -123,8 +105,8 @@ func TestGenerate_PreservesExistingMetadataFields(t *testing.T) {
 }
 
 func TestGenerate_MalformedMetadataIsReplaced(t *testing.T) {
-	g := mysql.New()
-	tok := newMySQLToken("abc")
+	g := newGenerator()
+	tok := newMySQLToken()
 	tok.Metadata = json.RawMessage(`{not valid json`)
 
 	_, err := g.Generate(context.Background(), tok, "")
@@ -140,8 +122,8 @@ func TestGenerate_MalformedMetadataIsReplaced(t *testing.T) {
 }
 
 func TestGenerate_OverwritesPriorMySQLUsername(t *testing.T) {
-	g := mysql.New()
-	tok := newMySQLToken("abc")
+	g := newGenerator()
+	tok := newMySQLToken()
 	tok.Metadata = json.RawMessage(`{"mysql_username":"stale_value"}`)
 
 	_, err := g.Generate(context.Background(), tok, "")
@@ -158,17 +140,17 @@ func TestGenerate_OverwritesPriorMySQLUsername(t *testing.T) {
 }
 
 func TestGenerate_BaseURLIgnored(t *testing.T) {
-	g := mysql.New()
+	g := newGenerator()
 
 	art1, err := g.Generate(
 		context.Background(),
-		newMySQLToken("abc"),
+		newMySQLToken(),
 		"https://canary.example.com",
 	)
 	require.NoError(t, err)
 	art2, err := g.Generate(
 		context.Background(),
-		newMySQLToken("abc"),
+		newMySQLToken(),
 		"https://different.example.com/sub",
 	)
 	require.NoError(t, err)
@@ -181,12 +163,12 @@ func TestGenerate_BaseURLIgnored(t *testing.T) {
 }
 
 func TestTrigger_ReturnsHTTPNotSupportedError(t *testing.T) {
-	g := mysql.New()
+	g := newGenerator()
 	r := httptest.NewRequest(http.MethodGet, "/c/abc", nil)
 
 	evt, resp, err := g.Trigger(
 		context.Background(),
-		newMySQLToken("abc"),
+		newMySQLToken(),
 		r,
 	)
 	require.Error(t, err)

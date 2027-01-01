@@ -27,7 +27,7 @@ Key exports:
   format_duration() - Converts seconds to an hours/minutes/seconds string
 
 Connects to:
-  models.py - imports CaptureStatistics, PacketInfo, Protocol
+  models.py - imports CaptureStatistics, PacketInfo
   constants.py - imports ByteUnits, ProtocolColors, TimeConstants
   main.py - imports console and all print_* functions
 """
@@ -42,7 +42,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from netanal.constants import ByteUnits, ProtocolColors, TimeConstants
-from netanal.models import CaptureStatistics, PacketInfo, Protocol
+from netanal.models import CaptureStatistics, PacketInfo
 
 
 def get_console(stderr: bool = False) -> Console:
@@ -65,18 +65,11 @@ console = get_console()
 error_console = get_console(stderr = True)
 
 
-def _get_protocol_color(protocol: Protocol) -> str:
-    """
-    Get Rich console color for a protocol
-    """
-    return ProtocolColors.RICH.get(protocol.value, "white")
-
-
 def print_packet(packet: PacketInfo) -> None:
     """
     Print single packet information
     """
-    color = _get_protocol_color(packet.protocol)
+    color = ProtocolColors.HEX[packet.protocol]
     port_info = ""
 
     if packet.src_port and packet.dst_port:
@@ -240,10 +233,10 @@ def print_success(message: str) -> None:
 
 def format_bytes(num_bytes: int | float) -> str:
     """
-    Format byte count with appropriate unit
+    Format byte count with the unit that fits the number once it is rounded
     """
     for unit in ByteUnits.UNITS[:-1]:
-        if abs(num_bytes) < ByteUnits.BYTES_PER_KB:
+        if abs(round(num_bytes, 1)) < ByteUnits.BYTES_PER_KB:
             return f"{num_bytes:.1f} {unit}"
         num_bytes /= ByteUnits.BYTES_PER_KB
     return f"{num_bytes:.1f} {ByteUnits.UNITS[-1]}"
@@ -253,6 +246,7 @@ def format_duration(seconds: float) -> str:
     """
     Format duration in human-readable form
     """
+    seconds = round(seconds, 1)
     if seconds < TimeConstants.SECONDS_PER_MINUTE:
         return f"{seconds:.1f}s"
     if seconds < TimeConstants.SECONDS_PER_HOUR:

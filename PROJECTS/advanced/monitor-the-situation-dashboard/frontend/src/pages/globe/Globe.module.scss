@@ -10,6 +10,14 @@
   overflow: hidden;
 }
 
+.failure {
+  max-width: 40ch;
+  padding: 0 14px;
+  color: var(--fg-3);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .legend {
   position: absolute;
   bottom: 14px;

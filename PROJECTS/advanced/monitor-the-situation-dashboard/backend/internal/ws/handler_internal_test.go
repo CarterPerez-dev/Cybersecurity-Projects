@@ -26,7 +26,7 @@ import (
 )
 
 func TestHandler_ForgetsAClientWithoutConnections(t *testing.T) {
-	h := NewHandler(NewHub(HubConfig{}))
+	h := NewHandlerWithConfig(HandlerConfig{Hub: NewHub(HubConfig{})})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	clients := func() int {

@@ -10,6 +10,7 @@ of January are not online yet at that moment, so thisMonth is December 1999.
 Tests:
   The files come without an account, and new ones once their month is over
   A broken file never replaces the old one, and is asked for again after a day
+  A download counts as one that worked even if an older file has to stay
   With an account MaxMind comes first, unless DB-IP has more databases
   A slow line gets its time, and a download that hangs is given up
   The log has neither the license key nor an address that MaxMind has signed
@@ -511,6 +512,21 @@ func TestRunUpdateLoop_ReplacesWhatAnInterruptedStartLeftBehind(
 		require.Equal(t, located("Porto", "Example Net"), s.Lookup(visitor))
 		require.Equal(t, bothOf(thisMonth), filesIn(t, dir))
 		require.Contains(t, logs.String(), "geoip database unreadable")
+	})
+}
+
+func TestRunUpdateLoop_AnOldFileThatStaysIsNoFailedDownload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir, web := t.TempDir(), &website{}
+		store(t, dir, cityName(monthBefore)+"/in the way", nil)
+		web.publish(t, thisMonth, "Porto", "Example Net")
+
+		s, logs := keepUpdated(t, Config{Dir: dir, Transport: web})
+
+		require.Equal(t, located("Porto", "Example Net"), s.Lookup(visitor))
+		require.NotContains(t, logs.String(), "geoip download failed")
+		require.Contains(t, logs.String(), "geoip old file not deleted")
+		require.Contains(t, logs.String(), cityName(monthBefore))
 	})
 }
 

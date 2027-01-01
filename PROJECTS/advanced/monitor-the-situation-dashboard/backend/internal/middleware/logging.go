@@ -2,20 +2,21 @@
 AngelaMos | 2026
 logging.go
 
-Middleware that logs every request when it is done
+Middleware that traces every request and logs it when it is done
 
 A line has the method, the path, the status, the size of the answer and the
 time it took. From status 400 on it is a warning, from 500 on an error. The
 writer that counts the bytes has Unwrap, because the WebSocket upgrade has to
-reach the real one. The IDs of a trace are added if the request has a span, but
-the backend does not start any yet.
+reach the real one. If tracing is on, a request also has a span with its method
+and its route, and the line has the ID of the trace. A traceparent header is
+ignored, or any visitor could decide which requests are sent to the collector.
 
 Key exports:
   Logger - The middleware
-  GetLogger - Returns the logger of a request, which nothing uses yet
 
 Connects to:
   request_id.go - GetRequestID() has the ID of the request
+  telemetry.go - sets the global provider that the spans go to
   handler.go (ws) - upgrades connections through Unwrap()
   main.go - puts it in front of all routes
 */
@@ -23,45 +24,43 @@ Connects to:
 package middleware
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
-type loggerKey struct{}
+const tracerName = "github.com/carterperez-dev/monitor-the-situation/" +
+	"backend/internal/middleware"
 
 func Logger(baseLogger *slog.Logger) func(http.Handler) http.Handler {
+	tracer := otel.Tracer(tracerName)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 
-			requestID := GetRequestID(r.Context())
+			ctx, span := tracer.Start(r.Context(), r.Method,
+				trace.WithSpanKind(trace.SpanKindServer))
+			defer span.End()
 
 			reqLogger := baseLogger.With(
-				slog.String("request_id", requestID),
+				slog.String("request_id", GetRequestID(ctx)),
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 				slog.String("remote_addr", r.RemoteAddr),
 			)
-
-			if span := trace.SpanFromContext(r.Context()); span.SpanContext().
-				IsValid() {
+			if id := span.SpanContext(); id.IsValid() {
 				reqLogger = reqLogger.With(
-					slog.String(
-						"trace_id",
-						span.SpanContext().TraceID().String(),
-					),
-					slog.String(
-						"span_id",
-						span.SpanContext().SpanID().String(),
-					),
+					slog.String("trace_id", id.TraceID().String()),
+					slog.String("span_id", id.SpanID().String()),
 				)
 			}
-
-			ctx := context.WithValue(r.Context(), loggerKey{}, reqLogger)
 
 			ww := &responseWriter{
 				ResponseWriter: w,
@@ -71,6 +70,8 @@ func Logger(baseLogger *slog.Logger) func(http.Handler) http.Handler {
 			next.ServeHTTP(ww, r.WithContext(ctx))
 
 			latency := time.Since(start)
+			route := chi.RouteContext(ctx).RoutePattern()
+			describeRequest(span, r.Method, route, ww.status)
 
 			logLevel := slog.LevelInfo
 			if ww.status >= 500 {
@@ -79,7 +80,7 @@ func Logger(baseLogger *slog.Logger) func(http.Handler) http.Handler {
 				logLevel = slog.LevelWarn
 			}
 
-			reqLogger.Log(r.Context(), logLevel, "request completed",
+			reqLogger.Log(ctx, logLevel, "request completed",
 				slog.Int("status", ww.status),
 				slog.Int("bytes", ww.bytes),
 				slog.Duration("latency", latency),
@@ -89,11 +90,16 @@ func Logger(baseLogger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-func GetLogger(ctx context.Context) *slog.Logger {
-	if logger, ok := ctx.Value(loggerKey{}).(*slog.Logger); ok {
-		return logger
+func describeRequest(span trace.Span, method, route string, status int) {
+	span.SetName(strings.TrimSpace(method + " " + route))
+	span.SetAttributes(
+		semconv.HTTPRequestMethodKey.String(method),
+		semconv.HTTPRoute(route),
+		semconv.HTTPResponseStatusCode(status),
+	)
+	if status >= http.StatusInternalServerError {
+		span.SetStatus(codes.Error, http.StatusText(status))
 	}
-	return slog.Default()
 }
 
 type responseWriter struct {

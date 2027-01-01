@@ -7,6 +7,9 @@ Writes the JSON answers of the API, all in the same form
 Every answer but NoContent says in success whether the request worked, and has
 either data or an error with a code and a message. A list with pages also has
 meta. InternalServerError logs the error, because the client does not see it.
+If the client has sent text that Postgres cannot store, it gets a 400 instead.
+If Postgres or Redis has not answered in time, it gets a 503. A 504 would not
+get through, because Cloudflare replaces it with a page of its own.
 
 Key exports:
   OK, Created, NoContent, Paginated - Answers to a request that worked
@@ -16,6 +19,8 @@ Key exports:
 
 Connects to:
   errors.go - GetAppError() has the status, the code and the message
+  storable.go - knows the error about text that cannot be stored
+  deadline.go (middleware), redis.go - say how long an answer may take
   handler.go - every handler answers with it, except those of health and ws
   auth.go (middleware) - refuses requests without a valid token
 */
@@ -23,8 +28,11 @@ Connects to:
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 )
 
@@ -41,10 +49,10 @@ type Error struct {
 }
 
 type Meta struct {
-	Page       int `json:"page,omitempty"`
-	PageSize   int `json:"page_size,omitempty"`
-	Total      int `json:"total,omitempty"`
-	TotalPages int `json:"total_pages,omitempty"`
+	Page       int `json:"page"`
+	PageSize   int `json:"page_size"`
+	Total      int `json:"total"`
+	TotalPages int `json:"total_pages"`
 }
 
 func JSON(w http.ResponseWriter, status int, data any) {
@@ -124,8 +132,22 @@ func Forbidden(w http.ResponseWriter, message string) {
 }
 
 func InternalServerError(w http.ResponseWriter, err error) {
+	if isUnstorable(err) {
+		BadRequest(w, "text has characters that cannot be stored")
+		return
+	}
 	slog.Error("internal server error", "error", err)
+	if isTimeout(err) {
+		JSONError(w, TimeoutError(err))
+		return
+	}
 	JSONError(w, InternalError(err))
+}
+
+func isTimeout(err error) bool {
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) ||
+		errors.As(err, &network) && network.Timeout()
 }
 
 func Paginated(w http.ResponseWriter, data any, page, pageSize, total int) {

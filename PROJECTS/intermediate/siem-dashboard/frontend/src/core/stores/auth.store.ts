@@ -6,12 +6,11 @@
 //
 // Holds the authenticated user, JWT access token, and isAuthenticated flag.
 // Persisted to localStorage under the siem-auth key so sessions survive page
-// reloads. Also exports three fine-grained selector hooks for components that
-// only need a single slice of state.
+// reloads. The user is a copy of the account on the server, which useAuth.ts
+// brings up to date whenever it loads the account.
 //
 // Key exports:
 //   useAuthStore - main Zustand store hook with login, logout, updateUser actions
-//   useUser, useIsAuthenticated, useAccessToken - selector hooks
 //   AuthUser - interface for the stored user object
 //
 // Connects to:
@@ -89,9 +88,3 @@ export const useAuthStore = create<AuthStore>()(
     { name: 'AuthStore' }
   )
 )
-
-export const useUser = (): AuthUser | null => useAuthStore((s) => s.user)
-export const useIsAuthenticated = (): boolean =>
-  useAuthStore((s) => s.isAuthenticated)
-export const useAccessToken = (): string | null =>
-  useAuthStore((s) => s.accessToken)

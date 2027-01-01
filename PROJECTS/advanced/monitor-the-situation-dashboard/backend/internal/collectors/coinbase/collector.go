@@ -6,8 +6,10 @@ Collector that sends the prices of Coinbase to the dashboard
 
 By default it emits up to four prices a second for each symbol, with the change
 over the last hour as soon as the prices go back 55 minutes. Every closed
-minute is stored as a bar, and after a restart the bars of the last hour stand
+minute is stored as a bar. The open one outlives a lost connection, and is
+stored when the backend stops. After a restart the bars of the last hour stand
 in for the prices. While prices arrive, the state is recorded every 30 seconds.
+It is a failure as long as the last bar of any symbol could not be stored.
 
 Key exports:
   Collector, NewCollector, CollectorConfig - Runs the feed
@@ -27,6 +29,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +44,7 @@ const (
 	defaultURL      = "wss://advanced-trade-ws.coinbase.com"
 	defaultThrottle = 250 * time.Millisecond
 	StateInterval   = 30 * time.Second
+	storeTimeout    = 5 * time.Second
 )
 
 type Repository interface {
@@ -87,6 +92,8 @@ type Collector struct {
 	cfg          CollectorConfig
 	dialer       Dialer
 	logger       *slog.Logger
+	bars         *Aggregator
+	storeErrs    map[string]error
 	mu           sync.Mutex
 	lastEmit     map[string]time.Time
 	priceHistory map[string][]priceObs
@@ -118,21 +125,32 @@ func NewCollector(cfg CollectorConfig) *Collector {
 		cfg:          cfg,
 		dialer:       d,
 		logger:       cfg.Logger,
+		bars:         NewAggregator(),
+		storeErrs:    make(map[string]error),
 		lastEmit:     make(map[string]time.Time),
 		priceHistory: make(map[string][]priceObs),
 	}
 }
 
-func (c *Collector) Name() string { return Name }
-
 func (c *Collector) Run(ctx context.Context) error {
 	c.loadPriceHistory(ctx)
 	err := Reconnect(ctx, c.dialer, c.cfg.Reconnect, c.handleConn)
-	if err != nil && !errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded) {
-		c.cfg.State.RecordError(ctx, Name, err.Error())
+	for _, open := range c.bars.Flush() {
+		c.storeBar(ctx, open)
 	}
 	return err
+}
+
+func (c *Collector) storeBar(ctx context.Context, bar MinuteBar) {
+	ctx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	err := c.cfg.Repo.UpsertMinute(ctx, bar)
+	if err != nil {
+		c.logger.Warn("upsert minute",
+			"symbol", bar.Symbol, "minute", bar.Minute, "err", err)
+	}
+	c.storeErrs[bar.Symbol] = err
 }
 
 func (c *Collector) loadPriceHistory(ctx context.Context) {
@@ -150,57 +168,40 @@ func (c *Collector) loadPriceHistory(ctx context.Context) {
 }
 
 func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
-	seq := NewSequencer()
-	agg := NewAggregator()
 	count, reported := int64(0), int64(0)
 	var reportedAt time.Time
-	var failed error
 
 	loopErr := ReadLoop(
 		ctx,
 		conn,
-		seq,
+		c.logger,
 		func(hctx context.Context, f Frame) error {
-			switch f.Kind {
-			case FrameTypeUnknown, FrameTypeSubscriptions, FrameTypeHeartbeats:
-				return nil
-			case FrameTypeTicker, FrameTypeSnapshot:
-				for _, tk := range f.Tickers {
-					tick := Tick{
-						Symbol:    tk.ProductID,
-						TS:        f.Timestamp.UTC(),
-						Price:     tk.Price,
-						Volume24h: tk.Volume24h.Decimal,
-					}
-					if closed, _ := agg.Push(tick); closed != nil {
-						failed = c.cfg.Repo.UpsertMinute(hctx, *closed)
-						if failed != nil {
-							c.logger.Warn(
-								"upsert minute",
-								"symbol",
-								closed.Symbol,
-								"minute",
-								closed.Minute,
-								"err",
-								failed,
-							)
-						}
-					}
-					if c.shouldEmit(tick.Symbol) {
-						c.emitTick(tick)
-						count++
-					}
-					if time.Since(reportedAt) < c.cfg.StateInterval {
-						continue
-					}
-					reportedAt = time.Now()
-					if failed != nil {
-						c.cfg.State.RecordError(hctx, Name, failed.Error())
-						continue
-					}
-					c.cfg.State.RecordSuccess(hctx, Name, count-reported)
-					reported = count
+			for _, tk := range f.Tickers {
+				tick := Tick{
+					Symbol:    tk.ProductID,
+					TS:        f.Timestamp.UTC(),
+					Price:     tk.Price,
+					Volume24h: tk.Volume24h.Decimal,
 				}
+				if closed, _ := c.bars.Push(tick); closed != nil {
+					c.storeBar(hctx, *closed)
+				}
+				if c.shouldEmit(tick.Symbol) {
+					c.emitTick(tick)
+					count++
+				}
+				if time.Since(reportedAt) < c.cfg.StateInterval {
+					continue
+				}
+				reportedAt = time.Now()
+				if err := errors.Join(
+					slices.Collect(maps.Values(c.storeErrs))...,
+				); err != nil {
+					c.cfg.State.RecordError(hctx, Name, err.Error())
+					continue
+				}
+				c.cfg.State.RecordSuccess(hctx, Name, count-reported)
+				reported = count
 			}
 			return nil
 		},
@@ -209,7 +210,6 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 	c.logger.Info("coinbase loop exit",
 		"err", loopErrString(loopErr),
 		"emit_count", count,
-		"agg_open", aggLen(agg),
 	)
 	if errors.Is(loopErr, ErrFrameUnusable) {
 		c.cfg.State.RecordError(ctx, Name, loopErr.Error())
@@ -222,13 +222,6 @@ func loopErrString(err error) string {
 		return "<nil>"
 	}
 	return err.Error()
-}
-
-func aggLen(a *Aggregator) int {
-	if a == nil {
-		return 0
-	}
-	return len(a.open)
 }
 
 func (c *Collector) shouldEmit(symbol string) bool {

@@ -15,19 +15,22 @@ Key exports:
 
 Connects to:
   models/User.py - imports USERNAME_MIN, USERNAME_MAX
+  schemas/common.py - the request schemas extend Body
   controllers/auth_ctrl.py, controllers/admin_ctrl.py - instantiates response schemas
   routes/auth.py - passed to S()
+  cli.py - checks a new admin account with RegisterRequest
 """
 
 from pydantic import BaseModel, EmailStr, Field
 
 from app.models.User import USERNAME_MIN, USERNAME_MAX
+from app.schemas.common import Body
 
 
 PASSWORD_MIN = 8
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(Body):
     """
     Schema for user registration
     """
@@ -39,7 +42,7 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length = PASSWORD_MIN)
 
 
-class LoginRequest(BaseModel):
+class LoginRequest(Body):
     """
     Schema for user login
     """
@@ -55,7 +58,7 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
-class UpdateProfileRequest(BaseModel):
+class UpdateProfileRequest(Body):
     """
     Self-service profile update validated by current password
     """

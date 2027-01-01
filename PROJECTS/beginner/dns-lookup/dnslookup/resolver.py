@@ -9,11 +9,11 @@ Forward lookups fire all record type queries concurrently via asyncio.gather.
 The trace function walks the DNS hierarchy starting from root servers, following
 NS referrals until it reaches an authoritative server with the final answer.
 
-International names are encoded by IDNA 2008, as browsers and registries do.
-The older IDNA 2003 turns faß.de into fass.de, which is a domain of its own and
-can belong to someone else. It is only used for names that IDNA 2008 rejects,
-such as emoji, and never for a name with a character in IDNA_2003_REPLACED. It
-replaces others silently, so a name with a no-break space is sent with a space.
+International names are encoded as browsers do it: UTS 46 brings each letter into
+its usual small form, and IDNA 2008 encodes the result. The older IDNA 2003 turns
+faß.de into fass.de, which can belong to someone else. IDNA 2008 rejects emoji
+and other signs, but domains with them exist. So a label that it rejects is sent
+if it goes out as it was typed, and refused if it would turn into another one.
 
 Key exports:
   RecordType - StrEnum of supported record types (A, AAAA, MX, NS, TXT, CNAME, SOA, PTR)
@@ -39,7 +39,9 @@ Connects to:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -57,6 +59,7 @@ import dns.rdatatype
 import dns.resolver
 import dns.reversename
 import dns.rrset
+import idna
 
 
 class RecordType(StrEnum):
@@ -87,14 +90,12 @@ MAX_CONCURRENT_QUERIES = 100
 MAX_TRACE_HOPS = 50
 TRACE_TIMEOUT = 3.0
 
-IDNA_2003_REPLACED = frozenset(
-    "\N{LATIN SMALL LETTER SHARP S}"
-    "\N{LATIN CAPITAL LETTER SHARP S}"
-    "\N{GREEK SMALL LETTER FINAL SIGMA}"
-    "\N{ZERO WIDTH NON-JOINER}"
-    "\N{ZERO WIDTH JOINER}"
-    "\N{MONGOLIAN TODO SOFT HYPHEN}"
-)
+ZONE_SIGN = "@"
+ESCAPE = re.compile(r"\\(?:([0-9]{3})|[^0-9])")
+LAST_ASCII_CODE = 127
+ENCODED_PREFIX = "xn--"
+JOINERS = frozenset("\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}")
+RIGHT_TO_LEFT = frozenset({"R", "AL", "AN"})
 
 NameServer = tuple[str, str | None]
 
@@ -135,7 +136,7 @@ class DNSResult:
 @dataclass
 class TraceHop:
     """
-    Represents a single hop in DNS resolution trace
+    Represents a single hop in DNS resolution trace, authoritative if its server has the answer
     """
     zone: str
     server: str
@@ -162,20 +163,74 @@ def name_text(name: dns.name.Name) -> str:
     return name.to_text(omit_final_dot = True)
 
 
+def is_kept(char: str) -> bool:
+    """
+    Check if a browser sends a character as it is, in small letters, or drops an invisible one
+    """
+    sent = idna.uts46_remap(char, std3_rules = False)
+    return not sent or sent.lower() == char.lower()
+
+
+def encode_as_typed(label: str) -> bytes:
+    """
+    Encode a label that IDNA 2008 rejects, if nothing in it would turn into something else
+    """
+    sent = idna.uts46_remap(label, std3_rules = False)
+    if sent.isascii() or not all(map(is_kept, label)):
+        raise idna.IDNAError(f"{label!r} would turn into {sent!r}")
+
+    if sent.startswith(ENCODED_PREFIX):
+        raise idna.IDNAError(
+            f"{label!r} starts with {ENCODED_PREFIX} and is not encoded"
+        )
+
+    if not JOINERS.isdisjoint(sent):
+        raise idna.IDNAError(f"{label!r} has an invisible character in it")
+
+    idna.check_initial_combiner(sent)
+    if any(unicodedata.bidirectional(char) in RIGHT_TO_LEFT for char in sent):
+        idna.check_bidi(sent)
+
+    return ENCODED_PREFIX.encode() + sent.encode("punycode")
+
+
+class BrowserCodec(dns.name.IDNA2008Codec):
+    """
+    Encodes a name by IDNA 2008, and one with symbols such as emoji as browsers do
+    """
+    def __init__(self) -> None:
+        super().__init__(uts_46 = True, allow_pure_ascii = True)
+
+    def encode(self, label: str) -> bytes:
+        """
+        Encode one label of a name, or refuse it if it would turn into another one
+        """
+        with suppress(dns.name.IDNAException):
+            return super().encode(label)
+
+        try:
+            return encode_as_typed(label)
+        except idna.IDNAError as e:
+            raise dns.name.IDNAException(idna_exception = e) from e
+
+
+def has_escaped_byte(name: str) -> bool:
+    """
+    Check if a name has an escape code in it that stands for a byte outside ASCII
+    """
+    codes = filter(None, ESCAPE.findall(name))
+    return any(int(code) > LAST_ASCII_CODE for code in codes)
+
+
 def parse_name(domain: str) -> dns.name.Name:
     """
-    Parse a domain by IDNA 2008, or else by IDNA 2003 if no character in it forbids that
+    Parse a typed domain, unless it would turn into another one on the way
     """
-    try:
-        return dns.name.from_text(domain, idna_codec = dns.name.IDNA_2008_Practical)
-    except dns.name.IDNAException:
-        if IDNA_2003_REPLACED.isdisjoint(domain):
-            with suppress(dns.exception.DNSException):
-                return dns.name.from_text(
-                    domain,
-                    idna_codec = dns.name.IDNA_2003_Practical
-                )
-        raise
+    if not domain.isascii() and has_escaped_byte(domain):
+        raise dns.name.BadEscape
+
+    text = rf"\{domain}" if domain == ZONE_SIGN else domain
+    return dns.name.from_text(text, idna_codec = BrowserCodec())
 
 
 def is_record_type(text: str) -> bool:
@@ -511,6 +566,7 @@ def trace_dns(domain: str, record_type: str = "A") -> TraceResult:
         soa = find_soa(response)
         if soa is not None and not (soa.name.is_subdomain(zone)
                                     and name.is_subdomain(soa.name)):
+            hop.is_authoritative = False
             hop.response = f"Lame: answers for zone '{name_text(soa.name)}'"
             continue
 
@@ -524,6 +580,7 @@ def trace_dns(domain: str, record_type: str = "A") -> TraceResult:
             result.error = f"{name_text(name)} exists but has no {record_type} record"
             return result
 
+        hop.is_authoritative = False
         referral = find_referral(response, name, zone)
         if referral is None:
             hop.response = "Lame: no answer and no usable referral"

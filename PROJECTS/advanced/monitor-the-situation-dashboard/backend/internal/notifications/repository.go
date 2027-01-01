@@ -6,7 +6,9 @@ SQL for the Slack and Discord channels and the Telegram bots
 
 A user can have any number of channels but only one bot. Registering another
 one replaces it, and the new one has no chat until somebody sends its link
-code. LinkTelegramChat deletes that code, so it works once.
+code. LinkTelegramChat says whether the code was right, and deletes it, so it
+works once. The bot that DeleteTelegramWebhook deletes is also what it returns,
+because Telegram is told with its token.
 
 Key exports:
   Repository, NewRepository - Interface of the store and its Postgres version
@@ -49,9 +51,12 @@ type Repository interface {
 		ctx context.Context,
 		uuid, linkCode string,
 		chatID int64,
-	) error
+	) (linked bool, err error)
 	SetTelegramInvalid(ctx context.Context, uuid string, invalid bool) error
-	DeleteTelegramWebhook(ctx context.Context, userID string) error
+	DeleteTelegramWebhook(
+		ctx context.Context,
+		userID string,
+	) (*TelegramWebhook, error)
 }
 
 type repository struct {
@@ -246,18 +251,22 @@ func (r *repository) LinkTelegramChat(
 	ctx context.Context,
 	uuid, linkCode string,
 	chatID int64,
-) error {
+) (linked bool, err error) {
 	query := `
 		UPDATE telegram_webhooks
 		SET chat_id = $3, pending_link = false, link_code = NULL
 		WHERE webhook_uuid = $1 AND link_code = $2`
 
-	if _, err := r.db.ExecContext(
-		ctx, query, uuid, linkCode, chatID,
-	); err != nil {
-		return fmt.Errorf("link telegram chat: %w", err)
+	result, err := r.db.ExecContext(ctx, query, uuid, linkCode, chatID)
+	if err != nil {
+		return false, fmt.Errorf("link telegram chat: %w", err)
 	}
-	return nil
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("link telegram chat: %w", err)
+	}
+	return rows > 0, nil
 }
 
 func (r *repository) SetTelegramInvalid(
@@ -277,20 +286,21 @@ func (r *repository) SetTelegramInvalid(
 func (r *repository) DeleteTelegramWebhook(
 	ctx context.Context,
 	userID string,
-) error {
-	query := `DELETE FROM telegram_webhooks WHERE user_id = $1`
+) (*TelegramWebhook, error) {
+	query := `
+		DELETE FROM telegram_webhooks
+		WHERE user_id = $1
+		RETURNING user_id, webhook_uuid, secret_token, bot_token_enc,
+		          bot_token_nonce, chat_id, pending_link, link_code,
+		          invalid, created_at`
 
-	result, err := r.db.ExecContext(ctx, query, userID)
+	var tw TelegramWebhook
+	err := r.db.GetContext(ctx, &tw, query, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("delete telegram webhook: %w", core.ErrNotFound)
+	}
 	if err != nil {
-		return fmt.Errorf("delete telegram webhook: %w", err)
+		return nil, fmt.Errorf("delete telegram webhook: %w", err)
 	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("delete telegram webhook: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("delete telegram webhook: %w", core.ErrNotFound)
-	}
-	return nil
+	return &tw, nil
 }

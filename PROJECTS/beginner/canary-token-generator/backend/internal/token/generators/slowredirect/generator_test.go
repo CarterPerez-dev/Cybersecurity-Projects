@@ -8,8 +8,9 @@ Tests:
   The link is the base URL with the token ID, and comes with the destination
   A destination is refused if it is missing or not http or https
   A destination cannot bring a script of its own into the page
+  The script sends the fingerprint and then the visitor to the destination, and
+    a browser without scripts gets there as well
   The page has its own Content-Security-Policy and is not cached
-  The event has the address, User-Agent and Referer of the request
 
 Connects to:
   generator.go - the code under test
@@ -21,8 +22,10 @@ package slowredirect_test
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -244,7 +247,6 @@ func TestTrigger_RendersHTMLWithEscapedDestination(t *testing.T) {
 		dest := "https://news.example.com/article"
 		tok := newSlowRedirectToken(t, "plainok01", dest)
 		r := httptest.NewRequest(http.MethodGet, "/c/plainok01", nil)
-		r.Header.Set("CF-Connecting-IP", "203.0.113.7")
 
 		evt, resp, err := g.Trigger(context.Background(), tok, r)
 		require.NoError(t, err)
@@ -327,41 +329,36 @@ func TestTrigger_RendersHTMLWithEscapedDestination(t *testing.T) {
 	})
 }
 
-func TestTrigger_DestinationRoundtripsThroughJSStringDecode(t *testing.T) {
-	g := slowredirect.New()
-	const dest = "https://news.example.com/article?utm_source=newsletter&utm_medium=email&id=42"
-
-	tok := newSlowRedirectToken(t, "rndtrip001", dest)
-	r := httptest.NewRequest(http.MethodGet, "/c/rndtrip001", nil)
-
-	_, resp, err := g.Trigger(context.Background(), tok, r)
+func TestTrigger_ThePageLeadsToTheDestination(t *testing.T) {
+	const dest = "https://news.example.com/article?utm_source=letter&utm_medium=\"mail\"&id=42"
+	_, resp, err := slowredirect.New().Trigger(
+		context.Background(),
+		newSlowRedirectToken(t, "rndtrip001", dest),
+		httptest.NewRequest(http.MethodGet, "/c/rndtrip001", nil),
+	)
 	require.NoError(t, err)
-	body := string(resp.Body)
 
-	require.NotContains(
-		t,
-		body,
-		`\\u003D`,
-		"double-backslash unicode escape means {{...|js}} double-ran the JS escaper; browsers would see literal \\u003D text instead of '='",
-	)
-	require.NotContains(
-		t,
-		body,
-		`\\u0026`,
-		"double-backslash unicode escape would corrupt '&' in real query strings",
-	)
-	require.Contains(
-		t,
-		body,
-		`=`,
-		"html/template auto-escape should emit single-backslash \\u003D so JS parser decodes to '='",
-	)
-	require.Contains(
-		t,
-		body,
-		`&`,
-		"html/template auto-escape should emit single-backslash \\u0026 for '&'",
-	)
+	fingerprint := regexp.MustCompile(`await fetch\(("[^"]*"),`).
+		FindSubmatchIndex(resp.Body)
+	redirect := regexp.MustCompile(`\n  window\.location\.replace\((".*")\);`).
+		FindSubmatchIndex(resp.Body)
+	withoutScript := regexp.MustCompile(
+		`<noscript><meta http-equiv="refresh" content="0; url=([^"]*)">`,
+	).FindSubmatch(resp.Body)
+	require.NotNil(t, fingerprint)
+	require.NotNil(t, redirect)
+	require.NotNil(t, withoutScript)
+
+	inScript := func(literal []int) (text string) {
+		require.NoError(t, json.Unmarshal(
+			resp.Body[literal[2]:literal[3]], &text,
+		))
+		return text
+	}
+	require.Equal(t, "/c/rndtrip001/fingerprint", inScript(fingerprint))
+	require.Equal(t, dest, inScript(redirect))
+	require.Less(t, fingerprint[0], redirect[0])
+	require.Equal(t, dest, html.UnescapeString(string(withoutScript[1])))
 }
 
 func TestTrigger_SetsCSPOverride(t *testing.T) {
@@ -392,25 +389,6 @@ func TestTrigger_SetsCSPOverride(t *testing.T) {
 		resp.ExtraHeaders["Pragma"],
 		"pragma must be set for HTTP/1.0 caches",
 	)
-}
-
-func TestTrigger_RecordsEventWithRequestMetadata(t *testing.T) {
-	g := slowredirect.New()
-	tok := newSlowRedirectToken(t, "evtok001", "https://news.example.com")
-	r := httptest.NewRequest(http.MethodGet, "/c/evtok001", nil)
-	r.Header.Set("CF-Connecting-IP", "203.0.113.55")
-	r.Header.Set("User-Agent", "Mozilla/5.0")
-	r.Header.Set("Referer", "https://mail.example.com/inbox")
-
-	evt, _, err := g.Trigger(context.Background(), tok, r)
-	require.NoError(t, err)
-	require.NotNil(t, evt)
-	require.Equal(t, "evtok001", evt.TokenID)
-	require.Equal(t, "203.0.113.55", evt.SourceIP)
-	require.NotNil(t, evt.UserAgent)
-	require.Equal(t, "Mozilla/5.0", *evt.UserAgent)
-	require.NotNil(t, evt.Referer)
-	require.Equal(t, "https://mail.example.com/inbox", *evt.Referer)
 }
 
 func TestTrigger_BodyIsIndependentCopyPerCall(t *testing.T) {

@@ -51,6 +51,7 @@ class Session {
 			throw std::runtime_error("Couldn't open a terminal");
 		}
 		if (child == 0) {
+			std::signal(SIGPIPE, SIG_DFL);
 			arguments.insert(arguments.begin(), program);
 			std::vector<char *> argv(arguments.size() + 1, nullptr);
 			std::transform(arguments.begin(), arguments.end(), argv.begin(),

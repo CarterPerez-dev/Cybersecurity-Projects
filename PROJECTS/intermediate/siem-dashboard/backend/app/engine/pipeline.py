@@ -23,17 +23,13 @@ Connects to:
 
 from typing import Any
 
-import structlog
-from redis.exceptions import RedisError
+import pymongo
 
 from app.config import settings
 from app.core.streaming import publish_event
 from app.engine.normalizer import normalize
 from app.engine.severity import classify
-from app.models.LogEvent import LogEvent
-
-
-logger = structlog.get_logger()
+from app.models.LogEvent import STREAM_FIELDS, LogEvent
 
 
 def store_event(raw: dict[str, Any], scenario_run_id: Any = None) -> LogEvent:
@@ -50,10 +46,7 @@ def store_event(raw: dict[str, Any], scenario_run_id: Any = None) -> LogEvent:
         severity = classify(fields),
         scenario_run_id = scenario_run_id,
     )
-    try:
-        publish_event(settings.LOG_STREAM_KEY, event.summary())
-    except RedisError:
-        logger.exception("event_not_published", event_id = str(event.id))
+    if not publish_event(settings.LOG_STREAM_KEY, event.summary()):
         event.update(is_waiting = True)
     return event
 
@@ -67,8 +60,10 @@ def publish_waiting_events() -> int:
     """
     waiting = LogEvent.objects(is_waiting = True).order_by("timestamp")  # type: ignore[no-untyped-call]
     published = 0
-    for event in waiting.limit(settings.STREAM_CATCH_UP_COUNT):
-        publish_event(settings.LOG_STREAM_KEY, event.summary())
-        event.update(unset__is_waiting = True)
-        published += 1
+    with pymongo.timeout(settings.MONGO_QUERY_SECONDS):
+        for event in waiting.only(*STREAM_FIELDS).limit(settings.STREAM_CATCH_UP_COUNT):
+            if not publish_event(settings.LOG_STREAM_KEY, event.summary()):
+                break
+            event.update(unset__is_waiting = True)
+            published += 1
     return published

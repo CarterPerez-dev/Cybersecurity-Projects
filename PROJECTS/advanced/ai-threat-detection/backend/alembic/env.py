@@ -13,6 +13,12 @@ migrations_online creates an async engine with NullPool and
 executes migrations via run_sync. Mode is selected based on
 context.is_offline_mode()
 
+Autogenerate looks for changed server defaults, and for CHECK
+constraints that have a name, only if it is told to. It never
+sees a changed primary key, or that an index got another
+condition. Those have to be written into a revision by hand,
+and tests/test_migrations.py fails until they are
+
 The backend runs migrations at startup and passes its own
 connection in config.attributes. In that case the logging
 setup is left alone, because it belongs to the backend
@@ -35,6 +41,11 @@ from app.config import settings
 from app.models import ModelMetadata, ThreatEvent
 
 _ = (ModelMetadata, ThreatEvent)
+
+AUTOGENERATE_PLUGINS = [
+    "alembic.autogenerate.*",
+    "alembic.ext.checkconstraint_byname",
+]
 
 target_metadata = SQLModel.metadata
 config = context.config
@@ -65,6 +76,8 @@ def do_run_migrations(connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
+        compare_server_default=True,
+        autogenerate_plugins=AUTOGENERATE_PLUGINS,
     )
 
     with context.begin_transaction():

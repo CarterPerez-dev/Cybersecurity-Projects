@@ -10,19 +10,27 @@ they can hold anything a terminal acts on.
 Tests:
   TestTerminal_ControlCharacters - no scanned text can hide or forge a line
   TestTerminal_Colors - color codes are all that a colored report adds
-  TestTerminal_Order - categories by name, findings from the worst down
-  TestTerminal_NothingFound - an all-clear, unless a filter hid something
+  TestTerminal_Order - categories by name, findings from the worst down, and
+the others as they were found
+  TestTerminal_NothingFound - an all-clear, unless a filter left something
+out
+  TestTerminal_QuietCountsEveryFinding - no list, so no limit either, but a
+filter is named
 
 Connects to:
   terminal.go - under test
-  reporter_test.go - render and the shared finding
+  reporter_test.go - the shared findings, and the comparison of a whole
+report
 */
 
 package report
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,14 +43,17 @@ import (
 
 var colorCode = regexp.MustCompile(`\x1b\[\d+m`)
 
-func colored() *config.Config {
-	return config.New()
-}
+func printReport(
+	t *testing.T,
+	reporter TerminalReporter,
+	content Content,
+) string {
+	t.Helper()
 
-func uncolored() *config.Config {
-	cfg := config.New()
-	cfg.OutputFile = "report.txt"
-	return cfg
+	var out strings.Builder
+	reporter.w = bufio.NewWriter(&out)
+	require.NoError(t, reporter.Report(content))
+	return out.String()
 }
 
 func TestTerminal_ControlCharacters(t *testing.T) {
@@ -63,16 +74,13 @@ func TestTerminal_ControlCharacters(t *testing.T) {
 		WithLocation(&finding.Location{Path: hostile, Line: 4}).
 		WithCISControl(&finding.CISControl{ID: "5.5", Title: hostile})
 
-	for _, cfg := range []*config.Config{colored(), uncolored()} {
-		newReporter, err := selectFormat(cfg)
-		require.NoError(t, err)
-
-		var out strings.Builder
-		require.NoError(t, newReporter(&out).Report(
-			finding.Collection{f},
-			[]error{errors.New(hostile)},
-		))
-		text := colorCode.ReplaceAllString(out.String(), "")
+	for _, isColored := range []bool{true, false} {
+		out := printReport(t, TerminalReporter{colored: isColored}, Content{
+			Findings: finding.Collection{f},
+			LeftOut:  []Omission{{By: hostile}},
+			Failures: []error{errors.New(hostile)},
+		})
+		text := colorCode.ReplaceAllString(out, "")
 
 		for _, character := range []string{
 			"\x1b", "\a", "\r", "\u009b", "\x9b2J", "\u202e", "\u2066",
@@ -81,71 +89,89 @@ func TestTerminal_ControlCharacters(t *testing.T) {
 			assert.NotContains(t, text, character, "%q", character)
 		}
 		assert.Contains(t, text, "' runs in privileged mode")
+		assert.Contains(t, text, "Left out by web")
 		assert.Contains(t, text, "Not scanned: web")
 	}
 }
 
 func TestTerminal_Colors(t *testing.T) {
-	f := privilegedWeb().
-		WithDescription("Privileged containers have full access to host " +
-			"devices and bypass every security feature.").
-		WithRemediation("Remove 'privileged: true'.").
-		WithLocation(&finding.Location{Path: "compose.yml", Line: 4})
+	for _, content := range []Content{{}, mixedContent()} {
+		colored := printReport(t, TerminalReporter{colored: true}, content)
+		plain := printReport(t, TerminalReporter{}, content)
 
-	for _, findings := range [][]*finding.Finding{nil, {f}} {
-		var withColor, without strings.Builder
-		require.NoError(t, render(t, &withColor, colored(), findings...))
-		require.NoError(t, render(t, &without, uncolored(), findings...))
-
-		assert.Contains(t, withColor.String(), "\x1b[")
-		assert.Equal(
-			t,
-			without.String(),
-			colorCode.ReplaceAllString(withColor.String(), ""),
-		)
+		assert.Contains(t, colored, "\x1b[")
+		assert.Equal(t, plain, colorCode.ReplaceAllString(colored, ""))
 	}
 }
 
 func TestTerminal_Order(t *testing.T) {
-	titled := func(
-		title, category string,
-		severity finding.Severity,
-	) *finding.Finding {
-		return finding.New("X", title, severity, finding.Target{}).
-			WithCategory(category)
+	const many = 30
+	findings := finding.Collection{
+		rated("last", finding.SeverityLow).WithCategory("Images"),
+		rated("next to last", finding.SeverityInfo).WithCategory("Daemon"),
 	}
-
-	var out strings.Builder
-	require.NoError(t, render(
-		t,
-		&out,
-		uncolored(),
-		titled("third", "Images", finding.SeverityLow),
-		titled("second", "Daemon", finding.SeverityInfo),
-		titled("first", "Daemon", finding.SeverityHigh),
-	))
-
-	order := regexp.MustCompile(`first|second|third|Total findings: 3`).
-		FindAllString(out.String(), -1)
-	assert.Equal(
-		t,
-		[]string{"first", "second", "third", "Total findings: 3"},
-		order,
+	want := []string{"first"}
+	for i := range many {
+		title := fmt.Sprintf("number %d", i)
+		want = append(want, title)
+		findings = append(
+			findings,
+			rated(title, finding.SeverityMedium).WithCategory("Daemon"),
+		)
+	}
+	findings = append(
+		findings,
+		rated("first", finding.SeverityHigh).WithCategory("Daemon"),
 	)
+	want = append(want, "next to last", "last", "Total findings: 33")
+
+	out := printReport(t, TerminalReporter{}, Content{Findings: findings})
+	order := regexp.MustCompile(
+		`first|number \d+|next to last|last|Total findings: \d+`,
+	).FindAllString(out, -1)
+	assert.Equal(t, want, order)
 }
 
 func TestTerminal_NothingFound(t *testing.T) {
-	var out strings.Builder
-	require.NoError(t, render(t, &out, uncolored()))
-	assert.Equal(t, "No security issues found.\n", out.String())
+	const allClear = "No security issues found.\n"
+	critical := finding.Collection{rated("x", finding.SeverityCritical)}
 
-	filtered := uncolored()
-	filtered.Severity = []string{"high", "critical"}
-	out.Reset()
-	require.NoError(t, render(t, &out, filtered))
+	for want, leftOut := range map[string][]Omission{
+		allClear: nil,
+		allClear + "Left out by --severity low: 0 findings\n": {
+			{By: "--severity low"},
+		},
+		"No findings match the filters.\n" +
+			"Left out by --severity low: 1 finding (1 CRITICAL)\n": {
+			{By: "--severity low", Findings: critical},
+		},
+		allClear + "Left out by --exclude-container web: 0 containers\n": {
+			{By: "--exclude-container web", Containers: new(0)},
+		},
+		"No findings match the filters.\n" +
+			"Left out by --exclude-container web: 1 container\n": {
+			{By: "--exclude-container web", Containers: new(1)},
+		},
+	} {
+		content := Content{LeftOut: leftOut}
+		assert.Equal(t, want, printReport(t, TerminalReporter{}, content))
+	}
+}
+
+func TestTerminal_QuietCountsEveryFinding(t *testing.T) {
+	const found = config.MaxListedFindings + 2
+	common := finding.Collection{rated("common", finding.SeverityMedium)}
+
+	out := printReport(t, TerminalReporter{quiet: true}, Content{
+		Findings: slices.Repeat(common, found),
+		LeftOut:  []Omission{{By: "--severity medium", Findings: common}},
+	})
+	assert.Contains(t, out, fmt.Sprintf("Total findings: %d\n", found))
+	assert.Contains(t, out, fmt.Sprintf("MEDIUM:   %d\n", found))
+	assert.NotContains(t, out, "common")
 	assert.Equal(
 		t,
-		"No findings with severity high or critical.\n",
-		out.String(),
+		[]string{"Left out by --severity medium: 1 finding (1 MEDIUM)"},
+		regexp.MustCompile("Left out.*").FindAllString(out, -1),
 	)
 }

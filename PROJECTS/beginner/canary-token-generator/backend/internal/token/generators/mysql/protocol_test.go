@@ -6,7 +6,7 @@ Tests for the packets, field by field
 
 Tests:
   The greeting has the right length and sequence, connection ID and challenge
-  It announces an ordinary MySQL 5.7 and mysql_native_password
+  It announces an ordinary MySQL 5.7 and mysql_native_password, but no TLS
   A login gives the user name, flags, charset and whether a password was sent
   One that is short, too long or without an end of the name is an error
   The refusal reads like the one of MySQL, with long names cut at 48
@@ -112,6 +112,28 @@ func TestBuildHandshakeV10_AnnouncesAnOrdinaryServerVersion(t *testing.T) {
 	require.True(t, found)
 	require.Regexp(t, `^5\.7\.\d+(-log)?$`, version,
 		"every scanner sees this string before it logs in")
+}
+
+func TestBuildHandshakeV10_DoesNotOfferTLS(t *testing.T) {
+	const (
+		offersTLS     = 0x0800
+		lenConnID     = 4
+		lenFirstAuth  = 8
+		lenTerminator = 1
+	)
+	var auth [20]byte
+	pkt, err := mysql.BuildHandshakeV10(0x1234, auth)
+	require.NoError(t, err)
+	_, afterVersion, found := bytes.Cut(pkt[packetHeaderSize:], []byte{0})
+	require.True(t, found)
+
+	flags := binary.LittleEndian.Uint16(
+		afterVersion[lenConnID+lenFirstAuth+lenTerminator:],
+	)
+
+	require.NotZero(t, flags)
+	require.Zero(t, flags&offersTLS,
+		"a client would ask for TLS before it says who it is")
 }
 
 func TestBuildHandshakeV10_AdvertisesMySQLNativePassword(t *testing.T) {

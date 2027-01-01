@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBgpHijackData, useCollectorStatus } from '@/api/hooks'
 import { hijackCountry } from '@/api/types'
+import { useNow } from '@/lib/useNow'
 import styles from './BGPHijackPanel.module.scss'
 import { Panel } from './Panel'
 
@@ -55,7 +56,7 @@ export function BGPHijackPanel(): React.ReactElement {
   }, [flashIds])
 
   const recent = items.slice(0, HIJACK_ROW_LIMIT)
-  const now = Date.now()
+  const now = useNow(MS_PER_MINUTE)
 
   return (
     <Panel

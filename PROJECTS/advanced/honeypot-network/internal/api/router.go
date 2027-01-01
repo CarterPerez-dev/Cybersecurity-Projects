@@ -5,7 +5,8 @@ router.go
 Chi-based HTTP router for the hive dashboard API
 
 Mounts all REST endpoints and the WebSocket handler behind a
-middleware chain of panic recovery, CORS, and request logging.
+middleware chain of panic recovery, CORS, and request logging. The
+REST endpoints also have a deadline, and the WebSocket stays open.
 Implements the types.Service interface so the API server
 participates in the errgroup-managed lifecycle alongside the
 honeypot services. There is no login, so unlike the honeypots the
@@ -26,6 +27,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
+	"golang.org/x/time/rate"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/internal/event"
@@ -55,6 +57,7 @@ type Server struct {
 	router    *chi.Mux
 	replayDir string
 	startedAt time.Time
+	outageLog rate.Sometimes
 }
 
 func New(
@@ -74,6 +77,7 @@ func New(
 		logger:    logger,
 		replayDir: cfg.Log.ReplayDir,
 		startedAt: time.Now().UTC(),
+		outageLog: rate.Sometimes{Interval: config.DefaultAPIOutageLog},
 	}
 
 	s.router = s.buildRouter()
@@ -130,6 +134,8 @@ func (s *Server) buildRouter() *chi.Mux {
 	r.Use(requestLogger(s.logger))
 
 	r.Route("/api", func(r chi.Router) {
+		r.Use(answerWithin(config.DefaultAPIAnswerLimit))
+
 		r.Get("/health", s.handleHealth)
 
 		r.Route("/stats", func(r chi.Router) {

@@ -17,6 +17,7 @@ Key exports:
   RunStatus - StrEnum of possible run states
 
 Connects to:
+  config.py - reads SCENARIO_ENDED_SECONDS
   models/Base.py - extends BaseDocument
   core/errors.py - raises ConflictError when a run is already over
   scenarios/runner.py - claims, follows, and finishes runs
@@ -24,7 +25,7 @@ Connects to:
 """
 
 from typing import Any
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 from enum import StrEnum
 
 from mongoengine import (
@@ -33,8 +34,10 @@ from mongoengine import (
     DateTimeField,
     IntField,
     FloatField,
+    Q,
 )
 
+from app.config import settings
 from app.core.errors import ConflictError
 from app.models.Base import BaseDocument
 
@@ -113,13 +116,16 @@ class ScenarioRun(BaseDocument):
         )
 
     @classmethod
-    def get_active_runs(cls) -> list[Any]:
+    def get_current_runs(cls) -> list[Any]:
         """
-        Return all runs with running or paused status
+        Return all runs that are active or ended a short while ago
         """
-        return list(
-            cls.objects(status__in = ACTIVE_STATUSES)  # type: ignore[no-untyped-call]
+        shown_since = datetime.now(UTC) - timedelta(
+            seconds = settings.SCENARIO_ENDED_SECONDS
         )
+        is_active = Q(status__in = ACTIVE_STATUSES)
+        just_ended = Q(completed_at__gte = shown_since)
+        return list(cls.objects(is_active | just_ended))  # type: ignore[no-untyped-call]
 
     @property
     def is_active(self) -> bool:

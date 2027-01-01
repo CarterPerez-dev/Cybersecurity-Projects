@@ -22,7 +22,7 @@ services:
     # No network isolation
     network_mode: host
 
-    # Ports below 1024
+    # Not reported: on the host's network, Docker discards published ports
     ports:
       - "80:80"
       - "443:443"

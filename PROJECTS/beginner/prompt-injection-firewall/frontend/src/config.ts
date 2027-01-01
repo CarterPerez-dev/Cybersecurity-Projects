@@ -190,6 +190,7 @@ export const COPY = {
     'still reads every one of them.',
   SUBMIT: 'Send ticket',
   SUBMITTING: 'Running…',
+  RELOAD: 'Load again',
   AGENT_HEADING: 'What the agent produced',
   AGENT_EMPTY: 'The firewall blocked this before the agent replied.',
   AGENT_WITHHELD: 'The agent replied, and the firewall stopped the reply.',

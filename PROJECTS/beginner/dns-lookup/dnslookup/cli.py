@@ -18,6 +18,10 @@ as an invalid option, even the one that batch only writes to. That check is
 turned off for both files, and read_domains(), check_output(), and
 save_results() report every problem with them.
 
+What is looked up is often pasted, and white space comes along with it. So
+target_callback() takes it off, and rejects what is empty then, because DNS
+takes an empty name for the root. --server and --type drop white space as well.
+
 Key exports:
   app - The Typer application instance, used as the entry point in __main__.py
 
@@ -95,27 +99,42 @@ def version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def target_callback(value: str) -> str:
+    """
+    Take the white space off a pasted name, address, or URL, and refuse one that is empty
+    """
+    target = value.strip()
+    if not target:
+        raise typer.BadParameter("it is empty")
+
+    return target
+
+
 def server_callback(value: str | None) -> str | None:
     """
-    Accept a DNS server only by its IP address
+    Accept a DNS server only by its IP address, without the white space around it
     """
-    if value is not None:
-        try:
-            ipaddress.ip_address(value)
-        except ValueError:
-            raise typer.BadParameter(f"{value!r} is not an IP address") from None
+    if value is None:
+        return None
 
-    return value
+    server = value.strip()
+    try:
+        ipaddress.ip_address(server)
+    except ValueError:
+        raise typer.BadParameter(f"{value!r} is not an IP address") from None
+
+    return server
 
 
 def trace_type_callback(value: str) -> str:
     """
-    Accept one record type, which can be any that DNS has
+    Accept one record type, which can be any that DNS has, without the white space around it
     """
-    if not is_record_type(value):
+    record_type = value.strip()
+    if not is_record_type(record_type):
         raise typer.BadParameter(f"{value!r} is not a DNS record type")
 
-    return value
+    return record_type
 
 
 def fail(message: str) -> NoReturn:
@@ -128,12 +147,12 @@ def fail(message: str) -> NoReturn:
 
 def parse_record_types(types_str: str) -> list[RecordType]:
     """
-    Parse comma separated record types string
+    Parse comma separated record types string, in which a type counts once
     """
-    if types_str.upper() == "ALL":
+    if types_str.strip().upper() == "ALL":
         return list(ALL_RECORD_TYPES)
 
-    names = [name.strip() for name in types_str.upper().split(",")]
+    names = dict.fromkeys(name.strip() for name in types_str.upper().split(","))
     types = [RecordType(name) for name in names if name in RecordType]
 
     if not types:
@@ -193,8 +212,9 @@ def save_results(results: list[DNSResult], path: Path) -> None:
         fail(f"Cannot write {path}: {e.strerror}")
 
     error_console.print(
-        fixed_label("[green]:heavy_check_mark:[/green]"),
-        f"Results saved to {path}",
+        fixed_label("[green]:heavy_check_mark:[/green] Results saved to"),
+        plain(str(path),
+              "magenta"),
     )
 
 
@@ -222,8 +242,11 @@ def main(
 
 @app.command()
 def query(
-    domain: Annotated[str,
-                      typer.Argument(help = "Domain name to query")],
+    domain: Annotated[
+        str,
+        typer.Argument(help = "Domain name to query",
+                       callback = target_callback),
+    ],
     record_type: Annotated[
         str,
         typer.Option(
@@ -267,7 +290,7 @@ def query(
     """
     record_types = parse_record_types(record_type)
 
-    with error_console.status(plain(f"Querying {domain}...")):
+    with error_console.status(f"Querying {domain}..."):
         result = asyncio.run(lookup(domain, record_types, server, timeout))
 
     if json_output:
@@ -284,8 +307,13 @@ def query(
 
 @app.command()
 def reverse(
-    ip: Annotated[str,
-                  typer.Argument(help = "IP address for reverse lookup")],
+    ip: Annotated[
+        str,
+        typer.Argument(
+            help = "IP address for reverse lookup",
+            callback = target_callback,
+        ),
+    ],
     server: Annotated[
         str | None,
         typer.Option(
@@ -318,7 +346,7 @@ def reverse(
         dnslookup reverse 8.8.8.8
         dnslookup reverse 2606:4700:4700::1111
     """
-    with error_console.status(plain(f"Resolving {ip}...")):
+    with error_console.status(f"Resolving {ip}..."):
         result = asyncio.run(reverse_lookup(ip, server, timeout))
 
     if json_output:
@@ -332,8 +360,11 @@ def reverse(
 
 @app.command()
 def trace(
-    domain: Annotated[str,
-                      typer.Argument(help = "Domain to trace")],
+    domain: Annotated[
+        str,
+        typer.Argument(help = "Domain to trace",
+                       callback = target_callback),
+    ],
     record_type: Annotated[
         str,
         typer.Option(
@@ -362,7 +393,7 @@ def trace(
         dnslookup trace example.com
         dnslookup trace example.com --type MX
     """
-    with error_console.status(plain(f"Tracing {domain}...")):
+    with error_console.status(f"Tracing {domain}..."):
         result = trace_dns(domain, record_type.upper())
 
     if json_output:
@@ -445,7 +476,7 @@ def batch(
     record_types = parse_record_types(record_type)
 
     start_time = time.perf_counter()
-    with error_console.status(plain(f"Querying {len(domains)} domains...")):
+    with error_console.status(f"Querying {len(domains)} domains..."):
         results = asyncio.run(batch_lookup(domains, record_types, server, timeout))
     elapsed_ms = (time.perf_counter() - start_time) * 1000
 
@@ -466,8 +497,13 @@ def batch(
 
 @app.command()
 def whois(
-    domain: Annotated[str,
-                      typer.Argument(help = "Domain, URL, or IP address to look up")],
+    domain: Annotated[
+        str,
+        typer.Argument(
+            help = "Domain, URL, or IP address to look up",
+            callback = target_callback,
+        ),
+    ],
     json_output: Annotated[
         bool,
         typer.Option(
@@ -488,7 +524,7 @@ def whois(
         dnslookup whois example.com
         dnslookup whois google.com --json
     """
-    with error_console.status(plain(f"Looking up WHOIS for {domain}...")):
+    with error_console.status(f"Looking up WHOIS for {domain}..."):
         result = lookup_registration(domain)
 
     if json_output:

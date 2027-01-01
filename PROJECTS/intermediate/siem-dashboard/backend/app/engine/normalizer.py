@@ -9,6 +9,11 @@ auth, endpoint, DNS, proxy, generic) registered via a decorator.
 normalize extracts common fields then merges source-specific fields
 into a normalized dict before the event is persisted.
 
+An event from an unknown source is kept as generic, and one dated ahead of
+us counts as happening now. A rule only counts events together that happened
+around the same time, so one dated next year would never count with anything.
+What the source itself said stays readable under raw.
+
 Key exports:
   normalize - dispatches to the correct normalizer and returns enriched data
 
@@ -55,11 +60,6 @@ def _register(source_type: SourceType) -> Callable[[NormalizerFn], NormalizerFn]
 def normalize(raw: dict[str, Any]) -> dict[str, Any]:
     """
     Dispatch to the appropriate format normalizer and return enriched data
-
-    An event from an unknown source is kept as generic, and one dated
-    ahead of us as happening now. Dated next year, it would push every
-    real event out of the sliding windows, which end at the newest one.
-    What the source itself said stays readable under raw
     """
     source_type = raw.get("source_type")
     if source_type not in NORMALIZERS:

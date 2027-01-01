@@ -7,7 +7,7 @@
 // Connects to:
 //   feed.ts - createFeedStore() makes the store
 //   useNewsData.ts - loads the list into it
-//   lifecycle.ts - adds new headlines, and shows the first one in the ticker
+//   lifecycle.ts - adds new headlines, and shows them in the ticker
 // ===================
 
 import type { WikiItn } from '@/api/types'

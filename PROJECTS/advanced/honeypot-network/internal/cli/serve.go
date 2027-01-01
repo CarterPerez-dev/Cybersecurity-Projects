@@ -115,17 +115,16 @@ func runServe(ctx context.Context) error {
 	tracker.SetOnStart(journal.Record)
 	tracker.SetOnEnd(journal.Record)
 
-	bus, feed := event.NewBus(), event.NewBus()
+	bus, feed, records := event.NewBus(), event.NewBus(), event.NewBus()
 	detector := mitre.NewDetector()
-	proc := event.NewProcessor(
+	processor := event.NewProcessor(
 		config.DefaultProcessorWorkers,
-		bus,
-		feed,
-		pgStore,
-		geoLookup,
-		detector,
-		intel.NewExtractor(),
-		logger,
+		bus, feed, records,
+		geoLookup, detector, logger,
+	)
+	recorder := event.NewStorage(
+		config.DefaultStorageWorkers,
+		records, pgStore, intel.NewExtractor(), logger,
 	)
 	forwarder := event.NewForwarder(feed, redisStreamer, logger)
 
@@ -148,11 +147,13 @@ func runServe(ctx context.Context) error {
 	defer upkeep.Wait()
 	defer abandon()
 	upkeep.Go(func() { bus.ReportDrops(background, logger) })
+	upkeep.Go(func() { records.ReportDrops(background, logger) })
 	upkeep.Go(func() { keepPartitions(background, pgStore, logger) })
 	upkeep.Go(func() { geoLookup.KeepCurrent(background, geoReady) })
 
-	var storage, stream errgroup.Group
-	storage.Go(func() error { return proc.Start(background) })
+	var enrichment, storage, stream errgroup.Group
+	enrichment.Go(func() error { return processor.Start(background) })
+	storage.Go(func() error { return recorder.Start(background) })
 	storage.Go(func() error { return journal.Start(background) })
 	stream.Go(func() error { return forwarder.Start(background) })
 
@@ -163,9 +164,11 @@ func runServe(ctx context.Context) error {
 	)
 	bus.Shutdown()
 	journal.Close()
-	if storageErr := storage.Wait(); storageErr != nil {
+	lost := enrichment.Wait()
+	records.Shutdown()
+	if lost = errors.Join(lost, storage.Wait()); lost != nil {
 		err = errors.Join(err, fmt.Errorf(
-			"storing the queued events: %w", storageErr,
+			"storing the queued events: %w", lost,
 		))
 	}
 

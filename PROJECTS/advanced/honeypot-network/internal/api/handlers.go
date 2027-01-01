@@ -5,17 +5,23 @@ handlers.go
 REST endpoint handlers for the hive dashboard API
 
 Most handlers read from the persistent store, format the response
-as JSON, and return it with appropriate HTTP status codes. Health
-and sensors answer from the configuration, the list of techniques
-comes from the catalog in memory, and a replay is the .cast file of
-its session. Pagination is supported on list endpoints via limit and
-offset query parameters. The exports are downloadable files. A STIX
-bundle is streamed, and a firewall blocklist is sent as text or CSV.
+as JSON, and return it with appropriate HTTP status codes. Sensors
+answer from the configuration, the list of techniques comes from the
+catalog in memory, and a replay is the .cast file of its session.
+Pagination is supported on list endpoints via limit and offset query
+parameters. The exports are downloadable files. A STIX bundle is
+streamed, and a firewall blocklist is sent as text or CSV.
+
+While the database is away or hangs, the answer is a 503 that says
+so, and the log gets one line a minute and not one per request. The
+health endpoint names an outage too, but stays a 200, because the
+honeypots themselves are up.
 */
 
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -29,9 +35,17 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/internal/geo"
 	"github.com/CarterPerez-dev/hive/internal/intel"
+	"github.com/CarterPerez-dev/hive/internal/outage"
 	"github.com/CarterPerez-dev/hive/pkg/types"
+)
+
+const (
+	healthy        = "ok"
+	unreachable    = "unreachable"
+	databaseIsAway = "the database does not answer"
 )
 
 type apiResponse struct {
@@ -113,6 +127,13 @@ func (s *Server) writeError(
 func (s *Server) writeFailure(
 	w http.ResponseWriter, err error, msg string,
 ) {
+	if outage.Explains(err) {
+		s.outageLog.Do(func() {
+			s.logger.Error().Err(err).Msg(databaseIsAway)
+		})
+		s.writeError(w, http.StatusServiceUnavailable, databaseIsAway)
+		return
+	}
 	s.logger.Error().Err(err).Msg(msg)
 	s.writeError(w, http.StatusInternalServerError, msg)
 }
@@ -128,13 +149,24 @@ func (s *Server) writeReadError(
 }
 
 func (s *Server) handleHealth(
-	w http.ResponseWriter, _ *http.Request,
+	w http.ResponseWriter, r *http.Request,
 ) {
+	ctx, cancel := context.WithTimeout(
+		r.Context(), config.DefaultAPIHealthLimit,
+	)
+	defer cancel()
+
+	database := healthy
+	if s.store.Ping(ctx) != nil {
+		database = unreachable
+	}
+
 	s.writeJSON(w, http.StatusOK, apiResponse{
 		Data: map[string]interface{}{
-			"status":  "ok",
-			"version": types.Version,
-			"sensor":  s.cfg.Sensor.ID,
+			"status":   healthy,
+			"database": database,
+			"version":  types.Version,
+			"sensor":   s.cfg.Sensor.ID,
 		},
 	})
 }

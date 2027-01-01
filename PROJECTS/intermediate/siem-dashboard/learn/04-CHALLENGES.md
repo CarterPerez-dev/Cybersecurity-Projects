@@ -54,6 +54,7 @@ Three small additions to the Rules page: show which groups a test run found and 
 
 **Hints:**
 - The backend is finished. `test_rule()` in `backend/app/controllers/rule_ctrl.py` returns an `alerts` list with `group_value` and `matched_event_count`. `RuleCard` in `frontend/src/routes/rules/index.tsx` only shows the totals.
+- The list ends after 100 alerts (`RULE_TEST_MAX_ALERTS`), while `alerts_would_fire` counts all of them. If it's cut, say so on the page.
 - `RuleCard` always tests 24 hours. The API accepts up to 72 (`RULE_TEST_MAX_HOURS`).
 - `useUpdateRule` in `frontend/src/api/hooks/useRules.ts` already sends changes to the API. No page uses it yet. Sending `{ enabled: false }` is enough.
 - The engine reloads its rules every 30 seconds. Tell the user, or they'll think the switch is broken.
@@ -140,7 +141,7 @@ Nothing in this project deletes events, so the database grows until the disk is 
 
 1. **Let MongoDB do the deleting**
    - A TTL index removes documents on its own once a date field is older than `expireAfterSeconds`. No cron job needed.
-   - Indexes are defined in the `meta` dict of `LogEvent` in `backend/app/models/LogEvent.py`. There's already a plain index on `timestamp`, and MongoDB refuses a second one on the same field with different options. The `collMod` command converts the existing one. Change the `meta` dict too, because MongoEngine creates the indexes it finds there, and both definitions have to agree.
+   - Indexes are defined in the `meta` dict of `LogEvent` in `backend/app/models/LogEvent.py`. There's already a plain index on `timestamp`, and MongoDB refuses a second one on the same field with different options. The `collMod` command converts the existing one. Change the `meta` dict too, because MongoEngine creates the indexes it finds there, and both definitions have to agree. If they don't, the log says `index_not_created`.
 
 2. **Mark the evidence**
    - `LogEvent` has a field `matched_alert_ids` that nothing fills. Fill it when an alert is created.
@@ -153,6 +154,7 @@ Nothing in this project deletes events, so the database grows until the disk is 
    - A source sends events from last year. With an index on `timestamp`, they're gone within a minute or two. With `created_at`, they stay for the full period. Which one is right for you?
    - The rule test goes back 72 hours, and the timeline up to 30 days. What do they show if you keep less than that?
    - An event with `is_waiting` hasn't been seen by any rule yet. Should it be deleted before it was?
+   - An alert names the newest 100 of its events (`MAX_MATCHED_IDS`). Are the others evidence too?
 
 **Hints:**
 - MongoDB runs the deletion every 60 seconds, so don't expect an event to disappear on the second.
@@ -274,7 +276,7 @@ Replaying old events is easy. The difficulty is the border between events the la
 **Implementation steps:**
 
 1. **Research phase**
-   - Read `test_rule()` in `backend/app/controllers/rule_ctrl.py`. It already replays stored events into a fresh `CorrelationState`. That's most of what you need.
+   - Read `_replay()` in `backend/app/controllers/rule_ctrl.py`. It already replays stored events into a fresh `CorrelationState`. That's most of what you need.
    - Find out how to list pending messages and how to read everything after the group's `last-delivered-id`.
    - Events with `is_waiting` aren't in the stream at all. The engine publishes them after the start, so they aren't finished either.
 
@@ -336,15 +338,15 @@ seconds          │ longer than allowed?     │
 3. **Implementation phase**
    - Add the type to `RuleType` and its conditions to `CONDITION_SCHEMAS`
    - `LOGIC` needs an entry too, or `evaluate_rule()` can't handle the rule. Its check never fires, because an event that arrives is the opposite of silence.
-   - Remember when each group was last seen. `Window.touched_at` already says when its last event arrived.
+   - Remember when each group was last seen, by the engine's own clock. A `Group` can't tell you: it only knows the times its events carry, and an old time may just mean that an event was late.
    - Check for silence at a fixed interval. `CorrelationEngine._sweep()` shows how the engine does something regularly between two reads.
    - Make the rule test work: it has to look for gaps between stored events, and for one at the end
 
 4. **Testing phase**
-   - `test_quiet_groups_are_forgotten` in `backend/tests/test_correlation.py` replaces the clock of the engine. Use the same trick, so no test has to wait.
+   - `test_an_engine_that_has_run_for_a_day_still_waits_for_a_late_event` in `backend/tests/test_engine.py` replaces the clock of the engine. Use the same trick, so no test has to wait.
 
 **Gotchas:**
-- **Forgetting the wrong groups:** `forget_quiet_groups()` removes groups that have gone quiet. Those are exactly the ones you're looking for.
+- **Forgetting the wrong groups:** when there are too many events, `CorrelationState` drops the groups first that were quiet the longest. Those are exactly the ones you're looking for, so don't rely on it to know who exists.
 - **One cause, many alerts:** if the network fails, every host goes silent at once. Five hundred alerts don't help anybody.
 - **After a restart:** the engine has seen nobody yet. That doesn't mean everybody is silent. And a host that went silent while the engine was down is easy to miss (Challenge 8 helps).
 
@@ -441,7 +443,7 @@ Before you code, think through:
 
 **High level architecture:**
 
-The key of a sliding window is the rule and the group value (`WindowKey` in `backend/app/engine/correlation.py`). That's also the natural way to split the work: every pair of rule and group belongs to exactly one engine.
+Sliding windows belong to a group, and the key of a group is the rule and the value it groups by (`CorrelationState.group()` in `backend/app/engine/correlation.py`). That's also the natural way to split the work: every pair of rule and value belongs to exactly one engine.
 
 ```
                                       ┌───────────────┐    ┌──────────┐
@@ -493,6 +495,10 @@ The alternative is to move the windows into Redis, so that any engine can handle
    - Problem: while a partition moves, the old and the new engine may both work on it, and the same alert is raised twice.
    - Hint: let the old one finish and confirm before the new one starts.
 
+3. **A hash that everybody agrees on**
+   - Problem: Python's `hash()` gives the same text a different number in every process. Inside of one engine that's fine, and `CorrelationState` uses it. Between a router and several engines it isn't.
+   - Hint: `zlib.crc32()` always returns the same number.
+
 **Success criteria:**
 Your implementation should:
 - [ ] Raise exactly the same alerts with one, two, and three engines
@@ -540,12 +546,12 @@ The playbooks send events that fit this project perfectly. Real logs don't. They
 1. Read the log with `journalctl -u ssh -o json -f`. On some distributions the unit is called `sshd`. Every line is a JSON object with the text in `MESSAGE`.
 2. Turn lines like `Failed password for root from 203.0.113.42 port 48201 ssh2` into fields: `event_type`, `username`, `source_ip`, `source_port`, `auth_method`. Use `login_failure` and `login_success` as event types, and the bundled rules work right away.
 3. Send each event with its own time from `__REALTIME_TIMESTAMP`, not with the time of sending.
-4. Keep events in a queue when the SIEM can't be reached, and send them later. The engine sorts late events into the right place, as long as they still fit into the window.
+4. Keep events in a queue when the SIEM can't be reached, and send them later, the oldest first. The engine sorts late events into the right place, also when they are hours or days old.
 5. Remember the position in the journal. Every entry has a `__CURSOR`, and `--after-cursor` continues right behind it, so a restart of the script neither loses nor repeats anything.
 
 **Watch out for:**
 - **Time units:** the journal counts in microseconds. The ingest endpoint understands seconds and milliseconds and refuses microseconds with a 422.
-- **Status codes:** after a 429, slow down. If the answer has a `Retry-After` header, it says how long to wait. After a 422, don't try again, because the event itself is the problem. After a 500 or a timeout, try again later.
+- **Status codes:** after a 429, slow down. If the answer has a `Retry-After` header, it says how long to wait. After a 400, 415, or 422, don't try again, because the request itself is the problem. After a timeout or a status that begins with a 5, try again later: a 503 means that the database is away for a moment.
 - **Duplicates:** if an answer gets lost, you don't know whether the event was stored. This project counts it twice then. How could the sender and `store_event()` prevent that together?
 
 **Test it works:**
@@ -571,6 +577,7 @@ A toast helps the person who has the page open. At three in the morning, that's 
 
 **Watch out for:**
 - **Alerts that aren't in the stream:** if Redis is down, `Alert.create_from_rule()` stores the alert and nobody publishes it later. For a browser that's fine, because it asks for the list again. Your process has to look into the `alerts` collection too, or it will miss them.
+- **Texts that end early:** every text in the stream is cut after 128 characters. The full alert is in MongoDB, under the `id` from the message.
 - **A flood:** a bad rule can raise hundreds of alerts. Send a summary when there are too many.
 - **Content from outside:** `group_value` comes from a log event, and anyone who can reach the ingest endpoint can write one. Escape it before it goes into a message.
 - **Secrets:** treat a webhook address like a password. It belongs in `.env`, not in the repository.

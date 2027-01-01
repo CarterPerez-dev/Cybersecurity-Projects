@@ -3,7 +3,7 @@
 // admin.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   padding: $space-6;
@@ -61,7 +61,7 @@
 
 .tableHeader {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr 100px;
+  grid-template-columns: 2fr 1fr 1fr 100px;
   gap: $space-4;
   padding: $space-3 $space-4;
   background: $bg-surface-200;
@@ -78,6 +78,10 @@
   color: $text-lighter;
   text-transform: uppercase;
   letter-spacing: $tracking-wide;
+
+  &:last-child {
+    text-align: right;
+  }
 }
 
 .tableBody {
@@ -86,7 +90,7 @@
 
 .tableRow {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr 1fr 100px;
+  grid-template-columns: 2fr 1fr 1fr 100px;
   gap: $space-4;
   padding: $space-3 $space-4;
   border-bottom: 1px solid $border-default;
@@ -144,16 +148,6 @@
   &.user {
     background: $bg-surface-200;
     color: $text-light;
-  }
-
-  &.active {
-    background: hsl(142 76% 36% / 20%);
-    color: hsl(142, 76%, 46%);
-  }
-
-  &.inactive {
-    background: hsl(0 72% 51% / 20%);
-    color: $error-light;
   }
 }
 
@@ -359,24 +353,6 @@
   option {
     background: $bg-surface-100;
     color: $text-default;
-  }
-}
-
-.checkbox {
-  display: flex;
-  align-items: center;
-  gap: $space-2;
-  cursor: pointer;
-
-  input {
-    width: 18px;
-    height: 18px;
-    accent-color: $white;
-  }
-
-  span {
-    font-size: $font-size-sm;
-    color: $text-light;
   }
 }
 

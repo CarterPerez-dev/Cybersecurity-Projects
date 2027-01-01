@@ -14,33 +14,27 @@ Key exports:
 
 Connects to:
   models/User.py - imports UserRole for pattern generation
-  config.py - reads DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+  schemas/common.py - extends Body and Page
   routes/admin.py - passed to S()
 """
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from app.config import settings
 from app.models.User import UserRole
+from app.schemas.common import Body, Page
 
 
 VALID_ROLES = [r.value for r in UserRole]
 
 
-class AdminUpdateRoleRequest(BaseModel):
+class AdminUpdateRoleRequest(Body):
     """
     Payload for changing a user role
     """
     role: str = Field(pattern = f"^({'|'.join(VALID_ROLES)})$")
 
 
-class AdminUserListParams(BaseModel):
+class AdminUserListParams(Page):
     """
     Query parameters for paginated user listing
     """
-    page: int = Field(default = 1, ge = 1)
-    per_page: int = Field(
-        default = settings.DEFAULT_PAGE_SIZE,
-        ge = 1,
-        le = settings.MAX_PAGE_SIZE
-    )

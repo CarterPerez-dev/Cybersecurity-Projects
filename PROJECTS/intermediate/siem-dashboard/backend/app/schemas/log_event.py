@@ -14,41 +14,25 @@ Key exports:
   LogQueryParams - listing filters with pagination
   LogSearchParams - search query with pagination
   PivotParams - pivot lookup by IP, username, or hostname
-  require_plain_name - refuses field names that MongoDB reserves
 
 Connects to:
-  config.py - reads DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+  schemas/common.py - extends Body and Page
   routes/logs.py - passed to S()
-  schemas/rule.py - calls require_plain_name
 """
 
-import math
 from datetime import datetime, UTC
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from app.config import settings
+from app.schemas.common import Body, Page
 
 
 ShortText = Annotated[str, Field(max_length = 256)]
 Port = Annotated[int, Field(ge = 0, le = 65_535)]
-MAX_EVENT_DEPTH = 20
 
 
-def require_plain_name(name: str) -> str:
-    """
-    Refuse a field name that means something to MongoDB
-
-    A dict with $ref and $id comes back from the database as a reference
-    to another document, which nothing that reads events or rules expects
-    """
-    if name.startswith("$"):
-        raise ValueError(f"the name {name} starts with $, which is reserved")
-    return name
-
-
-class LogIngestRequest(BaseModel):
+class LogIngestRequest(Body):
     """
     Raw log event submitted for ingestion
     """
@@ -66,16 +50,7 @@ class LogIngestRequest(BaseModel):
     message: str | None = None
     metadata: dict[str, Any] | None = None
 
-    model_config = {"extra": "allow"}
-
-    @model_validator(mode = "before")
-    @classmethod
-    def require_storable(cls, event: Any) -> Any:
-        """
-        Refuse what we could not store, or not give back as JSON
-        """
-        _check_storable(event)
-        return event
+    model_config = ConfigDict(extra = "allow")
 
     @field_validator("timestamp")
     @classmethod
@@ -92,74 +67,40 @@ class LogIngestRequest(BaseModel):
             raise ValueError("this time does not exist in UTC") from exc
 
 
-def _check_storable(value: Any, depth: int = 0) -> None:
-    """
-    Walk through an event looking for broken text, reserved names, endless
-    nesting and numbers that have no JSON form
-
-    Python reads 1e999 as infinity and writes it back as Infinity. A
-    browser cannot parse that, and loses every other event in the list
-    """
-    if depth > MAX_EVENT_DEPTH:
-        raise ValueError(f"nested more than {MAX_EVENT_DEPTH} levels deep")
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("contains a number that is not finite")
-    if isinstance(value, str):
-        try:
-            value.encode()
-        except UnicodeEncodeError as exc:
-            raise ValueError("contains text that is not valid Unicode") from exc
-    elif isinstance(value, dict):
-        for name, item in value.items():
-            _check_storable(require_plain_name(name), depth)
-            _check_storable(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _check_storable(item, depth + 1)
-
-
-class LogQueryParams(BaseModel):
+class LogQueryParams(Page):
     """
     Filters for listing log events
     """
-    page: int = Field(default = 1, ge = 1)
-    per_page: int = Field(
-        default = settings.DEFAULT_PAGE_SIZE,
-        ge = 1,
-        le = settings.MAX_PAGE_SIZE,
-    )
     source_type: str | None = None
     severity: str | None = None
     source_ip: str | None = None
     event_type: str | None = None
 
 
-class LogSearchParams(BaseModel):
+class LogSearchParams(Page):
     """
     Parameters for substring log search
     """
     q: str = Field(min_length = 1)
-    page: int = Field(default = 1, ge = 1)
-    per_page: int = Field(
-        default = settings.DEFAULT_PAGE_SIZE,
-        ge = 1,
-        le = settings.MAX_PAGE_SIZE,
-    )
+
+    @field_validator("q")
+    @classmethod
+    def require_searchable(cls, value: str) -> str:
+        """
+        Refuse the one character that no regular expression of MongoDB can contain
+        """
+        if "\0" in value:
+            raise ValueError("contains a null character")
+        return value
 
 
-class PivotParams(BaseModel):
+class PivotParams(Page):
     """
     Query params for forensic pivot lookups
     """
     ip: str | None = None
     username: str | None = None
     hostname: str | None = None
-    page: int = Field(default = 1, ge = 1)
-    per_page: int = Field(
-        default = settings.DEFAULT_PAGE_SIZE,
-        ge = 1,
-        le = settings.MAX_PAGE_SIZE,
-    )
 
     @model_validator(mode = "after")
     def require_something_shared(self) -> PivotParams:

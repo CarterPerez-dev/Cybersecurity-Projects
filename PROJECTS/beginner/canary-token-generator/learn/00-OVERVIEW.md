@@ -74,7 +74,7 @@ Replace `your-token-id` with the last part of the trigger URL. The new event nam
 
 Check webhook.site. You should see a POST with the token ID, timestamp, source IP, user agent, and an HMAC-SHA256 signature in the `X-Canary-Signature` header. The key for that signature is `WEBHOOK_HMAC_SECRET`, which `just init` wrote to `.env.development`; [03 - Implementation](03-IMPLEMENTATION.md#webhook-sender-backendinternalnotifywebhooksendergo) shows how a receiver checks it. The alert also carries a link to the token. Open it: it is the manage page without the delete button, so it does no harm if somebody else reads your alerts.
 
-Try the other token types. The page shows the `.env` and kubeconfig artifacts as text, with a download button. The PDF and DOCX arrive as base64-encoded content the UI converts to file downloads. The `slowredirect` token asks you for a destination URL; trigger it in another tab and you land there almost at once. The blank page in between has run a fingerprinting script. Open the manage tab afterward — the event now has an `extra fingerprint` section with what the script found out about your browser.
+Try the other token types. The page shows the `.env` and kubeconfig artifacts as text, with a download button. The PDF and DOCX arrive as base64-encoded content the UI converts to file downloads. The `slowredirect` token asks you for a destination URL; trigger it in another tab and you land there almost at once. The blank page in between has run a fingerprinting script. Open the manage tab afterward — under `more details` the event now has what the script found out about your browser.
 
 ## Project Structure
 
@@ -94,10 +94,11 @@ canary-token-generator/
 │       │   ├── types.go              What GET /api/tokens/types lists: names, descriptions, enabled or not
 │       │   ├── dto.go                Create/Manage request/response shapes + validation tags
 │       │   ├── contract.go           Generator interface, Artifact, TriggerResponse, and NotifyInfo (what a sender gets)
+│       │   ├── recorder.go           Hands hits over to the event service, which knows no tokens
 │       │   ├── pixel.go              The 1x1 GIF as a complete response, also sent for unknown IDs
 │       │   └── generators/
 │       │       ├── generator.go      Short names for the types in contract.go
-│       │       ├── registry/         Map of Type → Generator
+│       │       ├── registry/         Map of Type → Generator, and why a type is disabled
 │       │       ├── webbug/           Embedded JPEG
 │       │       ├── pixel/            The bytes of the 1x1 GIF
 │       │       ├── pdf/              Byte-exact placeholder substitution against embedded template.pdf
@@ -111,13 +112,13 @@ canary-token-generator/
 │       ├── notify/                   Async worker pool (per-token queue + dispatcher), retry rules, status writer
 │       │   ├── webhook/              HMAC-signed POST with exponential backoff
 │       │   └── telegram/             Bot sendMessage client
-│       ├── middleware/               anymethod, tracing, request_id, logging, recovery, realip, fingerprint, ratelimit, turnstile, operator_bearer, headers
-│       ├── clientip/                 Address parsing and the network key used by rate limits and dedup
+│       ├── middleware/               anymethod, tracing, request_id, logging, recovery, headers, deadline, realip, fingerprint, ratelimit, turnstile, operator_bearer
+│       ├── clientip/                 Address parsing and the network key used by rate limits, dedup and the spool
 │       ├── geoip/                    City and ASN lookups, and the monthly download of the two databases
 │       ├── turnstile/                Cloudflare siteverify
 │       ├── admin/                    Stats, listing, disable and enable
-│       ├── core/                     DB pool, Redis client, migrations driver, telemetry init, errors, response envelopes
-│       ├── health/                   Liveness + readiness flags
+│       ├── core/                     DB pool, the spool that keeps hits while Postgres is away, Redis client, migrations, telemetry
+│       ├── health/                   Liveness and readiness
 │       └── server/                   chi router shell with drain delay + graceful shutdown
 ├── frontend/public/fonts/            The three fonts of the page and their licenses
 ├── frontend/src/
@@ -150,7 +151,8 @@ canary-token-generator/
 │  nginx → chi router (Go)                                        │
 │  Middleware chain:                                              │
 │    tracing → request_id → logger → recovery → SecurityHeaders → │
-│    CORS → per-network rate limits → Turnstile → handler         │
+│    deadline → CORS → per-network rate limits → Turnstile →      │
+│    handler                                                      │
 └──────────────────────────────┬──────────────────────────────────┘
                                │
                   token.Service.Create()
@@ -219,10 +221,10 @@ The flow is deliberately small. The trigger handler does almost no work synchron
 
 **The Vite dev server logs `optimizing dependencies` forever:** First-run Vite cold start. Wait. Subsequent starts are fast.
 
-**Manage page shows empty GeoIP fields for an IP that's clearly not localhost:** The hit came in before the databases did, or they could not be downloaded. The canary logs (`just logs canary`, `just dev-logs canary` for the dev stack) say which. `geoip database opened` names a file that is there and the month it is from. There are two, one for country, region and city and one for the ASN and its owner, and either works without the other. `geoip download failed` comes with the reason and with the time until the next attempt. Usually the container can't reach `download.db-ip.com`, and the backend tries again every hour. It waits for a day if the download failed after the file had begun to arrive, for example because the connection broke off (`unexpected EOF`), the file is damaged or the disk is full. When you restart it, it tries again right away. A hit that is already stored keeps its empty fields.
+**Manage page shows empty GeoIP fields for an IP that's clearly not localhost:** The hit came in before the databases did, or they could not be downloaded. The canary logs (`just logs canary`, `just dev-logs canary` for the dev stack) say which. `geoip database opened` names a file that is there and the month it is from. There are two, one for country, region and city and one for the ASN and its owner, and either works without the other. `geoip download failed` comes with the reason and with the time until the next attempt. Usually the container can't reach `download.db-ip.com`, and the backend tries again every hour. It waits for a day if the download failed after the file had begun to arrive, for example because the connection broke off (`unexpected EOF`), the file is damaged or the disk is full. When you restart it, it tries again right away. `geoip directory unusable` means that the backend can't read the volume at `/data`. A hit that is already stored keeps its empty fields.
 
 **Notification never arrives but `notify_status` says `sent`:** `sent` means that Telegram or your webhook receiver took the alert and answered with a 2xx status, so look on that side: is it the right chat, is it muted, does the receiver drop messages after it has said yes? The canary logs (`just logs canary`, `just dev-logs canary` for the dev stack) won't help here. They only have a line for an alert that failed, `notify: send failed`, with the reason.
 
-**Notification stuck at `pending`:** A receiver that hangs does not cause this: after 30 seconds the alert is marked `failed`. An event that stays `pending` is waiting for a worker behind other alerts, or the backend stopped before it could deliver it, or the result could not be stored. In the last case the canary logs say `notify: status writeback failed`.
+**Notification stuck at `pending`:** A receiver that hangs does not cause this: after 30 seconds the alert is marked `failed`. An event that stays `pending` is waiting for a worker behind other alerts, or the backend stopped before it could deliver it, or the result could not be stored. In the last case the canary logs say `notify: status writeback failed`, `lost, nothing but this line is left of it` if Postgres was away until the backend stopped, or `notify: too much was dropped` if more alerts were lost at once than could be noted.
 
 **Nothing can connect to the MySQL decoy:** It is off until you set `MYSQL_FAKE_ENABLED=true`, and until then the API refuses to mint `mysql` tokens. Once it is on, `just up` publishes it on `127.0.0.1:33606`, for this machine only. To let other machines in, set `MYSQL_BIND_ADDR=0.0.0.0` and `MYSQL_PUBLIC_HOST` to the name they use for this host, restart, and mint a new token. If the port is taken, change `MYSQL_HOST_PORT`; new connection strings follow it. Set `MYSQL_PUBLIC_PORT` only when a port forwarder in front of the host uses a different port. The dev stack uses `127.0.0.1:43306`.

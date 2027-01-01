@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -508,7 +509,13 @@ func TestCollector_APollWithoutHeadlinesIsAnError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(
-				func(w http.ResponseWriter, _ *http.Request) {
+				func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Has("revids") {
+						_, _ = fmt.Fprintf(w, `{"query":{"pages":[{
+							"revisions":[{"timestamp":%q}]}]}}`,
+							time.Now().UTC().Format(time.RFC3339))
+						return
+					}
 					w.WriteHeader(answer.status)
 					_, _ = w.Write([]byte(answer.body))
 				}))
