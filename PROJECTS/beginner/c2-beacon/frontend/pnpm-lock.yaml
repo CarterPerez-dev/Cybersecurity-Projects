@@ -15,8 +15,8 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       react-error-boundary:
-        specifier: ^5.0.0
-        version: 5.0.0(react@19.3.1)
+        specifier: ^6.1.7
+        version: 6.1.7(@types/react@19.3.4)(react@19.3.1)
       react-icons:
         specifier: ^5.7.0
         version: 5.7.0(react@19.3.1)
@@ -71,10 +71,6 @@ importers:
         version: 6.1.1(typescript@7.1.2)(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))
 
 packages:
-
-  '@babel/runtime@7.29.20':
-    resolution: {integrity: sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==}
-    engines: {node: '>=6.9.0'}
 
   '@biomejs/biome@2.6.12':
     resolution: {integrity: sha512-gOBoblH1yDwGDBlg0uk8lc+Gwynfcj38FzUljRRR+6bG8m+ehK+FjRf3NbrcwRR90v3/4lBs09/Whmfzx+viRA==}
@@ -754,10 +750,14 @@ packages:
     peerDependencies:
       react: ^19.3.1
 
-  react-error-boundary@5.0.0:
-    resolution: {integrity: sha512-tnjAxG+IkpLephNcePNA7v6F/QpWLH8He65+DmedchDwg162JZqx4NmbXj0mlAYVVEd81OW7aFhmbsScYfiAFQ==}
+  react-error-boundary@6.1.7:
+    resolution: {integrity: sha512-S/Z7kh0Sf728dN4+ZM7lUineLs8eaifIeYCqJBpRPqLfazWPLP97b+/Gi+hDiEuvvAiuxW9Blshh1BZQkLOKfA==}
     peerDependencies:
-      react: '>=16.13.1'
+      '@types/react': ^18.0.0 || ^19.0.0
+      react: ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   react-icons@5.7.0:
     resolution: {integrity: sha512-LBLy340Rzqy6+/yVhZKT3B/QpP1BZaesGqasf09HPOBzRarcDIFH0WwXlXQfE7q7ipxK4MSiC5DIBWURCny6fw==}
@@ -976,8 +976,6 @@ packages:
         optional: true
 
 snapshots:
-
-  '@babel/runtime@7.29.20': {}
 
   '@biomejs/biome@2.6.12':
     optionalDependencies:
@@ -1396,10 +1394,11 @@ snapshots:
       react: 19.3.1
       scheduler: 0.28.0
 
-  react-error-boundary@5.0.0(react@19.3.1):
+  react-error-boundary@6.1.7(@types/react@19.3.4)(react@19.3.1):
     dependencies:
-      '@babel/runtime': 7.29.20
       react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.4
 
   react-icons@5.7.0(react@19.3.1):
     dependencies:
