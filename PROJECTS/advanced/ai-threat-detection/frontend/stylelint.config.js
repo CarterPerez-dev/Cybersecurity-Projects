@@ -64,7 +64,12 @@ export default {
     'property-no-vendor-prefix': [
       true,
       {
-        ignoreProperties: ['text-size-adjust', 'appearance', 'backdrop-filter'],
+        ignoreProperties: [
+          '-webkit-text-size-adjust',
+          '-webkit-appearance',
+          '-moz-appearance',
+          '-webkit-backdrop-filter',
+        ],
       },
     ],
     'value-no-vendor-prefix': true,

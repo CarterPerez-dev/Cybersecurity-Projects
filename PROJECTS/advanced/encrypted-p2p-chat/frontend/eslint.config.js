@@ -7,7 +7,8 @@
 // Runs next to Biome and uses the types of the project, so it also finds a
 // promise that nobody waits for. It takes the strict and the stylistic rules of
 // typescript-eslint, changes some of them, and adds those for SolidJS and for
-// accessible JSX. Layout is up to Biome alone.
+// accessible JSX. Layout is up to Biome alone. The package typescript stays at
+// version 6 for these rules, and tsc comes from @typescript/native.
 //
 // Connects to:
 //   package.json - the scripts lint:eslint and lint:eslint:fix

@@ -31,12 +31,20 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom'],
-          router: ['react-router-dom'],
-          query: ['@tanstack/react-query'],
+        codeSplitting: {
+          groups: [
+            { name: 'vendor', test: /node_modules[\\/](?:react|react-dom)[\\/]/ },
+            {
+              name: 'router',
+              test: /node_modules[\\/](?:react-router|react-router-dom)[\\/]/,
+            },
+            {
+              name: 'query',
+              test: /node_modules[\\/]@tanstack[\\/]react-query[\\/]/,
+            },
+          ],
         },
       },
     },
