@@ -58,6 +58,7 @@ from netanal.exceptions import (
 )
 from netanal.export import (
     check_export_path,
+    check_output_file,
     export_to_csv,
     export_to_json,
     statistics_to_dict,
@@ -460,6 +461,7 @@ def export_cmd(
     """
     stats, packets = _analyze_pcap_to_stats(pcap_file)
 
+    check_output_file(pcap_file, output)
     if format_type == "json":
         export_to_json(stats, output, packets)
     elif format_type == "csv":
@@ -526,7 +528,7 @@ def chart(
 
     if chart_type == "all":
         out_dir = output_dir or Path()
-        generated = generate_all_charts(stats, out_dir)
+        generated = generate_all_charts(stats, out_dir, source = pcap_file)
         for path in generated:
             print_success(f"Generated {path}")
     else:
@@ -540,7 +542,7 @@ def chart(
         else:
             fig = create_bandwidth_chart(stats)
 
-        save_chart(fig, output)
+        save_chart(fig, output, source = pcap_file)
         print_success(f"Generated {output}")
 
 

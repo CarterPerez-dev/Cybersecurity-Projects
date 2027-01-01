@@ -29,6 +29,7 @@ Connects to:
 #include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/screen_interactive.hpp>
@@ -108,7 +109,11 @@ int run(int argc, char **argv) {
 
 	for (const char *option : {"csv", "json"}) {
 		if (parser.vm.contains(option)) {
-			check_export_path(parser.vm[option].as<std::string>());
+			const auto &path = parser.vm[option].as<std::string>();
+			if (isOffline && std::filesystem::exists(path) && std::filesystem::equivalent(source, path)) {
+				throw std::runtime_error("Cannot overwrite input capture with " + path);
+			}
+			check_export_path(path);
 		}
 	}
 

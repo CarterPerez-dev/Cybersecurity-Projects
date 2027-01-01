@@ -24,7 +24,7 @@ Connects to:
   main.py - calls individual chart functions and generate_all_charts() from the chart command
 """
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -37,6 +37,7 @@ from matplotlib.figure import Figure
 
 from netanal.constants import ByteUnits, ChartDefaults, ProtocolColors
 from netanal.exceptions import ExportError, describe
+from netanal.export import check_output_file
 from netanal.models import CaptureStatistics
 
 
@@ -250,11 +251,22 @@ def _writing(path: Path) -> Generator[None]:
         raise ExportError(f"Cannot write {path}: {describe(e)}") from e
 
 
-def save_chart(fig: Figure, filepath: Path, dpi: int = ChartDefaults.DPI) -> None:
+def save_chart(
+    fig: Figure,
+    filepath: Path,
+    dpi: int = ChartDefaults.DPI,
+    *,
+    source: Path | None = None,
+) -> None:
     """
     Save matplotlib figure to file
     """
     try:
+        if source is not None:
+            if not filepath.suffix.lstrip("."):
+                extension = fig.canvas.get_default_filetype()
+                filepath = Path(f"{str(filepath).rstrip('.')}.{extension}")
+            check_output_file(source, filepath)
         with _writing(filepath):
             fig.savefig(filepath, dpi = dpi, bbox_inches = "tight", facecolor = "white")
     finally:
@@ -265,38 +277,30 @@ def generate_all_charts(
     stats: CaptureStatistics,
     output_dir: Path,
     prefix: str = "capture",
+    *,
+    source: Path | None = None,
 ) -> list[Path]:
     """
     Generate all charts and save to output directory
     """
     with _writing(output_dir):
         output_dir.mkdir(parents = True, exist_ok = True)
-    generated: list[Path] = []
-
+    charts: list[tuple[str, Callable[[CaptureStatistics], Figure]]] = []
     if stats.protocol_distribution:
-        pie_path = output_dir / f"{prefix}_protocol_pie.png"
-        fig = create_protocol_pie_chart(stats)
-        save_chart(fig, pie_path)
-        generated.append(pie_path)
-
-        bar_path = output_dir / f"{prefix}_protocol_bar.png"
-        fig = create_protocol_bar_chart(stats)
-        save_chart(fig, bar_path)
-        generated.append(bar_path)
-
+        charts.append(("protocol_pie", create_protocol_pie_chart))
+        charts.append(("protocol_bar", create_protocol_bar_chart))
     if stats.endpoints:
-        talkers_path = output_dir / f"{prefix}_top_talkers.png"
-        fig = create_top_talkers_chart(stats)
-        save_chart(fig, talkers_path)
-        generated.append(talkers_path)
-
+        charts.append(("top_talkers", create_top_talkers_chart))
     if stats.bandwidth_samples:
-        bandwidth_path = output_dir / f"{prefix}_bandwidth.png"
-        fig = create_bandwidth_chart(stats)
-        save_chart(fig, bandwidth_path)
-        generated.append(bandwidth_path)
+        charts.append(("bandwidth", create_bandwidth_chart))
 
-    return generated
+    paths = [output_dir / f"{prefix}_{name}.png" for name, _ in charts]
+    if source is not None:
+        for path in paths:
+            check_output_file(source, path)
+    for path, (_, draw) in zip(paths, charts, strict = True):
+        save_chart(draw(stats), path)
+    return paths
 
 
 __all__ = [

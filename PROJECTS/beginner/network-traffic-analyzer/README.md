@@ -21,6 +21,8 @@ cd cpp
 just run -i eth0
 ```
 
+When working from a capture file, choose a different file for each export. Both analyzers refuse to replace the input capture, including through a hard link or symbolic link. This also applies to Python charts.
+
 **Python — scriptable with chart export:**
 
 ```bash

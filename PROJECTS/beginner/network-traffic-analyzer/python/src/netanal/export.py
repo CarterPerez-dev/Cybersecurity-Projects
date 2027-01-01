@@ -80,6 +80,19 @@ def _open_export(
         raise ExportError(f"Cannot write {filepath}: {describe(e)}") from e
 
 
+def check_output_file(source: Path, target: Path) -> None:
+    """
+    Refuse to replace the input capture, even through a link
+    """
+    try:
+        if target.samefile(source):
+            raise ExportError(f"Cannot overwrite input capture {source} with {target}")
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise ExportError(f"Cannot check {target}: {describe(e)}") from e
+
+
 def check_export_path(filepath: Path) -> None:
     """
     Raise ExportError if a file cannot be written, and leave everything as it was
@@ -412,6 +425,7 @@ def load_from_json(filepath: Path) -> tuple[CaptureStatistics | None, list[Packe
 
 __all__ = [
     "check_export_path",
+    "check_output_file",
     "export_endpoints_csv",
     "export_protocol_summary_csv",
     "export_to_csv",

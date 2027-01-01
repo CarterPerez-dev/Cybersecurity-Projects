@@ -778,6 +778,21 @@ struct Export : Workspace {
 
 BOOST_FIXTURE_TEST_SUITE(exports, Export);
 
+BOOST_AUTO_TEST_CASE(exports_cannot_replace_the_offline_capture) {
+	const fs::path alias = directory / "report.csv";
+	fs::create_hard_link(capture, alias);
+	const auto size = fs::file_size(capture);
+	for (const auto &target : {capture, alias}) {
+		write_pcap(capture, {HTTPS, HTTPS});
+		Session session(program(), {"--offline", capture, "--csv", target});
+		session.press("q");
+		session.finish();
+		BOOST_TEST(session.exit_code == EXIT_FAILURE);
+		BOOST_TEST(!session.shows_interface());
+		BOOST_TEST(fs::file_size(capture) == size);
+	}
+}
+
 BOOST_AUTO_TEST_CASE(wrong_path_is_reported_before_the_screen_opens) {
 	const std::string unwritable = directory / "missing" / "out.json";
 	for (const std::string option : {"--json", "--csv"}) {

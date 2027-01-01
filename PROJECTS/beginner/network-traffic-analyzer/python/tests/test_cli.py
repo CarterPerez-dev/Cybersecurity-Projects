@@ -727,6 +727,39 @@ class TestFailures:
         """
         assert "Is a directory" in fails("stats", tmp_path).stderr
 
+    @pytest.mark.parametrize("format_type", ["json", "csv"])
+    def test_export_keeps_input(self, fails, capture_file, format_type):
+        """
+        A repeated path must not replace the capture with a report
+        """
+        original = capture_file.read_bytes()
+        result = fails("export", capture_file, "-f", format_type, "-o", capture_file)
+        assert "input" in result.stderr
+        assert capture_file.read_bytes() == original
+
+    def test_chart_without_extension_keeps_input(self, fails, capture_file, tmp_path):
+        """
+        Matplotlib adds the configured extension before opening the file
+        """
+        original = capture_file.read_bytes()
+        (tmp_path / "figure.png").symlink_to(capture_file)
+        fails("chart", capture_file, "-t", "protocols", "-o", tmp_path / "figure")
+        assert capture_file.read_bytes() == original
+
+    @pytest.mark.parametrize("all_charts", [False, True])
+    def test_chart_keeps_input(self, fails, capture_file, tmp_path, all_charts):
+        """
+        A chart path can name the input through a second directory entry
+        """
+        original = capture_file.read_bytes()
+        target = tmp_path / "capture_protocol_bar.png"
+        target.hardlink_to(capture_file)
+        options = ["-d", tmp_path] if all_charts else ["-t", "protocols", "-o", target]
+        result = fails("chart", capture_file, *options)
+        assert "input" in result.stderr
+        assert capture_file.read_bytes() == original
+        assert not (tmp_path / "capture_protocol_pie.png").exists()
+
     @pytest.mark.parametrize(
         ("command",
          "target"),
