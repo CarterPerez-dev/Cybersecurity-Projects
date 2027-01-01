@@ -267,6 +267,43 @@ func TestADamagedLineIsQuarantinedNotFatal(t *testing.T) {
 	}
 }
 
+func TestIncompleteRecordsCannotEraseAnEarlierEntry(t *testing.T) {
+	for name, line := range map[string]string{
+		"null":          `null`,
+		"missing id":    `{"phase":"pending"}`,
+		"missing phase": `{"mutation_id":"m1"}`,
+		"unknown phase": `{"mutation_id":"m1","phase":"unknown"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), testFile)
+			body := `{"mutation_id":"m1","phase":"pending"}` + "\n" + line + "\n"
+			if err := os.WriteFile(path, []byte(body), fileMode); err != nil {
+				t.Fatal(err)
+			}
+
+			live, err := Outstanding(path)
+			if !errors.Is(err, ErrDamaged) ||
+				!strings.Contains(err.Error(), "line 2") {
+				t.Errorf("expected damage on line 2, got %v", err)
+			}
+			if len(live) != 1 || live[0].MutationID != "m1" ||
+				live[0].Phase != PhasePending {
+				t.Errorf("expected only the original entry, got %+v", live)
+			}
+			if err := Compact(path); !errors.Is(err, ErrDamaged) {
+				t.Errorf("compact returned %v, want ErrDamaged", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != body {
+				t.Errorf("compaction changed the damaged journal to %q", got)
+			}
+		})
+	}
+}
+
 func cutOff(t *testing.T, path, tail string) {
 	t.Helper()
 

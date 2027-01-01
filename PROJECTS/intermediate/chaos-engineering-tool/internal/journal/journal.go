@@ -9,6 +9,8 @@ is on the disk, because the fault comes right after it, and no test notices if
 that changes. A line that cannot be read is an error and never left out in
 silence, because it may be about a fault. Compact() puts a new file in place of
 the old one, so each write first checks that it has the file at the path open.
+A line needs an ID and a known phase, or it could replace an earlier entry
+and disappear during compaction.
 
 Key exports:
   Journal, Open, Append - The file, and one more line in it
@@ -261,6 +263,20 @@ func Replay(path string) ([]Record, error) {
 	return records, err
 }
 
+func decodeRecord(line []byte) (Record, error) {
+	var record Record
+	if err := json.Unmarshal(line, &record); err != nil {
+		return Record{}, err
+	}
+	if record.MutationID == "" {
+		return Record{}, errors.New("missing mutation_id")
+	}
+	if record.Phase != PhaseReverted && !record.Outstanding() {
+		return Record{}, errors.New("missing or unknown phase")
+	}
+	return record, nil
+}
+
 func replay(path string) ([]Record, [][]byte, error) {
 	//nolint:gosec // khaos's own journal, from statedir.Paths
 	body, err := os.ReadFile(path)
@@ -282,8 +298,8 @@ func replay(path string) ([]Record, [][]byte, error) {
 			continue
 		}
 
-		var record Record
-		if err := json.Unmarshal(line, &record); err != nil {
+		record, err := decodeRecord(line)
+		if err != nil {
 			damaged = append(damaged, line)
 			if damage == nil {
 				damage = fmt.Errorf(
