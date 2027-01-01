@@ -38,7 +38,7 @@ def list_alerts() -> dict[str, Any]:
     if params.severity:
         filters["severity"] = params.severity
 
-    qs = Alert.objects(**filters).order_by("-created_at")
+    qs = Alert.objects(**filters).order_by("-created_at", "-id")
     return Alert.paginate(
         queryset = qs,
         page = params.page,

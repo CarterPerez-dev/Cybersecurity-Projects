@@ -803,6 +803,42 @@ def test_the_last_page_that_can_be_asked_for_is_an_answer(client, analyst) -> No
     assert answer.get_json()["items"] == []
 
 
+@pytest.mark.parametrize("path", ["/v1/alerts", "/v1/admin/users"])
+def test_pages_do_not_repeat_or_drop_rows_with_equal_times(
+    client,
+    sign_in,
+    path
+) -> None:
+    """
+    Many rows can share a millisecond, the precision of dates in MongoDB
+    """
+    headers = sign_in("admin", UserRole.ADMIN)
+    start = datetime.now(UTC) - timedelta(minutes = 1)
+    for i in range(75):
+        created = start + timedelta(seconds = i % 3)
+        if path == "/v1/alerts":
+            store_alert(created_at = created)
+        else:
+            User(
+                username = f"person{i}",
+                email = f"person{i}@example.com",
+                password_hash = PASSWORD_HASH,
+                created_at = created,
+            ).save()
+
+    seen = []
+    page = 1
+    while True:
+        response = client.get(f"{path}?page={page}&per_page=5", headers = headers)
+        assert response.status_code == 200
+        data = response.get_json()
+        seen.extend(row["id"] for row in data["items"])
+        if page >= data["pages"]:
+            break
+        page += 1
+    assert len(set(seen)) == len(seen) == data["total"]
+
+
 def test_an_alert_says_who_took_it_and_when_it_was_closed(client, analyst) -> None:
     path = f"/v1/alerts/{store_alert().id}"
 

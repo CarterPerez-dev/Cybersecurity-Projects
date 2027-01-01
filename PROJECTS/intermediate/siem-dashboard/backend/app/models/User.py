@@ -127,7 +127,7 @@ class User(BaseDocument):
         """
         Paginated list of all users ordered by creation date
         """
-        qs = cls.objects.order_by("-created_at")  # type: ignore[attr-defined]
+        qs = cls.objects.order_by("-created_at", "-id")  # type: ignore[attr-defined]
         return cls.paginate(qs, page, per_page)
 
     @classmethod
