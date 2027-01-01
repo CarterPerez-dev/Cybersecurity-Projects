@@ -9,6 +9,7 @@
 # new command has to be added to COMMANDS.
 #
 # Tests:
+#   Every command answers --help with its own usage and exit code 0
 #   The usage text names only options that a command takes
 #   Each cre command line in a guide exists and takes the options it is given
 #   CONFIGURATION.md names every variable that cre reads, and no guide another
@@ -31,9 +32,10 @@ private COMMANDS = {
 }
 
 private def help_of(command : String) : String
-  io = IO::Memory.new
-  CRE::Cli.dispatch(command.split << "--help", io)
-  io.to_s
+  result = CliSpec.run(command.split << "--help")
+  result.output.should start_with "Usage: cre #{command}"
+  result.code.should eq 0
+  result.output
 end
 
 private def options_in(text : String) : Array(String)

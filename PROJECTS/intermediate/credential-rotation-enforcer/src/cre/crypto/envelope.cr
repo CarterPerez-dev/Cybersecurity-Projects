@@ -7,10 +7,12 @@
 # open needs the AAD that seal was given, and the same KEK under the same
 # version. Every stored secret depends on the order in pack and on the text of
 # wrap_aad. If one of them changes, a new secret still opens, but none that is
-# already in the database.
+# already in the database. The KEK is used first, so an error there is about the
+# KEK, and one behind it about the secret or its AAD.
 #
 # Key exports:
 #   Envelope - seal and open
+#   Envelope::KekError - the KEK does not open the key of a secret
 #   SealedSecret - what has to be stored to open the secret again
 #   ALGORITHM_AES_256_GCM - the number that is stored with each secret
 #
@@ -38,15 +40,16 @@ module CRE::Crypto
   end
 
   class Envelope
+    class KekError < Exception; end
+
     def initialize(@kek : Kek::Kek)
     end
 
     def seal(plaintext : Bytes, aad : Bytes) : SealedSecret
-      dek = Random.bytes(32)
+      dek = Random.bytes(Aead::KEY_SIZE)
       ct, nonce, tag = Aead.encrypt(plaintext, dek, aad)
       packed_ct = pack(nonce, tag, ct)
 
-      wrap_aad = "kek-wrap|v#{@kek.version}".to_slice
       wrapped_ct, wrap_nonce, wrap_tag = Aead.encrypt(dek, @kek.bytes, wrap_aad)
       packed_wrap = pack(wrap_nonce, wrap_tag, wrapped_ct)
 
@@ -60,14 +63,22 @@ module CRE::Crypto
 
     def open(sealed : SealedSecret, aad : Bytes) : Bytes
       raise "unsupported algorithm_id #{sealed.algorithm_id}" unless sealed.algorithm_id == ALGORITHM_AES_256_GCM
-      raise "kek version mismatch (sealed=#{sealed.kek_version}, kek=#{@kek.version})" unless sealed.kek_version == @kek.version
+      raise KekError.new("kek version mismatch (sealed=#{sealed.kek_version}, kek=#{@kek.version})") unless sealed.kek_version == @kek.version
 
-      wrap_nonce, wrap_tag, wrapped = unpack(sealed.dek_wrapped)
-      wrap_aad = "kek-wrap|v#{@kek.version}".to_slice
-      dek = Aead.decrypt(wrapped, @kek.bytes, wrap_aad, wrap_nonce, wrap_tag)
-
+      dek = unwrap(sealed.dek_wrapped)
       nonce, tag, ct = unpack(sealed.ciphertext)
       Aead.decrypt(ct, dek, aad, nonce, tag)
+    end
+
+    private def unwrap(dek_wrapped : Bytes) : Bytes
+      nonce, tag, wrapped = unpack(dek_wrapped)
+      Aead.decrypt(wrapped, @kek.bytes, wrap_aad, nonce, tag)
+    rescue Aead::AuthenticationError
+      raise KekError.new("the KEK does not open the key of this secret: it is another one than the secret was stored under as version #{@kek.version}, or somebody has changed the stored row")
+    end
+
+    private def wrap_aad : Bytes
+      "kek-wrap|v#{@kek.version}".to_slice
     end
 
     private def pack(nonce : Bytes, tag : Bytes, body : Bytes) : Bytes

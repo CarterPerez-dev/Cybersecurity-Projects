@@ -11,6 +11,7 @@
 #   A log in which nothing happens gets no second batch
 #   Sealing that fails raises one alert, and another one when it fails again
 #   The record of a seal is sealed together with the next entry
+#   What was written since the last batch is sealed when it stops
 #
 # Connects to:
 #   batch_sealer_scheduler.cr - the code under test
@@ -77,6 +78,19 @@ describe CRE::Audit::BatchSealerScheduler do
         scheduler.seal_once
         DaemonSpec.wait_until { persist.audit.count == (i + 1) * 2 }
       end
+
+      sealed_ranges(persist).should eq [{1, 1}, {2, 3}]
+    end
+  end
+
+  it "seals a last batch when it stops, so that nothing waits for the next start" do
+    with_sealing_daemon do |engine, scheduler, persist|
+      engine.audit_log.append("e", "s", nil, {"k" => "v"})
+      scheduler.start
+      DaemonSpec.wait_until { persist.audit.newest.try(&.event_type) == "audit.batch.sealed" }
+      engine.audit_log.append("e", "s", nil, {"k" => "v"})
+
+      scheduler.stop
 
       sealed_ranges(persist).should eq [{1, 1}, {2, 3}]
     end

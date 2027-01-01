@@ -5,9 +5,11 @@
 # Signs AWS requests with Signature Version 4
 #
 # sign adds Host, the date, the hash of the body, the session token if there is
-# one, and Authorization to the headers. It covers every header that is there by
-# then, so none of them may change afterwards. The path is encoded once more
-# than in the URL, which is what every AWS service but S3 expects.
+# one, and Authorization to the headers. Only S3 asks for the header with the
+# hash, the other services do not mind it. sign covers every header that is
+# there by then, so none of them may change afterwards. That is why Host has to
+# name the port where the HTTP client would. The path is encoded once more than
+# in the URL, which is what every AWS service but S3 expects.
 #
 # Key exports:
 #   SigV4 - for one service in one region, sign changes the headers in place
@@ -23,8 +25,6 @@ require "uri"
 require "http/headers"
 
 module CRE::Aws
-  class SignerError < Exception; end
-
   class SigV4
     ALGORITHM = "AWS4-HMAC-SHA256"
 
@@ -37,13 +37,11 @@ module CRE::Aws
     )
     end
 
-    record SignedRequest, headers : HTTP::Headers, body : String
-
     def sign(method : String, uri : URI, headers : HTTP::Headers, body : String, now : Time = Time.utc) : Nil
       amz_date = now.to_s("%Y%m%dT%H%M%SZ")
       date_stamp = now.to_s("%Y%m%d")
 
-      headers["Host"] = uri.host.not_nil!
+      headers["Host"] = host_header(uri)
       headers["X-Amz-Date"] = amz_date
       headers["X-Amz-Security-Token"] = @session_token.not_nil! if @session_token
       payload_hash = sha256_hex(body)
@@ -82,6 +80,11 @@ module CRE::Aws
       headers["Authorization"] = auth
     end
 
+    private def host_header(uri : URI) : String
+      host, port = uri.host.not_nil!, uri.port
+      port && port != URI.default_port(uri.scheme.to_s) ? "#{host}:#{port}" : host
+    end
+
     private def canonical_path(path : String) : String
       path.split('/', remove_empty: false).map { |seg| URI.encode_path_segment(seg) }.join('/')
     end
@@ -100,8 +103,8 @@ module CRE::Aws
         end
         params << {k, v}
       end
-      params.sort! { |a, b| a[0] <=> b[0] }
-      params.map { |k, v| "#{URI.encode_path_segment(k)}=#{URI.encode_path_segment(v)}" }.join('&')
+      encoded = params.map { |k, v| {URI.encode_path_segment(k), URI.encode_path_segment(v)} }
+      encoded.sort!.map { |k, v| "#{k}=#{v}" }.join('&')
     end
 
     private def canonical_headers_and_list(headers : HTTP::Headers) : {String, String}

@@ -8,6 +8,7 @@
 #   The bundle is signed and has the public key in it
 #   Without a signing key nothing is written unless --allow-unsigned is given
 #   It warns when no batch was ever sealed
+#   Every framework in its help can be named
 #   No database, an empty log or an unknown framework leaves no file behind
 #
 # Connects to:
@@ -41,7 +42,7 @@ describe CRE::Cli::Commands::Export do
       CliSpec.write_audit_log
       result = CliSpec.run("export", "--out=e.zip")
       result.code.should eq 78
-      result.output.should contain "CRE_SIGNING_KEY_HEX"
+      result.errors.should contain "CRE_SIGNING_KEY_HEX"
       File.exists?("#{directory}/e.zip").should be_false
 
       CliSpec.run("export", "--out=e.zip", "--allow-unsigned").code.should eq 0
@@ -78,8 +79,18 @@ describe CRE::Cli::Commands::Export do
   it "leaves no file behind for a framework it does not know" do
     CliSpec.workspace(SIGNED) do
       CliSpec.write_audit_log
-      CliSpec.run("export", "--framework=made-up", "--out=e.zip").code.should eq 1
+      CliSpec.run("export", "--framework=made-up", "--out=e.zip").code.should eq 64
       File.exists?("e.zip").should be_false
+    end
+  end
+
+  it "takes the name of every framework, in capital letters too" do
+    CliSpec.workspace(SIGNED) do
+      CliSpec.write_audit_log
+      CRE::Compliance::ControlMapping.frameworks.each do |framework|
+        CliSpec.run("export", "--framework=#{framework.upcase}", "--out=e.zip").code.should eq 0
+      end
+      CliSpec.run("export", "--help").output.should contain CRE::Compliance::ControlMapping.frameworks.join('|')
     end
   end
 end

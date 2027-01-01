@@ -9,19 +9,19 @@
 #   cli.cr - runs it
 # ===================
 
+require "../arguments"
 require "../../demo/tui_demo"
 
 module CRE::Cli::Commands
   class TuiDemo
+    DEFAULT_SECONDS = 8
+
     def execute(argv : Array(String), io : IO) : Int32
-      _help_requested = false
-      seconds = 8
-      OptionParser.parse(argv) do |parser|
-        parser.banner = "Usage: cre tui-demo [--seconds=N]"
-        parser.on("--seconds=N", "duration in seconds (default 8)") { |s| seconds = s.to_i }
-        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
+      seconds = DEFAULT_SECONDS
+      wanted = Arguments.parse(argv, io, "Usage: cre tui-demo [--seconds=N]") do |parser|
+        parser.on("--seconds=N", "duration in seconds (default #{DEFAULT_SECONDS})") { |s| seconds = Arguments.whole_number("--seconds", s, from: 0) }
       end
-      return 0 if _help_requested
+      return 0 unless wanted
 
       CRE::Demo::TuiDemo.run(io, seconds)
     end

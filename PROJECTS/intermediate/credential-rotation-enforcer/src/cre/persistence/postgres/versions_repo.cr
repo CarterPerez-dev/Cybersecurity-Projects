@@ -25,7 +25,7 @@ module CRE::Persistence::Postgres
   class VersionsRepo < CRE::Persistence::VersionsRepo
     SELECT_COLS = "id::text, credential_id::text, ciphertext, dek_wrapped, kek_version, algorithm_id, metadata::text, generated_at, revoked_at"
 
-    def initialize(@db : DB::Database)
+    def initialize(@db : DB::Database | DB::Connection)
     end
 
     def insert(v : Domain::CredentialVersion) : Nil

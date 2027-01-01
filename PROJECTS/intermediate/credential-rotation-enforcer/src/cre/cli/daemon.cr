@@ -10,15 +10,18 @@
 # without a limit, because another session can lock a table for as long as it
 # likes: 30 seconds for each step, and 15 minutes for the rotation that is
 # running, as long as the audit log answers. It returns false if the audit log
-# did not get everything.
+# did not get everything. A reader that leaves while the daemon says what it
+# does ends neither the daemon nor its stop.
 #
 # Connects to:
 #   run.cr, watch.cr - start it, wait for a signal and stop it
 #   bootstrap.cr - reads the keys, sets up database, rotators and Telegram
 #   engine.cr, rotation_worker.cr, evaluator.cr, scheduler.cr - what it runs
 #   batch_sealer_scheduler.cr - is only there with a signing key
+#   best_effort_output.cr - prints what the daemon says
 # ===================
 
+require "./best_effort_output"
 require "./bootstrap"
 require "../audit/batch_sealer"
 require "../audit/batch_sealer_scheduler"
@@ -33,27 +36,32 @@ module CRE::Cli
   class Daemon
     getter persistence : Persistence::Persistence
 
+    @io : IO
     @sealer : Audit::BatchSealerScheduler?
     @telegram_subscriber : Notifiers::TelegramSubscriber?
     @telegram_bot : Notifiers::TelegramBot?
 
-    def initialize(db_flag : String?, @interval : Time::Span, @io : IO, @stop_limit : Time::Span = Engine::Engine::DRAIN_LIMIT)
+    def initialize(db_flag : String?, @interval : Time::Span, io : IO, @stop_limit : Time::Span = Engine::Engine::DRAIN_LIMIT)
+      @io = BestEffortOutput.new(io)
       hmac_key = Bootstrap.require_hmac_key
       envelope = Bootstrap.require_envelope
       signer = Bootstrap.signer
+      seal_interval = Bootstrap.seal_interval
+      audit_failure_mode = Bootstrap.audit_failure_mode
+      Bootstrap.apply_http_timeouts
 
       @database_url = Bootstrap.database_url(db_flag)
       @persistence = Bootstrap.build_persistence(@database_url)
       @persistence.migrate!
 
-      @engine = Engine::Engine.new(@persistence, hmac_key, drain_limit: @stop_limit)
+      @engine = Engine::Engine.new(@persistence, hmac_key, audit_failure_mode, drain_limit: @stop_limit)
       bus = @engine.bus
       @log_notifier = Notifiers::LogNotifier.new(bus)
       @evaluator = Policy::Evaluator.new(bus, @persistence)
       @scheduler = Engine::Scheduler.new(bus, @interval)
       @worker = Engine::RotationWorker.new(bus, Engine::RotationOrchestrator.new(bus, @persistence, envelope), @persistence)
       Bootstrap.register_rotators(@worker, @io)
-      @sealer = Audit::BatchSealerScheduler.new(bus, Audit::BatchSealer.new(@persistence, signer), Bootstrap.seal_interval) if signer
+      @sealer = Audit::BatchSealerScheduler.new(bus, Audit::BatchSealer.new(@persistence, signer), seal_interval) if signer
       @telegram_subscriber, @telegram_bot = Bootstrap.wire_telegram(bus, @persistence, @worker, @io)
     end
 
@@ -66,7 +74,7 @@ module CRE::Cli
       @io.puts "policies: #{Bootstrap.policy_summary}"
       @io.puts "rotators: #{@worker.kinds.join(", ")}"
       @io.puts "envelope: AES-256-GCM (KEK v#{Bootstrap.kek_version})"
-      @io.puts "audit batches: #{@sealer ? "every #{Bootstrap.seal_interval.total_seconds.to_i}s" : "(disabled — set #{Bootstrap::SIGNING_KEY_VAR})"}"
+      @io.puts "audit batches: #{@sealer ? "every #{Bootstrap.seal_interval.total_seconds.to_i}s" : "(disabled, set #{Bootstrap::SIGNING_KEY_VAR})"}"
       @io.puts "telegram: #{@telegram_bot ? "enabled" : "(disabled)"}"
     end
 
@@ -82,7 +90,7 @@ module CRE::Cli
     end
 
     def stop : Bool
-      @io.puts "\nshutting down after the rotation that is running, if any; a second signal quits at once" rescue nil
+      @io.puts "\nshutting down after the rotation that is running, if any; a second signal quits at once"
       @scheduler.stop
       @telegram_bot.try(&.stop)
       evaluated = in_background { @evaluator.stop }

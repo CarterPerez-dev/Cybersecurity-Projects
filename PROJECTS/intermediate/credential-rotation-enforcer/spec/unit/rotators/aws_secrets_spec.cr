@@ -8,14 +8,17 @@
 #   The four steps move AWSCURRENT to a new value and keep the old one
 #   In a JSON secret only the field named by json_key changes
 #   A JSON secret that does not fit json_key is refused, and nothing is stored
+#   So is a value_length below 16
 #   A value that somebody stored during the rotation is not overwritten
-#   A rollback takes the AWSPENDING label away again
+#   A rollback takes the AWSPENDING label away again, or fails
+#   A commit succeeds even if that label stays
 #
 # Connects to:
 #   aws_secrets.cr - the code under test
 #   fake_secrets_manager.cr - answers in the place of AWS
 # ===================
 
+require "log/spec"
 require "../../spec_helper"
 require "webmock"
 require "../../support/fake_secrets_manager"
@@ -23,17 +26,8 @@ require "../../../src/cre/rotators/aws_secrets"
 
 WebMock.allow_net_connect = false
 
-private def aws_credential(tags = {} of String => String)
-  CRE::Domain::Credential.new(
-    id: UUID.random,
-    external_id: "arn:aws:secretsmanager:us-east-1:123456789012:secret:my-token-prod",
-    kind: CRE::Domain::CredentialKind::AwsSecretsmgr,
-    name: "my-token-prod",
-    tags: {
-      "secret_arn"   => "arn:aws:secretsmanager:us-east-1:123456789012:secret:my-token-prod",
-      "value_length" => "16",
-    }.merge(tags),
-  )
+private def aws_credential(tags = {} of String => String) : CRE::Domain::Credential
+  FakeSecretsManager.credential({"value_length" => "16"}.merge(tags))
 end
 
 private def fresh_client : CRE::Aws::SecretsManagerClient
@@ -62,7 +56,7 @@ describe CRE::Rotators::AwsSecretsRotator do
     rotator.verify(cred, new_secret).should be_true
     rotator.commit(cred, new_secret)
 
-    secret.value_at("AWSCURRENT").should eq String.new(new_secret.ciphertext)
+    secret.value_at("AWSCURRENT").should eq String.new(new_secret.plaintext)
     secret.value_at("AWSPREVIOUS").should eq "old-value"
     secret.value_at("AWSPENDING").should be_nil
   end
@@ -117,7 +111,7 @@ describe CRE::Rotators::AwsSecretsRotator do
 
     rotator = CRE::Rotators::AwsSecretsRotator.new(fresh_client)
     s = CRE::Domain::NewSecret.new(
-      ciphertext: "expected".to_slice,
+      plaintext: "expected".to_slice,
       metadata: {"version_id" => "v", "secret_arn" => cred.tag("secret_arn").not_nil!},
     )
     rotator.verify(cred, s).should be_false
@@ -133,6 +127,50 @@ describe CRE::Rotators::AwsSecretsRotator do
     rotator.rollback_apply(cred, new_secret)
 
     secret.stages.should eq({"AWSCURRENT" => "version-1"})
+  end
+
+  describe "when AWS does not take the label AWSPENDING off the new version" do
+    it "fails the rollback, because the new version can still be found" do
+      secret = FakeSecretsManager.new("old-value")
+      rotator = CRE::Rotators::AwsSecretsRotator.new(fresh_client)
+      new_secret = rotator.generate(aws_credential)
+      secret.protected_stages << "AWSPENDING"
+
+      expect_raises(CRE::Aws::AwsApiError, "AccessDeniedException") { rotator.rollback_apply(aws_credential, new_secret) }
+    end
+
+    it "warns after a commit that has worked" do
+      secret = FakeSecretsManager.new("old-value")
+      rotator = CRE::Rotators::AwsSecretsRotator.new(fresh_client)
+      new_secret = rotator.generate(aws_credential)
+      secret.protected_stages << "AWSPENDING"
+
+      logged = Log.capture("cre.aws_secrets") { rotator.commit(aws_credential, new_secret) }
+
+      logged.check(:warn, /version-2 .* still has the label AWSPENDING/)
+      secret.stages["AWSCURRENT"].should eq "version-2"
+    end
+  end
+
+  {"0", "15", "-32", "long", ""}.each do |length|
+    it "stores no value of #{length.inspect} random bytes" do
+      secret = FakeSecretsManager.new("old-value")
+
+      expect_raises(CRE::Rotators::RotatorError, "'value_length' tag has to be a whole number from 16 on") do
+        CRE::Rotators::AwsSecretsRotator.new(fresh_client).generate(aws_credential({"value_length" => length}))
+      end
+
+      secret.values.size.should eq 1
+    end
+  end
+
+  it "passes on what AWS says when it cannot read the new value" do
+    WebMock.stub(:post, FakeSecretsManager::ENDPOINT).to_return(status: 400, body: %({"__type":"AccessDeniedException"}))
+    s = CRE::Domain::NewSecret.new("new".to_slice, {"version_id" => "v", "secret_arn" => "arn"})
+
+    expect_raises(CRE::Aws::AwsApiError, "AccessDeniedException") do
+      CRE::Rotators::AwsSecretsRotator.new(fresh_client).verify(aws_credential, s)
+    end
   end
 
   it "can_rotate? returns false without secret_arn tag" do

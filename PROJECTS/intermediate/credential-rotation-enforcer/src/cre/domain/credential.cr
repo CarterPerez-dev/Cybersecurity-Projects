@@ -6,9 +6,11 @@
 #
 # It has no secret in it, only the ids of the stored versions. The policies
 # count its age from rotation_anchor, which is the last rotation, or created_at
-# before the first one. A kind must keep its name: the database stores it as
-# text, and every stored secret is bound to it. Under another name, neither the
-# row nor its secrets could be read any more.
+# before the first one. pending_version_id names a stored secret that may be in
+# use instead of the current one, because its rotation is running or was cut
+# off. A kind must keep its name: the database stores it as text, and every
+# stored secret is bound to it. Under another name, neither the row nor its
+# secrets could be read any more.
 #
 # Key exports:
 #   Credential - one row, and tag to look up a tag by string or symbol
@@ -30,34 +32,18 @@ module CRE::Domain
     EnvFile
   end
 
-  struct Credential
-    getter id : UUID
-    getter external_id : String
-    getter kind : CredentialKind
-    getter name : String
-    getter tags : Hash(String, String)
-    getter current_version_id : UUID?
-    getter pending_version_id : UUID?
-    getter previous_version_id : UUID?
-    getter created_at : Time
-    getter updated_at : Time
-    getter last_rotated_at : Time?
-
-    def initialize(
-      @id : UUID,
-      @external_id : String,
-      @kind : CredentialKind,
-      @name : String,
-      @tags : Hash(String, String),
-      @current_version_id : UUID? = nil,
-      @pending_version_id : UUID? = nil,
-      @previous_version_id : UUID? = nil,
-      @created_at : Time = Time.utc,
-      @updated_at : Time = Time.utc,
-      @last_rotated_at : Time? = nil,
-    )
-    end
-
+  record Credential,
+    id : UUID,
+    external_id : String,
+    kind : CredentialKind,
+    name : String,
+    tags : Hash(String, String),
+    current_version_id : UUID? = nil,
+    pending_version_id : UUID? = nil,
+    previous_version_id : UUID? = nil,
+    created_at : Time = Time.utc,
+    updated_at : Time = Time.utc,
+    last_rotated_at : Time? = nil do
     def tag(key : String | Symbol) : String?
       @tags[key.to_s]?
     end

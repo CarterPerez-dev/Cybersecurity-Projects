@@ -24,7 +24,7 @@ module CRE::Persistence::Sqlite
   class CredentialsRepo < CRE::Persistence::CredentialsRepo
     SELECT_COLS = "id, external_id, kind, name, tags, current_version_id, pending_version_id, previous_version_id, created_at, updated_at, last_rotated_at"
 
-    def initialize(@db : DB::Database)
+    def initialize(@db : DB::Database | DB::Connection)
     end
 
     def insert(c : Domain::Credential) : Nil
@@ -55,12 +55,6 @@ module CRE::Persistence::Sqlite
 
     def find(id : UUID) : Domain::Credential?
       @db.query_one?("SELECT #{SELECT_COLS} FROM credentials WHERE id = ?", id.to_s) do |rs|
-        read_credential(UUID.new(rs.read(String)), rs)
-      end
-    end
-
-    def find_by_external(kind : Domain::CredentialKind, external_id : String) : Domain::Credential?
-      @db.query_one?("SELECT #{SELECT_COLS} FROM credentials WHERE kind = ? AND external_id = ?", kind.to_s, external_id) do |rs|
         read_credential(UUID.new(rs.read(String)), rs)
       end
     end

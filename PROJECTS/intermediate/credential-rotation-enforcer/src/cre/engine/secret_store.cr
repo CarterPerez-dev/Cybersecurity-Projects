@@ -12,7 +12,7 @@
 # make an older version the current one.
 #
 # Key exports:
-#   SecretStore - store gives the id of the new version, open gives the secret
+#   SecretStore - store under an id of the caller, open gives the secret
 #
 # Connects to:
 #   envelope.cr - encrypts and decrypts under the KEK
@@ -25,17 +25,16 @@ require "../crypto/envelope"
 require "../domain/credential"
 require "../domain/credential_version"
 require "../domain/new_secret"
-require "../persistence/persistence"
+require "../persistence/repos"
 
 module CRE::Engine
   class SecretStore
-    def initialize(@persistence : Persistence::Persistence, @envelope : Crypto::Envelope)
+    def initialize(@versions : Persistence::VersionsRepo, @envelope : Crypto::Envelope)
     end
 
-    def store(c : Domain::Credential, secret : Domain::NewSecret) : UUID
-      id = UUID.random
-      sealed = @envelope.seal(secret.ciphertext, aad(c, id))
-      @persistence.versions.insert(Domain::CredentialVersion.new(
+    def store(c : Domain::Credential, secret : Domain::NewSecret, id : UUID) : Nil
+      sealed = @envelope.seal(secret.plaintext, aad(c, id))
+      @versions.insert(Domain::CredentialVersion.new(
         id: id,
         credential_id: c.id,
         ciphertext: sealed.ciphertext,
@@ -45,7 +44,6 @@ module CRE::Engine
         metadata: secret.metadata,
         generated_at: secret.generated_at,
       ))
-      id
     end
 
     def open(c : Domain::Credential, version : Domain::CredentialVersion) : Bytes

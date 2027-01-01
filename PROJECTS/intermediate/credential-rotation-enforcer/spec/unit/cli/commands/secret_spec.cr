@@ -8,7 +8,8 @@
 #   The current login is printed, or the one that --version names
 #   The read is recorded, and nothing is printed when that fails
 #   A swapped ciphertext and a version of another credential do not open
-#   Log lines go to stderr, because stdout carries the secret
+#   A warning names the version of a rotation that has not completed
+#   Log lines and errors go to stderr, because stdout carries the secret
 #   Both keys are needed
 #
 # Connects to:
@@ -113,7 +114,38 @@ describe CRE::Cli::Commands::Secret do
 
       result = CliSpec.run("secret", "show", other.id, "--version=#{version}")
       result.code.should eq 1
-      result.output.should contain "has no version #{version}"
+      result.errors.should contain "has no version #{version}"
+      result.output.should be_empty
+    end
+  end
+
+  it "warns on stderr when a rotation has stored another version and has not completed" do
+    after_two_rotations do |id|
+      CliSpec.run("secret", "show", id).errors.should be_empty
+      previous, current = versions_of(id)
+      CliSpec.with_database(&.db.exec("UPDATE credentials SET pending_version_id = ?", previous.to_s))
+
+      result = CliSpec.run("secret", "show", id)
+
+      result.code.should eq 0
+      JSON.parse(result.output)["username"].should eq "v-app-2"
+      result.errors.should contain "version #{previous} and has not completed"
+      result.errors.should contain "instead of the current version #{current}"
+      CliSpec.run("secret", "show", id, "--version=#{current}").errors.should be_empty
+    end
+  end
+
+  it "names the version of the very first rotation when that one has not completed" do
+    after_two_rotations do |id|
+      _, stored = versions_of(id)
+      CliSpec.with_database(&.db.exec("UPDATE credentials SET current_version_id = NULL, pending_version_id = ?", stored.to_s))
+
+      result = CliSpec.run("secret", "show", id)
+
+      result.code.should eq 1
+      result.output.should be_empty
+      result.errors.should contain "--version=#{stored}"
+      JSON.parse(CliSpec.run("secret", "show", id, "--version=#{stored}").output)["username"].should eq "v-app-2"
     end
   end
 
@@ -140,7 +172,7 @@ describe CRE::Cli::Commands::Secret do
         ENV.delete(variable)
         result = CliSpec.run("secret", "show", id)
         result.code.should eq 78
-        result.output.should contain variable
+        result.errors.should contain variable
       end
     end
   end

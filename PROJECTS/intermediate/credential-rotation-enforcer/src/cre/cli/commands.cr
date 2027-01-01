@@ -4,8 +4,8 @@
 #
 # Loads every subcommand for cli.cr
 #
-# None of them requires option_parser or output.cr, although they use both:
-# cli.cr loads these two as well.
+# None of them requires output.cr, although check.cr and policy.cr use it:
+# cli.cr loads that one as well.
 # ===================
 
 require "./commands/run"

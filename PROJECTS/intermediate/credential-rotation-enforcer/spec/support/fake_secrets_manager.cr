@@ -11,11 +11,13 @@
 #
 # Key exports:
 #   FakeSecretsManager - values by version, stages by label
+#   protected_stages - labels that the caller is not allowed to move
 #   put - stores a value from outside, as a person could during a rotation
+#   FakeSecretsManager.credential - a credential for the secret
 #
 # Connects to:
 #   secrets_client.cr - sends the requests that WebMock answers here
-#   aws_secrets_spec.cr - rotates against it
+#   aws_secrets_spec.cr, rotation_orchestrator_spec.cr - rotate against it
 # ===================
 
 require "json"
@@ -23,9 +25,11 @@ require "webmock"
 
 class FakeSecretsManager
   ENDPOINT = "https://secretsmanager.us-east-1.amazonaws.com/"
+  ARN      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:my-token-prod"
 
   getter values : Hash(String, String)
   getter stages = {"AWSCURRENT" => "version-1"}
+  getter protected_stages = [] of String
 
   def initialize(current : String)
     @values = {"version-1" => current}
@@ -38,6 +42,13 @@ class FakeSecretsManager
       else                                                raise "unexpected call #{request.headers["X-Amz-Target"]}"
       end
     end
+  end
+
+  def self.credential(tags = {} of String => String) : CRE::Domain::Credential
+    CRE::Domain::Credential.new(
+      id: UUID.random, external_id: ARN, kind: :aws_secretsmgr, name: "my-token-prod",
+      tags: {"secret_arn" => ARN}.merge(tags),
+    )
   end
 
   def value_at(stage : String) : String?
@@ -58,6 +69,7 @@ class FakeSecretsManager
 
   private def move(body : JSON::Any) : HTTP::Client::Response
     stage = body["VersionStage"].as_s
+    return respond(400, {__type: "AccessDeniedException"}) if @protected_stages.includes?(stage)
     from, to = body["RemoveFromVersionId"]?.try(&.as_s), body["MoveToVersionId"]?.try(&.as_s)
     holder = @stages[stage]?
     return respond(400, {__type: "InvalidParameterException"}) if holder && holder != to && holder != from

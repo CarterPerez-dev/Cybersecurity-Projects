@@ -5,6 +5,8 @@
 # Tests for the Postgres adapter, with rotations and the audit log on it
 #
 # These tests share the database in DATABASE_URL and empty it before each one.
+# A session that keeps a row locked is ended by the server after PATIENCE, so a
+# test that waits for it without a limit fails instead of hanging.
 #
 # Tests:
 #   Only a database whose name ends in _test counts as one for tests
@@ -12,27 +14,56 @@
 #   Rows that cannot be read are listed apart from the others
 #   The audit tables refuse changes, and lists of entries begin with the newest
 #   A credential has one open rotation, however many processes ask for one
+#   A rotation that has ended stays as it is, and is listed until it is recorded
+#   while_in_flight does all of its block or nothing, for an open rotation only
+#   Nobody else can end the rotation or edit its credential while it runs
+#   If somebody has ended it while the block was waiting, the block does not run
+#   Whoever wakes up after another process has taken over changes nothing
+#   A rotation that was cut off is closed while somebody edits its credential
+#   One whose row is locked is named and left for later, the others are closed
+#   A running one ends in order when somebody keeps it or its credential locked
+#   None begins while somebody is deleting its credential and does not commit
+#   One that has ended is only listed and marked while nobody has it locked
+#   The row of a rotation keeps the channels that may report it
+#   A lost connection is replaced, in the middle of a rotation as well
 #   The log survives two writers, a locked table and a lost connection
 #
 # Connects to:
 #   postgres_persistence.cr - the adapter under test
+#   daemon.cr (support) - wait_until waits for a session that is blocked
+#   fake_vault.cr - issues logins, and waits while another process takes over
 #   postgres.cr, seed_examples.cr (support) - the test database, the seeds
 # ===================
 
 require "file_utils"
+require "log/spec"
 require "../../spec_helper"
+require "../../support/daemon"
+require "../../support/fake_vault"
 require "../../support/postgres"
 require "../../support/seed_examples"
 require "../../../src/cre/audit/audit_log"
 require "../../../src/cre/audit/batch_sealer"
+require "../../../src/cre/crypto/envelope"
+require "../../../src/cre/crypto/kek"
 require "../../../src/cre/engine/rotation_orchestrator"
+require "../../../src/cre/engine/secret_store"
 require "../../../src/cre/engine/subscribers/audit_subscriber"
 require "../../../src/cre/rotators/env_file"
+require "../../../src/cre/rotators/vault_dynamic"
+
+WebMock.allow_net_connect = false
 
 private SEED = Bytes.new(32) { |i| (i + 1).to_u8 }
 
-private def fresh_persistence : CRE::Persistence::Postgres::PostgresPersistence
-  persist = CRE::Persistence::Postgres::PostgresPersistence.new(PostgresSpec.database_url)
+private LOCK_ROTATION     = "SELECT 1 FROM rotations WHERE id = $1::uuid FOR UPDATE"
+private EDIT_CREDENTIAL   = "UPDATE credentials SET name = 'edited' WHERE id = $1::uuid"
+private DELETE_CREDENTIAL = "DELETE FROM credentials WHERE id = $1::uuid"
+private ALMOST_NO_TIME    = 50.milliseconds
+private SOMEBODY_ELSE     = "another session has locked the row"
+
+private def fresh_persistence(lock_patience : Time::Span = DaemonSpec::PATIENCE) : CRE::Persistence::Postgres::PostgresPersistence
+  persist = CRE::Persistence::Postgres::PostgresPersistence.new(PostgresSpec.database_url, lock_patience)
   persist.migrate!
   persist.db.exec("TRUNCATE credentials, credential_versions, rotations CASCADE")
   {"audit_events", "audit_batches"}.each do |table|
@@ -53,12 +84,49 @@ private def env_credential(persist, path : String) : CRE::Domain::Credential
   credential
 end
 
-private def rotate(persist, credential : CRE::Domain::Credential) : CRE::Persistence::RotationState
+private def rotate(persist, credential : CRE::Domain::Credential, rotator : CRE::Rotators::Rotator = CRE::Rotators::EnvFileRotator.new, envelope : CRE::Crypto::Envelope? = nil) : CRE::Persistence::RotationState
   bus = CRE::Engine::EventBus.new
   bus.run
-  CRE::Engine::RotationOrchestrator.new(bus, persist).run(credential, CRE::Rotators::EnvFileRotator.new)
+  CRE::Engine::RotationOrchestrator.new(bus, persist, envelope).run(credential, rotator)
 ensure
   bus.try(&.stop)
+end
+
+private def rotate_login(persist, credential : CRE::Domain::Credential) : CRE::Persistence::RotationState
+  rotate(persist, credential, CRE::Rotators::VaultDynamicRotator.new(CRE::Vault::Client.new(addr: FakeVault::ADDRESS, token: "t")), envelope)
+end
+
+private def close_abandoned_rotations(persist) : Nil
+  bus = CRE::Engine::EventBus.new
+  bus.run
+  CRE::Engine::RotationOrchestrator.new(bus, persist).close_abandoned_rotations
+ensure
+  bus.try(&.stop)
+end
+
+private def begin_with(other : DB::Connection, sql : String, id : UUID) : Nil
+  other.exec("BEGIN")
+  other.exec("SET LOCAL idle_in_transaction_session_timeout = #{DaemonSpec::PATIENCE.total_milliseconds.to_i}")
+  other.exec(sql, id.to_s)
+end
+
+private def while_another_session_runs(sql : String, id : UUID, & : ->) : Nil
+  DB.connect(PostgresSpec.database_url) do |other|
+    begin_with(other, sql, id)
+    yield
+    other.exec("COMMIT")
+  end
+end
+
+private def drop_connections : Nil
+  DB.connect(PostgresSpec.database_url, &.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"))
+end
+
+private def envelope : CRE::Crypto::Envelope
+  ENV["TEST_KEK_PG"] = "0" * 64
+  CRE::Crypto::Envelope.new(CRE::Crypto::Kek::EnvKek.new("TEST_KEK_PG", version: 1))
+ensure
+  ENV.delete("TEST_KEK_PG")
 end
 
 private def rotation(credential : CRE::Domain::Credential, state : CRE::Persistence::RotationState, started_at : Time = Time.utc) : CRE::Persistence::RotationRecord
@@ -128,6 +196,163 @@ describe CRE::Persistence::Postgres::PostgresPersistence do
     persist.credentials.unreadable.map(&.id).should eq unreadable
   ensure
     persist.try(&.close)
+  end
+
+  describe "while_in_flight" do
+    it "keeps everything that its block has done, or nothing of it" do
+      persist = fresh_persistence
+      before = env_credential(persist, "/nonexistent/.env")
+      open = rotation(before, :generating)
+      persist.rotations.insert(open)
+      change = ->(repos : CRE::Persistence::Repos) do
+        repos.rotations.update_state(open.id, :committing)
+        repos.credentials.update(before.copy_with(name: "after"))
+      end
+      found = -> { {persist.rotations.in_flight.first.state.to_s, persist.credentials.all.first.name} }
+
+      expect_raises(Exception, "no room") do
+        persist.while_in_flight(open.id) do |repos|
+          change.call(repos)
+          raise "no room"
+        end
+      end
+      found.call.should eq({"Generating", "K"})
+
+      persist.while_in_flight(open.id) { |repos| change.call(repos) }.should be_true
+      found.call.should eq({"Committing", "after"})
+    ensure
+      persist.try(&.close)
+    end
+
+    it "does not run its block for a rotation that has ended, or that there is not" do
+      persist = fresh_persistence
+      ended = rotation(env_credential(persist, "/nonexistent/.env"), :inconsistent)
+      persist.rotations.insert(ended)
+
+      {ended.id, UUID.random}.each do |id|
+        persist.while_in_flight(id) { |_repos| fail("nothing may happen for it any more") }.should be_false
+      end
+    ensure
+      persist.try(&.close)
+    end
+
+    it "does not run its block when the rotation ends while it is waiting for its turn" do
+      persist = fresh_persistence
+      open = rotation(env_credential(persist, "/nonexistent/.env"), :generating)
+      persist.rotations.insert(open)
+      runs = 0
+      held = Channel(Bool).new
+      DB.connect(PostgresSpec.database_url) do |other|
+        other.exec("BEGIN")
+        other.exec("UPDATE rotations SET state = 'Inconsistent' WHERE id = $1::uuid", open.id.to_s)
+        spawn { held.send(persist.while_in_flight(open.id) { |_repos| runs += 1 }) }
+        DaemonSpec.wait_until { persist.db.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'", as: Int64) == 1 }
+        other.exec("COMMIT")
+      end
+
+      held.receive.should be_false
+      runs.should eq 0
+    ensure
+      persist.try(&.close)
+    end
+
+    it "lets nobody end the rotation while its block runs, nor edit the credential that it is about to change" do
+      persist = fresh_persistence
+      credential = env_credential(persist, "/nonexistent/.env")
+      open = rotation(credential, :generating)
+      persist.rotations.insert(open)
+      DB.connect(PostgresSpec.database_url) do |other|
+        other.exec("SET lock_timeout = '50ms'")
+        edits = {
+          {"UPDATE rotations SET state = 'Inconsistent' WHERE id = $1::uuid", open.id.to_s},
+          {EDIT_CREDENTIAL, credential.id.to_s},
+        }
+
+        persist.while_in_flight(open.id) do |repos|
+          repos.credentials.find_to_change(credential.id).try(&.name).should eq "K"
+          edits.each { |sql, id| expect_raises(PQ::PQError, "lock timeout") { other.exec(sql, id) } }
+        end.should be_true
+
+        edits.each { |sql, id| other.exec(sql, id).rows_affected.should eq 1 }
+      end
+    ensure
+      persist.try(&.close)
+    end
+
+    it "gives up when another session keeps the rotation or its credential locked" do
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      credential = env_credential(persist, "/nonexistent/.env")
+      open = rotation(credential, :generating)
+      persist.rotations.insert(open)
+
+      while_another_session_runs(LOCK_ROTATION, open.id) do
+        expect_raises(DB::Error, SOMEBODY_ELSE) { persist.while_in_flight(open.id) { |_repos| fail("nobody may touch it now") } }
+      end
+      while_another_session_runs(EDIT_CREDENTIAL, credential.id) do
+        expect_raises(DB::Error, SOMEBODY_ELSE) { persist.while_in_flight(open.id, &.credentials.find_to_change(credential.id)) }
+        persist.while_in_flight(open.id) { |repos| repos.credentials.find(credential.id).try(&.name).should eq "K" }.should be_true
+      end
+    ensure
+      persist.try(&.close)
+    end
+
+    it "passes over a rotation that another session has locked when it is not to wait" do
+      persist = fresh_persistence
+      open = rotation(env_credential(persist, "/nonexistent/.env"), :generating)
+      persist.rotations.insert(open)
+      runs = 0
+
+      while_another_session_runs(LOCK_ROTATION, open.id) do
+        persist.while_in_flight(open.id, wait: false) { |_repos| runs += 1 }.should be_false
+      end
+      persist.while_in_flight(open.id, wait: false) { |_repos| runs += 1 }.should be_true
+
+      runs.should eq 1
+    ensure
+      persist.try(&.close)
+    end
+
+    it "runs its block after the server has dropped the connection" do
+      persist = fresh_persistence
+      open = rotation(env_credential(persist, "/nonexistent/.env"), :generating)
+      persist.rotations.insert(open)
+      drop_connections
+      runs = 0
+
+      persist.while_in_flight(open.id) { |_repos| runs += 1 }.should be_true
+
+      runs.should eq 1
+    ensure
+      persist.try(&.close)
+    end
+
+    it "keeps a rotation from changing anything after another process has taken over" do
+      WebMock.reset
+      persist = fresh_persistence
+      login = File.tempfile("cre_pg_login_", &.<<("old login"))
+      vault = FakeVault.new
+      credential = FakeVault.credential({"current_lease_id" => "in-use", "deliver_to" => login.path})
+      persist.credentials.insert(credential)
+      vault.on_revoke = ->(_lease_id : String) do
+        vault.on_revoke = ->(_lease : String) { }
+        persist.db.exec("UPDATE rotations SET started_at = now() - interval '1 hour'")
+        rotate_login(persist, credential).completed?.should be_true
+        nil
+      end
+
+      rotate_login(persist, credential).inconsistent?.should be_true
+
+      now = persist.credentials.find(credential.id).not_nil!
+      now.tag("current_lease_id").should eq vault.lease(2)
+      now.pending_version_id.should be_nil
+      (["in-use"] + vault.issued - vault.revoked).should eq [vault.lease(2)]
+      current = persist.versions.find(now.current_version_id.not_nil!).not_nil!
+      String.new(CRE::Engine::SecretStore.new(persist.versions, envelope).open(credential, current)).should eq File.read(login.path)
+      persist.db.query_all("SELECT state FROM rotations ORDER BY started_at", as: String).should eq ["Inconsistent", "Completed"]
+    ensure
+      persist.try(&.close)
+      login.try(&.delete)
+    end
   end
 
   it "stores and retrieves binary credential versions" do
@@ -259,6 +484,143 @@ describe CRE::Persistence::Postgres::PostgresPersistence do
       env_file.try(&.delete)
     end
 
+    it "closes one that was cut off without waiting for somebody who is editing its credential" do
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      credential = env_credential(persist, "/nonexistent/.env")
+      persist.rotations.insert(rotation(credential, :verifying, Time.utc - 1.hour))
+
+      while_another_session_runs(EDIT_CREDENTIAL, credential.id) do
+        close_abandoned_rotations(persist)
+        persist.rotations.in_flight.should be_empty
+      end
+    ensure
+      persist.try(&.close)
+    end
+
+    it "says which one it cannot close because another session has it locked, and closes the others" do
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      locked, other = {"/nonexistent/a", "/nonexistent/b"}.map do |path|
+        rotation(env_credential(persist, path), :verifying, Time.utc - 1.hour).tap { |record| persist.rotations.insert(record) }
+      end
+
+      while_another_session_runs(LOCK_ROTATION, locked.id) do
+        Log.capture("cre.rotator") { close_abandoned_rotations(persist) }.check(:warn, /#{locked.id} of credential #{locked.credential_id}.*another session has locked its row/)
+        persist.rotations.in_flight.map(&.id).should eq [locked.id]
+        persist.rotations.unrecorded.map(&.id).should eq [other.id]
+      end
+
+      close_abandoned_rotations(persist)
+      persist.rotations.in_flight.should be_empty
+    ensure
+      persist.try(&.close)
+    end
+
+    it "ends one in order when somebody keeps its credential locked, and withdraws the new login" do
+      WebMock.reset
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      vault = FakeVault.new
+      credential = FakeVault.credential({"current_lease_id" => "in-use"})
+      persist.credentials.insert(credential)
+
+      while_another_session_runs(EDIT_CREDENTIAL, credential.id) do
+        rotate_login(persist, credential).failed?.should be_true
+
+        vault.revoked.should eq [vault.lease(1)]
+        state, reason = persist.db.query_one("SELECT state, failure_reason FROM rotations", as: {String, String})
+        state.should eq "Failed"
+        reason.should contain SOMEBODY_ELSE
+      end
+
+      rotate_login(persist, credential).completed?.should be_true
+      persist.credentials.find(credential.id).not_nil!.name.should eq "edited"
+    ensure
+      persist.try(&.close)
+    end
+
+    it "starts none while somebody is deleting its credential and does not commit" do
+      WebMock.reset
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      vault = FakeVault.new
+      credential = FakeVault.credential({"current_lease_id" => "in-use"})
+      persist.credentials.insert(credential)
+
+      while_another_session_runs(DELETE_CREDENTIAL, credential.id) do
+        expect_raises(DB::Error, SOMEBODY_ELSE) { rotate_login(persist, credential) }
+
+        persist.rotations.in_flight.should be_empty
+        vault.issued.should be_empty
+      end
+    ensure
+      persist.try(&.close)
+    end
+
+    it "goes on with one after the server has dropped the connection" do
+      WebMock.reset
+      persist = fresh_persistence
+      vault = FakeVault.new
+      credential = FakeVault.credential
+      persist.credentials.insert(credential)
+      vault.on_issue = -> { drop_connections }
+
+      rotate_login(persist, credential).completed?.should be_true
+    ensure
+      persist.try(&.close)
+    end
+
+    it "gives up one whose own row somebody keeps locked, and withdraws the new login" do
+      WebMock.reset
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      vault = FakeVault.new
+      credential = FakeVault.credential({"current_lease_id" => "in-use"})
+      persist.credentials.insert(credential)
+      DB.connect(PostgresSpec.database_url) do |other|
+        vault.on_issue = -> { begin_with(other, LOCK_ROTATION, persist.rotations.in_flight.first.id) }
+
+        rotate_login(persist, credential).failed?.should be_true
+
+        vault.revoked.should eq [vault.lease(1)]
+        other.exec("COMMIT")
+      end
+    ensure
+      persist.try(&.close)
+    end
+
+    it "does not wait for ever either when somebody locks the credential in the middle of the last step" do
+      WebMock.reset
+      persist = fresh_persistence(ALMOST_NO_TIME)
+      vault = FakeVault.new
+      credential = FakeVault.credential({"current_lease_id" => "in-use"})
+      persist.credentials.insert(credential)
+      DB.connect(PostgresSpec.database_url) do |other|
+        vault.on_revoke = ->(_lease_id : String) { begin_with(other, EDIT_CREDENTIAL, credential.id) }
+
+        rotate_login(persist, credential).inconsistent?.should be_true
+
+        other.exec("COMMIT")
+      end
+      now = persist.credentials.find(credential.id).not_nil!
+      now.tag("current_lease_id").should eq "in-use,#{vault.lease(1)}"
+      now.pending_version_id.should eq persist.versions.for_credential(credential.id).first.id
+    ensure
+      persist.try(&.close)
+    end
+
+    it "keeps the channels of one, before it has ended and afterwards" do
+      persist = fresh_persistence
+      channels = CRE::Policy::Channel.values
+      told = {[] of CRE::Policy::Channel, [channels.last], channels}.to_h do |names|
+        open = rotation(env_credential(persist, "/nonexistent/#{names.size}"), :generating).copy_with(channels: names)
+        persist.rotations.insert(open)
+        {open.id, names}
+      end
+
+      persist.rotations.in_flight.to_h { |record| {record.id, record.channels} }.should eq told
+      told.each_key { |id| persist.rotations.update_state(id, :failed) }
+      persist.rotations.unrecorded.to_h { |record| {record.id, record.channels} }.should eq told
+    ensure
+      persist.try(&.close)
+    end
+
     it "refuses a second rotation of a credential while one is in flight" do
       persist = fresh_persistence
       credential = env_credential(persist, "/nonexistent/.env")
@@ -271,6 +633,53 @@ describe CRE::Persistence::Postgres::PostgresPersistence do
       persist.rotations.in_flight.map(&.id).should eq [first.id]
       persist.rotations.update_state(first.id, :failed)
       persist.rotations.insert(rotation(credential, :generating)).should be_true
+    ensure
+      persist.try(&.close)
+    end
+
+    it "changes one until it has ended, and says so when it has" do
+      persist = fresh_persistence
+      open = rotation(env_credential(persist, "/nonexistent/.env"), :generating)
+      persist.rotations.insert(open)
+
+      persist.rotations.update_state(open.id, :applying).should be_true
+      persist.rotations.update_state(open.id, :inconsistent, "interrupted").should be_true
+      persist.rotations.update_state(open.id, :completed).should be_false
+      persist.rotations.update_state(UUID.random, :completed).should be_false
+
+      persist.db.query_one("SELECT state, failure_reason FROM rotations", as: {String, String}).should eq({"Inconsistent", "interrupted"})
+    ensure
+      persist.try(&.close)
+    end
+
+    it "lists one that has ended until it is marked as recorded" do
+      persist = fresh_persistence
+      credential = env_credential(persist, "/nonexistent/.env")
+      ended, running = rotation(credential, :generating), rotation(credential, :generating)
+      persist.rotations.insert(ended)
+      persist.rotations.update_state(ended.id, :failed, "denied")
+      persist.rotations.insert(running)
+      persist.rotations.update_state(running.id, :applying)
+
+      persist.rotations.unrecorded.map { |rotation| {rotation.id, rotation.failure_reason} }.should eq [{ended.id, "denied"}]
+      persist.rotations.mark_recorded(ended.id)
+      persist.rotations.unrecorded.should be_empty
+    ensure
+      persist.try(&.close)
+    end
+
+    it "neither lists nor marks one that has ended while somebody keeps it locked" do
+      persist = fresh_persistence
+      ended = rotation(env_credential(persist, "/nonexistent/.env"), :generating)
+      persist.rotations.insert(ended)
+      persist.rotations.update_state(ended.id, :failed, "denied")
+
+      while_another_session_runs(LOCK_ROTATION, ended.id) do
+        persist.rotations.unrecorded.should be_empty
+        persist.rotations.mark_recorded(ended.id)
+      end
+
+      persist.rotations.unrecorded.map(&.id).should eq [ended.id]
     ensure
       persist.try(&.close)
     end
@@ -338,15 +747,14 @@ describe CRE::Persistence::Postgres::PostgresPersistence do
 
     it "holds back events instead of dropping them while another session has the table locked" do
       persist = fresh_persistence
-      bus = CRE::Engine::EventBus.new(block_send_timeout: 5.milliseconds)
-      subscriber = CRE::Engine::Subscribers::AuditSubscriber.new(bus, CRE::Audit::AuditLog.new(persist, SEED))
+      bus = CRE::Engine::EventBus.new(block_send_timeout: Time::Span.zero)
+      subscriber = CRE::Engine::Subscribers::AuditSubscriber.new(bus, CRE::Audit::AuditLog.new(persist, SEED), persist.rotations)
       subscriber.start
       bus.run
       DB.connect(PostgresSpec.database_url) do |other|
         other.exec("BEGIN")
         other.exec("LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE")
         400.times { bus.publish(CRE::Events::RotationCompleted.new(UUID.random, UUID.random)) }
-        sleep 0.2.seconds
         other.exec("COMMIT")
       end
       bus.publish(CRE::Events::ShutdownRequested.new)
@@ -362,9 +770,7 @@ describe CRE::Persistence::Postgres::PostgresPersistence do
       persist = fresh_persistence
       log = CRE::Audit::AuditLog.new(persist, SEED)
       log.append("e", "s", nil, {"k" => "v"})
-      DB.connect(PostgresSpec.database_url) do |admin|
-        admin.exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
-      end
+      drop_connections
 
       log.append("e", "s", nil, {"k" => "v"})
 

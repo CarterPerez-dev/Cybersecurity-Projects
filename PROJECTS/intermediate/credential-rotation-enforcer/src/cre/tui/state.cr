@@ -30,7 +30,7 @@ module CRE::Tui
 
     record EventRow,
       occurred_at : Time,
-      symbol : String,
+      label : String,
       summary : String
 
     record RotationRow,
@@ -84,19 +84,19 @@ module CRE::Tui
         advance(ev.credential_id, ev.step, steps_before(ev.step) + 1)
       when Events::RotationCompleted
         @active.delete(ev.credential_id)
-        push_event("✓", "rotation completed for #{short(ev.credential_id)}")
+        push_event(ev, "ok", "rotation completed for #{short(ev.credential_id)}")
       when Events::RotationFailed
         @active.delete(ev.credential_id)
-        push_event("!", "rotation FAILED for #{short(ev.credential_id)}: #{ev.reason}")
+        push_event(ev, "fail", "rotation FAILED for #{short(ev.credential_id)}: #{ev.reason}")
       when Events::PolicyViolation
-        push_event("⚠", "policy '#{ev.policy_name}' violated by #{short(ev.credential_id)}")
+        push_event(ev, "warn", "policy '#{ev.policy_name}' violated by #{short(ev.credential_id)}")
       when Events::AlertRaised
-        sym = case ev.severity
-              in Events::Severity::Critical then "!"
-              in Events::Severity::Warn     then "⚠"
-              in Events::Severity::Info     then "ℹ"
-              end
-        push_event(sym, ev.message)
+        label = case ev.severity
+                in Events::Severity::Critical then "crit"
+                in Events::Severity::Warn     then "warn"
+                in Events::Severity::Info     then "info"
+                end
+        push_event(ev, label, ev.message)
       end
     end
 
@@ -122,8 +122,8 @@ module CRE::Tui
       STEPS.index(step) || 0
     end
 
-    private def push_event(symbol : String, summary : String) : Nil
-      @recent << EventRow.new(occurred_at: Time.utc, symbol: symbol, summary: summary)
+    private def push_event(ev : Events::Event, label : String, summary : String) : Nil
+      @recent << EventRow.new(occurred_at: ev.occurred_at, label: label, summary: summary)
       @recent.shift if @recent.size > MAX_RECENT_EVENTS
     end
 

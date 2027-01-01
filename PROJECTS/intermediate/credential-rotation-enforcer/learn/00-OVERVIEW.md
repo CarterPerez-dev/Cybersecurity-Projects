@@ -11,7 +11,7 @@ A Crystal daemon that **tracks** credentials, **enforces** rotation policies as 
 
 | Concept | What you'll see in the code |
 |---|---|
-| Statically-validated policy DSL | `src/cre.cr` requires `policies/*`, so every policy file is compiled into the binary; single-symbol enum args (`enforce :rotate_immediately`) and `match {}` block typos fail `crystal build`. Splat-symbol args (`notify_via :telegram, :slack`) and missing required fields raise `BuilderError` at policy registration time. Either way, a misformed policy never reaches a running daemon. |
+| Statically-validated policy DSL | `src/cre.cr` requires `policies/**`, so every policy file is compiled into the binary; single-symbol enum args (`enforce :rotate_immediately`) and `match {}` block typos fail `crystal build`. Splat-symbol args (`notify_via :telegram, :slack`) and missing required fields raise `BuilderError` at policy registration time. Either way, a misformed policy never reaches a running daemon. |
 | Event bus | Typed events fan out across Crystal channels; each subscriber (audit, TUI, Telegram, log) says which events it wants and what happens when it cannot keep up |
 | 4-step rotation contract | `generate -> apply -> verify -> commit`, dual-version safe (AWSCURRENT / AWSPENDING analog), with rollback on failure between apply and commit |
 | Tamper-evident audit log | SHA-256 hash chain + ratcheting HMAC-SHA256 + Ed25519-signed Merkle batches (3 independent layers of integrity) |
@@ -24,6 +24,7 @@ A Crystal daemon that **tracks** credentials, **enforces** rotation policies as 
 - For Tier 1 demo: nothing else
 - For Tier 2 demo: Docker + Docker Compose
 - For Tier 3 (real cloud): AWS account, Vault server
+- For the unit tests: Python 3.10 or newer, if you want to run the two that start the emulated GitHub API. Without it they count as pending
 
 ## Three-Tier Demo Path
 
@@ -53,7 +54,7 @@ Runtime: under 1 second.
 $ just demo-full
 ```
 
-Brings up: PostgreSQL 18, LocalStack (AWS Secrets Manager), HashiCorp Vault dev mode, a fake-GitHub Flask service. CRE connects to all four and rotates one credential through each rotator, again every minute. Demonstrates real network calls, real auth (SigV4 to LocalStack, token to Vault, bearer to fake-GitHub), real persistence to Postgres, real append-only audit triggers.
+Brings up: PostgreSQL 18, LocalStack (AWS Secrets Manager), HashiCorp Vault dev mode, an emulated GitHub token API in Python. CRE connects to all four and rotates one credential through each rotator, again every minute. Demonstrates real network calls, real auth (SigV4 to LocalStack, token to Vault, bearer to fake-GitHub), real persistence to Postgres, real append-only audit triggers.
 
 `docker/demo/demo.sh` does the setup, and reading it shows what each rotator needs: a secret in Secrets Manager, a Vault role that creates logins in Postgres, the files that receive the new secrets, and a row per credential (`docker/demo/seed.sql`). The policy is in `docker/demo/cre_demo.cr`, which builds a binary of its own, `bin/cre-demo`.
 

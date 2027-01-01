@@ -132,7 +132,7 @@ describe CRE::Cli::Commands::Audit do
         File.write("empty.hex", "\n")
         result = CliSpec.run("audit", "verify", "--public-key=empty.hex")
         result.code.should eq 78
-        result.output.should contain "empty.hex"
+        result.errors.should contain "empty.hex"
       end
     end
 
@@ -197,7 +197,7 @@ describe CRE::Cli::Commands::Audit do
         File.write("key.hex", "not a key")
         result = CliSpec.run("audit", "verify", "--public-key=key.hex")
         result.code.should eq 78
-        result.output.should contain "key.hex"
+        result.errors.should contain "key.hex"
       end
     end
   end

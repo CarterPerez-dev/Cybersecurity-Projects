@@ -8,10 +8,13 @@
 # current one. This stops somebody who can write to the database but does not
 # have the seed. It is no forward security: the daemon keeps the seed in its
 # environment and every key follows from the seed, so whoever can read the
-# process can sign older entries anew.
+# process can sign older entries anew. key_at hashes once for every version up
+# to the one it is asked for, so nobody may pass it a number out of the database
+# without a look at the length of the log.
 #
 # Key exports:
-#   HmacRatchet - sign for new entries, accepts? for stored ones, and resume
+#   HmacRatchet - sign for new entries, accepts? for stored ones
+#   HmacRatchet.key_at - the key of a version, from the seed
 #
 # Connects to:
 #   audit_log.cr - signs and verifies every entry with it
@@ -32,9 +35,8 @@ module CRE::Audit
       raise ArgumentError.new("key must be 32 bytes") unless @key.size == 32
     end
 
-    def self.resume(seed : Bytes, version : Int32, signed : Int32, ratchet_every : Int32) : HmacRatchet
-      key = (2..version).reduce(seed) { |previous, v| next_key(previous, v) }
-      new(key, version, ratchet_every, signed)
+    def self.key_at(version : Int32, seed : Bytes) : Bytes
+      (2..version).reduce(seed) { |previous, v| next_key(previous, v) }
     end
 
     def self.next_key(key : Bytes, version : Int32) : Bytes

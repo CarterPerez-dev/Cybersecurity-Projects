@@ -7,18 +7,26 @@
 # Whoever reads the end of the audit log and writes behind it has to do both in
 # the block of AuditRepo#exclusively, or two writers link to the same entry.
 # The block must not leave with return or break, because that would leave the
-# transaction open. A new terminal state needs a migration too, since two
-# indexes in Postgres name all of them. People write credentials by hand, so
-# all leaves out a row that does not parse, and unreadable lists it.
+# transaction open. update_state only changes a rotation that is in flight and
+# says whether it did, so a process finds out that another one has closed its
+# rotation in the meantime. A rotation that has ended stays in unrecorded until
+# mark_recorded says that the audit log knows its end. Its row also keeps the
+# channels of its request, for whoever has to report it after a crash. A new
+# terminal state needs a migration too, since two indexes in Postgres name all
+# of them. People write credentials by hand, so all leaves out a row that does
+# not parse, and unreadable lists it. They may also have one locked, so only who
+# is about to change a credential asks with find_to_change.
 #
 # Key exports:
 #   CredentialsRepo, VersionsRepo, RotationsRepo, AuditRepo - the four repos
+#   Repos - three of them on the connection of one transaction
 #   RotationState, TERMINAL_STATES - where a rotation is, and where it can end
 #   RotationRecord, AuditEntry, AuditBatch - what the last two repos store
 #
 # Connects to:
 #   sqlite/, postgres/ - implement the repos
 #   audit_log.cr, batch_sealer.cr - write in the block of exclusively
+#   audit_subscriber.cr - calls mark_recorded, and writes what is unrecorded
 # ===================
 
 require "db"
@@ -27,6 +35,7 @@ require "uuid"
 require "../domain/credential"
 require "../domain/credential_version"
 require "../explain"
+require "../policy/policy"
 
 module CRE::Persistence
   enum RotationState
@@ -50,7 +59,8 @@ module CRE::Persistence
     state : RotationState,
     started_at : Time,
     completed_at : Time?,
-    failure_reason : String?
+    failure_reason : String?,
+    channels : Array(Policy::Channel) = [] of Policy::Channel
 
   record AuditEntry,
     seq : Int64,
@@ -82,9 +92,12 @@ module CRE::Persistence
     abstract def insert(c : Domain::Credential) : Nil
     abstract def update(c : Domain::Credential) : Nil
     abstract def find(id : UUID) : Domain::Credential?
-    abstract def find_by_external(kind : Domain::CredentialKind, external_id : String) : Domain::Credential?
     abstract def all : Array(Domain::Credential)
     abstract def unreadable : Array(UnreadableRow)
+
+    def find_to_change(id : UUID) : Domain::Credential?
+      find(id)
+    end
 
     private abstract def read_credential(id : UUID, rs : DB::ResultSet) : Domain::Credential
 
@@ -122,13 +135,30 @@ module CRE::Persistence
   end
 
   abstract class RotationsRepo
-    IN_FLIGHT = "state NOT IN (#{TERMINAL_STATES.map { |state| "'#{state}'" }.join(",")})"
+    IN_FLIGHT  = "state NOT IN (#{TERMINAL_STATES.map { |state| "'#{state}'" }.join(",")})"
+    UNRECORDED = "NOT recorded AND NOT (#{IN_FLIGHT})"
 
     abstract def insert(rotation : RotationRecord) : Bool
-    abstract def update_state(id : UUID, state : RotationState, error : String? = nil) : Nil
+    abstract def update_state(id : UUID, state : RotationState, error : String? = nil) : Bool
+    abstract def mark_recorded(id : UUID) : Nil
     abstract def in_flight : Array(RotationRecord)
+    abstract def unrecorded : Array(RotationRecord)
     abstract def completed_since(time : Time) : Int32
+
+    def in_flight?(id : UUID) : Bool
+      in_flight.any?(&.id.==(id))
+    end
+
+    private def channels_as_text(channels : Array(Policy::Channel)) : String
+      channels.join(',')
+    end
+
+    private def channels_from(text : String) : Array(Policy::Channel)
+      text.split(',').compact_map { |name| Policy::Channel.parse?(name) }
+    end
   end
+
+  record Repos, credentials : CredentialsRepo, versions : VersionsRepo, rotations : RotationsRepo
 
   abstract class AuditRepo
     abstract def exclusively(& : AuditRepo -> _)

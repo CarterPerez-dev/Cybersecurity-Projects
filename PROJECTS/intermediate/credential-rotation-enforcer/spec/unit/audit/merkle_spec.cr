@@ -4,10 +4,14 @@
 #
 # Tests for the Merkle root of a batch
 #
+# node says once more how two hashes become one. Every stored batch depends on
+# it, so a root that is only different from others does not prove enough.
+#
 # Tests:
 #   A single leaf is its own root
 #   The same leaves give the same root, other leaves another one
-#   An odd number of leaves works, an empty list raises
+#   Leaves are hashed in pairs, in order, and one without a partner moves up
+#   An empty list raises
 #
 # Connects to:
 #   merkle.cr - the code under test
@@ -15,6 +19,10 @@
 
 require "../../spec_helper"
 require "../../../src/cre/audit/merkle"
+
+private def node(left : Bytes, right : Bytes) : Bytes
+  OpenSSL::Digest.new("SHA256").update(left).update(right).final
+end
 
 describe CRE::Audit::Merkle do
   it "single leaf root equals the leaf" do
@@ -36,10 +44,15 @@ describe CRE::Audit::Merkle do
     a.should_not eq b
   end
 
-  it "odd leaf count is supported (last is promoted)" do
-    leaves = ["a", "b", "c"].map(&.to_slice)
-    r = CRE::Audit::Merkle.root(leaves)
-    r.size.should eq 32
+  it "hashes the leaves in pairs and in order" do
+    a, b, c, d = {"a", "b", "c", "d"}.map(&.to_slice)
+    CRE::Audit::Merkle.root([a, b, c, d]).should eq node(node(a, b), node(c, d))
+  end
+
+  it "moves a leaf without a partner up as it is, on every level" do
+    a, b, c, d, e = {"a", "b", "c", "d", "e"}.map(&.to_slice)
+    CRE::Audit::Merkle.root([a, b, c]).should eq node(node(a, b), c)
+    CRE::Audit::Merkle.root([a, b, c, d, e]).should eq node(node(node(a, b), node(c, d)), e)
   end
 
   it "raises on empty input" do

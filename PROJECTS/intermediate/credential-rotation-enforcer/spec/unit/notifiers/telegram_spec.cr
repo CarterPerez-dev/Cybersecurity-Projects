@@ -8,7 +8,8 @@
 # its block publishes goes out in one message when the subscriber stops.
 #
 # Tests:
-#   The client sends a message, reads updates and raises for an error
+#   The client sends a message, asks for updates and raises for an error
+#   A notice begins with a word such as FAILED, without any symbol
 #   Many notices share a message, urgent ones first, and the rest is counted
 #   A notice that is too long is cut
 #   A Telegram that is slow or silent holds up neither the bus nor the stop
@@ -69,6 +70,20 @@ describe CRE::Notifiers::Telegram do
     updates[0].chat_id.should eq 99
     updates[0].text.should eq "/status"
   end
+
+  it "says how long Telegram may hold back an answer without news, and from which update on" do
+    asked = [] of JSON::Any
+    WebMock.stub(:post, "https://api.telegram.org/botFAKE/getUpdates").to_return do |request|
+      asked << JSON.parse(request.body.to_s)
+      HTTP::Client::Response.new(200, body: %({"ok":true,"result":[]}))
+    end
+
+    CRE::Notifiers::Telegram.new("FAKE").get_updates
+    CRE::Notifiers::Telegram.new("FAKE").get_updates(offset: 43_i64)
+
+    seconds = CRE::Notifiers::Telegram::POLL_TIME.total_seconds.to_i
+    asked.should eq [{"timeout" => seconds}, {"timeout" => seconds, "offset" => 43}]
+  end
 end
 
 private def sent_about(& : CRE::Engine::EventBus ->) : Array(String)
@@ -76,11 +91,9 @@ private def sent_about(& : CRE::Engine::EventBus ->) : Array(String)
   bus = CRE::Engine::EventBus.new
   subscriber = CRE::Notifiers::TelegramSubscriber.new(bus, CRE::Notifiers::Telegram.new(FakeTelegram::TOKEN), [FakeTelegram::CHAT], pause: 1.hour)
   subscriber.start
-  behind = bus.subscribe(&.is_a?(CRE::Events::ShutdownRequested))
   bus.run
   yield bus
-  bus.publish CRE::Events::ShutdownRequested.new
-  behind.receive
+  DaemonSpec.settle(bus)
   subscriber.stop
   telegram.sent
 ensure
@@ -148,18 +161,12 @@ describe CRE::Notifiers::TelegramSubscriber do
     bus = CRE::Engine::EventBus.new(block_send_timeout: 1.hour)
     subscriber = CRE::Notifiers::TelegramSubscriber.new(bus, CRE::Notifiers::Telegram.new(FakeTelegram::TOKEN), [FakeTelegram::CHAT], pause: 1.millisecond)
     subscriber.start
-    behind = bus.subscribe(&.is_a?(CRE::Events::ShutdownRequested))
     bus.run
 
     bus.publish warning
     DaemonSpec.wait_until { sent.size == 1 }
     200.times { bus.publish warning }
-    bus.publish CRE::Events::ShutdownRequested.new
-    select
-    when behind.receive
-    when timeout(5.seconds)
-      fail "the bus waits for Telegram"
-    end
+    DaemonSpec.settle(bus)
     answer.close
     subscriber.stop
 
@@ -206,21 +213,18 @@ describe CRE::Notifiers::TelegramSubscriber do
     sub.try(&.stop)
   end
 
-  it "does not fire on RotationCompleted unless notify_on_success" do
-    sent = [] of String
-    WebMock.stub(:post, "https://api.telegram.org/botFAKE/sendMessage")
-      .to_return { |req| sent << (req.body.try(&.gets_to_end) || ""); HTTP::Client::Response.new(200, body: %({"ok":true})) }
+  it "says nothing about a rotation that has completed" do
+    sent_about { |bus| bus.publish CRE::Events::RotationCompleted.new(UUID.random, UUID.random) }.should be_empty
+  end
 
-    bus = CRE::Engine::EventBus.new
-    sub = CRE::Notifiers::TelegramSubscriber.new(
-      bus, CRE::Notifiers::Telegram.new("FAKE"), [1_i64], notify_on_success: false, pause: 1.millisecond)
-    sub.start
-    bus.run
-    bus.publish CRE::Events::RotationCompleted.new(UUID.random, UUID.random)
-    sleep 0.1.seconds
-    sent.size.should eq 0
-  ensure
-    bus.try(&.stop)
-    sub.try(&.stop)
+  it "begins every notice with a plain word for what it is" do
+    sent = sent_about do |bus|
+      bus.publish CRE::Events::RotationFailed.new(UUID.random, UUID.random, "denied")
+      bus.publish CRE::Events::PolicyViolation.new(UUID.random, "monthly", "too old")
+      CRE::Events::Severity.values.each { |severity| bus.publish CRE::Events::AlertRaised.new(severity, "text") }
+    end
+
+    sent.first.lines.map(&.partition(':').first).sort!.should eq ["CRITICAL", "FAILED", "INFO", "VIOLATION", "WARN"]
+    sent.first.ascii_only?.should be_true
   end
 end

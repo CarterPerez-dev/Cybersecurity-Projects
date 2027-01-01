@@ -6,7 +6,9 @@
 #
 # By default every step succeeds at once, without a file and without a server.
 # can_rotate: false has it decline every credential, verified: false has it fail
-# at verify, and duration is the time that generate takes.
+# at verify, and duration is the time that generate takes. With none it must not
+# sleep: even a sleep of no time lets other fibers run, which a rotator that
+# works on files never does.
 #
 # Key exports:
 #   StubRotator - generated_for has the credential id of every call of generate
@@ -41,9 +43,8 @@ class StubRotator < CRE::Rotators::Rotator
 
   def generate(c : CRE::Domain::Credential) : CRE::Domain::NewSecret
     @generated_for << c.id
-    # Even a sleep of no time lets other fibers run, which a rotator that works on files never does.
     sleep @duration unless @duration.zero?
-    CRE::Domain::NewSecret.new(ciphertext: "x".to_slice)
+    CRE::Domain::NewSecret.new(plaintext: "x".to_slice)
   end
 
   def apply(c : CRE::Domain::Credential, s : CRE::Domain::NewSecret) : Nil

@@ -9,7 +9,8 @@
 # Block after 5 seconds. Wait loses nothing, but the whole bus stands still
 # until there is room. A subscriber with Block or Wait must not publish from the
 # fiber that empties its channel: once both buffers are full, it waits for the
-# bus while the bus waits for it.
+# bus while the bus waits for it. Whoever wants no more events closes the
+# channel, and the bus forgets it with the next event.
 #
 # Key exports:
 #   EventBus - run and stop, publish, and subscribe with a block as a filter
@@ -81,7 +82,7 @@ module CRE::Engine
           rescue Channel::ClosedError
             break
           end
-          @subs_mutex.synchronize { @subs.dup }.each { |s| dispatch(s, ev) }
+          subscribers.each { |s| dispatch(s, ev) }
         end
       end
     end
@@ -96,6 +97,13 @@ module CRE::Engine
 
     def closed? : Bool
       @inbox.closed?
+    end
+
+    private def subscribers : Array(Subscription)
+      @subs_mutex.synchronize do
+        @subs.reject!(&.channel.closed?)
+        @subs.dup
+      end
     end
 
     private def dispatch(sub : Subscription, ev : Events::Event) : Nil

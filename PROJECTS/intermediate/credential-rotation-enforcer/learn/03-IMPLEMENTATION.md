@@ -9,7 +9,7 @@ This document points you at the most important code paths. Read it with `tree sr
 
 ## The Policy DSL (statically- and registration-time validated)
 
-A policy is a Crystal file in `policies/`. `src/cre.cr` requires that whole directory, so a policy is part of the binary and takes effect when you rebuild. `cre policy list` shows what a binary contains, and `cre check` exits with 78 when that is nothing: a check that knows no policy would otherwise report success every time.
+A policy is a Crystal file in `policies/`. `src/cre.cr` requires that whole directory with its subfolders, so a policy is part of the binary and takes effect when you rebuild. `cre policy list` shows what a binary contains, and `cre check` exits with 78 when that is nothing: a check that knows no policy would otherwise report success every time.
 
 `src/cre/policy/dsl.cr` declares the DSL inside `module CRE::Policy::Dsl`. A policy file opts in explicitly:
 
@@ -52,16 +52,18 @@ A request from a person carries no anchor, and neither check applies to it.
 - `Block` — `select … when timeout(@block_send_timeout)` waits up to `@block_send_timeout` (default 5s) and only then drops, logging the stall. This isolates the bus from a stuck subscriber: head-of-line blocking is bounded.
 - `Wait` — a plain `send`, for the audit log only. It accepts the head-of-line blocking that the other two avoid, because an audit log must not lose an event.
 
+A subscriber that wants no more events closes its channel. The dispatcher looks for closed channels before each event and forgets them.
+
 `publish` ends with `Fiber.yield`, which gives every other fiber a turn. All fibers share one thread, and each keeps it until it has to wait. A network call waits, but reading a file or SQLite just blocks the thread. Rotating 300 `.env` files in a row would keep every signal waiting until the last one is done, so `systemctl stop` would seem to have no effect. As it is, a signal is noticed between two events. With SQLite the audit subscriber has also written an event by the time the next one is published, so little is lost if the process gets killed.
 
 ## Where the Rotators Come From
 
-`Bootstrap.register_rotators` in `src/cre/cli/bootstrap.cr` hands the worker a rotator for every integration whose environment variables are set:
+`Bootstrap.register_rotators` in `src/cre/cli/bootstrap.cr` hands the worker a rotator for every integration whose environment variables are set and not empty:
 
 ```crystal
 worker.register(:env_file, Rotators::EnvFileRotator.new)
 
-if (vault_addr = ENV["VAULT_ADDR"]?) && (vault_token = ENV["VAULT_TOKEN"]?)
+if (vault_addr = ENV["VAULT_ADDR"]?.presence) && (vault_token = ENV["VAULT_TOKEN"]?.presence)
   client = Vault::Client.new(addr: vault_addr, token: vault_token)
   worker.register(:vault_dynamic, Rotators::VaultDynamicRotator.new(client))
 end
@@ -80,23 +82,36 @@ verify   -> read back, byte-equal check
 commit   -> promote new -> AWSCURRENT, demote old -> AWSPREVIOUS
 ```
 
-Each step publishes `RotationStepStarted` and either `RotationStepCompleted` or `RotationStepFailed` to the bus. Every one of these events repeats what the `Events::Origin` of the request says: who asked (`system`, `cli:<account>` or `telegram:<chat id>`), which the audit log records as the actor, and which notifiers may report it. `Bootstrap.cli_actor` asks the operating system for the account. The user behind `sudo` is only added to it, because `SUDO_USER` is a variable that anybody can set.
+Each step publishes `RotationStepStarted` and either `RotationStepCompleted` or `RotationStepFailed` to the bus. Every one of these events repeats what the `Events::Origin` of the request says: who asked (`system`, `cli:<account>` or `telegram:<chat id>`), which the audit log records as the actor, and which notifiers may report it. The notifiers are also kept in the row of the rotation (`RotationRecord#channels`), for the process that has to report it after a crash. `Bootstrap.cli_actor` asks the operating system for the account. The user behind `sudo` is only added to it, because `SUDO_USER` is a variable that anybody can set.
 
-Before the first step, `settle_earlier_rotation` looks for an open row of the same credential in `rotations`. One that began less than 15 minutes ago (`Rotator::TIME_LIMIT`) belongs to a rotation that may still be running, and `RotationInFlight` stops this one. An older one belongs to a process that died, so its row is closed as `Inconsistent`, with a critical alert.
+Before the first step, `settle_earlier_rotation` looks for an open row of the same credential in `rotations`. One that began less than 15 minutes ago (`Rotator::TIME_LIMIT`) belongs to a rotation that may still be running, and `RotationInFlight` stops this one. An older one counts as cut off, so its row is closed as `Inconsistent`, with a critical alert. Then `claim` inserts the row of this rotation, which fails if another process was faster, and the credential is read once more: that other process may have rotated it a moment ago, and its new login is the one to revoke now.
+
+A limit of 15 minutes only means something if a rotation keeps to it, whatever `CRE_HTTP_READ_TIMEOUT_S` says and however many old leases there are to revoke. So the steps run inside `Http.within(Rotator::WORKING_TIME)`. After 12 minutes no request starts or goes on waiting any more, and the three minutes that are left are for withdrawing the new secret.
+
+A process that was asleep, on a laptop for example, cannot keep to it, and another one may have closed its rotation by the time it wakes up. Two methods find that out, and both raise `RotationTakenOver`:
+
+- `advance` writes the next state after `generate` and after `apply`. `RotationsRepo#update_state` only changes a row that is still open and says whether it did.
+- `hold` wraps everything that changes the credential or a file. Its block runs inside `Persistence#while_in_flight`, so nobody can close the rotation before the change is complete.
+
+An operator may edit the credential at the same time. `change` therefore looks at the row first, locks it only if there is something to change, and then applies the change to what is there by now.
 
 Between `verify` and `commit`, while the old secret still works, the orchestrator hands the new one over:
 
-1. `SecretStore#store` seals `new_secret.ciphertext` with the optional `Crypto::Envelope` (AES-256-GCM, AAD = `cred=<id>|kind=<k>|version=<version id>`) and inserts a `credential_versions` row with the wrapped DEK + KEK version.
-2. `Delivery.deliver` replaces the file named in the credential's `deliver_to` tag. `StagedFile.write` puts the new version next to it, with the owner, group and mode of the live one, and a rename puts that in place. Without the tag it does nothing.
+1. `store` seals `new_secret.plaintext` with the optional `Crypto::Envelope` (AES-256-GCM, AAD = `cred=<id>|kind=<k>|version=<version id>`) and inserts a `credential_versions` row with the wrapped DEK + KEK version. That row has the id of the rotation. In the same transaction, `pending_version_id` of the credential gets this id as well, and the tags name the lease of the new secret next to the old one.
+2. `Delivery.deliver` writes the new version of the file named in the credential's `deliver_to` tag. `StagedFile.write` puts it next to the live one, with the same owner, group and mode. Then the block gets the rename that puts it in place, and the orchestrator makes that rename inside `hold`. Without the tag nothing happens.
 
-Both run before `commit` because `commit` revokes the old secret. If the new one existed only in memory at that point, any error after it would leave the consumer with no working secret at all.
+Both run before `commit` because `commit` revokes the old secret. If the new one existed only in memory at that point, any error after it would leave the consumer with no working secret at all. Delivery comes last, right before `commit`. Anything that fails behind it would withdraw a secret that the consumer has already read. The variable `handed_over` keeps track of that: it decides whether a failure may still withdraw the new secret.
+
+`pending_version_id` is what remains when the process dies in between. Nobody can tell from the outside whether the file already holds the new login, so `cre secret show` prints the current version with a warning that names the pending one. The next rotation needs no special case for it. The tags name both leases by then, and it revokes whatever the tags name, so both are gone once a newer login is in use.
 
 Failure handling has two regimes:
 
-- **anything before commit fails** — `rotator.rollback_apply(c, new_secret)` reverses the cloud-side mutation and the stored version is marked as revoked; rotation moves to `Failed`; the old secret stays in use; bus emits `RotationStepFailed` + `RotationFailed`.
-- **commit fails** — partial cross-call commit sequences (e.g., AWS `UpdateSecretVersionStage` 5xx half-way through) cannot be reliably reversed client-side. The rotation transitions to `Inconsistent` (a terminal state distinct from `Failed`), and the orchestrator emits a critical `AlertRaised` so operators know to intervene. The alert names the stored version, which `cre secret show <credential-id> --version=<version id>` prints. For a rotator with `needs_delivery?` the new secret is in use by then, so `RotationOrchestrator#keep` updates the credential row as after a success, except that `next_tags` also lists what could not be revoked.
+- **anything before commit fails** — `rotator.rollback_apply(c, new_secret)` reverses the cloud-side mutation and the stored version is marked as revoked; rotation moves to `Failed`; the old secret stays in use; bus emits `RotationStepFailed` + `RotationFailed`. If the rollback fails as well, for example because Vault is gone by now, the reason says that the new secret stays valid, the version is not marked as revoked, and the next rotation revokes it.
+- **commit fails** — partial cross-call commit sequences (e.g., AWS `UpdateSecretVersionStage` 5xx half-way through) cannot be reliably reversed client-side. The rotation transitions to `Inconsistent` (a terminal state distinct from `Failed`), and the orchestrator emits a critical `AlertRaised` so operators know to intervene. It does that before it emits `RotationFailed`: once the audit log has that event, the rotation is settled for good, and a crash right behind it would swallow the alert. The alert names the stored version, which `cre secret show <credential-id> --version=<version id>` prints. For a rotator with `needs_delivery?` the new secret is in use by then, so `record_failure` updates the credential row as after a success, except that `next_tags` also lists what could not be revoked.
 
-After `commit` the orchestrator updates the credential row: it bumps `last_rotated_at`, sets `current_version_id` to the new version's id, demotes the old one to `previous_version_id`, and merges in the rotator's `next_tags`. For Vault that is the lease it just issued, which the next rotation revokes. It reads the row again first, so a tag that an operator edited during the rotation survives.
+The `.env` rotator belongs to the first regime, although its `commit` is what puts the new secret in use. That `commit` is a single rename (`commits_by_rename?`), so when it fails, the old file is still in place, and the rotation can end as `Failed`.
+
+After `commit`, `make_current` updates the credential row: it bumps `last_rotated_at`, sets `current_version_id` to the new version's id, demotes the old one to `previous_version_id`, and merges in the rotator's `next_tags`. For Vault that is the lease it just issued, which the next rotation revokes. It reads the row again first, so a tag that an operator edited during the rotation survives. The same transaction closes the rotation as `Completed`. Only then does the bus get the last two events, so the audit log never calls a rotation complete that the database does not. If the process dies before they are written, `AuditSubscriber#record_missing_ends` adds the last one later. [02-ARCHITECTURE.md](02-ARCHITECTURE.md) explains how it finds out that something is missing.
 
 That update is what stops the policy evaluator from re-scheduling the same rotation on every tick — `Policy#overdue?` keys on `c.rotation_anchor` (which is `last_rotated_at || created_at`), not on `updated_at`.
 
@@ -139,8 +154,8 @@ signature         = HMAC(signing_key, string_to_sign)
 The `Authorization` header is built from `algorithm + Credential=... + SignedHeaders=... + Signature=...`. Includes `X-Amz-Security-Token` when an STS session token is supplied.
 
 Two test files cover the signer:
-- `spec/unit/aws/signer_spec.cr` — idempotence + Authorization-header regex shape.
-- `spec/unit/aws/signer_aws_vector_spec.cr` — uses the AWS reference suite's `get-vanilla` inputs (access key, secret, region, service, fixed timestamp) and locks in a regression vector for the exact signature our signer produces. Because we always emit `X-Amz-Content-SHA256` (required by Secrets Manager and other JSON-protocol services), the signed-headers list is `host;x-amz-content-sha256;x-amz-date` — slightly different from AWS's vanilla vector, so we lock in our own bytes rather than match theirs. Any future change to canonicalization, key derivation, or header ordering trips the test.
+- `spec/unit/aws/signer_spec.cr` — idempotence + Authorization-header regex shape, the order of the query parameters and the port in `Host`.
+- `spec/unit/aws/signer_aws_vector_spec.cr` — uses the AWS reference suite's `get-vanilla` inputs (access key, secret, region, service, fixed timestamp) and locks in a regression vector for the exact signature our signer produces. We always emit `X-Amz-Content-SHA256`. AWS [requires it for S3 only](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html), and the other services accept a request that has it. So the signed-headers list is `host;x-amz-content-sha256;x-amz-date` — slightly different from AWS's vanilla vector, so we lock in our own bytes rather than match theirs. Any future change to canonicalization, key derivation, or header ordering trips the test.
 
 ## Audit Log Integrity (three-layer)
 
@@ -148,10 +163,12 @@ Two test files cover the signer:
 - `Canonical.build` puts the event id, time, type, actor, target and details into one JSON record, which goes into the `payload` column
 - `latest_hash` from the DB (genesis = 32 zero bytes for an empty log)
 - `content_hash = HashChain.next_hash(prev_hash, record)`
-- `HmacRatchet.resume` rebuilds the ratchet from the seed and the position of the newest row; `hmac = HmacRatchet#sign(content_hash)`; ratchet rolls every 1024 rows
+- `AuditLog#ratchet_after` rebuilds the ratchet from the seed and the position of the newest row; `hmac = HmacRatchet#sign(content_hash)`; ratchet rolls every 1024 rows
 - All three columns plus `hmac_key_version` get persisted in one `INSERT` per row
 
-`AuditLog` keeps no position in memory. A daemon that restarts, or a second process that writes, continues where the log ends. When the newest row does not verify under the current seed, the seed was replaced, and the ratchet starts again at version 1.
+`AuditLog` takes its position from the newest row every time. A daemon that restarts, or a second process that writes, continues where the log ends. When the newest row does not verify under the current seed, the seed was replaced, and the ratchet starts again at version 1.
+
+The key of version 500 is 499 hashes away from the seed, and the version comes out of a row that anybody with `INSERT` rights could have written. A forged version in the billions would keep the daemon hashing for half an hour, with the log locked. So `key_at` first compares the version with the number of entries: version `v` needs `(v - 1) * 1024` of them, and a version that the log cannot have reached is not computed.
 
 Verification is split into three independently-callable methods:
 - `verify_hash_chain` — walks every entry, recomputes `SHA256(prev_hash || record)`, compares against `content_hash`. Each `prev_hash` has to be the `content_hash` of the entry before, and `Canonical.covers?` compares every plain column with its copy in the record. A gap in `seq` is no error, because Postgres uses up a sequence value for an insert that is rolled back. A removed row shows as a broken link.
@@ -177,7 +194,11 @@ Crystal's stdlib OpenSSL doesn't expose Ed25519 high-level wrappers, so `src/cre
 
 `src/cre/crypto/aead.cr` does AES-256-GCM via LibCrypto FFI (stdlib `OpenSSL::Cipher` doesn't expose `auth_data=` / `auth_tag` for GCM). The envelope (`src/cre/crypto/envelope.cr`) generates a 32-byte DEK per row, encrypts plaintext with AES-256-GCM(plaintext, DEK, AAD), then wraps the DEK with KEK using a separate AEAD (with its own AAD `kek-wrap|v<version>`). Both ciphertexts are `nonce(12) || tag(16) || body`.
 
-Decrypting requires the KEK to unwrap the DEK, then the DEK + AAD to decrypt the payload. AAD mismatch fails tag verification at the inner layer; KEK version mismatch fails at unwrap.
+Decrypting requires the KEK to unwrap the DEK, then the DEK + AAD to decrypt the payload. Three things can go wrong, each at another point, so `Envelope#open` can say which one it was:
+
+1. Another KEK version: the numbers are compared before anything is decrypted (`kek version mismatch`).
+2. Another key under the same number: the unwrap fails its tag check, and the error says that the KEK does not open the key of this secret.
+3. Another AAD, or a changed secret: the unwrap works and the inner layer fails its tag check (`AEAD authentication failed`).
 
 `src/cre/engine/secret_store.cr` builds the AAD for both directions, so sealing and opening cannot drift apart. `cre secret show` is the command that opens a stored version.
 
@@ -187,7 +208,7 @@ Decrypting requires the KEK to unwrap the DEK, then the DEK + AAD to decrypt the
 
 `src/cre/tui/snapshotter.cr` asks the database every 5 seconds for what the events cannot tell: the numbers in the status line, such as the rotations completed in the last 24 hours, and whether the rotations on the screen are still running.
 
-`src/cre/tui/renderer.cr` paints the four panels to any IO. ANSI escapes via `src/cre/tui/ansi.cr` (stdlib only). The renderer's `pad` helper accounts for ANSI escape widths so column alignment is correct under colors.
+`src/cre/tui/renderer.cr` paints the four panels to any IO. ANSI escapes via `src/cre/tui/ansi.cr` (stdlib only). The renderer's `pad` helper accounts for ANSI escape widths so column alignment is correct under colors. The reason of a failed rotation may quote the answer of a server, so every event goes through `CRE.one_line` first. Otherwise a line break in it would break the frame, and an escape sequence would reach the terminal.
 
 `src/cre/tui/tui.cr` ties it together: subscribes to the bus (Drop overflow), spawns a tick fiber + an event fiber, both calling `maybe_render` which throttles to `refresh_interval`. Both rescue an error and log it. In Crystal an exception that nobody rescues ends only the fiber it happens in, so without this the daemon would go on behind a screen that stands still.
 
@@ -214,6 +235,26 @@ In a group, Telegram delivers `/status@name_of_the_bot`, and a bot that is an ad
 
 Both adapters apply schema changes through `Migrations::Step` records keyed on a monotonic `version`. The `schema_migrations` table tracks which versions have run; new alterations land as new `Step.new(N, ["ALTER TABLE ..."])` entries instead of editing the soup of `IF NOT EXISTS` statements. A step and its version number are committed in one transaction, so a step that fails half-way leaves nothing behind and runs again next time.
 
+Commands that only read (`check`, `export`, `audit verify`) never run a step, because the database may be a backup that has to stay as it is. `Migrations::OLDEST_READABLE` is the step from which on every column that these commands read is there. `Bootstrap.with_existing_database` refuses an older schema with exit code 78 and names `cre migrate`.
+
+For SQLite, not writing is not enough. In WAL mode, SQLite creates two files beside the database for everybody who opens it: the log `cre.db-wal`, and an index of that log, `cre.db-shm`. It deletes them at the end, but not if the process is killed. If that process ran under another account, the files belong to that account, and the daemon may not be able to open its own database any more. So these commands open the file through `ReadOnlyFile` in `src/cre/persistence/sqlite/read_only_file.cr`. It looks at what is there already, and chooses a way to read it that needs no new file:
+
+| Beside `cre.db` | What that means | How `cre` reads it |
+|---|---|---|
+| the log and its index | a daemon has the database open, or was killed | as usual, with the locks of SQLite |
+| only the log | somebody has copied the files | without locks (`vfs=unix-none`), with an index in memory |
+| no log | nobody has the database open | `immutable=1`, which tells SQLite that the file does not change |
+
+In the last two cases nothing keeps a daemon from starting meanwhile, and what it writes into `cre.db` could lead to wrong results. A lock would be a file again, so `cre` looks afterwards: `ReadOnlyFile#changed?` compares the size and the time of the files with those from before. If they differ, `Bootstrap.with_existing_database` runs its block again, at most five times in all. Usually the second time is enough, because the daemon has the database open by then, and the first row of the table applies. Since the block may run twice, `cre audit verify` prints its findings after it, and `cre export` writes its file after it.
+
+A few smaller things belong to it:
+
+- An index that is there already may change, because everybody who reads leaves marks in it. It has nothing that is not in the log.
+- A file named `cre.db-journal` means that somebody was killed in the middle of a change, on a database that no daemon has switched to WAL mode yet. SQLite undoes that change first, for a reader as well, because `cre.db` may have only a part of it.
+- `PRAGMA query_only` makes SQLite refuse every write, so a mistake in `cre` cannot change a backup either.
+- A daemon that was killed leaves its last entries in `cre.db-wal`, and whoever closes the database last moves them into `cre.db`. `NO_CHECKPOINT_ON_CLOSE` turns that off.
+- SQLite looks for both files beside the target of a symbolic link. `ReadOnlyFile` resolves the path first, or it would look in the wrong folder and miss them.
+
 `credentials` rows are written by hand, so one of them may not parse. `CredentialsRepo#all` logs such a row and returns the others, because one typo must not stop enforcement for every other credential. `cre check` asks for the `unreadable` rows as well and reports each one, so the typo is not silent either.
 
 `audit_events` is the most carefully guarded table in the schema:
@@ -221,6 +262,6 @@ Both adapters apply schema changes through `Migrations::Step` records keyed on a
 - SQLite gets parity via two `BEFORE UPDATE` / `BEFORE DELETE` triggers using `RAISE(ABORT, '...')`.
 - On Postgres the daemon's role does not own the table and has only `SELECT` and `INSERT` on it (`config/postgres-grants.sql`), so it cannot disable the trigger.
 - The repo's `INSERT` has no `OR IGNORE` / `ON CONFLICT … DO NOTHING`, so a constraint failure raises into the application instead of silently dropping.
-- When a write fails, the audit subscriber ends the process with exit code 2. A daemon that went on without a record would defeat the purpose of the log. If you prefer that anyway, set `CRE_AUDIT_FAILURE_MODE=warn`: it then goes on, and raises one critical alert per outage.
+- When a write fails, the audit subscriber ends the process with exit code 2. A daemon that went on without a record would defeat the purpose of the log. If you prefer that anyway, set `CRE_AUDIT_FAILURE_MODE=warn`: it then goes on, and raises one critical alert per outage. `AuditSubscriber#lost_entries?` remembers the gap, so the process still ends with exit code 2 when it is stopped later.
 
 `audit_batches` has the same triggers and grants. These guards act at write time. The verification described above works without them.

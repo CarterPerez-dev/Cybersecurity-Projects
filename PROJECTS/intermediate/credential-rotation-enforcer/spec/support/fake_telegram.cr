@@ -10,6 +10,7 @@
 #
 # Key exports:
 #   FakeTelegram - sent has the text of every message that cre sent
+#   refusals= - how many of the next messages are refused with 403
 #   TOKEN, API, CHAT - the token, the address and the chat of the stand-in
 #
 # Connects to:
@@ -26,6 +27,7 @@ class FakeTelegram
   CHAT  = 100_i64
 
   getter sent = [] of String
+  setter refusals = 0
 
   def self.new(*messages : String)
     new(messages.to_a)
@@ -41,9 +43,15 @@ class FakeTelegram
       respond(waiting)
     end
     WebMock.stub(:post, "#{API}/sendMessage").to_return do |request|
+      next refuse if @refusals > 0
       @sent << JSON.parse(request.body.to_s)["text"].as_s
       respond({message_id: 1})
     end
+  end
+
+  private def refuse : HTTP::Client::Response
+    @refusals -= 1
+    HTTP::Client::Response.new(403, body: {ok: false, description: "bot was blocked"}.to_json)
   end
 
   private def respond(result) : HTTP::Client::Response

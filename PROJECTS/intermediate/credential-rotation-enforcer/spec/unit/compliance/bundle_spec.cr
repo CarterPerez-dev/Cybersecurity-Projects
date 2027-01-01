@@ -2,13 +2,15 @@
 # ©AngelaMos | 2026
 # bundle_spec.cr
 #
-# Tests for the files in an evidence bundle that nobody has signed
+# Tests for the files in an evidence bundle
 #
-# Signed bundles are tested in export_spec.cr and verify_bundle_spec.cr.
+# What a signature is worth is tested in export_spec.cr and
+# verify_bundle_spec.cr.
 #
 # Tests:
 #   The ZIP has the log, the batches, the mapping, a manifest and a README
-#   The manifest names the framework, and its entries have a SHA-256
+#   The manifest names the framework and every other file, with its SHA-256
+#   The log is the one from when the bundle was created, not when it is written
 #   The mapping is the one of the chosen framework
 #
 # Connects to:
@@ -19,6 +21,7 @@
 
 require "../../spec_helper"
 require "compress/zip"
+require "digest/sha256"
 require "../../../src/cre/compliance/bundle"
 require "../../../src/cre/audit/audit_log"
 require "../../../src/cre/persistence/sqlite/sqlite_persistence"
@@ -57,28 +60,43 @@ describe CRE::Compliance::Bundle do
     persist.try(&.close)
   end
 
-  it "manifest.json lists every file with sha256" do
+  {"an unsigned" => nil, "a signed" => CRE::Audit::Signing::Ed25519Signer.new(Bytes.new(32, 3_u8))}.each do |kind, signer|
+    it "manifest.json lists every other file of #{kind} bundle with its sha256 and size" do
+      persist = fresh_persistence
+      log = CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8), 1, 1024)
+      log.append("test", "system", nil, {"x" => "y"})
+
+      out_path = File.tempname("evidence-m", ".zip")
+      CRE::Compliance::Bundle.new(persist, "soc2", signer).write(out_path)
+
+      files = Compress::Zip::File.open(out_path, &.entries.to_h { |entry| {entry.filename, entry.open(&.gets_to_end)} })
+      manifest = JSON.parse(files.delete("manifest.json").not_nil!)
+      files.delete("manifest.sig").nil?.should eq signer.nil?
+
+      manifest["framework"].as_s.should eq "soc2"
+      listed = manifest["files"].as_a.map { |file| {file["name"].as_s, file["sha256"].as_s, file["size"].as_i} }
+      listed.sort!.should eq files.map { |name, content| {name, Digest::SHA256.hexdigest(content), content.bytesize} }.sort!
+    ensure
+      File.delete(out_path) if out_path && File.exists?(out_path)
+      persist.try(&.close)
+    end
+  end
+
+  it "has the log as it was when the bundle was created, and needs no database to be written" do
     persist = fresh_persistence
     log = CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8), 1, 1024)
-    log.append("test", "system", nil, {"x" => "y"})
+    log.append("first", "system", nil, {"x" => "y"})
+    bundle = CRE::Compliance::Bundle.new(persist, "soc2")
+    log.append("second", "system", nil, {"x" => "y"})
+    persist.close
 
-    out_path = File.tempname("evidence-m", ".zip")
-    CRE::Compliance::Bundle.new(persist, "soc2").write(out_path)
+    out_path = File.tempname("evidence-l", ".zip")
+    bundle.write(out_path)
 
-    manifest_text = ""
-    Compress::Zip::File.open(out_path) do |zip|
-      manifest_text = zip.entries.find!(&.filename.==("manifest.json")).open(&.gets_to_end)
-    end
-
-    parsed = JSON.parse(manifest_text)
-    parsed["framework"].as_s.should eq "soc2"
-    parsed["files"].as_a.size.should be > 0
-    parsed["files"].as_a.each do |f|
-      f["sha256"].as_s.size.should eq 64
-    end
+    entries = Compress::Zip::File.open(out_path, &.["audit_log.ndjson"].open(&.gets_to_end))
+    entries.lines.map { |line| JSON.parse(line)["event_type"] }.should eq ["first"]
   ensure
     File.delete(out_path) if out_path && File.exists?(out_path)
-    persist.try(&.close)
   end
 
   it "control_mapping.json carries the right framework controls" do

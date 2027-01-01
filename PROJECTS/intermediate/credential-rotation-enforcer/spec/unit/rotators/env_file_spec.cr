@@ -11,6 +11,7 @@
 #   A link or a pipe is refused, and a link planted beside it is not followed
 #   A change that somebody makes between apply and commit is kept
 #   Files that a cut-off rotation left behind are removed
+#   The value has as many random bytes as the tag says, and never below 16
 #
 # Connects to:
 #   env_file.cr - the code under test, which RestlessFile extends
@@ -49,7 +50,7 @@ private def rotate(path : String, key : String = KEY, rotator : EnvFileRotator =
   rotator.apply(credential, secret)
   rotator.verify(credential, secret).should be_true
   rotator.commit(credential, secret)
-  String.new(secret.ciphertext)
+  String.new(secret.plaintext)
 end
 
 private def files_beside(path : String) : Array(String)
@@ -75,7 +76,7 @@ describe EnvFileRotator do
       rotator.verify(credential, secret).should be_true
 
       rotator.commit(credential, secret)
-      File.read(path).should eq "API_KEY=#{String.new(secret.ciphertext)}\nOTHER=keep\n"
+      File.read(path).should eq "API_KEY=#{String.new(secret.plaintext)}\nOTHER=keep\n"
       files_beside(path).should eq [".env"]
     end
   end
@@ -179,8 +180,7 @@ describe EnvFileRotator do
   it "keeps the mode and the group that let the application read the file" do
     with_env_file("API_KEY=old\n") do |path|
       File.chmod(path, 0o640)
-      other_group = `id -G`.split.find { |gid| gid != File.info(path).group_id }
-      File.chown(path, gid: other_group.to_i) if other_group
+      `id -G`.split.each { |gid| File.chown(path, gid: gid.to_i) rescue nil }
       before = File.info(path)
 
       rotate(path)
@@ -251,7 +251,7 @@ describe EnvFileRotator do
 
       rotator.commit(credential, secret)
 
-      File.read(path).should eq "API_KEY=#{String.new(secret.ciphertext)}\nOTHER=#{other}\n"
+      File.read(path).should eq "API_KEY=#{String.new(secret.plaintext)}\nOTHER=#{other}\n"
       files_beside(path).should eq [".env"]
     end
   end
@@ -285,6 +285,30 @@ describe EnvFileRotator do
       File.read(path).should eq "API_KEY=#{value}\n"
     ensure
       File.chmod(File.dirname(path), 0o700)
+    end
+  end
+
+  {"0", "15", "-32", "32 bytes", ""}.each do |size|
+    it "writes no value of #{size.inspect} random bytes" do
+      with_env_file("API_KEY=old\n") do |path|
+        credential = credential_for(path)
+        credential.tags["bytes"] = size
+
+        expect_raises(CRE::Rotators::RotatorError, "'bytes' tag has to be a whole number from 16 on") { EnvFileRotator.new.generate(credential) }
+      end
+    end
+  end
+
+  {nil => 32, "16" => 16, "64" => 64}.each do |tag, size|
+    it "makes a value of #{size} random bytes when the tag is #{tag.inspect}" do
+      with_env_file("API_KEY=old\n") do |path|
+        credential = credential_for(path)
+        credential.tags["bytes"] = tag if tag
+
+        value = String.new(EnvFileRotator.new.generate(credential).plaintext)
+
+        Base64.decode(value).size.should eq size
+      end
     end
   end
 

@@ -2,21 +2,22 @@
 # ©AngelaMos | 2026
 # version.cr
 #
-# Prints the version with the name of the program in front
-#
-# No command uses this: cli.cr answers 'cre version' itself, with the bare
-# number.
+# 'cre version', which prints the bare number and nothing else
 #
 # Connects to:
 #   version.cr (src/cre) - has the number
+#   cli.cr - runs it
 # ===================
 
+require "../arguments"
 require "../../version"
 
 module CRE::Cli::Commands
-  module Version
-    def self.print(io : IO) : Nil
-      io.puts "cre v#{CRE::VERSION}"
+  class Version
+    def execute(argv : Array(String), io : IO) : Int32
+      return 0 unless Arguments.parse(argv, io, "Usage: cre version")
+      io.puts CRE::VERSION
+      0
     end
   end
 end

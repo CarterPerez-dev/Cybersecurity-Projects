@@ -12,7 +12,8 @@
 #   Appended entries verify, and both audit tables refuse changes
 #   A row that was changed, copied or removed breaks the chain, a gap does not
 #   The ratchet carries on after a restart and after an insert that failed
-#   A replaced seed counts only for entries from before the change
+#   A made-up key version does not hold up the next entry
+#   Replaced seeds count in their order, and only for entries from before
 #   Nobody else can write while an entry is being appended
 #
 # Connects to:
@@ -143,11 +144,10 @@ describe CRE::Audit::AuditLog do
     persist.migrate!
     log = CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8), 1, ratchet_every: 2)
 
-    log.append("a", "s", nil, {"i" => "1"})
-    log.append("a", "s", nil, {"i" => "2"})
-    log.ratchet_version.should eq 1
-    log.append("a", "s", nil, {"i" => "3"})
-    log.ratchet_version.should eq 2
+    versions = Array.new(5) { |i| log.append("a", "s", nil, {"i" => i.to_s}).hmac_key_version }
+
+    versions.should eq [1, 1, 2, 2, 3]
+    log.verify_chain.should be_true
   ensure
     persist.try(&.close)
   end
@@ -279,6 +279,17 @@ describe CRE::Audit::AuditLog do
       persist.try(&.close)
     end
 
+    it "takes the replaced seeds in the order in which they were used, and in no other" do
+      persist = fresh_persistence
+      first, second = Bytes.new(32, 7_u8), Bytes.new(32, 8_u8)
+      {first, second, SEED}.each { |seed| fill(log_for(persist, seed), 2) }
+
+      log_for(persist).verify_hmac_ratchet(SEED, [first, second]).should be_true
+      log_for(persist).verify_hmac_ratchet(SEED, [second, first]).should be_false
+    ensure
+      persist.try(&.close)
+    end
+
     it "warns once when the seed is not the one the log was written with" do
       persist = fresh_persistence
       fill(log_for(persist, REPLACED_SEED), 2)
@@ -330,6 +341,33 @@ describe CRE::Audit::AuditLog do
       tamper(persist, "UPDATE audit_events SET hmac_key_version = 7 WHERE seq = 2")
 
       log.verify_hmac_ratchet(SEED).should be_false
+    ensure
+      persist.try(&.close)
+    end
+
+    it "loses no time over a key version that a log of this length cannot have reached" do
+      persist = fresh_persistence
+      fill(log_for(persist), 2)
+      newest = persist.audit.newest.not_nil!
+      takes_most_of_a_minute = 50_000_000
+      persist.audit.append(newest.copy_with(event_id: UUID.random, hmac_key_version: takes_most_of_a_minute))
+
+      logs = Log.capture("cre.audit") do
+        Time.measure { fill(log_for(persist), 1) }.should be < 5.seconds
+      end
+
+      logs.check(:warn, /HMAC key/)
+      key_versions(persist).should eq [1, 1, takes_most_of_a_minute, 1]
+    ensure
+      persist.try(&.close)
+    end
+
+    it "carries on with a key for every entry, however many keys that were" do
+      persist = fresh_persistence
+      2.times { fill(log_for(persist, ratchet_every: 1), 20) }
+
+      key_versions(persist).should eq (1..40).to_a
+      log_for(persist, ratchet_every: 1).verify_hmac_ratchet(SEED).should be_true
     ensure
       persist.try(&.close)
     end

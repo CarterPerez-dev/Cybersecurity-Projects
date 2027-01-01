@@ -11,6 +11,8 @@
 #   Authorization, the date, the hash of the body and Host are well formed
 #   Another body gives another signature
 #   A session token is sent and signed
+#   The order of the parameters in the URL makes no difference
+#   Host names the port unless it is the usual one
 #
 # Connects to:
 #   signer.cr - the code under test
@@ -75,5 +77,29 @@ describe CRE::Aws::SigV4 do
     signer.sign("POST", URI.parse("https://secretsmanager.us-east-1.amazonaws.com/"), h, "{}")
     h["X-Amz-Security-Token"].should eq "FAKETOKEN"
     h["Authorization"].should contain "x-amz-security-token"
+  end
+
+  it "signs the parameters of a query in the same order, however the URL lists them" do
+    signer = CRE::Aws::SigV4.new("AKID", "secret", "us-east-1", "secretsmanager")
+    signatures = {"b=2&b=1&a=3", "a=3&b=1&b=2", "b=1&a=3&b=2"}.map do |query|
+      headers = HTTP::Headers.new
+      signer.sign("GET", URI.parse("https://secretsmanager.us-east-1.amazonaws.com/?#{query}"), headers, "", Time.utc(2026, 1, 1))
+      headers["Authorization"]
+    end
+    signatures.to_a.uniq.size.should eq 1
+  end
+
+  {
+    "https://aws.test/"      => "aws.test",
+    "https://aws.test:443/"  => "aws.test",
+    "http://aws.test:80/"    => "aws.test",
+    "http://aws.test:4566/"  => "aws.test:4566",
+    "https://aws.test:8443/" => "aws.test:8443",
+  }.each do |url, host|
+    it "signs the host #{host} for #{url}" do
+      headers = HTTP::Headers.new
+      CRE::Aws::SigV4.new("AKID", "secret", "us-east-1", "secretsmanager").sign("POST", URI.parse(url), headers, "{}")
+      headers["Host"].should eq host
+    end
   end
 end

@@ -10,6 +10,7 @@
 #
 # Key exports:
 #   PostgresSpec.with_database - a new database that is dropped afterwards
+#   PostgresSpec.migrate_to - gives it the schema of an earlier version
 #   PostgresSpec.with_roles - an owner role and a daemon role
 #   PostgresSpec.connect - opens a database, also as one of these roles
 #
@@ -56,6 +57,14 @@ module PostgresSpec
     ensure
       [owner, daemon].each { |role| admin.exec("DROP ROLE #{role}") }
       admin.close
+    end
+  end
+
+  def self.migrate_to(persist : CRE::Persistence::Postgres::PostgresPersistence, step : Int32) : Nil
+    persist.db.exec("CREATE TABLE schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
+    CRE::Persistence::Postgres::Migrations::MIGRATIONS.select(&.version.<=(step)).each do |migration|
+      migration.statements.each { |statement| persist.db.exec(statement) }
+      persist.db.exec("INSERT INTO schema_migrations (version) VALUES ($1)", migration.version)
     end
   end
 

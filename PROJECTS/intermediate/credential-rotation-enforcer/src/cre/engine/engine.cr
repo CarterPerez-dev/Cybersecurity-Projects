@@ -8,7 +8,7 @@
 # drain waits until the log holds everything that was published before. After 30
 # seconds it gives up and closes the bus, so that whoever waits for room on it
 # comes to an end. stop drains once more and then closes the bus. Each returns
-# false if the log did not catch up.
+# false if the log did not catch up, and stop also if the log has lost an entry.
 #
 # Key exports:
 #   Engine - start, drain and stop, with the bus and the audit log
@@ -38,17 +38,22 @@ module CRE::Engine
     @audit_subscriber : Subscribers::AuditSubscriber
     @started : Bool
 
-    def initialize(@persistence : Persistence::Persistence, hmac_key : Bytes, hmac_version : Int32 = 1, ratchet_every : Int32 = 1024, @drain_limit : Time::Span = DRAIN_LIMIT)
+    def initialize(
+      @persistence : Persistence::Persistence,
+      hmac_key : Bytes,
+      audit_failure_mode : Subscribers::AuditSubscriber::FailureMode = :panic,
+      @drain_limit : Time::Span = DRAIN_LIMIT,
+    )
       @bus = EventBus.new
-      @audit_log = Audit::AuditLog.new(@persistence, hmac_key, hmac_version, ratchet_every)
-      @audit_subscriber = Subscribers::AuditSubscriber.new(@bus, @audit_log)
+      @audit_log = Audit::AuditLog.new(@persistence, hmac_key)
+      @audit_subscriber = Subscribers::AuditSubscriber.new(@bus, @audit_log, @persistence.rotations, audit_failure_mode)
       @started = false
     end
 
     def start : Nil
       raise "engine already started" if @started
-      @started = true
       @persistence.allow_concurrent_readers
+      @started = true
       @audit_subscriber.start
       @bus.run
       Log.info { "engine started" }
@@ -73,7 +78,7 @@ module CRE::Engine
       @bus.stop
       @started = false
       Log.info { "engine stopped" }
-      drained
+      drained && !@audit_subscriber.lost_entries?
     end
   end
 end

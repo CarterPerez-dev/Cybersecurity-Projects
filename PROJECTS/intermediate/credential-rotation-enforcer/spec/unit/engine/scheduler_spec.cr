@@ -6,80 +6,68 @@
 #
 # Tests:
 #   The first tick comes at once, and others follow at the interval
-#   After stop there is one more at most
+#   After stop its fiber ends without another tick
 #
 # Connects to:
 #   scheduler.cr - the code under test
 #   event_bus.cr - carries the ticks
+#   daemon.cr (support) - waits for them
 # ===================
 
 require "../../spec_helper"
+require "../../support/daemon"
 require "../../../src/cre/engine/scheduler"
 require "../../../src/cre/engine/event_bus"
 
-private def drain(ch : ::Channel(CRE::Events::Event)) : Array(CRE::Events::Event)
-  out = [] of CRE::Events::Event
-  loop do
-    select
-    when ev = ch.receive
-      out << ev
-    else
-      break
-    end
-  end
-  out
+private def with_scheduler(interval : Time::Span, & : CRE::Engine::Scheduler, CRE::Engine::EventBus, ::Channel(CRE::Events::Event) ->) : Nil
+  bus = CRE::Engine::EventBus.new
+  ticks = bus.subscribe
+  bus.run
+  scheduler = CRE::Engine::Scheduler.new(bus, interval)
+  yield scheduler, bus, ticks
+ensure
+  scheduler.try(&.stop)
+  bus.try(&.stop)
+end
+
+private def scheduler_fibers : Array(Fiber)
+  fibers = [] of Fiber
+  Fiber.unsafe_each { |fiber| fibers << fiber if fiber.name == "scheduler" }
+  fibers
 end
 
 describe CRE::Engine::Scheduler do
   it "publishes a tick immediately on start" do
-    bus = CRE::Engine::EventBus.new
-    ch = bus.subscribe
-    bus.run
+    with_scheduler(interval: 1.hour) do |scheduler, _bus, ticks|
+      scheduler.start
 
-    scheduler = CRE::Engine::Scheduler.new(bus, interval: 5.seconds)
-    scheduler.start
-    sleep 0.1.seconds
-    scheduler.stop
-
-    ticks = drain(ch).count(&.is_a?(CRE::Events::SchedulerTick))
-    ticks.should be >= 1
-  ensure
-    bus.try(&.stop)
+      DaemonSpec.wait_for(CRE::Events::SchedulerTick, ticks)
+    end
   end
 
-  it "publishes ticks at the configured interval" do
-    bus = CRE::Engine::EventBus.new
-    ch = bus.subscribe(buffer: 64)
-    bus.run
+  it "waits for its interval between two ticks" do
+    interval = 20.milliseconds
+    with_scheduler(interval) do |scheduler, _bus, ticks|
+      scheduler.start
 
-    scheduler = CRE::Engine::Scheduler.new(bus, interval: 0.05.seconds)
-    scheduler.start
-    sleep 0.18.seconds
-    scheduler.stop
-    sleep 0.05.seconds
+      times = Array.new(4) { DaemonSpec.wait_for(CRE::Events::SchedulerTick, ticks).occurred_at }
 
-    ticks = drain(ch).count(&.is_a?(CRE::Events::SchedulerTick))
-    ticks.should be >= 2
-    ticks.should be <= 6
-  ensure
-    bus.try(&.stop)
+      times.each_cons_pair { |earlier, later| (later - earlier).should be >= interval * 0.9 }
+    end
   end
 
-  it "stop halts publication" do
-    bus = CRE::Engine::EventBus.new
-    ch = bus.subscribe
-    bus.run
+  it "publishes nothing more once it has stopped" do
+    with_scheduler(interval: 20.milliseconds) do |scheduler, bus, ticks|
+      others = scheduler_fibers
+      scheduler.start
+      fiber = (scheduler_fibers - others).first
+      DaemonSpec.wait_for(CRE::Events::SchedulerTick, ticks)
 
-    scheduler = CRE::Engine::Scheduler.new(bus, interval: 0.05.seconds)
-    scheduler.start
-    sleep 0.06.seconds
-    scheduler.stop
-    drain(ch)
-    sleep 0.2.seconds
+      scheduler.stop
+      DaemonSpec.published(bus, ticks)
+      DaemonSpec.wait_until { fiber.dead? }
 
-    later = drain(ch).count(&.is_a?(CRE::Events::SchedulerTick))
-    later.should be <= 1
-  ensure
-    bus.try(&.stop)
+      DaemonSpec.published(bus, ticks).should be_empty
+    end
   end
 end

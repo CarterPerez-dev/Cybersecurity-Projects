@@ -37,7 +37,8 @@ module CRE::Github
   class Client
     record Token, id : Int64, token_value : String, expires_at : String?
 
-    DEFAULT_API = "https://api.github.com"
+    DEFAULT_API           = "https://api.github.com"
+    DEFAULT_LIFETIME_DAYS = 90
 
     getter api_base : String
 
@@ -48,7 +49,7 @@ module CRE::Github
       get("/user")
     end
 
-    def create_pat(name : String, scopes : Array(String), expires_in_days : Int32 = 90) : Token
+    def create_pat(name : String, scopes : Array(String), expires_in_days : Int32 = DEFAULT_LIFETIME_DAYS) : Token
       payload = {
         "name"            => name,
         "expires_in_days" => expires_in_days,
@@ -68,19 +69,19 @@ module CRE::Github
 
     private def get(path : String) : JSON::Any
       response = CRE::Http.request("GET", url(path), headers, label: "github.GET#{path}")
-      raise GithubError.new("GET #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
+      raise GithubError.new("github GET #{path}: HTTP #{response.status_code} #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
       JSON.parse(response.body)
     end
 
     private def post(path : String, body : String) : JSON::Any
       response = CRE::Http.request("POST", url(path), headers, body, label: "github.POST#{path}", attempts: 1)
-      raise GithubError.new("POST #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
+      raise GithubError.new("github POST #{path}: HTTP #{response.status_code} #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
       JSON.parse(response.body)
     end
 
     private def delete(path : String) : Nil
       response = CRE::Http.request("DELETE", url(path), headers, label: "github.DELETE#{path}")
-      raise GithubError.new("DELETE #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
+      raise GithubError.new("github DELETE #{path}: HTTP #{response.status_code} #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
     end
 
     private def headers : HTTP::Headers

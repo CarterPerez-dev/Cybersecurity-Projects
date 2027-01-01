@@ -7,7 +7,8 @@
 # A frame starts in the top left corner and covers the one before. What a taller
 # one has left below is cleared. It goes to any IO, so a spec can read it as
 # text. Escape sequences take no room on the screen, so pad measures a text
-# without them.
+# without them. The text of an event may quote the answer of a server, so it
+# goes through one_line, or it could break the frame and color the terminal.
 #
 # Key exports:
 #   Renderer - render writes the counts, the rotations and the last 8 events
@@ -15,24 +16,27 @@
 # Connects to:
 #   state.cr - what there is to draw
 #   ansi.cr - the colors, and where a frame starts
+#   explain.cr - one_line keeps a text inside its line
 #   tui.cr - decides when a frame is drawn
 # ===================
 
 require "./ansi"
 require "./state"
+require "../explain"
 
 module CRE::Tui
   class Renderer
-    HEADER     = "Credential Rotation Enforcer"
-    PANEL_HR   = "─"
-    PANEL_BL   = "└"
-    PANEL_BR   = "┘"
-    PANEL_TL   = "┌"
-    PANEL_TR   = "┐"
-    PANEL_VL   = "│"
-    PANEL_LMID = "├"
-    PANEL_RMID = "┤"
-    WIDTH      = 64
+    HEADER      = "Credential Rotation Enforcer"
+    PANEL_HR    = "─"
+    PANEL_BL    = "└"
+    PANEL_BR    = "┘"
+    PANEL_TL    = "┌"
+    PANEL_TR    = "┐"
+    PANEL_VL    = "│"
+    PANEL_LMID  = "├"
+    PANEL_RMID  = "┤"
+    WIDTH       = 64
+    LABEL_WIDTH =  4
 
     def initialize(@state : State, @io : IO = STDOUT, @use_color : Bool = true)
     end
@@ -58,7 +62,7 @@ module CRE::Tui
 
     private def render_status : Nil
       header = " STATUS    CREDS    DUE-NOW    OVERDUE    ROTATED-24h    KEK"
-      values = " #{Ansi.green("● live")}    #{cell(@state.creds_total, 9)}#{cell(@state.due_now, 11)}#{cell(@state.overdue, 11)}#{cell(@state.completed_24h, 15)}v#{@state.kek_version}"
+      values = " #{colorize("live", Ansi::FG_GREEN)}      #{cell(@state.creds_total, 9)}#{cell(@state.due_now, 11)}#{cell(@state.overdue, 11)}#{cell(@state.completed_24h, 15)}v#{@state.kek_version}"
       @io << PANEL_VL << pad(header, WIDTH - 2) << PANEL_VL << '\n'
       @io << PANEL_VL << pad(values, WIDTH - 2) << PANEL_VL << '\n'
       render_divider(" Active Rotations ")
@@ -78,8 +82,8 @@ module CRE::Tui
       else
         steps = State::STEPS.size
         @state.active.values.first(State::MAX_ACTIVE_ROTATIONS).each do |row|
-          progress = "▰" * row.progress + "▱" * (steps - row.progress)
-          line = "  [▶] #{row.rotator_kind.ljust(20)} #{progress}  step #{row.progress}/#{steps}: #{row.step}"
+          progress = "#" * row.progress + "." * (steps - row.progress)
+          line = "  #{row.rotator_kind.ljust(20)} [#{progress}]  step #{row.progress}/#{steps}: #{row.step}"
           @io << PANEL_VL << pad(line, WIDTH - 2) << PANEL_VL << '\n'
         end
       end
@@ -92,7 +96,7 @@ module CRE::Tui
       else
         @state.recent.last(8).each do |row|
           ts = row.occurred_at.to_s("%H:%M:%S")
-          line = "  #{ts}  #{row.symbol}  #{row.summary}"
+          line = "  #{ts}  #{row.label.ljust(LABEL_WIDTH)}  #{CRE.one_line(row.summary)}"
           @io << PANEL_VL << pad(line, WIDTH - 2) << PANEL_VL << '\n'
         end
       end
@@ -100,7 +104,7 @@ module CRE::Tui
 
     private def render_footer : Nil
       @io << PANEL_BL << PANEL_HR * (WIDTH - 2) << PANEL_BR << '\n'
-      @io << Ansi.dim(" Press Ctrl+C to exit") << '\n'
+      @io << colorize(" Press Ctrl+C to exit", Ansi::DIM) << '\n'
     end
 
     private def colorize(text : String, color : String) : String

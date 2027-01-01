@@ -4,8 +4,11 @@
 #
 # Tests for handing a new secret to its consumer in a file
 #
+# deliver makes the rename itself, as the orchestrator does in its block.
+#
 # Tests:
 #   The content is replaced, while mode and group stay
+#   Without the rename the old secret stays, and no copy of the new one
 #   Without a deliver_to tag nothing happens
 #   A missing file, a link, a full disk or a closed folder is an error
 #   After an error the old secret is still there, and no copy of the new one
@@ -32,6 +35,10 @@ private def credential(path : String?) : CRE::Domain::Credential
   )
 end
 
+private def deliver(path : String?) : Nil
+  Delivery.deliver(credential(path), SECRET, &.call)
+end
+
 private def in_directory(& : String ->) : Nil
   directory = File.tempname("cre_delivery_")
   Dir.mkdir(directory)
@@ -46,11 +53,10 @@ describe Delivery do
       path = File.join(directory, "login.json")
       File.write(path, "old secret, longer than the new one")
       File.chmod(path, 0o640)
-      other_group = `id -G`.split.find { |gid| gid != File.info(path).group_id }
-      File.chown(path, gid: other_group.to_i) if other_group
+      `id -G`.split.each { |gid| File.chown(path, gid: gid.to_i) rescue nil }
       before = File.info(path)
 
-      Delivery.deliver(credential(path), SECRET)
+      deliver(path)
 
       File.read(path).should eq "new secret"
       File.info(path).permissions.should eq before.permissions
@@ -59,13 +65,25 @@ describe Delivery do
     end
   end
 
+  it "leaves the old secret and no copy of the new one when its block does not make the rename" do
+    in_directory do |directory|
+      path = File.join(directory, "login.json")
+      File.write(path, "old secret")
+
+      Delivery.deliver(credential(path), SECRET) { }
+
+      File.read(path).should eq "old secret"
+      Dir.children(directory).should eq ["login.json"]
+    end
+  end
+
   it "does nothing for a credential without a deliver_to tag" do
-    Delivery.deliver(credential(nil), SECRET)
+    deliver(nil)
   end
 
   it "asks for the file to be created rather than guessing who may read it" do
     in_directory do |directory|
-      expect_raises(Delivery::Error, "does not exist") { Delivery.deliver(credential("#{directory}/login.json"), SECRET) }
+      expect_raises(Delivery::Error, "does not exist") { deliver("#{directory}/login.json") }
       Dir.children(directory).should be_empty
     end
   end
@@ -74,7 +92,7 @@ describe Delivery do
     in_directory do |directory|
       File.write("#{directory}/elsewhere", "untouched")
       File.symlink("#{directory}/elsewhere", "#{directory}/login.json")
-      expect_raises(Delivery::Error, "not a regular file") { Delivery.deliver(credential("#{directory}/login.json"), SECRET) }
+      expect_raises(Delivery::Error, "not a regular file") { deliver("#{directory}/login.json") }
       File.read("#{directory}/elsewhere").should eq "untouched"
       File.symlink?("#{directory}/login.json").should be_true
     end
@@ -84,7 +102,7 @@ describe Delivery do
     in_directory do |directory|
       path = File.join(directory, "login.json")
       File.write(path, "old secret")
-      expect_raises(Delivery::Error, path) { FullDisk.simulate { Delivery.deliver(credential(path), SECRET) } }
+      expect_raises(Delivery::Error, path) { FullDisk.simulate { deliver(path) } }
       File.read(path).should eq "old secret"
       Dir.children(directory).should eq ["login.json"]
     end
@@ -97,7 +115,7 @@ describe Delivery do
       [abandoned, running, unrelated].each { |file| File.write(file, "a secret") }
       [abandoned, unrelated].each { |file| File.utime(Time.utc, Time.utc - 1.hour, file) }
 
-      Delivery.deliver(credential("#{directory}/login.json"), SECRET)
+      deliver("#{directory}/login.json")
 
       Dir.children(directory).sort!.should eq ["login.json", "login.json.pending.2", "other.json.pending.1"]
     end
@@ -107,7 +125,7 @@ describe Delivery do
     in_directory do |directory|
       path = File.join(directory, "login.json")
       File.write(path, "old secret")
-      error = expect_raises(Delivery::Error) { FullDisk.simulate { Delivery.deliver(credential(path), SECRET) } }
+      error = expect_raises(Delivery::Error) { FullDisk.simulate { deliver(path) } }
       error.message.to_s.should contain "#{directory}/login.json.pending."
     end
   end
@@ -118,7 +136,7 @@ describe Delivery do
       path = File.join(directory, "login.json")
       File.write(path, "old secret")
       File.chmod(directory, 0o500)
-      expect_raises(Delivery::Error, path) { Delivery.deliver(credential(path), SECRET) }
+      expect_raises(Delivery::Error, path) { deliver(path) }
       File.read(path).should eq "old secret"
       Dir.children(directory).should eq ["login.json"]
     ensure

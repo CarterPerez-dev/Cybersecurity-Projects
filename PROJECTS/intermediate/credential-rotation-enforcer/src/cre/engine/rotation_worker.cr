@@ -7,7 +7,9 @@
 # One fiber takes requests while another one rotates, so a slow API never holds
 # up the bus. At most one request per credential waits. A policy's request is
 # dropped if the credential was rotated in the meantime or its backoff is not
-# over, a person's request is not. stop waits for the rotation that is running.
+# over, a person's request is not. On every tick the second fiber also closes
+# the rotations that were cut off, because nobody would hear of one until its
+# credential is due again. stop waits for the rotation that is running.
 #
 # Key exports:
 #   RotationWorker - register, start, stop, and ensure_rotatable to ask first
@@ -17,6 +19,7 @@
 #   rotation_orchestrator.cr, backoff.cr - run a rotation, pause after failure
 #   bootstrap.cr - registers a rotator for every configured integration
 #   evaluator.cr, telegram_bot.cr - publish the requests
+#   scheduler.cr - publishes the ticks
 # ===================
 
 require "log"
@@ -25,6 +28,7 @@ require "./delivery"
 require "./event_bus"
 require "./rotation_orchestrator"
 require "../events/credential_events"
+require "../events/system_events"
 require "../rotators/rotator"
 require "../persistence/persistence"
 
@@ -37,6 +41,7 @@ module CRE::Engine
     @ch : ::Channel(Events::Event)?
     @finished : ::Channel(Nil)
     @running : Bool
+    @ticked : Bool
     @rotators : Hash(Symbol, Rotators::Rotator)
     @waiting : Hash(UUID, Events::RotationScheduled)
 
@@ -46,6 +51,7 @@ module CRE::Engine
       @backoff = Backoff.new
       @finished = ::Channel(Nil).new
       @running = false
+      @ticked = false
     end
 
     def register(kind : Symbol, rotator : Rotators::Rotator) : Nil
@@ -68,9 +74,9 @@ module CRE::Engine
 
     def start : Nil
       @running = true
-      requests = @bus.subscribe(buffer: 32, overflow: EventBus::Overflow::Block, &.is_a?(Events::RotationScheduled))
-      @ch = requests
-      spawn(name: "rotation-worker") { work(requests) }
+      events = @bus.subscribe(buffer: 32, overflow: EventBus::Overflow::Block, &.is_a?(Events::RotationScheduled | Events::SchedulerTick))
+      @ch = events
+      spawn(name: "rotation-worker") { work(events) }
     end
 
     def stop : Nil
@@ -81,33 +87,44 @@ module CRE::Engine
       end
     end
 
-    private def work(requests : ::Channel(Events::Event)) : Nil
-      rotated = ::Channel(Nil).new
-      rotating = false
+    private def work(events : ::Channel(Events::Event)) : Nil
+      done = ::Channel(Nil).new
+      busy = false
       loop do
         select
-        when request = requests.receive?
-          break if request.nil? || !@running
-          enqueue(request) if request.is_a?(Events::RotationScheduled)
-        when rotated.receive
-          rotating = false
+        when event = events.receive?
+          break if event.nil? || !@running
+          case event
+          when Events::RotationScheduled then enqueue(event)
+          when Events::SchedulerTick     then @ticked = true
+          end
+        when done.receive
+          busy = false
         end
 
-        next if rotating
-        _, next_request = @waiting.shift? || next
-        rotating = true
+        next if busy || (@waiting.empty? && !@ticked)
+        busy = true
         spawn(name: "rotation") do
-          handle(next_request)
-          rotated.send(nil)
+          close_abandoned_rotations if @ticked
+          @waiting.shift?.try { |_, request| handle(request) }
+          done.send(nil)
         end
       end
-      rotated.receive if rotating
+      done.receive if busy
       @finished.close
     end
 
     private def enqueue(request : Events::RotationScheduled) : Nil
       waiting = @waiting[request.credential_id]?
       @waiting[request.credential_id] = request unless waiting && waiting.anchor.nil?
+    end
+
+    private def close_abandoned_rotations : Nil
+      @ticked = false
+      @orchestrator.close_abandoned_rotations
+    rescue EventBus::Closed
+    rescue ex
+      Log.error(exception: ex) { "cannot look for rotations that were cut off; the next tick tries again" }
     end
 
     private def handle(ev : Events::RotationScheduled) : Nil
@@ -126,7 +143,7 @@ module CRE::Engine
     rescue ex : EventBus::Closed
       Log.error { "the rotation of credential #{ev.credential_id} was broken off: #{ex.message}" }
     rescue ex
-      Log.error(exception: ex) { "rotation_worker.handle failed for event #{ev.class.name}" }
+      Log.error(exception: ex) { "cannot rotate credential #{ev.credential_id}" }
     end
 
     private def rotator_for(cred : Domain::Credential) : Rotators::Rotator

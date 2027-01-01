@@ -10,6 +10,7 @@
 # Connects to:
 #   event_bus.cr - carries the ticks
 #   evaluator.cr - evaluates all policies on each tick
+#   rotation_worker.cr - closes the rotations that were cut off on each tick
 #   daemon.cr - starts it last, so that every subscriber gets the first tick
 # ===================
 
@@ -45,10 +46,6 @@ module CRE::Engine
 
     def stop : Nil
       @running = false
-    end
-
-    def running? : Bool
-      @running
     end
   end
 end

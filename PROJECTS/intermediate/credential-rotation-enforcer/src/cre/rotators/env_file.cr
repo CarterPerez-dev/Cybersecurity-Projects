@@ -22,14 +22,12 @@
 # ===================
 
 require "c/fcntl"
-require "../crypto/random"
 require "./rotator"
 require "./staged_file"
 
 module CRE::Rotators
   class EnvFileRotator < Rotator
-    DEFAULT_BYTES   = 32
-    COMMIT_ATTEMPTS =  5
+    COMMIT_ATTEMPTS = 5
 
     ONE_LINE  = /\A(?!\()(?:[^\s\\"'`$]|\\.|#{EXPANSION}|"(?:[^\\"`$]|\\.|#{EXPANSION})*+(?<!\\)"|'[^']*+(?<!\\)'|`(?:[^\\`]|\\.)*+(?<!\\)`|\s++(?:#.*+)?)*+\z/
     EXPANSION = /\$(?:\([^()$\\"'`#]*+\)|\{[^{}$\\"'`]*+\}|(?![({]))/
@@ -46,11 +44,8 @@ module CRE::Rotators
 
     def generate(c : Domain::Credential) : Domain::NewSecret
       raise RotatorError.new("missing 'path' or 'key' tag") unless can_rotate?(c)
-      bytes = (c.tag("bytes") || DEFAULT_BYTES.to_s).to_i
-      raw = CRE::Crypto::Random.bytes(bytes)
-      encoded = Base64.urlsafe_encode(raw, padding: false)
       Domain::NewSecret.new(
-        ciphertext: encoded.to_slice,
+        plaintext: random_value(c, "bytes").to_slice,
         metadata: {"key" => c.tag("key").not_nil!},
       )
     end
@@ -82,6 +77,10 @@ module CRE::Rotators
       rollback_apply(c, s)
     end
 
+    def commits_by_rename? : Bool
+      true
+    end
+
     def rollback_apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = s
       @staged.delete(c.id).try { |staged| File.delete?(staged) }
@@ -94,7 +93,7 @@ module CRE::Rotators
     end
 
     private def assign(content : String, c : Domain::Credential, s : Domain::NewSecret) : String
-      key, value = c.tag("key").not_nil!, String.new(s.ciphertext)
+      key, value = c.tag("key").not_nil!, String.new(s.plaintext)
       found = false
       lines = content.lines(chomp: false).map do |line|
         name, equals, old = line.chomp.partition('=')

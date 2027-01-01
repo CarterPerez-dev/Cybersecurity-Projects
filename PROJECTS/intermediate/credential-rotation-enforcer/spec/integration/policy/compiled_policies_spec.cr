@@ -2,14 +2,14 @@
 # ©AngelaMos | 2026
 # compiled_policies_spec.cr
 #
-# Tests for the real binary, compiled with two policy files
+# Tests for the real binary, compiled with three policy files
 #
 # It is built once, in a temporary folder and under the name enforcer. The test
 # about that name calls it by a relative path, because the path of the folder
 # may have cre in it.
 #
 # Tests:
-#   Every .cr file in policies/ is part of the binary, the example included
+#   Every .cr file in policies/ and below is in the binary, the example as well
 #   The binary works under another name than cre
 #   cre run still stops in order when nobody reads its output any more
 #   Ctrl+C gives the terminal back in cre watch and cre tui-demo
@@ -17,7 +17,7 @@
 #
 # Connects to:
 #   cre.cr - the program that is built
-#   production.cr.example - one of the two policy files
+#   production.cr.example - one of the three policy files
 #   cli.cr, daemon.cr (support) - give it a folder, a database, a credential
 # ===================
 
@@ -35,6 +35,16 @@ private POLICIES = {
 
     policy "from-a-second-file" do
       match { |c| c.name == "x" }
+      max_age 1.day
+      enforce :notify_only
+    end
+    CRYSTAL
+  "team/payments.cr" => <<-CRYSTAL,
+    require "../../src/cre/policy/dsl"
+    include CRE::Policy::Dsl
+
+    policy "from-a-subfolder" do
+      match { |c| c.name == "y" }
       max_age 1.day
       enforce :notify_only
     end
@@ -61,7 +71,7 @@ describe "the compiled binary" do
   binary = "#{tree}/enforcer"
 
   before_all do
-    Dir.mkdir_p("#{tree}/policies")
+    Dir.mkdir_p("#{tree}/policies/team")
     FileUtils.cp_r("src", "#{tree}/src")
     POLICIES.each { |name, content| File.write("#{tree}/policies/#{name}", content) }
     build = execute("crystal", "build", "#{tree}/src/cre.cr", "-o", binary)
@@ -70,10 +80,11 @@ describe "the compiled binary" do
 
   after_all { FileUtils.rm_rf(tree) }
 
-  it "contains every .cr file in policies/, starting with the shipped example" do
+  it "contains every .cr file in policies/ and its subfolders, starting with the shipped example" do
     listed = execute(binary, "policy", "list").output
     POLICIES["production.cr"].scan(/^policy "([^"]+)"/m).each { |match| listed.should contain match[1] }
     listed.should contain "from-a-second-file"
+    listed.should contain "from-a-subfolder"
   end
 
   it "works under whatever name it is installed" do
@@ -89,7 +100,7 @@ describe "the compiled binary" do
       daemon.output.gets.to_s.should start_with "cre running"
       daemon.output.close
       CliSpec.with_database(&.credentials.insert(DaemonSpec.credential))
-      DaemonSpec.wait_until(20.seconds) { violation_recorded? }
+      DaemonSpec.wait_until { violation_recorded? }
 
       daemon.terminate
 

@@ -11,7 +11,6 @@
 # Key exports:
 #   Ed25519Signer - signs, and gives the public key that goes with it
 #   Ed25519Verifier - checks a signature, false for one that is malformed
-#   Ed25519Keypair - a random pair, only used by the specs
 #
 # Connects to:
 #   batch_sealer.cr, batch_chain.cr - sign and check the batches of the log
@@ -57,28 +56,9 @@ module CRE::Audit::Signing
     end
   end
 
-  class Ed25519Keypair
-    getter private_key : Bytes
-    getter public_key : Bytes
-
-    def initialize(@private_key : Bytes, @public_key : Bytes)
-      raise ArgumentError.new("private key must be 32 bytes") unless @private_key.size == ED25519_KEY_SIZE
-      raise ArgumentError.new("public key must be 32 bytes") unless @public_key.size == ED25519_PUBKEY_SIZE
-    end
-
-    def self.generate : Ed25519Keypair
-      private_key = ::Random::Secure.random_bytes(ED25519_KEY_SIZE)
-      Ed25519Keypair.new(private_key, Signing.public_key_for(private_key))
-    end
-  end
-
   class Ed25519Signer
     def initialize(@private_key : Bytes)
       raise ArgumentError.new("private key must be 32 bytes") unless @private_key.size == ED25519_KEY_SIZE
-    end
-
-    def self.from_keypair(kp : Ed25519Keypair) : Ed25519Signer
-      Ed25519Signer.new(kp.private_key)
     end
 
     def public_key : Bytes

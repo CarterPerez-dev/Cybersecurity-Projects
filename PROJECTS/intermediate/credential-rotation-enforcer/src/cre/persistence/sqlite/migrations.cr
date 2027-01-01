@@ -5,24 +5,33 @@
 # The schema of the SQLite database, step by step
 #
 # Each step runs once, in one transaction with its number, so a step that fails
-# half-way can run again. Triggers refuse to change or delete a row of the two
-# audit tables, but SQLite has no roles: whoever can write the file can drop
-# them.
+# half-way can run again. Two processes may find the same step missing, so apply
+# looks again as soon as it has the database to itself. Triggers refuse to
+# change or delete a row of the two audit tables, but SQLite has no roles:
+# whoever can write the file can drop them. From OLDEST_READABLE on, every
+# column is there that the commands which only read ask for. A step that adds
+# another one has to raise it. Step 6 copies a table, because SQLite can only
+# drop a column since 3.35.
 #
 # Key exports:
 #   MIGRATIONS - all steps in order
+#   OLDEST_READABLE - the step from which a database can be read as it is
 #   run - applies the ones that schema_migrations does not list
 #
 # Connects to:
-#   sqlite_persistence.cr - migrate! calls run
+#   sqlite_persistence.cr - migrate! calls run, readable? looks at the steps
+#   transaction.cr - keeps other processes out while a step runs
 #   migrate_spec.cr, sqlite_persistence_spec.cr - read MIGRATIONS
 # ===================
 
 require "db"
+require "./transaction"
 
 module CRE::Persistence::Sqlite
   module Migrations
     record Step, version : Int32, statements : Array(String)
+
+    OLDEST_READABLE = 3
 
     MIGRATIONS = [
       Step.new(1, [
@@ -135,26 +144,55 @@ module CRE::Persistence::Sqlite
           SQL
         "CREATE INDEX audit_events_target_id ON audit_events(target_id, seq)",
       ]),
+      Step.new(6, [
+        "DROP TABLE IF EXISTS kek_versions",
+        <<-SQL,
+          CREATE TABLE rotations_without_outcomes (
+            id              TEXT PRIMARY KEY,
+            credential_id   TEXT NOT NULL,
+            rotator_kind    TEXT NOT NULL,
+            state           TEXT NOT NULL,
+            started_at      TEXT NOT NULL,
+            completed_at    TEXT,
+            failure_reason  TEXT
+          )
+          SQL
+        <<-SQL,
+          INSERT INTO rotations_without_outcomes
+            SELECT id, credential_id, rotator_kind, state, started_at, completed_at, failure_reason
+            FROM rotations
+          SQL
+        "DROP TABLE rotations",
+        "ALTER TABLE rotations_without_outcomes RENAME TO rotations",
+      ]),
+      Step.new(7, [
+        "ALTER TABLE rotations ADD COLUMN recorded INTEGER NOT NULL DEFAULT 1",
+      ]),
+      Step.new(8, [
+        "ALTER TABLE rotations ADD COLUMN notify_via TEXT NOT NULL DEFAULT ''",
+      ]),
     ]
 
     def self.run(db : DB::Database) : Nil
       db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
       applied = applied_versions(db)
-      MIGRATIONS.each do |step|
-        next if applied.includes?(step.version)
-        db.transaction do |tx|
-          step.statements.each { |stmt| tx.connection.exec(stmt) }
-          tx.connection.exec("INSERT INTO schema_migrations (version) VALUES (?)", step.version)
-        end
-      end
+      pending = MIGRATIONS.reject { |step| applied.includes?(step.version) }
+      pending.each { |step| Sqlite.exclusively(db) { |connection| apply(connection, step) } }
     end
 
-    private def self.applied_versions(db : DB::Database) : Set(Int32)
-      versions = Set(Int32).new
-      db.query("SELECT version FROM schema_migrations") do |rs|
-        rs.each { versions << rs.read(Int32) }
-      end
-      versions
+    def self.applied_versions(db : DB::Database | DB::Connection) : Set(Int32)
+      return Set(Int32).new unless table?(db, "schema_migrations")
+      db.query_all("SELECT version FROM schema_migrations", as: Int32).to_set
+    end
+
+    def self.table?(db : DB::Database | DB::Connection, name : String) : Bool
+      db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name, as: Int64) > 0
+    end
+
+    private def self.apply(connection : DB::Connection, step : Step) : Nil
+      return if applied_versions(connection).includes?(step.version)
+      step.statements.each { |statement| connection.exec(statement) }
+      connection.exec("INSERT INTO schema_migrations (version) VALUES (?)", step.version)
     end
   end
 end

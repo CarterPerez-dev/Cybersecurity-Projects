@@ -14,6 +14,7 @@
 #   cli.cr - runs it
 # ===================
 
+require "../arguments"
 require "../../policy/policy"
 
 module CRE::Cli::Commands
@@ -32,55 +33,39 @@ module CRE::Cli::Commands
         io.puts USAGE
         0
       else
-        io.puts "unknown policy subcommand: #{sub}"
-        64
+        raise UsageError.new("unknown policy subcommand: #{sub}\n#{USAGE}")
       end
     end
 
     private def list(argv : Array(String), io : IO) : Int32
-      _help_requested = false
       output_format = OutputFormat::Human
-      OptionParser.parse(argv) do |parser|
-        parser.banner = "Usage: cre policy list [options]"
+      wanted = Arguments.parse(argv, io, "Usage: cre policy list [options]") do |parser|
         parser.on("--output=FORMAT", "human|json|ndjson") { |f| output_format = Output.parse_format(f) }
-        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
-      return 0 if _help_requested
+      return 0 unless wanted
 
       policies = CRE::Policy.registry
-      case output_format
-      in OutputFormat::Human
-        if policies.empty?
-          io.puts "(no policies compiled in)"
-        else
-          io.puts "Compiled policies:"
-          policies.each { |p| io.puts "  - #{p.name} (max_age=#{p.max_age}, enforce=#{p.enforce_action.to_s.underscore})" }
-        end
-      in OutputFormat::Json, OutputFormat::Ndjson
-        rows = policies.map do |p|
-          {
-            "name"    => p.name,
-            "max_age" => p.max_age.to_s,
-            "enforce" => p.enforce_action.to_s.underscore,
-            "warn_at" => p.warn_at.try(&.to_s),
-          }
-        end
-        Output.print(io, output_format, rows)
+      rows = policies.map do |p|
+        {
+          "name"    => p.name,
+          "max_age" => p.max_age.to_s,
+          "enforce" => p.enforce_action.to_s.underscore,
+          "warn_at" => p.warn_at.try(&.to_s),
+        }
+      end
+      Output.print(io, output_format, rows) do
+        io.puts policies.empty? ? "(no policies compiled in)" : "Compiled policies:"
+        policies.each { |p| io.puts "  - #{p.name} (max_age=#{p.max_age}, enforce=#{p.enforce_action.to_s.underscore})" }
       end
       0
     end
 
     private def show(argv : Array(String), io : IO) : Int32
-      name = argv.shift?
-      if name.nil?
-        io.puts "usage: cre policy show <name>"
-        return 64
-      end
+      return 0 unless Arguments.parse(argv, io, "Usage: cre policy show <name>", "<name>")
+
+      name = argv.first
       policy = CRE::Policy.registry.find { |p| p.name == name }
-      if policy.nil?
-        io.puts "policy not found: #{name}"
-        return 1
-      end
+      raise "policy not found: #{name}" if policy.nil?
       io.puts "name:    #{policy.name}"
       io.puts "desc:    #{policy.description || "(none)"}"
       io.puts "max_age: #{policy.max_age}"
