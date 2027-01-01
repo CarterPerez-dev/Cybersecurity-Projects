@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Patterns.hs
+
+The built-in firewall rules: SQL injection, XSS, path traversal, CRLF and protocol
+
+There are 22 patterns for the path and the query, and three protocol rules about the
+headers, which block a request whatever its score. A pattern that does not compile turns
+into a comparison with its own text and never matches. Only the test with a sample
+attack for every rule would notice that.
+
+Key exports:
+  defaultRuleSet - all the rules at paranoia level 2, with the default thresholds
+  sqliRules, xssRules, traversalRules, crlfRules, protocolRules - one list per kind
+
+Connects to:
+  Rule.hs - the types, and compileRegex
+  Engine.hs - runs the rules, and has the functions for protocolRules
+  Proxy.hs - starts with defaultRuleSet
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

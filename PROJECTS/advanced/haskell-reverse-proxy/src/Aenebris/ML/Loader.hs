@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 Loader.hs
+
+Reads a model from the text format of LightGBM v4
+
+It is strict, because half a model would still give scores. An unknown key, more than
+one class, a linear tree or a file that breaks off ends in a ParseError. The file marks
+a leaf with a negative child index. unifyChild numbers the leaves on from the inner
+nodes instead, so that every child is an index into the same arrays.
+
+Key exports:
+  parseEnsemble - the bytes of a file as an Ensemble, or what is wrong with them
+  ParseError - line, key and reason, with line -1 if no single line is to blame
+
+Connects to:
+  Model.hs - the types, and validateEnsemble for the finished model
+  regen_lgbm_fixture.py - writes two of the files that the tests load
 -}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -588,8 +603,6 @@ parseDouble n key val = case T.strip val of
   where
     infinity = 1.0 / 0.0
 
--- Data.Text.Read.double is faster, but it can miss the last digit, and a value
--- that equals a threshold then takes the wrong branch.
 readDecimal :: Text -> Maybe Double
 readDecimal number
   | T.all (`elem` decimalCharacters) number = readMaybe (T.unpack number)

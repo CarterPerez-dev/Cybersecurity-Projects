@@ -1,15 +1,24 @@
 #!/bin/bash
-
+# ©AngelaMos | 2026
+# generate-test-certs.sh
+#
 # Generate self-signed certificates for testing Ᾰenebris TLS
+#
+# Writes four certificates with their keys to examples/certs/ and overwrites the old
+# ones: localhost, api.localhost, web.localhost, and a default for every other name.
+# The paths are relative, so it has to run in the root of the project, which is what
+# `just setup` and `just gen-certs` do.
+#
+# Connects to:
+#   config-https.yaml - serves the certificate for localhost
+#   config-sni.yaml - serves the other three, picked by server name
 
 set -e
 
 echo "Generating test certificates for Ᾰenebris..."
 
-# Create certs directory if it doesn't exist
 mkdir -p examples/certs
 
-# Generate single certificate for localhost
 echo "→ Generating single certificate for localhost..."
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout examples/certs/localhost.key \
@@ -17,7 +26,6 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -days 365 \
   -subj "/CN=localhost/O=Aenebris Test/C=US"
 
-# Generate SNI certificate for api.localhost
 echo "→ Generating SNI certificate for api.localhost..."
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout examples/certs/api.localhost.key \
@@ -25,7 +33,6 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -days 365 \
   -subj "/CN=api.localhost/O=Aenebris Test/C=US"
 
-# Generate SNI certificate for web.localhost
 echo "→ Generating SNI certificate for web.localhost..."
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout examples/certs/web.localhost.key \
@@ -33,7 +40,6 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -days 365 \
   -subj "/CN=web.localhost/O=Aenebris Test/C=US"
 
-# Generate default SNI certificate
 echo "→ Generating default SNI certificate..."
 openssl req -x509 -newkey rsa:2048 -nodes \
   -keyout examples/certs/default.key \

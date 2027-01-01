@@ -1,6 +1,24 @@
 {-
 ©AngelaMos | 2026
 IPJail.hs
+
+Refuses an address for a while once the honeypot or the geo rules have jailed it
+
+An address is in here because it asked for a honeypot trap, or because it came from a
+flagged network that had reached the geo threshold. So ordinary visitors can be jailed
+too. The jail maps each address to the end of its sentence and the reason for it.
+isJailed compares that end with the clock on every request, so a sentence is over on
+time. The sweeper behind startJailSweeper only keeps the map from growing.
+
+Key exports:
+  jail, isJailed - send an address there, and ask about one
+  ipJailMiddleware - answers with a 403 and logs the reason
+  IPJail, newIPJail - the jail, empty at first
+
+Connects to:
+  Honeypot.hs, Geo.hs - send addresses to jail, unless their action is log
+  RateLimit.hs - clientIPKey, the address of a request
+  Proxy.hs - creates the jail if ddos.jail_cooldown_seconds is set
 -}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}

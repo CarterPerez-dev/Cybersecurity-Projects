@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 ConnLimit.hs
+
+Limits how many connections one client address may have open at a time
+
+It keeps the set of connections that it let in. A plain counter would drift, because
+Warp runs the close hook for refused connections as well. The port of the listener is
+part of a slot, since a client can use one source port for two listeners.
+
+Key exports:
+  ConnLimiter, newConnLimiter - the connections that are open now, and the limit
+  tryAcquire, release - take a slot and give it back, inside a transaction
+  connLimitOnOpen, connLimitOnClose - the same two as hooks for Warp
+
+Connects to:
+  IP.hs - the client address as text, under which its slots are counted
+  Proxy.hs - installs the hooks if ddos.per_ip_connections is set
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
@@ -48,13 +63,8 @@ data ConnLimitConfig = ConnLimitConfig
 defaultConnLimitConfig :: ConnLimitConfig
 defaultConnLimitConfig = ConnLimitConfig { clcPerIPLimit = defaultPerIPLimit }
 
--- The port of the listener and the address of the client. A client can use
--- one source port for two listeners, so its address alone may stand for two
--- connections.
 type Slot = (Int, SockAddr)
 
--- Warp runs the close hook for refused connections as well. Only a slot that
--- is in here was let in and may be given back.
 data ConnLimiter = ConnLimiter
   { clHeld   :: TVar (Map ByteString (Set Slot))
   , clConfig :: !ConnLimitConfig

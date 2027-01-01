@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 TunnelSpec.hs
+
+Tests for WebSockets through the whole proxy
+
+After a 101 the proxy copies bytes without reading them, so plain text stands in for
+WebSocket frames here. Only logSpec does not run in parallel, as it captures stderr.
+
+Tests:
+  Messages pass both ways, and a quiet tunnel outlives the listener's idle limit
+  A refusal is relayed whole, and what follows it is a new request to the proxy
+  Backends by IPv6 address and by name, and a 502 or 504 when one does not answer
+  The log reports an idle tunnel and a reset by the backend, but not one by the client
+
+Connects to:
+  Upstream.hs, Tunnel.hs - the code under test, which runs inside the proxy
+  Harness.hs - echoing, a backend that accepts every upgrade
+  Spec.hs - runs tunnelSpec
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

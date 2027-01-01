@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Inference.hs
+
+Runs a feature vector through the trees of a model and adds up the leaves
+
+Every value has to take the branch that LightGBM would take, or the scores differ. So
+anything within 1e-35 of zero counts as zero, a value that its split calls missing takes
+the default branch, and a category that the split does not list goes right.
+
+Key exports:
+  walkTree - the leaf at which a vector ends up in one tree
+  predictScore - the sum over all trees, or the mean if the model asks for it
+  predictProba - that score through the sigmoid, unless the model is a regression
+
+Connects to:
+  Model.hs - the trees, and what the bits of their decision_type mean
+  Engine.hs - asks for predictProba
+  regen_lgbm_fixture.py - writes the scores of LightGBM that the tests compare with
 -}
 {-# LANGUAGE BangPatterns #-}
 
@@ -28,8 +44,6 @@ import Aenebris.ML.Model
   , nodeIsLeaf
   )
 
--- LightGBM states 1e-35 as a 32-bit float. GHC skips that rounding when it
--- folds float2Double at compile time, so the rounded value stands here.
 kZeroThreshold :: Double
 kZeroThreshold = 1.0000000180025095e-35
 
@@ -82,7 +96,6 @@ hitsMissingDefault MissingTypeNone _    = False
 isZeroLgbm :: Double -> Bool
 isZeroLgbm fval = abs fval <= kZeroThreshold
 
--- LightGBM cuts a category to an integer toward zero, so -0.5 is category 0.
 categoricalGoesLeft :: Tree -> Int -> Double -> Bool
 categoricalGoesLeft !tree !i !fval =
   fval > -1 && fval < fromIntegral (nWords * bitsPerWord)

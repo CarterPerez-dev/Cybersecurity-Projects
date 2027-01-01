@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Engine.hs
+
+Runs the firewall rules over a request and refuses it if the score is too high
+
+Each rule that matches adds the points of its severity, and at the threshold the request
+gets a 403. A rule with the action Block needs no points. Patterns read the path and the
+query, as sent and URL-decoded, but never a body. Three rules of Patterns.hs cannot be
+written as a pattern. syntheticMatches finds their functions by the name of the rule.
+
+Key exports:
+  wafMiddleware - judges each request and logs the rules behind a refusal
+  evaluatePhase1, WafDecision - the verdict on one request
+
+Connects to:
+  Rule.hs, Patterns.hs - the types of a rule, the rules themselves
+  RateLimit.hs - clientIPKey for the log line
+  Proxy.hs - holds the rule set and installs the middleware
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}

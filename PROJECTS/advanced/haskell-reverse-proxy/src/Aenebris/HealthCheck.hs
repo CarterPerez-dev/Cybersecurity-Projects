@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 HealthCheck.hs
+
+Probes servers in the background and takes failing ones out of the rotation
+
+One loop per upstream asks all of its servers at once and then sleeps for the interval.
+Only a 200 in time counts as good. performHealthCheck reports a server that is down as a
+result, because an exception would end the loop and with it every later check.
+
+Key exports:
+  startHealthChecker, stopHealthChecker - start the loop and end it
+  performHealthCheck - one probe, with the reason if it failed
+  HealthCheckConfig - path, interval, timeout, and how many results change a state
+
+Connects to:
+  Upstream.hs - builds the probe, and tells network failures from other errors
+  Backend.hs - recordFailure and recordSuccess
+  Proxy.hs - starts one checker for each upstream that has a health_check
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}

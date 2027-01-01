@@ -1,6 +1,25 @@
 {-
 ©AngelaMos | 2026
 Upstream.hs
+
+Sends a request to a backend and relays the answer piece by piece
+
+Requests that may run twice share a pool of open connections. Every other one gets a new
+connection, because http-client repeats a request if the pooled connection was closed.
+An upgrade becomes a tunnel only after a 101. A header of our own has to be added after
+endToEnd, as X-JA4H is, or a client can strip it by naming it in Connection. http-client
+looks at maxHeaderLineBytes only while a line is incomplete. Unless it stays well above
+maxHeaderFieldBytes, the same header passes or fails by the pieces it arrives in.
+
+Key exports:
+  UpstreamManagers, newUpstreamManagers - the pool, and a manager that keeps nothing
+  forwardRequest, forwardUpgrade - one request, and one that asks for a WebSocket
+  upstreamRequest, upstreamFailure - also used by the health checks
+
+Connects to:
+  Connection.hs - the time limits, and which responses are streams
+  Tunnel.hs, JA4H.hs - relay a WebSocket, fingerprint a request
+  Proxy.hs, HealthCheck.hs - forward requests, probe servers
 -}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -120,8 +139,6 @@ noIdleConnections = 0
 noRedirects :: Int
 noRedirects = 0
 
--- http-client looks at this limit only while a line is incomplete. It has to be
--- well above maxHeaderFieldBytes, or a header passes or fails by its segments.
 maxHeaderLineBytes :: Maybe MaxHeaderLength
 maxHeaderLineBytes = Just (MaxHeaderLength 65_536)
 
@@ -178,8 +195,6 @@ within :: Int -> IO a -> IO a -> IO a
 within seconds expire action =
   timeout (seconds * microsPerSecond) action >>= maybe expire pure
 
--- http-client repeats a request when the backend has closed the pooled
--- connection it was sent on, and a client's body can be read only once.
 managerFor :: UpstreamManagers -> Request -> Manager
 managerFor managers req
   | isRepeatable = umPooled managers
@@ -253,8 +268,6 @@ forwardUpgrade timeouts address req respond =
     upgradeUnsupported = responseLBS status502
       [(hContentType, contentTypePlain)] bodyUpgradeUnsupported
 
--- getResponse gives a connection back to its pool after a 101. This one belongs
--- to the caller, so the pool is a dummy.
 openUpgrade
   :: TimeoutConfig -> Text -> Request
   -> IO (Connection, HTTP.Response HTTP.BodyReader)
@@ -273,8 +286,6 @@ openUpgrade timeouts address req = do
       Nothing (BC.unpack (HTTP.host request)) (HTTP.port request)
     upgradeFields = [(hConnection, "Upgrade"), (hUpgrade, webSocketProtocol)]
 
--- Warp restarts its idle timer on every read and write, so the timer has to be
--- paused again after each of them.
 tunnel
   :: TimeoutConfig -> Text -> Request -> Connection -> HTTP.Response a
   -> IO ByteString -> (ByteString -> IO ()) -> IO ()
@@ -347,8 +358,6 @@ upstreamBody timeouts req = case requestBodyLength req of
     clientGone :: IOException -> IO a
     clientGone _ = throwIO ConnectionClosedByPeer
 
--- Fields of the proxy's own are added after endToEnd. Before it, a client could
--- have them dropped by naming them in its Connection header.
 upstreamHeaders :: Request -> RequestHeaders
 upstreamHeaders req =
   [(hAcceptEncoding, "") | isNothing (lookup hAcceptEncoding kept)]
@@ -408,7 +417,6 @@ relayResponse timeouts address req respond upstream
     headers  = HTTP.responseHeaders upstream
     toClient = within (tcHttpIdle timeouts) (throwIO ThreadKilled)
 
-    -- Warp adds a Date to every HTTP/2 response, also when it has one.
     relayed = without [hDate | httpVersion req == http20] (relayedHeaders headers)
 
     isOverlong (name, value) =
@@ -422,13 +430,9 @@ relayResponse timeouts address req respond upstream
       within idleSeconds (throwHttp ResponseTimeout)
         (HTTP.brRead (HTTP.responseBody upstream))
 
--- http2 forgets the thread that waits for a stream once that stream is reset,
--- by either side, and only the garbage collector wakes it.
 endReset :: BlockedIndefinitelyOnMVar -> IO a
 endReset BlockedIndefinitelyOnMVar = throwIO ThreadKilled
 
--- http2 ends the stream of a body that threw as if it were complete. Its
--- trailers hook runs last, and throwing from there resets the stream.
 resetUnless :: IORef Bool -> TrailersMaker
 resetUnless complete chunk
   | isJust chunk = pure (NextTrailersMaker (resetUnless complete))

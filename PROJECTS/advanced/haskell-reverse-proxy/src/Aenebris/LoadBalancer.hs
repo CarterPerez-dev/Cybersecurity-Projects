@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 LoadBalancer.hs
+
+Picks the backend for a request in one of three ways
+
+None of them picks a server that is not healthy. Round robin takes turns. Weighted round
+robin spreads the turns of a heavy server out, the way nginx does: every pick adds each
+weight to a running score, and the winner pays the sum. Least connections begins its
+search one server further each time, so that servers with equal load take turns too.
+
+Key exports:
+  LoadBalancer, createLoadBalancer - the backends, the strategy and whose turn it is
+  selectBackend - the backend to use, or Nothing when none is healthy
+
+Connects to:
+  Backend.hs - health, weight and open connections of each server
+  Config.hs - LoadBalancerStrategy
+  Proxy.hs - asks for a backend once per request
 -}
 {-# LANGUAGE RecordWildCards #-}
 

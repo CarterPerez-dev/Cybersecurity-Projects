@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Middleware.hs
+
+The bot detector as a WAI middleware
+
+It scores each request before the application sees it. Humans pass, and bots and unclear
+cases get a 403 from a response builder that can be replaced. Decision and score go out
+in two headers, and mmcAttachHeaders turns them off for humans only. The proxy does not
+install this middleware yet, because no config key loads a model.
+
+Key exports:
+  mlBotDetectionMiddleware - the middleware
+  MLMiddlewareConfig, defaultMLMiddlewareConfig - engine, responses and logger
+  decisionResponseHeader, scoreResponseHeader - the names of the two headers
+
+Connects to:
+  Features.hs - the numbers for a request
+  Engine.hs - the decision about them
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}

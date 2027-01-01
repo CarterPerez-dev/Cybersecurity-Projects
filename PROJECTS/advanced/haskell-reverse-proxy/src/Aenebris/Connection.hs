@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Connection.hs
+
+Time limits of the proxy, and how it recognizes upgrades and streams
+
+The limits are in seconds and apply to pauses, such as the wait for the next piece of a
+body, so a transfer as a whole may take as long as it likes. A connection may be idle
+for longer than a backend may take to answer, because Warp ends a quiet HTTP/2
+connection even while a request on it is waiting for its backend.
+
+Key exports:
+  TimeoutConfig, defaultTimeoutConfig - the limits, and how often rate limits are swept
+  isWebSocketUpgrade - whether a request asks for a WebSocket
+  isStreamingResponse - true for event streams and bodies of unknown length
+
+Connects to:
+  Upstream.hs - applies the limits to backends, streams and tunnels
+  Proxy.hs - gives Warp its idle limit, and turns HTTP/2 off if that is too short
 -}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -26,9 +42,6 @@ microsPerSecond = 1_000_000
 httpOkStatusCode :: Int
 httpOkStatusCode = 200
 
--- Warp closes an HTTP/2 connection that carried no bytes for tcConnectionIdle,
--- even while a request on it is waiting for the backend. The 504 for a silent
--- backend gets out only if that is longer than tcUpstreamReadSeconds.
 data TimeoutConfig = TimeoutConfig
   { tcConnectionIdle      :: !Int
   , tcHttpIdle            :: !Int

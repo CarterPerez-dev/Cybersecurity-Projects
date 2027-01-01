@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Tunnel.hs
+
+Copies bytes between a client and a backend after a WebSocket upgrade
+
+relayBothWays runs a thread for each direction and a third that watches the clock, and
+ends all of them as soon as one is done. That is when one side closes, or when nothing
+has moved in either direction for the given time. The watcher sleeps until the limit
+could be reached at the earliest, so messages do not wake it up.
+
+Key exports:
+  relayBothWays - runs the tunnel and says how it ended
+  Peer - how to receive from one side and send to it
+  TunnelEnd - ClosedByPeer or IdleForTooLong
+
+Connects to:
+  Upstream.hs - opens the tunnel, and logs one that was idle for too long
+  Connection.hs - microsPerSecond
 -}
 
 module Aenebris.Tunnel

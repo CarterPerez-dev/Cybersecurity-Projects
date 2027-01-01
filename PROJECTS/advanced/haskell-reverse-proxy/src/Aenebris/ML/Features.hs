@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Features.hs
+
+Turns a request into the 28 numbers that the bot detector judges
+
+All of them lie between 0 and 1: flags for headers that are missing or contradict each
+other, and lengths and counts as a share of a cap. A model knows a feature only by its
+position. FeatureVector, featureNames and featureVectorToList share one order, and a
+model that was trained before a change to it gives wrong scores without any error.
+
+Key exports:
+  extractFeatures, FeatureVector - the features of one request, by name
+  FeatureContext - country and network, which the request does not tell
+  featureVectorToVector - the same numbers in the order that the model expects
+
+Connects to:
+  Geo.hs - GeoInfo for the context
+  Middleware.hs - extracts the features of every request
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}

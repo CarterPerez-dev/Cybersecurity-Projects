@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
+©AngelaMos | 2026
+test_backend.py
+
 Simple test backend for Aenebris proxy
+
+Answers on port 8000 with JSON that repeats what arrived: method and path, and for a
+POST the body too. That shows what the proxy has passed on. It measures a body by its
+Content-Length and does not look at Transfer-Encoding. The smuggling example in
+01-CONCEPTS.md needs a server that does just that.
+
+Connects to:
+  config.yaml, config-https.yaml - have it as their only backend
+  justfile - `just backend` runs it
 """
 
 import json
@@ -11,8 +23,13 @@ from http.server import (
 
 
 class TestHandler(BaseHTTPRequestHandler):
+    """
+    Answers a request with JSON that says what arrived
+    """
     def do_GET(self):
-        # Health check endpoint
+        """
+        Report healthy on /health and repeat the path on any other
+        """
         if self.path == '/health':
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -21,7 +38,6 @@ class TestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(response).encode())
             return
 
-        # Normal request
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
@@ -34,6 +50,9 @@ class TestHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(response, indent = 2).encode())
 
     def do_POST(self):
+        """
+        Repeat the body, as JSON if it is valid JSON and as text if not
+        """
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length)
 
@@ -56,6 +75,9 @@ class TestHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(response, indent = 2).encode())
 
     def log_message(self, format, *args):
+        """
+        Print a log line with the mark of the backend in front
+        """
         print(f"[BACKEND] {format % args}")
 
 

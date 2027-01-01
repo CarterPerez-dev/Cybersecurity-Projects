@@ -1,6 +1,24 @@
 {-
 ©AngelaMos | 2026
 RateLimit.hs
+
+Token buckets that limit how often one client address may ask
+
+A client has one bucket for each path class, which nothing refills in the background.
+When a request asks, checkLimit works out how many tokens have come in since the last.
+Beyond 64 classes a client has one more bucket for all the rest, so invented paths
+cannot fill the memory. purgeRefilled cleans up one client per transaction, because a
+single one over all of them would start over with each request and under load never end.
+
+Key exports:
+  parseRateSpec, createRateLimiter - a limiter from a text such as 100/minute
+  rateLimitMiddleware, rateLimitBy - the 429, by first path segment or by your own key
+  clientIPKey - the address of a request, as the logs and the jail write it
+
+Connects to:
+  IP.hs - writes the address
+  Proxy.hs - one limiter for the whole file, and one for each path with a rate_limit
+  IPJail.hs, Honeypot.hs, Geo.hs, Engine.hs (WAF) - use clientIPKey
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
@@ -153,8 +171,6 @@ tokensAt RateSpec{..} now bucket =
 bucketCount :: RateLimiter -> STM Int
 bucketCount RateLimiter{..} = sum . fmap Map.size <$> readTVar rlClients
 
--- One transaction over every client would restart each time a request commits,
--- so a busy limiter would never be swept.
 purgeRefilled :: RateLimiter -> POSIXTime -> IO Int
 purgeRefilled RateLimiter{..} now = do
   clients <- Map.keys <$> readTVarIO rlClients

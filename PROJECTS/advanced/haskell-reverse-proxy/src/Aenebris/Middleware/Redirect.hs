@@ -1,6 +1,19 @@
 {-
 ©AngelaMos | 2026
 Redirect.hs
+
+Sends plain HTTP requests to the same address over HTTPS
+
+The answer is a 301 that keeps host, path and query. The new address names the HTTPS
+port, unless that is 443. A request that came over TLS is passed on.
+
+Key exports:
+  httpsRedirect - the middleware for a given HTTPS port
+  standardHttpsPort - 443
+
+Connects to:
+  Host.hs - takes the old port off the Host header
+  Proxy.hs - finds the port, and installs this on listeners with redirect_https
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

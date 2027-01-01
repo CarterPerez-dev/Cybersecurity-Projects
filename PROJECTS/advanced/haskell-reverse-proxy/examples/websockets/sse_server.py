@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
+©AngelaMos | 2026
+sse_server.py
+
 Server-Sent Events (SSE) Streaming Server for Aenebris testing
+
+/events sends one event a second until the client hangs up, and /stream/fast sends 100
+events 50 ms apart and then ends. /health is there for health checks. Any other path
+gets a page that shows the events as they arrive. Its script is inline, which the
+default Content-Security-Policy of the proxy forbids.
+
+Connects to:
+  config_ws_sse.yaml - has port 48203 as sse-backend, and allows the inline script
+  test_client.py - reads the first events of /events through the proxy
+  justfile - `just ws-sse` starts it beside the proxy, `just sse-server` alone
 """
 
 import json
@@ -10,7 +23,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class SSEHandler(BaseHTTPRequestHandler):
+    """
+    Serves two event streams, a health check and a page that shows the events
+    """
     def do_GET(self):
+        """
+        Answer with the health check, one of the two streams or the page
+        """
         if self.path == "/health":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -101,6 +120,9 @@ es.addEventListener('tick', (e) => {
         self.wfile.write(html.encode())
 
     def log_message(self, format, *args):
+        """
+        Print a log line that stands out from those of the streams
+        """
         print(f"[HTTP] {format % args}")
 
 

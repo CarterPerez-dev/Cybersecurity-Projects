@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 Section.hs
+
+A parser for one YAML section that refuses every key it does not read
+
+A Section is a list of keys together with the parser that reads them. Joining two with
+<*> joins their lists too, so a new field brings its key along and the check for unknown
+keys needs no list of its own. delegated is the exception. There the type has a parser
+elsewhere, and its keys are listed by hand.
+
+Key exports:
+  section - runs a Section and names the first key that it does not know
+  required, optional, optionalOr, optionalWith - one key each
+  delegated, unknownName - a section parsed elsewhere, the text of the error
+
+Connects to:
+  Config.hs, Geo.hs - build their sections from it
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

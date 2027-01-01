@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 ProxySpec.hs
+
+Tests for the whole proxy, from what a client sends to what the backend receives
+
+Only errorLogSpec and tlsSpec do not run in parallel, the first because it captures
+stderr. A test that waits for a time limit cuts it down to a second or two.
+
+Tests:
+  Requests that could be read in two ways are refused, and no POST runs twice
+  Headers pass, change or are dropped, and a body that breaks off looks broken
+  Routing, balancing, health checks, limits and security headers follow the config
+  TLS listeners show the right certificate, and the log names who caused a failure
+
+Connects to:
+  Proxy.hs, HealthCheck.hs, TLS.hs - under test, as are Framing.hs and Upstream.hs
+  Harness.hs - the backends, the clients and the proxy between them
+  Spec.hs - runs proxySpec
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

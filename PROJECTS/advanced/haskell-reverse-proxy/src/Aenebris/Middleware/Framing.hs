@@ -1,6 +1,26 @@
 {-
 ©AngelaMos | 2026
 Framing.hs
+
+Refuses requests that another HTTP/1.1 server could read in a different way
+
+A method, target, header or length with two readings could hide a second request behind
+the first (request smuggling), so it is refused, usually with a 400. On HTTP/1.1 the
+connection ends too, because what follows may be that second request. Warp refuses some
+of these before any middleware runs. On HTTP/1.1 it sends a 400, or a 501 if another
+transfer coding stands before chunked. reportingRefusals keeps that status and adds our
+text and log line, except for a request line that Warp cannot parse, such as one with a
+space in the target. Then Warp sends its own 400 or just hangs up, and nothing is
+logged. On HTTP/2, Warp only resets the stream, and our log line is missing there too.
+
+Key exports:
+  framingGuard - the middleware, the first check of every listener
+  framingError - why a request is refused, or Nothing
+  reportingRefusals - our text and log line if Warp refuses an HTTP/1.1 header or length
+
+Connects to:
+  IP.hs - the address for the log line
+  Proxy.hs - sets up both for every listener
 -}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -72,8 +92,6 @@ optionalWhitespace = " \t"
 maxBodyLength :: Word64
 maxBodyLength = fromIntegral (maxBound :: Int64)
 
--- What follows a refused HTTP/1 request may still belong to it. Warp would
--- serve it as the next request, and only an exception makes it hang up.
 framingGuard :: Middleware
 framingGuard app received respond = case framingError req of
   Nothing     -> app req respond
@@ -84,8 +102,6 @@ framingGuard app received respond = case framingError req of
   where
     req = withoutTrailingSpace received
 
--- Warp refuses some requests before any middleware sees them. The reason is in an
--- exception, and only the observer of the connection learns whose request it was.
 reportingRefusals :: (Response -> Response) -> Settings -> Settings
 reportingRefusals complete =
   setOnExceptionResponse (complete . answerTo)
@@ -129,8 +145,6 @@ logRefusal client reason = hPutStrLn stderr $
   "[REQUEST] ip=" ++ BC.unpack (sockAddrToIPBytes client)
     ++ " refused: " ++ BC.unpack reason
 
--- Warp drops the whitespace in front of a field value and leaves the one behind
--- it. Neither is part of the value (RFC 9112 section 5.1).
 withoutTrailingSpace :: Request -> Request
 withoutTrailingSpace req = req
   { requestHeaders    = map (fmap trimmed) (requestHeaders req)
@@ -158,8 +172,6 @@ framingError req
     lengths = valuesOf hContentLength
     valuesOf name = [value | (field, value) <- headers, field == name]
 
-    -- Warp reads chunks only if the last of these fields is exactly this word.
-    -- Otherwise it takes them for the next request.
     isReadAsChunked = case requestBodyLength req of
       KnownLength _ -> False
       ChunkedBody   -> codings == ["chunked"]

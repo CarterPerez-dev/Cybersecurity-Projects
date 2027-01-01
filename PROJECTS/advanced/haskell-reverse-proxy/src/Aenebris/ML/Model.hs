@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Model.hs
+
+The model of the bot detector: LightGBM trees, and the checks they have to pass
+
+A tree is stored as arrays with one entry per node, and two more for the category
+bitmaps. A node whose feature index is -1 is a leaf. validateTree checks that the arrays
+fit together, that every index exists and that every node hangs from the root exactly
+once. walkTree relies on that, as a loop in a tree would keep it busy forever.
+
+Key exports:
+  Ensemble, Tree - the whole model, and one of its trees
+  validateEnsemble, validateTree - the checks
+  decisionTypeBits - split kind, default branch and missing type from one byte
+
+Connects to:
+  Loader.hs - fills the types and runs the checks
+  Inference.hs - walks the trees
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}

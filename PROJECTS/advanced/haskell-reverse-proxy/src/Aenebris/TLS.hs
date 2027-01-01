@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 TLS.hs
+
+Loads certificates and builds the TLS settings of a listener
+
+It offers TLS 1.2 and 1.3, with suites that use a fresh key for every connection. Each
+pair of files is checked before the port opens: the key has to belong to the certificate
+and be of a kind that the TLS library can sign with. The library also loads a key on
+P-384 or another curve, but then every handshake fails, so such a key is refused here.
+
+Key exports:
+  createTLSSettings - one certificate, read at the start
+  createSNISettings - a certificate per name, read again for every connection
+  CertificateError - which file is wrong, and why
+
+Connects to:
+  Proxy.hs - calls one of the two per TLS listener, and exits on an error
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -119,8 +134,6 @@ loadPair certFile keyFile = do
             | otherwise ->
                 Right credential
 
--- The TLS library signs on no other curve than P-256. It loads a key on another
--- one all the same, and then every handshake fails.
 canSign :: PrivKey -> Bool
 canSign key = case key of
   PrivKeyRSA _     -> True
@@ -140,7 +153,6 @@ belongsTo (PubKeyEd25519 public) (PrivKeyEd25519 key) =
 belongsTo (PubKeyEd448 public) (PrivKeyEd448 key) = Ed448.toPublic key == public
 belongsTo _ _ = False
 
--- A certificate states the point in full, or as x and the parity of y.
 pointEncodings :: ECC.Curve -> ECC.Point -> [SerializedPoint]
 pointEncodings _ ECC.PointO = []
 pointEncodings curve (ECC.Point x y) = map SerializedPoint

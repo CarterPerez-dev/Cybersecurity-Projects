@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 MemoryShed.hs
+
+Refuses new requests with a 503 while the heap is too large
+
+A poller asks the GHC runtime for the size of the live heap and sets a flag, which the
+middleware checks on every request. The size is the one after the last garbage
+collection. The runtime only measures it if the program runs with the RTS flag -T, which
+aenebris.cabal sets. Without it, startMemoryShedPoller returns Nothing.
+
+Key exports:
+  startMemoryShedPoller - watches the heap, and logs when the flag changes
+  memoryShedMiddleware - the 503, with a Retry-After
+  MemoryShedConfig - the budget, the share of it that is too much, and the interval
+
+Connects to:
+  Proxy.hs - sets it up for ddos.memory_shed_bytes, and exits if it cannot measure
 -}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}

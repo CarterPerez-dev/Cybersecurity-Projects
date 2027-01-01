@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 CommandSpec.hs
+
+Tests for the built aenebris program: its log, its heap limit and its exit code
+
+Main.hs sets the line buffering and the exit code, and only the executable has the RTS
+flag -T, which the heap limit needs, so the program itself has to run. It is found on
+the PATH, where stack test puts the fresh build in front of an installed one.
+
+Tests:
+  Its lines reach a redirected log while it is still running
+  With its heap over the budget it answers 503, and the log says why
+  A config that it cannot use ends it with the reason and exit code 1
+
+Connects to:
+  Main.hs, MemoryShed.hs - the code under test
+  Harness.hs - eventually, http1, withTemporaryDirectory and others
+  Spec.hs - runs commandSpec
 -}
 {-# LANGUAGE OverloadedStrings #-}
 
