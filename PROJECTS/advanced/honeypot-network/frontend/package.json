@@ -32,7 +32,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.12",
     "@types/leaflet": "^1.9.23",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.3",

@@ -28,19 +28,19 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.12",
     "@tanstack/react-query-devtools": "^5.108.7",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "happy-dom": "^21.0.4",
     "sass": "^1.108.2",
     "stylelint": "^16.26.1",
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^16.0.0",
     "typescript": "~5.9.3",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^5.1.2"
   },
