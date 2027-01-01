@@ -109,8 +109,7 @@ func Markdown(scored []rank.Scored, top int) string {
 func headline(articles []store.DigestArticle) store.DigestArticle {
 	var best store.DigestArticle
 	for i, a := range articles {
-		if i == 0 || a.PublishedAt > best.PublishedAt ||
-			(a.PublishedAt == best.PublishedAt && a.ID < best.ID) {
+		if i == 0 || a.NewerThan(best) {
 			best = a
 		}
 	}

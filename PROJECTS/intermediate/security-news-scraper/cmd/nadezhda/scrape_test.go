@@ -464,3 +464,18 @@ func TestRemoteTextCannotControlTheTerminal(t *testing.T) {
 		t.Errorf("the text itself is missing: %q", outputs)
 	}
 }
+
+func TestDigestUsesFetchTimeForUndatedHeadlines(t *testing.T) {
+	l := newLab(t, "alpha", "bravo")
+	set(t, &scrapeNoEnrich, true)
+	l.publish("alpha", story{"Voya Financial Discloses Data Breach Impacting Thousands", "https://alpha.example/1", "", hoursAgo(2)})
+	l.publish("bravo", story{title: "Financial services giant Voya discloses data breach affecting advisors", link: "https://bravo.example/1"})
+	l.mustRun(runScrape)
+
+	digest := l.mustRun(runDigest)
+	for _, want := range []string{"2 outlet(s)", "## 1. Financial services giant Voya", "https://bravo.example/1"} {
+		if !strings.Contains(digest, want) {
+			t.Errorf("digest missing %q:\n%s", want, digest)
+		}
+	}
+}

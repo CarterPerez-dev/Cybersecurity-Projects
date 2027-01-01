@@ -203,8 +203,7 @@ func (m Model) headlineWidth() int {
 func headlineArticle(c store.DigestCluster) store.DigestArticle {
 	var best store.DigestArticle
 	for i, a := range c.Articles {
-		if i == 0 || a.PublishedAt > best.PublishedAt ||
-			(a.PublishedAt == best.PublishedAt && a.ID < best.ID) {
+		if i == 0 || a.NewerThan(best) {
 			best = a
 		}
 	}

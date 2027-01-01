@@ -418,6 +418,16 @@ func TestWindowRange(t *testing.T) {
 	}
 }
 
+func TestUndatedHeadlineUsesFetchTime(t *testing.T) {
+	c := store.DigestCluster{Articles: []store.DigestArticle{
+		{ID: 1, PublishedAt: 100, FetchedAt: 300},
+		{ID: 2, FetchedAt: 200},
+	}}
+	if headlineArticle(c).ID != 2 || sortedArticles(c)[0].ID != 2 {
+		t.Error("the undated article should lead both the list and the detail view")
+	}
+}
+
 func TestHeadlineFreshest(t *testing.T) {
 	fresh := store.DigestCluster{Articles: []store.DigestArticle{
 		{ID: 1, Title: "older", PublishedAt: 100},

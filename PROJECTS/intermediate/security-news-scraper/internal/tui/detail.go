@@ -190,10 +190,7 @@ func sortedArticles(c store.DigestCluster) []store.DigestArticle {
 	out := make([]store.DigestArticle, len(c.Articles))
 	copy(out, c.Articles)
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].PublishedAt != out[j].PublishedAt {
-			return out[i].PublishedAt > out[j].PublishedAt
-		}
-		return out[i].ID < out[j].ID
+		return out[i].NewerThan(out[j])
 	})
 	return out
 }

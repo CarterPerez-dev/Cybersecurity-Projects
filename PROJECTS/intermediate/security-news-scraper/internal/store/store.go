@@ -402,6 +402,21 @@ type DigestArticle struct {
 	Title        string
 	CanonicalURL string
 	PublishedAt  int64
+	FetchedAt    int64
+}
+
+func (a DigestArticle) storyTime() int64 {
+	if a.PublishedAt != 0 {
+		return a.PublishedAt
+	}
+	return a.FetchedAt
+}
+
+func (a DigestArticle) NewerThan(b DigestArticle) bool {
+	if at, bt := a.storyTime(), b.storyTime(); at != bt {
+		return at > bt
+	}
+	return a.ID < b.ID
 }
 
 type DigestCVE struct {
@@ -487,7 +502,7 @@ func scanClusterRows(rows *sql.Rows) (map[int64]*DigestCluster, []int64, error) 
 
 func digestAttachArticles(tx *sql.Tx, byID map[int64]*DigestCluster) error {
 	rows, err := tx.Query(`
-		SELECT cm.cluster_id, a.id, s.name, s.weight, a.title, a.canonical_url, a.published_at
+		SELECT cm.cluster_id, a.id, s.name, s.weight, a.title, a.canonical_url, a.published_at, a.fetched_at
 		FROM cluster_members cm
 		JOIN articles a ON a.id = cm.article_id
 		JOIN sources s ON s.id = a.source_id
@@ -499,7 +514,7 @@ func digestAttachArticles(tx *sql.Tx, byID map[int64]*DigestCluster) error {
 	for rows.Next() {
 		var clusterID int64
 		var a DigestArticle
-		if err := rows.Scan(&clusterID, &a.ID, &a.SourceName, &a.SourceWeight, &a.Title, &a.CanonicalURL, &a.PublishedAt); err != nil {
+		if err := rows.Scan(&clusterID, &a.ID, &a.SourceName, &a.SourceWeight, &a.Title, &a.CanonicalURL, &a.PublishedAt, &a.FetchedAt); err != nil {
 			return fmt.Errorf("digest articles: scan: %w", err)
 		}
 		if dc, ok := byID[clusterID]; ok {
