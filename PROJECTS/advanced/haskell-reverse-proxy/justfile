@@ -289,7 +289,7 @@ info:
 clean:
     stack clean
     -rm -f {{log_file}} {{backend_log}} nohup.out
-    -rm -f /tmp/backend-8000.log /tmp/backend-8001.log /tmp/backend-8002.log
+    -rm -f -- "${TMPDIR:-/tmp}"/backend-800{0,1,2}.log
     @echo "Build artifacts and logs cleaned"
 
 [group('util')]
@@ -299,5 +299,5 @@ nuke:
     -rm -rf .stack-work dist-newstyle
     -rm -rf examples/certs
     -rm -f {{log_file}} {{backend_log}} nohup.out
-    -rm -f /tmp/backend-*.log
+    -rm -f -- "${TMPDIR:-/tmp}"/backend-800{0,1,2}.log
     @echo "Nuke complete"
