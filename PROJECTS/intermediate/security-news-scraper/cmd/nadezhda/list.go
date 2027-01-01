@@ -50,7 +50,7 @@ func init() {
 	listCmd.Flags().StringVar(&listSince, "since", "", "only articles published within this window (e.g. 24h, 168h)")
 	listCmd.Flags().Float64Var(&listMinCVSS, "min-cvss", 0, "only articles referencing a CVE with CVSS >= this")
 	listCmd.Flags().BoolVar(&listKEV, "kev", false, "only articles referencing a KEV-listed CVE")
-	listCmd.Flags().StringVar(&listKeyword, "keyword", "", "filter by keyword in title or summary")
+	listCmd.Flags().StringVar(&listKeyword, "keyword", "", "filter by literal text in title or summary")
 	listCmd.Flags().IntVar(&listLimit, "limit", defaultListLimit, "maximum rows to show")
 	rootCmd.AddCommand(listCmd)
 }

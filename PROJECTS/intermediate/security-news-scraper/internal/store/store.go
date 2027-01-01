@@ -666,9 +666,8 @@ func (s *Store) ListArticles(f ListFilter) ([]ArticleSummary, error) {
 		args = append(args, f.Since)
 	}
 	if f.Keyword != "" {
-		query += ` AND (a.title LIKE ? OR a.summary LIKE ?)`
-		like := "%" + f.Keyword + "%"
-		args = append(args, like, like)
+		query += ` AND (instr(lower(a.title), lower(?)) > 0 OR instr(lower(a.summary), lower(?)) > 0)`
+		args = append(args, f.Keyword, f.Keyword)
 	}
 	if f.MinCVSS > 0 {
 		query += ` AND EXISTS (

@@ -80,6 +80,7 @@ This installs a prebuilt binary for your platform to `~/.local/bin` (no Go toolc
 |---|---|
 | `nadezhda scrape` | pulls every enabled feed, clusters, and enriches the CVEs |
 | `nadezhda tui` | browses the ranked dossier (`?` for keys, `o` opens a story) |
+| `nadezhda list --keyword "50%"` | finds literal text in titles and summaries, including `%` and `_` |
 | `nadezhda digest --top 20` | renders a ranked Markdown digest (or `--format json`) |
 | `nadezhda cve CVE-YYYY-NNNN` | shows one CVE from your stored news, enriched, and its stories |
 

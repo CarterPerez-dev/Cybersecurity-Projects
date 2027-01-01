@@ -384,3 +384,26 @@ func TestEnrichmentSourcesKeepEachOthersData(t *testing.T) {
 		t.Errorf("status = %q at %d, want not_found at 7", c.EnrichStatus, c.EnrichedAt)
 	}
 }
+
+func TestListKeywordMatchesLiteralText(t *testing.T) {
+	s := openTemp(t)
+	src := seedSource(t, s)
+	for _, a := range []Article{
+		{Title: "API_KEY rollout", Summary: "50% complete", CanonicalURL: "u1"},
+		{Title: "API key rollout", Summary: "500 users", CanonicalURL: "u2"},
+	} {
+		a.SourceID, a.ContentHash = src, a.CanonicalURL
+		if _, err := s.InsertArticle(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, keyword := range []string{"api_key", "50%"} {
+		got, err := s.ListArticles(ListFilter{Keyword: keyword})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Title != "API_KEY rollout" {
+			t.Errorf("keyword %q matched %+v, want only API_KEY rollout", keyword, got)
+		}
+	}
+}
