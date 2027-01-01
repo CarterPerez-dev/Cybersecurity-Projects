@@ -77,7 +77,7 @@ importers:
         version: 19.3.0(@types/react@19.3.4)
       '@vitejs/plugin-react':
         specifier: ^6.4.0
-        version: 6.4.0(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))
+        version: 6.4.0(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))
       '@vitest/ui':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
@@ -85,29 +85,29 @@ importers:
         specifier: ^21.0.4
         version: 21.0.4
       sass:
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^2.3.0
+        version: 2.3.0
       stylelint:
-        specifier: ^18.2.0
-        version: 18.2.0
+        specifier: ^18.3.0
+        version: 18.3.0
       stylelint-config-prettier-scss:
         specifier: ^1.0.0
-        version: 1.0.0(stylelint@18.2.0)
+        version: 1.0.0(stylelint@18.3.0)
       stylelint-config-standard-scss:
         specifier: ^18.0.0
-        version: 18.0.0(postcss@8.5.35)(stylelint@18.2.0)
+        version: 18.0.0(postcss@8.5.35)(stylelint@18.3.0)
       typescript:
         specifier: ~7.1.2
         version: 7.1.2
       vite:
         specifier: ^8.4.6
-        version: 8.4.6(@types/node@26.6.12)(sass@2.1.0)
+        version: 8.4.6(@types/node@26.6.12)(sass@2.3.0)
       vite-tsconfig-paths:
         specifier: ^6.1.1
-        version: 6.1.1(typescript@7.1.2)(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))
+        version: 6.1.1(typescript@7.1.2)(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@26.6.12)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))
+        version: 5.1.2(@types/node@26.6.12)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))
 
 packages:
 
@@ -1360,8 +1360,8 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
 
-  sass@2.1.0:
-    resolution: {integrity: sha512-H7D6hisn2FtUX4w4wWIuhphVdr9ApcPD6Cn1K6ts/leVtOSUtnT03ZcBGhTHTEy3F6nkF6hQiLWSyP5Slx1l1Q==}
+  sass@2.3.0:
+    resolution: {integrity: sha512-IGnEzj6u5vQjN/ns19Dafwesz8MuO3t4wXB4GkGKSP033LvGbO6k4ttG+0NUZnLsQCsvd6/S4+1pWL8sZguTtA==}
     engines: {node: '>=20.19.0'}
     hasBin: true
 
@@ -1473,8 +1473,8 @@ packages:
     peerDependencies:
       stylelint: ^16.8.2 || ^17.0.0 || ^18.0.0
 
-  stylelint@18.2.0:
-    resolution: {integrity: sha512-QTXlfi4m+jnei3ZgWOk4NqtLdCXEGNaM8MYAu9mCx+f+WrXJXL6qZiM9mA/GU8ZFZLZry/8vxFwPJTBVcy5MfQ==}
+  stylelint@18.3.0:
+    resolution: {integrity: sha512-fcsBqord5OCCGr++dbfhKoa2UIwSnxJOqzRAb6IREBJJRKs3h7kS5JzhgnYOJxh0wXvS2wh1LXIdumdSPsktbw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     hasBin: true
 
@@ -2176,19 +2176,19 @@ snapshots:
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
 
-  '@vitejs/plugin-react@6.4.0(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))':
+  '@vitejs/plugin-react@6.4.0(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))':
     dependencies:
       '@rolldown/pluginutils': 1.1.2
-      vite: 8.4.6(@types/node@26.6.12)(sass@2.1.0)
+      vite: 8.4.6(@types/node@26.6.12)(sass@2.3.0)
 
-  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))':
+  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.4
     optionalDependencies:
-      vite: 8.4.6(@types/node@26.6.12)(sass@2.1.0)
+      vite: 8.4.6(@types/node@26.6.12)(sass@2.3.0)
 
   '@vitest/pretty-format@5.1.2':
     dependencies:
@@ -2204,7 +2204,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyrainbow: 3.2.1
-      vitest: 5.1.2(@types/node@26.6.12)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))
+      vitest: 5.1.2(@types/node@26.6.12)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))
 
   '@vitest/utils@5.1.2':
     dependencies:
@@ -2725,7 +2725,7 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.6.0
       '@rolldown/binding-win32-x64-msvc': 1.6.0
 
-  sass@2.1.0:
+  sass@2.3.0:
     dependencies:
       chokidar: 5.0.0
       immutable: 5.2.1
@@ -2786,37 +2786,37 @@ snapshots:
 
   std-env@4.3.0: {}
 
-  stylelint-config-prettier-scss@1.0.0(stylelint@18.2.0):
+  stylelint-config-prettier-scss@1.0.0(stylelint@18.3.0):
     dependencies:
-      stylelint: 18.2.0
+      stylelint: 18.3.0
 
-  stylelint-config-recommended-scss@18.0.0(postcss@8.5.35)(stylelint@18.2.0):
+  stylelint-config-recommended-scss@18.0.0(postcss@8.5.35)(stylelint@18.3.0):
     dependencies:
       postcss-scss: 4.0.9(postcss@8.5.35)
-      stylelint: 18.2.0
-      stylelint-config-recommended: 19.1.0(stylelint@18.2.0)
-      stylelint-scss: 7.6.1(stylelint@18.2.0)
+      stylelint: 18.3.0
+      stylelint-config-recommended: 19.1.0(stylelint@18.3.0)
+      stylelint-scss: 7.6.1(stylelint@18.3.0)
     optionalDependencies:
       postcss: 8.5.35
 
-  stylelint-config-recommended@19.1.0(stylelint@18.2.0):
+  stylelint-config-recommended@19.1.0(stylelint@18.3.0):
     dependencies:
-      stylelint: 18.2.0
+      stylelint: 18.3.0
 
-  stylelint-config-standard-scss@18.0.0(postcss@8.5.35)(stylelint@18.2.0):
+  stylelint-config-standard-scss@18.0.0(postcss@8.5.35)(stylelint@18.3.0):
     dependencies:
-      stylelint: 18.2.0
-      stylelint-config-recommended-scss: 18.0.0(postcss@8.5.35)(stylelint@18.2.0)
-      stylelint-config-standard: 41.1.0(stylelint@18.2.0)
+      stylelint: 18.3.0
+      stylelint-config-recommended-scss: 18.0.0(postcss@8.5.35)(stylelint@18.3.0)
+      stylelint-config-standard: 41.1.0(stylelint@18.3.0)
     optionalDependencies:
       postcss: 8.5.35
 
-  stylelint-config-standard@41.1.0(stylelint@18.2.0):
+  stylelint-config-standard@41.1.0(stylelint@18.3.0):
     dependencies:
-      stylelint: 18.2.0
-      stylelint-config-recommended: 19.1.0(stylelint@18.2.0)
+      stylelint: 18.3.0
+      stylelint-config-recommended: 19.1.0(stylelint@18.3.0)
 
-  stylelint-scss@7.6.1(stylelint@18.2.0):
+  stylelint-scss@7.6.1(stylelint@18.3.0):
     dependencies:
       '@csstools/css-calc': 3.4.4(@csstools/css-parser-algorithms@4.0.3(@csstools/css-tokenizer@4.0.3))(@csstools/css-tokenizer@4.0.3)
       '@csstools/css-parser-algorithms': 4.0.3(@csstools/css-tokenizer@4.0.3)
@@ -2829,9 +2829,9 @@ snapshots:
       postcss-resolve-nested-selector: 0.1.7
       postcss-selector-parser: 7.2.1
       postcss-value-parser: 4.2.0
-      stylelint: 18.2.0
+      stylelint: 18.3.0
 
-  stylelint@18.2.0:
+  stylelint@18.3.0:
     dependencies:
       '@csstools/css-calc': 3.4.4(@csstools/css-parser-algorithms@4.0.3(@csstools/css-tokenizer@4.0.3))(@csstools/css-tokenizer@4.0.3)
       '@csstools/css-parser-algorithms': 4.0.3(@csstools/css-tokenizer@4.0.3)
@@ -2965,17 +2965,17 @@ snapshots:
 
   util-deprecate@1.0.2: {}
 
-  vite-tsconfig-paths@6.1.1(typescript@7.1.2)(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0)):
+  vite-tsconfig-paths@6.1.1(typescript@7.1.2)(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0)):
     dependencies:
       debug: 4.4.3
       globrex: 0.1.2
       tsconfck: 3.1.6(typescript@7.1.2)
-      vite: 8.4.6(@types/node@26.6.12)(sass@2.1.0)
+      vite: 8.4.6(@types/node@26.6.12)(sass@2.3.0)
     transitivePeerDependencies:
       - supports-color
       - typescript
 
-  vite@8.4.6(@types/node@26.6.12)(sass@2.1.0):
+  vite@8.4.6(@types/node@26.6.12)(sass@2.3.0):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -2986,12 +2986,12 @@ snapshots:
       '@types/node': 26.6.12
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
-      sass: 2.1.0
+      sass: 2.3.0
 
-  vitest@5.1.2(@types/node@26.6.12)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0)):
+  vitest@5.1.2(@types/node@26.6.12)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@26.6.12)(sass@2.1.0))
+      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@26.6.12)(sass@2.3.0))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -3002,7 +3002,7 @@ snapshots:
       tinybench: 6.2.6
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 8.4.6(@types/node@26.6.12)(sass@2.1.0)
+      vite: 8.4.6(@types/node@26.6.12)(sass@2.3.0)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 26.6.12
