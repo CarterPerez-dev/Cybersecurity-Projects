@@ -6,7 +6,7 @@ name: axumortem-dev
 
 services:
   nginx:
-    image: nginx:1.30-alpine
+    image: nginx:1.31-alpine
     container_name: axumortem-nginx-dev
     ports:
       - "127.0.0.1:${NGINX_HOST_PORT:-58495}:80"

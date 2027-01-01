@@ -109,7 +109,7 @@ services:
     restart: always
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: siem-redis
     volumes:
       - redis_data:/data

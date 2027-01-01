@@ -130,7 +130,7 @@ services:
     restart: always
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: canary-token-generator-redis
     command: redis-server --appendonly yes
     volumes:

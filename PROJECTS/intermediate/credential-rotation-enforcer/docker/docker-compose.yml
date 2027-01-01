@@ -29,7 +29,7 @@ services:
     ports: ["127.0.0.1:${CRE_DEMO_AWS_PORT:-47566}:4566"]
 
   vault:
-    image: hashicorp/vault:1.21
+    image: hashicorp/vault:2.2
     container_name: cre-demo-vault
     cap_add: [IPC_LOCK]
     environment:
@@ -44,7 +44,7 @@ services:
       retries: 20
 
   fake-github:
-    image: python:3.13-alpine
+    image: python:3.15-alpine
     container_name: cre-demo-fake-github
     working_dir: /app
     volumes: ["./fake-github:/app:ro"]

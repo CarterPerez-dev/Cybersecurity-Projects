@@ -28,7 +28,7 @@ x-backend: &backend
 
 services:
   nginx:
-    image: nginx:1.30-alpine
+    image: nginx:1.31-alpine
     container_name: siem-nginx-dev
     ports:
       - "127.0.0.1:${NGINX_HOST_PORT:-8431}:80"
@@ -101,7 +101,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: siem-redis-dev
     ports:
       - "127.0.0.1:${REDIS_HOST_PORT:-6266}:6379"
