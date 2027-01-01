@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// factory_test.go
+/*
+©AngelaMos | 2026
+factory_test.go
+
+Tests for choosing a provider, and for the question about a story
+
+The three key variables are emptied first, so a key in the shell of a developer
+changes nothing.
+
+Tests:
+  Every provider except Qwen needs its key in the environment
+  An unknown provider is an error
+  A question has each headline and outlet once, and the values of the CVEs
+
+Connects to:
+  provider.go - the code under test
+  config.go - Default has the settings of every provider
+*/
 
 package ai
 

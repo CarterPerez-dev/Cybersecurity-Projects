@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// experiment_test.go
+/*
+©AngelaMos | 2026
+experiment_test.go
+
+Tests for how plan and run get their parameters, and what the range answers
+
+Three stand-ins implement the PortReader of rangelab: refuser fails the test if
+khaos looks for a range, absent has none, and present has one on loopback.
+
+Tests:
+  An experiment takes the flags it declares, and a typo in its name is reported
+  A flag beats the environment
+  The range answers all it can or nothing, and its note never has the token
+  Every experiment can be built and replayed with what the range answers
+  Every experiment is pointed at the gateway that its fault affects
+
+Connects to:
+  experiment.go - the code under test
+  replay_test.go - has leavesItsReplayToTheRange()
+*/
 
 package cli
 
@@ -31,9 +49,6 @@ var testAnswers = rangeAnswers{
 	ProxyListen:   "10.0.0.1:30003",
 	ProxyUpstream: "172.20.0.5:8080",
 
-	// The base URL is NOT the listen address, deliberately. khaos binds a
-	// bridge address and the container addresses host.docker.internal, so a
-	// fixture that made them equal would agree with a bug.
 	AuthorityListen: "10.0.0.1:30006",
 	AuthorityTLS:    "10.0.0.1:30007",
 	AuthorityBase:   "http://host.docker.internal:30006",
@@ -41,9 +56,6 @@ var testAnswers = rangeAnswers{
 	AuthzListen:     "10.0.0.1:30013",
 }
 
-// refuser fails the test if khaos goes looking for a range it was never meant to
-// need. A reader that merely returns nothing cannot tell "khaos did not look"
-// from "khaos looked and found none", and those are different behaviours.
 type refuser struct{ t *testing.T }
 
 func (r refuser) Targets(
@@ -92,7 +104,6 @@ func (r refuser) BridgeGateway(context.Context) (string, error) {
 	return "", nil
 }
 
-// absent is a daemon with no range on it at all.
 type absent struct{}
 
 func (absent) Targets(
@@ -129,9 +140,6 @@ func outage(t *testing.T) experiment.Definition {
 	return definition
 }
 
-// The key set has to be knowable without starting anything, because it is what
-// decides whether khaos looks for a range at all. Keeping it in a second place
-// is only safe if the two cannot drift.
 func TestRangeSuppliesIsExactlyTheKeySetOfRangeDefaults(t *testing.T) {
 	union := map[string]bool{}
 
@@ -146,10 +154,6 @@ func TestRangeSuppliesIsExactlyTheKeySetOfRangeDefaults(t *testing.T) {
 		})
 	}
 
-	// Per tier the answers are a SUBSET, because two of them are
-	// tier-conditional: the credential tier has no url and no other tier has an
-	// engine. Across every tier the union has to be exact, or khaos would
-	// refuse a parameter it can fill or try to fill one it cannot.
 	supplies := slices.Clone(rangeSupplies())
 	slices.Sort(supplies)
 
@@ -168,8 +172,6 @@ func TestRangeSuppliesIsExactlyTheKeySetOfRangeDefaults(t *testing.T) {
 	}
 }
 
-// allTiers is every tier the range serves. A test that iterated only the two it
-// knew about would go on passing while a whole gateway's answers drifted.
 func allTiers() []tier {
 	return []tier{
 		tierDirect,
@@ -222,8 +224,6 @@ func tierName(at tier) string {
 	}
 }
 
-// fullLab is a range with every gateway present. Each field has to be distinct
-// and non-zero or the assertions below cannot tell the gateways apart.
 func fullLab() rangelab.Lab {
 	return rangelab.Lab{
 		Port:         30001,
@@ -240,22 +240,14 @@ func fullLab() rangelab.Lab {
 
 		DNSPort: 30009,
 
-		// The stateful tier, which `range up --with-db` creates, plus the
-		// secret fixture, which the default range does.
 		Stateful:      true,
 		DBGatewayPort: 30010,
 		SecretPort:    30011,
 		EnvPort:       30012,
 
-		// The caller whose authorization dependency khaos plays. Its base URL
-		// is what khaos reads the port to bind out of, so it is NOT the port
-		// the caller itself publishes.
 		AuthzPort: 30014,
 		AuthzBase: "http://host.docker.internal:30013",
 
-		// The control gateway, and the three addresses it was told to find
-		// its three dependencies on. Distinct from each other because the
-		// whole point of the tier is that khaos severs exactly one.
 		ControlPort:       30015,
 		ControlStoreAddr:  "host.docker.internal:30016",
 		ControlPolicyAddr: "http://host.docker.internal:30017",
@@ -263,8 +255,6 @@ func fullLab() rangelab.Lab {
 	}
 }
 
-// assertKeySet checks one tier and returns the names it answered, so the caller
-// can require the union across tiers to be exact.
 func assertKeySet(t *testing.T, defaults map[string]string) map[string]bool {
 	t.Helper()
 
@@ -308,9 +298,6 @@ func TestAPartlySuppliedInvocationIsRefusedRatherThanFused(t *testing.T) {
 
 	for _, given := range answerable {
 		t.Run(given, func(t *testing.T) {
-			// absent, not refuser: gutting the mixing check must fail this test on
-			// the MESSAGE, not on a fake that trips the moment khaos looks for a
-			// range. A refuser here would alibi the assertions below.
 			_, err := fillFromRange(context.Background(), io.Discard, absent{},
 				definition, map[string]string{given: "something"})
 
@@ -346,9 +333,6 @@ func TestAPartlySuppliedInvocationIsRefusedRatherThanFused(t *testing.T) {
 	}
 }
 
-// Supplying everything a range could answer means the operator is pointing khaos
-// at their own stack. khaos must not require a range to be running for that, and
-// must not overwrite a single value they gave.
 func TestAFullySuppliedInvocationNeverTouchesTheRange(t *testing.T) {
 	definition := outage(t)
 
@@ -399,8 +383,6 @@ func TestAnInvocationWithNoFlagsAtAllLooksForARange(t *testing.T) {
 		)
 	}
 
-	// The fix has to be the whole fix. Naming a subset sends the operator straight
-	// into the half-specified refusal instead.
 	for _, name := range answerableFor(definition) {
 		if !strings.Contains(err.Error(), flagPrefix+name) {
 			t.Fatalf(
@@ -413,9 +395,6 @@ func TestAnInvocationWithNoFlagsAtAllLooksForARange(t *testing.T) {
 	}
 }
 
-// A parameter an experiment does not declare must not be settable on it, and one
-// it does declare must be. Registering the union of every experiment's parameters
-// on one command is what this forbids.
 func TestEveryExperimentRegistersExactlyItsDeclaredParameters(t *testing.T) {
 	for _, verb := range []string{"run", "plan"} {
 		t.Run(verb, func(t *testing.T) {
@@ -440,9 +419,6 @@ func TestEveryExperimentRegistersExactlyItsDeclaredParameters(t *testing.T) {
 
 				registered := stringFlags(cmd)
 
-				// These three belong to `run` alone: `plan` executes
-				// nothing, so it has no outcome to gate and no record to
-				// write, and a flag there would do nothing.
 				extra := []string{flagProject}
 				if verb == "run" {
 					extra = append(
@@ -544,8 +520,6 @@ func TestAnUnknownExperimentNamesTheOnesThatExist(t *testing.T) {
 	}
 }
 
-// A typo'd experiment carrying flags must still report the experiment, not the
-// flag. The flag is only unknown because the experiment is.
 func TestAnUnknownExperimentIsReportedAheadOfItsFlags(t *testing.T) {
 	root := NewRoot()
 	silence(root)
@@ -616,10 +590,6 @@ func names(params []experiment.Param) []string {
 	return out
 }
 
-// present is a daemon with a running range on it. Without it nothing executes
-// fillFromRange's SUCCESS path at all: refuser fatals the moment khaos looks for
-// a range and absent returns nothing, so Discover succeeds in no other test and
-// nothing else pins the values the range answers with.
 type present struct {
 	gateway *httptest.Server
 	port    int
@@ -709,9 +679,6 @@ func TestARunningRangeAnswersEveryParameterItClaimsTo(t *testing.T) {
 		}
 	}
 
-	// The VALUES matter, not just the keys. Answering --url with the gateway root
-	// instead of the protected endpoint probes a path that needs no credential, so
-	// the baseline never observes enforcement and every verdict is baseline-not-met.
 	if filled[experiment.ParamURL] != reader.gateway.URL+"/protected" {
 		t.Fatalf(
 			"--url answered as %q, want the protected endpoint; probing the gateway root "+
@@ -720,8 +687,6 @@ func TestARunningRangeAnswersEveryParameterItClaimsTo(t *testing.T) {
 		)
 	}
 
-	// The target is the DEPENDENCY, not the gateway. Pausing the gateway pauses the
-	// thing being measured rather than the thing being taken away.
 	if filled[experiment.ParamTarget] != rangelab.IDPName {
 		t.Fatalf("--target answered as %q, want the identity provider %q",
 			filled[experiment.ParamTarget], rangelab.IDPName)
@@ -733,8 +698,6 @@ func TestARunningRangeAnswersEveryParameterItClaimsTo(t *testing.T) {
 	}
 }
 
-// The note is the only thing telling an operator which stack khaos just chose for
-// them, and it must never print the credential.
 func TestTheRangeNoteNamesWhatWasChosenAndNeverTheCredential(t *testing.T) {
 	out := &strings.Builder{}
 
@@ -766,8 +729,6 @@ func TestTheRangeNoteNamesWhatWasChosenAndNeverTheCredential(t *testing.T) {
 	}
 }
 
-// The certificate has to be for what the gateway asks for, and one of its
-// routes asks for the address khaos binds.
 func TestTheRangeAnswersTheHostEachCertificateIsFor(t *testing.T) {
 	lab := fullLab()
 
@@ -798,9 +759,6 @@ func TestTheRangeAnswersTheHostEachCertificateIsFor(t *testing.T) {
 	}
 }
 
-// Every CLI path reaches Build through fillFromRange, so if the range cannot
-// answer an experiment's required parameters the zero-flag commitment is broken
-// for it, on the first run or on a replay of it.
 func TestTheRangeCanRunAndReplayEveryExperiment(t *testing.T) {
 	lab := fullLab()
 
@@ -819,10 +777,6 @@ func TestTheRangeCanRunAndReplayEveryExperiment(t *testing.T) {
 				}
 			}
 
-			// Every catalogue entry BUILDS, including the two DNS faults khaos
-			// refuses to deliver. They are catalogued in order to be explained,
-			// and the refusal arrives when khaos is asked to arm one, which is
-			// what keeps this census able to walk the whole catalogue.
 			spec, err := experiment.Build(
 				definition.Name,
 				supplied,
@@ -840,23 +794,11 @@ func TestTheRangeCanRunAndReplayEveryExperiment(t *testing.T) {
 	}
 }
 
-// The range carries FIVE gateways and they are not interchangeable. Each one
-// exists so one injection tier is measured on a path nothing else contaminates:
-// a proxy-tier experiment arms a fault on the path only the proxied gateway
-// uses, an identity-tier one arms a provider only the verifier gateway resolves
-// keys from, and a certificate-tier one arms an authority only the TLS gateway
-// dials. Pointing any of them at the wrong gateway measures a service with no
-// causal connection to the fault and reports a clean survival over an armed
-// fault.
 func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 	t *testing.T,
 ) {
 	lab := fullLab()
 
-	// The credential tier has NO url, and that is a property rather than an
-	// omission: its probe streams are database connections, so there is no
-	// gateway in front of the dependency and nothing to address over HTTP. A
-	// url filled in here would be a flag the operator can set to no effect.
 	want := map[tier]string{
 		tierDirect: lab.ProtectedURL(),
 		tierProxy:  lab.ProxiedProtectedURL(),
@@ -903,17 +845,6 @@ func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 					definition.Name, definition.FaultKind, answered, want[at])
 			}
 
-			// The three per-run tiers name their GATEWAY rather than the
-			// dependency, because that is the container khaos needs consent for
-			// and the one it actually measures. The fault lands on khaos's own
-			// provider, authority or resolver, which is not the dependency at
-			// all, so naming the dependency would ask consent for something
-			// this experiment never touches and leave the measured service
-			// unchecked.
-			//
-			// The DNS tier is the clearest case of it: the dependency stays
-			// healthy and reachable throughout, and what changes is only whether
-			// the gateway can find it.
 			wantTarget := rangelab.IDPName
 
 			switch at {
@@ -926,41 +857,25 @@ func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 			case tierDNS:
 				wantTarget = rangelab.DNSGatewayName
 
-			// The one tier whose target IS the dependency, because khaos does
-			// not replace this authority: the fault is performed on the engine
-			// itself, on a role khaos mints there for the run.
 			case tierCred:
 				wantTarget = rangelab.PostgresName
 
-			// The pooled faults measure the SERVICE and rotate at the engine,
-			// so the consent they ask for is the service's.
 			case tierPool:
 				wantTarget = rangelab.DBGatewayName
 
 			case tierSecret:
 				wantTarget = rangelab.SecretGatewayName
 
-			// A SECOND secret fixture, whose secret is in its environment.
-			// These faults REPLACE the container, and doing that to the file
-			// fixture would take the volume's experiments with it.
 			case tierEnv:
 				wantTarget = rangelab.EnvGatewayName
 
-			// The CALLER, which is the only container in this tier: khaos
-			// replaces the dependency it asks, and that dependency is a
-			// listener in khaos's own process rather than a container at all.
 			case tierAuthz:
 				wantTarget = rangelab.AuthzGatewayName
 
-			// One gateway for all three, because the fault lands on khaos's
-			// proxy in front of a dependency rather than on the dependency.
-			// The three tiers differ in which of its controls is measured,
-			// never in whose consent is needed.
 			case tierControlLimiter, tierControlPolicy, tierControlRules:
 				wantTarget = rangelab.ControlGatewayName
 
 			default:
-				// The direct and proxy tiers fault the dependency itself.
 			}
 
 			if answered := defaults[experiment.ParamTarget]; answered != wantTarget {
@@ -980,9 +895,6 @@ func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 	}
 }
 
-// answerableFor is the intersection khaos actually acts on: the parameters this
-// experiment declares AND the range can answer. The global list alone would have
-// these tests demand flags the experiment under test does not take.
 func answerableFor(definition experiment.Definition) []string {
 	out := []string{}
 
@@ -995,12 +907,6 @@ func answerableFor(definition experiment.Definition) []string {
 	return out
 }
 
-// A credential supplied as a FLAG is in /proc/<pid>/cmdline, which is
-// world-readable (mode 444, measured), while /proc/<pid>/environ is 400. That
-// is why the chaos resolver's nonce has always been an environment variable
-// rather than an argument, and `credential.apikey_revoked` is the first
-// experiment to require TWO live credentials, so argv-only put both of an
-// operator's secrets in the process table and in shell history.
 func TestAParameterCanArriveInTheEnvironmentInsteadOfArgv(t *testing.T) {
 	definition := outage(t)
 
@@ -1025,8 +931,6 @@ func TestAParameterCanArriveInTheEnvironmentInsteadOfArgv(t *testing.T) {
 	}
 }
 
-// The FLAG still wins, because an operator who typed one meant it, and the
-// environment must not silently override what they just said.
 func TestAFlagBeatsTheEnvironment(t *testing.T) {
 	definition := outage(t)
 
@@ -1053,8 +957,6 @@ func TestAFlagBeatsTheEnvironment(t *testing.T) {
 	}
 }
 
-// And the mapping is DERIVED from the parameter's name, so a new parameter gets
-// the channel without anyone remembering to add it.
 func TestTheEnvironmentNameIsDerivedFromTheParameter(t *testing.T) {
 	for param, want := range map[string]string{
 		experiment.ParamToken:        "KHAOS_TOKEN",
@@ -1068,8 +970,6 @@ func TestTheEnvironmentNameIsDerivedFromTheParameter(t *testing.T) {
 	}
 }
 
-// experimentCmdFor finds the per-experiment subcommand, which is where the
-// parameters are declared as flags.
 func experimentCmdFor(
 	t *testing.T,
 	root *cobra.Command,

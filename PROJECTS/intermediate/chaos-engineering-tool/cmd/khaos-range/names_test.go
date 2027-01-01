@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// names_test.go
+/*
+©AngelaMos | 2026
+names_test.go
+
+Tests for the DNS mode cached, and for the names of all DNS modes
+
+khaos's own resolver answers on loopback. The clock of the cache stands still,
+so an answer runs out only when a test says so. A mode that the gateway does not
+know works like pinned, which looks like a target that never asks again.
+
+Tests:
+  An address is kept for exactly its TTL, and not at all if that is zero
+  khaos and the gateway have the same modes, and the same variable for them
+  The gateway refuses when the name of its provider is gone
+
+Connects to:
+  names.go, gateway.go - the code under test
+  rangelab.go - has khaos's side of the modes
+  resolver.go, trap.go (dnsrv) - the resolver and its answers
+  gateway_test.go - has ask() and the good token
+*/
 
 package main
 
@@ -100,8 +119,6 @@ func TestACachingGatewayAsksAgainWhenTheAnswerHasOutlivedItsTTL(t *testing.T) {
 	}
 }
 
-// A mode the gateway does not know keeps one connection open, so the two sides
-// disagreeing about a name would look like a target that never asks again.
 func TestTheGatewayKnowsEveryDNSModeKhaosOffers(t *testing.T) {
 	for offered, known := range map[string]string{
 		rangelab.DNSReresolve: DNSReresolve,

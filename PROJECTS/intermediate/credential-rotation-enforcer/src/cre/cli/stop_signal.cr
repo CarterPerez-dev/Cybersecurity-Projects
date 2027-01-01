@@ -1,17 +1,30 @@
 # ===================
 # ©AngelaMos | 2026
 # stop_signal.cr
+#
+# Lets cre finish its work when a signal asks it to stop
+#
+# A daemon waits for INT or TERM, and 'cre rotate' finishes its rotation inside
+# defer. The handlers are gone after the first signal, so that a second one
+# ends the process at once. HUP must stay out of SIGNALS, or 'nohup cre run'
+# would stop when its terminal closes. From 1.22 on, Crystal ends a program
+# that writes what nobody reads any more, and Ctrl+C also ends the tee in
+# 'cre rotate ID | tee log', so outlive_readers turns that off.
+#
+# Key exports:
+#   StopSignal - wait returns at the first signal or when its limit is over
+#   StopSignal.defer - runs a block to its end and reports a signal meanwhile
+#
+# Connects to:
+#   run.cr, watch.cr, tui_demo.cr (demo) - wait for the signal
+#   rotate.cr - runs the rotation inside defer
 # ===================
 
 module CRE::Cli
   class StopSignal
-    # Ctrl+C sends INT, systemd and docker stop send TERM. HUP must not be in here, although it comes
-    # when an SSH connection breaks: 'nohup cre run' would stop then.
     SIGNALS  = {Signal::INT, Signal::TERM}
     DEFERRED = {Signal::INT, Signal::TERM, Signal::HUP}
 
-    # Runs the block to its end even if a signal arrives meanwhile, and calls on_signal when one does.
-    # The handlers are gone by then, so that a second signal ends the process at once.
     def self.defer(on_signal : ->, & : -> T) : T forall T
       outlive_readers
       DEFERRED.each do |signal|
@@ -25,8 +38,6 @@ module CRE::Cli
       DEFERRED.each(&.reset)
     end
 
-    # From version 1.22 on, Crystal ends a program that writes something nobody reads any more. In
-    # 'cre rotate ... | tee log', Ctrl+C ends tee first, and that would be in the middle of a rotation.
     protected def self.outlive_readers : Nil
       {% if IO::FileDescriptor.has_method?("exit_on_broken_pipe=") %}
         STDOUT.exit_on_broken_pipe = false
@@ -40,8 +51,6 @@ module CRE::Cli
       SIGNALS.each(&.trap { @received.send(nil) })
     end
 
-    # Returns when a signal arrives, or when the limit is over. The handlers are gone by then, so that
-    # a second signal ends a shutdown that hangs.
     def wait(limit : Time::Span? = nil) : Nil
       return @received.receive if limit.nil?
       select

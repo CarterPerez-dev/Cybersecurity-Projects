@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// shell_test.go
+/*
+©AngelaMos | 2026
+shell_test.go
+
+Tests for the interactive console, mostly for when it refuses to leave
+
+busy() holds the instance lock as a run does, in a state directory of its own,
+so no test disturbs a real khaos. Leaving itself ends the process, so only the
+refusal is tested.
+
+Tests:
+  A credential with backslashes reaches its command unchanged
+  --no-color counts for one command, and the next one has color again
+  exit and the end of input refuse with the same reason while a run is going on
+  A closed terminal does not make khaos ask again at full speed
+
+Connects to:
+  shell.go - the code under test
+  lock_unix.go, statedir.go - hold the lock
+*/
 
 package shell
 
@@ -44,8 +62,6 @@ func TestConsolePreservesCredentialBackslashes(t *testing.T) {
 	}
 }
 
-// The console hands every command the same writer, so what one of them asks for
-// must not outlast it.
 func TestNoColorHoldsForTheConsoleCommandItWasGivenTo(t *testing.T) {
 	var screen bytes.Buffer
 	menu := newConsole(theme.NewWriter(&screen, []string{
@@ -78,9 +94,6 @@ func TestNoColorHoldsForTheConsoleCommandItWasGivenTo(t *testing.T) {
 	}
 }
 
-// busy holds the instance lock for the duration of a test, which is what a live
-// run holds while it owns a fault. The state dir is redirected first so the
-// test cannot take the lock out from under a khaos the operator is running.
 func busy(t *testing.T) {
 	t.Helper()
 
@@ -110,12 +123,6 @@ func TestIdleIsFalseWhileARunHoldsTheLock(t *testing.T) {
 	}
 }
 
-// The EOF interrupt cannot return leave's error the way the `exit` command does,
-// so it has to say it: an operator whose Ctrl-D does nothing and prints nothing
-// is not told that a fault is outstanding.
-//
-// Only the refusal path is exercised. The accepting path ends in os.Exit, which
-// cannot be observed from inside the test binary.
 func TestInterruptSaysWhyItWillNotLeave(t *testing.T) {
 	busy(t)
 
@@ -141,8 +148,6 @@ func TestInterruptSaysWhyItWillNotLeave(t *testing.T) {
 	}
 }
 
-// A terminal that has closed answers every read with an end of file, so the
-// console asks to leave again as soon as it has been refused.
 func TestAClosedTerminalDoesNotSpinWhileARunFinishes(t *testing.T) {
 	const window, most = 500 * time.Millisecond, 10
 
@@ -162,9 +167,6 @@ func TestAClosedTerminalDoesNotSpinWhileARunFinishes(t *testing.T) {
 	}
 }
 
-// Both ways out have to give the same answer. The exit command and the EOF
-// interrupt share one guard, so a reader comparing them must not find two
-// different behaviours for the same outstanding fault.
 func TestExitAndInterruptRefuseAlike(t *testing.T) {
 	busy(t)
 

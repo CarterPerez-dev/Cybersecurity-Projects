@@ -2,8 +2,24 @@
 ©AngelaMos | 2026
 test_analyzer.cpp
 
+End-to-end tests of the finished program
+
 Runs the analyzer the way a user does, on generated captures and in a terminal of its own.
 The live_capture tests need a raw socket on the loopback interface and are skipped without one.
+whole_and_damaged holds pairs, because libpcap reads all frames into the same
+buffer: a parser that reads too far finds the rest of the whole frame behind
+the damaged one and counts it. count_per_frame() divides, because the screen is
+drawn once or twice, depending on when the key to quit arrives. An export into
+a named pipe waits for its reader, which gives a test time to send signals.
+
+Tests:
+  capture_files, damaged_packets, bandwidth - what is read from pcap files
+  tables, terminal_sizes - order of the rows, and scrolling in small terminals
+  mistakes, exports, live_capture - exit codes, files, time limit and signals
+
+Connects to:
+  frames.hpp, session.hpp - build the captures and run the program on them
+  CMakeLists.txt - passes the path of the program
 */
 
 #define BOOST_TEST_MODULE network_traffic_analyzer
@@ -376,7 +392,6 @@ static int count_in(const std::string &screen, const std::string &part) {
 	return count;
 }
 
-/* the screen is drawn once or twice, depending on how early the key to quit arrives */
 static int count_per_frame(const std::string &screen, const std::string &part) {
 	return count_in(screen, part) / std::max(1, count_in(screen, END_OF_FRAME));
 }
@@ -534,8 +549,6 @@ BOOST_AUTO_TEST_CASE(unreadable_frames_are_skipped_and_counted) {
 	for (int i = 0; i < 10; ++i) {
 		nothing_but_tags = nothing_but_tags + vlan(10, ETH_P_8021Q, {});
 	}
-	/* libpcap reads all packets into the same buffer, so the rest of a cut packet is there if its whole
-	   version came just before, and a parser that reads too far finds a valid packet */
 	const std::vector<std::pair<Frame, Frame>> whole_and_damaged{
 		{HTTPS, short_header},
 		{HTTPS, wrong_version},
@@ -713,7 +726,6 @@ BOOST_AUTO_TEST_SUITE_END();
 struct Export : Workspace {
 	Export() { write_pcap(capture, {HTTPS, HTTPS}); }
 
-	/* a pipe waits for its reader, so an export into it takes exactly as long as a test wants */
 	fs::path create_pipe() const {
 		const fs::path pipe = directory / "results";
 		BOOST_TEST_REQUIRE(mkfifo(pipe.c_str(), S_IRUSR | S_IWUSR) == 0);
@@ -807,7 +819,6 @@ static Frame from_host(uint8_t host, std::size_t payload) {
 }
 
 BOOST_AUTO_TEST_CASE(packets_are_listed_newest_first_up_to_the_limit) {
-	/* the first packets are the largest, so the last ones are in no other table */
 	std::vector<Frame> frames;
 	for (uint8_t host = 101; host <= 130; ++host) {
 		frames.push_back(from_host(host, host <= 120 ? 1000 : 10));

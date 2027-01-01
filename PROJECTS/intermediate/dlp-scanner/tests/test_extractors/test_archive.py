@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_archive.py
+
+Tests for scanning inside ZIP and TAR archives
+
+Most of them write an archive to disk and scan it. A bomb is a small
+archive that expands to many times its size, and reading it has to stop at
+the limit. Other types of members are tested in test_members.py.
+
+Tests:
+  ArchiveExtractor - file names, encodings, and members that are skipped
+  ExpansionLimit - bombs of text, of empty members, and of one header
+
+Connects to:
+  file_scanner.py - FileScanner, and _build_extension_map() for the bombs
+  archive.py - MAX_MEMBER_BYTES, which two tests lower
+  base.py, errors.py - open_source() and ExtractionError
 """
 
 import gzip
@@ -69,7 +84,7 @@ def _scan(target: Path) -> ScanResult:
 
 def _read_until_error(path: Path) -> tuple[int, str]:
     """
-    Extract an archive and return the bytes of text read and the final error
+    Extract an archive and return the number of characters and the final error
     """
     size = 0
     try:

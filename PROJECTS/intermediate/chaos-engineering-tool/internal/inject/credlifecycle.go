@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// credlifecycle.go
+/*
+©AngelaMos | 2026
+credlifecycle.go
+
+Opens the database connection of a run, and drops the role that was made for it
+
+This is bookkeeping of khaos itself and no fault. It is in the journal before
+khaos creates the role, so a crash cannot leave that role behind for good. The
+session reverts it only at the end of a run, because the probes still need the
+connection to measure the recovery.
+
+Key exports:
+  KindCredentialTier - Its kind in the journal
+
+Connects to:
+  credfault.go - has the payload, and the revert after a crash
+  tier.go (dbx) - Open() creates the role, and Close() drops it
+  session.go (run) - RevertFaults() leaves it alone, and RevertAll() does not
+  experiment.go (cli) - openCredTier() injects it before the baseline
+*/
 
 package inject
 

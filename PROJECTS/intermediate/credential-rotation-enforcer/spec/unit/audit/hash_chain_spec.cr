@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # hash_chain_spec.cr
+#
+# Tests for the hash chain of the audit log, without a database
+#
+# Tests:
+#   The chain starts from 32 zero bytes
+#   A hash depends on the previous hash and on the payload
+#   A changed payload, a stray link and another start are found
+#   An empty chain is valid, one with a payload too many is not
+#
+# Connects to:
+#   hash_chain.cr - the code under test
 # ===================
 
 require "../../spec_helper"

@@ -1,7 +1,26 @@
 // ===================
 // © AngelaMos | 2026
 // config.ts
+//
+// Constants that several parts of the frontend share
+//
+// The paths of the endpoints begin with /v1, without the /api of the proxy. The
+// limits for a password are those of the backend. Times are in milliseconds.
+//
+// Key exports:
+//   API_ENDPOINTS, QUERY_KEYS - Where data comes from, and its keys in the cache
+//   ROUTES - Addresses of the pages
+//   QUERY_CONFIG - How long data is fresh or kept, and when it is loaded again
+//   STORAGE_KEYS, LOCK_NAMES - Names in localStorage, and of a lock for all tabs
+//   PASSWORD_CONSTRAINTS, PAGINATION, HTTP_STATUS - Limits, pages, status codes
+//
+// Connects to:
+//   api.config.ts - puts /api in front of the endpoints and uses the lock
+//   query.config.ts - builds the defaults and strategies from QUERY_CONFIG
+//   routers.tsx - says which page belongs to a route
+//   hooks - use the endpoints and the keys
 // ===================
+
 const API_VERSION = 'v1'
 
 export const API_ENDPOINTS = {

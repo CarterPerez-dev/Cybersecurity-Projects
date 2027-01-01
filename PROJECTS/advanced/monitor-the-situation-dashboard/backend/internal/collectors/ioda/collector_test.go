@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the outages that the collector finds, against a simulated IODA
+
+observatory answers like the API, with its limits, late signals and mistakes. A
+fall is what happens to the 1000 networks of a country, and also to its people
+on Google unless it isUnnoticed. The outages are in a Postgres in a container.
+
+Tests:
+  When an outage begins, how deep it is and when it is over
+  A fall is no outage if it is small, unconfirmed or caused by IODA itself
+  An outage is found behind an older entry, and followed when its own is gone
+  A signal that is late, stands still or is refused is asked for again
+  A country without an answer holds up no other
+  Each outage is announced once, the newest last, and again when it is over
+
+Connects to:
+  collector.go, signal.go, confirm.go, drops.go, client.go - what is tested
+  tracker.go, repo.go (outage) - store and announce the outages
+  testdb.go - starts Postgres
+*/
 
 package ioda_test
 
@@ -42,7 +63,6 @@ const (
 	routes   = string(ioda.Routes)
 )
 
-// IODA has a number for every step of a signal, some time after it began.
 var (
 	steps = map[string]time.Duration{
 		pings: step, searches: 30 * time.Minute, routes: 5 * time.Minute,
@@ -54,12 +74,6 @@ var (
 	}
 )
 
-// fall is what happens to the 1000 networks of a country. Ten minutes before it
-// begins, 21% are gone, and IODA puts the country on its list. IODA can miss
-// that the networks are back and keep the drop open, or miss the drop itself.
-//
-// With the networks, people disappear from Google, unless the fall is unnoticed
-// because the networks only stopped answering pings.
 type fall struct {
 	country string
 	begins  time.Duration
@@ -71,7 +85,6 @@ type fall struct {
 	isUnnoticed bool
 }
 
-// dip leaves a country a share of its searches or routes for a while.
 type dip struct {
 	signal  string
 	country string
@@ -80,7 +93,6 @@ type dip struct {
 	left    float64
 }
 
-// observatory answers like the API of IODA, including its limits.
 type observatory struct {
 	now        time.Time
 	lags       map[string]time.Duration
@@ -224,8 +236,6 @@ func (o *observatory) networks(country string, at time.Time) float64 {
 	return float64(networks)
 }
 
-// searches fall from three times as many to the lowest number of the day during
-// the twelve hours before now, like in a country where it is getting late.
 func (o *observatory) searches(country string, at time.Time) float64 {
 	hours := o.now.Sub(at).Hours()
 	timeOfDay := 1 - math.Cos(2*math.Pi*hours/day.Hours())/2
@@ -251,7 +261,6 @@ func (o *observatory) left(signal, country string, at time.Time) float64 {
 	return left
 }
 
-// shareCounted is 1 except for a while after the probes have failed.
 func (o *observatory) shareCounted(
 	country string,
 	at time.Time,
@@ -270,8 +279,6 @@ func (o *observatory) shareCounted(
 	return min(1, 0.05+0.4*float64(steps-failure)), true
 }
 
-// takeAsked returns the signals that were asked for since the last call, such as
-// "PY gtr".
 func (o *observatory) takeAsked() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -290,8 +297,6 @@ func (o *observatory) countriesAsked() []string {
 	return countries
 }
 
-// state stops the collector after some polls and keeps their failures. That of a
-// successful one is empty.
 type state struct {
 	lastSuccess time.Time
 	polls       int
@@ -356,7 +361,6 @@ func newWorld(t *testing.T, falls ...fall) *world {
 	}
 }
 
-// polls runs a new collector and returns the failure of each poll, if any.
 func (w *world) polls(
 	t *testing.T,
 	count int,
@@ -388,8 +392,6 @@ func (w *world) poll(t *testing.T) (failure string) {
 	return w.polls(t, 1, func() {})[0]
 }
 
-// outages lists what is stored, such as "PY 5h0m0s-1h0m0s 82%", with the start
-// and the end as the time since then.
 func (w *world) outages(t *testing.T) []string {
 	t.Helper()
 	payloads, err := w.repo.Recent(t.Context(), 100)

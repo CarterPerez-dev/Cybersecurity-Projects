@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// queue.go
+/*
+©AngelaMos | 2026
+queue.go
+
+Queue for alerts in which the tokens take turns
+
+pop takes the next alert of the token that has waited longest for its turn, and
+passes over a token that already has two alerts under way. When the queue is
+over its capacity, push drops the newest alert of the token with the most
+waiting. That way one receiver that hangs does not hold up the other tokens.
+
+Connects to:
+  service.go - Notify() fills the queue, and the workers empty it
+*/
 
 package notify
 

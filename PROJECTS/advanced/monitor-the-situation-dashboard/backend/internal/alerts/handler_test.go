@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the API of the alert rules and for the default rules
+
+The requests go through the real routes to a Postgres in a container. Only the
+authenticator is a fake, which signs everybody in as the same user.
+
+Tests:
+  A default rule that was removed or renamed is not offered again
+  The missing defaults come back on request, each of them once
+  An unknown topic is refused, and so is a predicate that does not compile
+  An account can have 25 rules and no more
+  The history lists the alerts that fired, the newest first
+  Every default rule fires on the event that its name describes
+
+Connects to:
+  handler.go, repository.go, entity.go - the code under test
+  engine_test.go - has the fakes that the test of the defaults uses
+  testdb.go - starts Postgres
+*/
 
 package alerts_test
 

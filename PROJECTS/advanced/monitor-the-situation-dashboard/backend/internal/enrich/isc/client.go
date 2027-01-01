@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client that asks the SANS Internet Storm Center for the country of an address
+
+The center also runs DShield and needs no key. Lookup returns the country in
+which the network of the address is registered, and the machine itself can be in
+another one. A request that fails is repeated for two seconds at most.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests
+  ErrUnknownIP - Error for an address that no network announces
+
+Connects to:
+  cached.go - keeps the answers for a week
+  main.go - asks for scan sources whose country AbuseIPDB did not tell
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package isc
 
@@ -23,11 +40,8 @@ const (
 	defaultISCBreakerWin = 5 * time.Minute
 	defaultISCRequestTO  = 10 * time.Second
 
-	// A collector looks up one address after the other, and what it still has
-	// to announce waits for that.
 	defaultISCMaxRetry = 2 * time.Second
 
-	// The country of an address that no network announces.
 	countryOfNobody = "XX"
 )
 
@@ -37,8 +51,6 @@ type ClientConfig struct {
 	BaseURL string
 }
 
-// Client looks up addresses at the SANS Internet Storm Center, which also runs
-// DShield.
 type Client struct {
 	hx *httpx.Client
 }
@@ -61,8 +73,6 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 }
 
-// Lookup returns the country in which the network of an address is registered.
-// The machine itself can be in another one.
 func (c *Client) Lookup(ctx context.Context, ip string) (string, error) {
 	var answer struct {
 		IP struct {

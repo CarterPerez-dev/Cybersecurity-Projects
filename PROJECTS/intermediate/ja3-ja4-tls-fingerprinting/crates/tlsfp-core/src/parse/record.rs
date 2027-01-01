@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // record.rs
+//
+// TLS record framing, message headers, and the ClientHello of SSLv2
+//
+// first_record reads from a stream that is still growing. Truncated says that
+// the end of the record has not arrived yet, and any other error that these
+// bytes are no TLS. A hello in SSLv2 framing becomes a ClientHello without
+// extensions. Its version and its lengths have to fit, because one in 512
+// encrypted streams would pass for such a hello otherwise.
+//
+// Key exports:
+//   first_record, message_header - split off one record or one message header
+//   is_sslv2_client_hello, parse_sslv2_client_hello - find and read that hello
+//   handshake_bytes, first_handshake_message - a whole flight, only for tests
+//
+// Connects to:
+//   tls.rs - reads a stream record by record
+//   quic.rs - finds the end of a hello with message_header
 
 use std::borrow::Cow;
 
@@ -10,23 +27,14 @@ use crate::parse::hello::ClientHello;
 use crate::parse::reader::Reader;
 use crate::registry::{content_type, version};
 
-/// Every record starts with a one byte type, a two byte version, and a two byte
-/// length.
 const RECORD_HEADER_LEN: usize = 5;
 
-/// A TLS record payload cannot exceed 2^14 plus expansion; RFC 8446 allows
-/// 255 bytes of expansion on top of the 16384 byte plaintext limit. A length
-/// beyond that means the stream is not actually TLS record framing.
 const MAX_RECORD_LEN: usize = 16384 + 255;
 
-/// The record of an SSLv2 ClientHello holds this many bytes before the three
-/// parts whose lengths it declares: a type, a version, and those lengths.
 const SSLV2_FIXED_LEN: usize = 9;
 
-/// The size of one SSLv2 cipher spec.
 const SSLV2_SPEC_LEN: usize = 3;
 
-/// One TLS record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record<'pkt> {
     pub content_type: u8,
@@ -34,18 +42,12 @@ pub struct Record<'pkt> {
 }
 
 impl Record<'_> {
-    /// How many bytes the record takes up in its stream.
     #[must_use]
     pub const fn wire_len(&self) -> usize {
         RECORD_HEADER_LEN + self.payload.len()
     }
 }
 
-/// Reads the record at the start of a stream that is still growing.
-///
-/// [`ParseError::Truncated`] says that its end has not arrived yet. Any other
-/// error says that these bytes are not TLS record framing at all, so waiting for
-/// more of them is pointless.
 pub fn first_record(stream: &[u8]) -> Result<Record<'_>> {
     let mut r = Reader::new(stream);
     let mut header = Reader::new(r.take(RECORD_HEADER_LEN)?);
@@ -69,9 +71,6 @@ pub fn first_record(stream: &[u8]) -> Result<Record<'_>> {
     })
 }
 
-/// Splits the header off a handshake message. Returns the type of the message,
-/// the length of its body, and the bytes that follow the header, which can be
-/// fewer or more than that. `None` means that the header itself is incomplete.
 #[must_use]
 pub fn message_header(handshake: &[u8]) -> Option<(u8, usize, &[u8])> {
     let [msg_type, high, middle, low, rest @ ..] = handshake else {
@@ -81,19 +80,6 @@ pub fn message_header(handshake: &[u8]) -> Option<(u8, usize, &[u8])> {
     Some((*msg_type, len as usize, rest))
 }
 
-/// Reassembles the cleartext handshake flight from a TLS record stream.
-///
-/// A handshake message can be split across several TLS records, and several
-/// short messages can share one record. This walks the record framing and
-/// concatenates the payloads of the handshake records so the caller sees one
-/// contiguous handshake byte stream. The common case is a single record holding
-/// a single ClientHello, and that case borrows the original bytes with no copy.
-/// Only genuinely fragmented flights allocate.
-///
-/// Records carrying anything other than handshake data are ignored. In TLS 1.3
-/// the later handshake messages travel inside records typed as application data
-/// and are encrypted, so they never reach this function, which is correct: the
-/// only handshake bytes we can read in the clear are the first flight.
 pub fn handshake_bytes(stream: &[u8]) -> Result<Cow<'_, [u8]>> {
     let mut segments: SmallVec<[&[u8]; 4]> = SmallVec::new();
     let mut r = Reader::new(stream);
@@ -125,12 +111,6 @@ pub fn handshake_bytes(stream: &[u8]) -> Result<Cow<'_, [u8]>> {
     }
 }
 
-/// Returns the body of the first handshake message of the requested type.
-///
-/// The handshake header is a one byte type and a three byte length. This walks
-/// the messages in the reassembled flight and returns the body slice of the
-/// first one whose type matches, so the caller never has to reason about the
-/// header widths.
 pub fn first_handshake_message(handshake: &[u8], want_type: u8) -> Result<&[u8]> {
     let mut r = Reader::new(handshake);
     while r.remaining() >= 4 {
@@ -144,16 +124,6 @@ pub fn first_handshake_message(handshake: &[u8], want_type: u8) -> Result<&[u8]>
     Err(ParseError::UnexpectedHandshake(want_type))
 }
 
-/// Returns true when the stream begins with an SSLv2 style ClientHello.
-///
-/// SSLv2 framing sets the high bit of the first length byte and places the
-/// message type in the first body byte. Type 1 is CLIENT-HELLO, and the version
-/// the client asks for follows it. Some old malware opens with this backward
-/// compatible hello even when it intends to negotiate TLS, so detecting it keeps
-/// the TLS parser from misreading the SSLv2 header as a TLS record.
-///
-/// The version has to be there. Without it one in 512 streams of encrypted data
-/// would look like a hello, and most of what a sensor sees is encrypted.
 #[must_use]
 pub fn is_sslv2_client_hello(stream: &[u8]) -> bool {
     let [length, _, 1, major, minor, ..] = stream else {
@@ -166,19 +136,6 @@ pub fn is_sslv2_client_hello(stream: &[u8]) -> bool {
         )
 }
 
-/// Parses an SSLv2 style ClientHello into the common ClientHello shape.
-///
-/// SSLv2 carries no extensions, supported groups, or point formats, so those
-/// stay empty, which matches the community consensus for fingerprinting an
-/// SSLv2 hello. Cipher specs are three bytes each. Specs that begin with a zero
-/// byte are SSLv3 and TLS cipher suites carried in the backward compatible
-/// hello, and those are the values a fingerprint cares about, so they are
-/// extracted as their two byte suite numbers. True SSLv2 only specs cannot be
-/// expressed as two byte suites and are skipped.
-///
-/// The lengths have to be ones that RFC 2246 Appendix E.1 and RFC 5246 Appendix
-/// E.2 allow, and have to add up to the length of the record. Otherwise the bytes
-/// only look like a hello.
 pub fn parse_sslv2_client_hello(stream: &[u8]) -> Result<ClientHello<'static>> {
     let mut r = Reader::new(stream);
     let record_len = usize::from(r.u16()? & 0x7fff);
@@ -313,7 +270,6 @@ mod tests {
         assert!(!is_sslv2_client_hello(&[0x80, 0x2e, 0x02, 0x03, 0x01]));
     }
 
-    /// Lays out an SSLv2 hello with parts of these sizes in a record of its own.
     fn sslv2_hello(specs: u8, session_id: u8, challenge: u8) -> Vec<u8> {
         let mut body = vec![1, 3, 1, 0, specs, 0, session_id, 0, challenge];
         body.resize(body.len() + usize::from(specs), 0);

@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// migrations.go
+/*
+©AngelaMos | 2026
+migrations.go
+
+Brings the database to the current schema
+
+RunMigrations applies the migrations that the table goose_db_version does not
+have yet, and logs each of them. A current database stays as it is.
+
+Connects to:
+  embed.go - has the SQL files
+  main.go - runs it at every start, before anything else uses the database
+  testdb.go - creates the tables for the tests with it
+*/
 
 package core
 

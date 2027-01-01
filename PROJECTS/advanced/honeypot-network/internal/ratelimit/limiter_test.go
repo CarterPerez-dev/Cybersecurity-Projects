@@ -1,6 +1,22 @@
 /*
 ©AngelaMos | 2026
 limiter_test.go
+
+Tests for the token buckets that limit each address
+
+The tests of Allow get one new token an hour, so only the burst counts.
+Those of Wait use the clock of synctest, where seconds pass at once.
+
+Tests:
+  Allow lets the burst through and refuses the next call
+  Every address has a bucket of its own
+  Count knows every address, also when fifty arrive at once and after Stop
+  Wait slows an address down to its rate, and the others do not wait
+  A call for more tokens than the burst costs only the burst
+  A cancelled Wait uses up what is left before it fails
+
+Connects to:
+  limiter.go - the code under test
 */
 
 package ratelimit

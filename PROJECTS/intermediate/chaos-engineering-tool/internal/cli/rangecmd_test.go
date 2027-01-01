@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// rangecmd_test.go
+/*
+©AngelaMos | 2026
+rangecmd_test.go
+
+Tests for `khaos range up`, with a docker command that fails every start
+
+failingToStart puts a script named docker on PATH. It writes down each start
+and answers with an error. The errors are those of dockerd 28.5, word for word:
+"Address already in use" with a capital A is about the address of a container,
+and other host ports would not help.
+
+Tests:
+  TestTheRangePicksOtherPortsOnlyWhenOneWasTaken - never if --port names one
+  TestTheRangeStartsOnlyWithACacheLifetimeItCanKeep - not 0s, not a bare 30
+  TestTheRangeSaysHowLongItsDecisionsAreCached - in the summary of range up
+
+Connects to:
+  rangecmd.go - the code under test
+  rangelab.go - PortTaken() looks for these errors
+  recovery_test.go - has onDaemon() and khaos()
+*/
 
 package cli
 
@@ -17,8 +36,6 @@ import (
 
 const anyOtherFailure = "no space left on device"
 
-// Only the first `compose up` fails for the given reason. A second one fails for
-// a reason that no other port would cure, so it is always the last.
 func failingToStart(t *testing.T, reason string) func() []string {
 	t.Helper()
 
@@ -46,8 +63,6 @@ exit 1
 	}
 }
 
-// The reasons are what dockerd 28.5 says, in its spelling: the capital A is a
-// container address somebody has, and picking another port changes nothing.
 func TestTheRangePicksOtherPortsOnlyWhenOneWasTaken(t *testing.T) {
 	const taken = "driver failed programming external connectivity on endpoint khaos-range-gateway (4c1f): failed to bind host port for 127.0.0.1:41234:172.29.0.3:8080/tcp: address already in use"
 

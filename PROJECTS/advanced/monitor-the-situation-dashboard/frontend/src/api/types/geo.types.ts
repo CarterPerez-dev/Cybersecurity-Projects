@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // geo.types.ts
+//
+// Schemas and types for the ISS position, earthquakes and internet outages
+//
+// The coordinates of an earthquake have the order of GeoJSON, longitude first.
+// An outage has the codes of the affected countries instead. Its networksDownPct
+// is only there if it comes from IODA and not from Cloudflare Radar.
+//
+// Key exports:
+//   IssPosition, EarthquakePayload, InternetOutage - One type for each
+//   isValidIssPosition, isValidEarthquakePayload - Check the first two
+//   isValidInternetOutage - Checks an outage
+//
+// Connects to:
+//   lifecycle.ts - checks the events
+//   useIssPosition.ts, useEarthquakeData.ts, useOutageData.ts - check their data
+//   earthquake.ts, outage.ts - keep the earthquakes and the outages
+// ===================
 
 import { z } from 'zod'
 

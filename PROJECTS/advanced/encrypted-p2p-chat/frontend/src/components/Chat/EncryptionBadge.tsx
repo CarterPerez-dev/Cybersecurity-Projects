@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2025
 // EncryptionBadge.tsx
+//
+// Lock that labels something as end-to-end encrypted
+//
+// It checks nothing itself. The caller says so with isEncrypted, and without it
+// nothing is drawn. UnencryptedBadge is the open lock for the opposite, and
+// nothing uses it yet.
+//
+// Key components:
+//   EncryptionBadge - Takes isEncrypted, and optionally showLabel and size
+//   UnencryptedBadge - Takes showLabel and size, both optional
+//
+// Connects to:
+//   ChatHeader.tsx, ConversationItem.tsx, MessageBubble.tsx - show the lock
 // ===================
 
 import type { JSX } from 'solid-js'

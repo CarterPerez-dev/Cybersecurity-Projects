@@ -1,5 +1,20 @@
-// AngelaMos | 2026
-// entity.go
+/*
+AngelaMos | 2026
+entity.go
+
+Refresh token as the database stores it
+
+The row has the SHA-256 hash of the token and not the token itself. A token is
+valid until it has been used once, is revoked or expires. All tokens that
+descend from the same login share a FamilyID.
+
+Key exports:
+  RefreshToken - Row of refresh_tokens, with the checks that a refresh needs
+
+Connects to:
+  repository.go - reads and writes the rows
+  service.go - decides with the checks whether a refresh gets new tokens
+*/
 
 package auth
 
@@ -7,8 +22,6 @@ import (
 	"time"
 )
 
-// The tabs of a browser share one refresh token, so two of them can send it at
-// the same moment. The second use of a token counts as theft only after this.
 const reuseGrace = 10 * time.Second
 
 type RefreshToken struct {

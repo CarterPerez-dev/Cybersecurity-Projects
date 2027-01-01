@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the headlines, which editors reword and link to other articles
+
+StoreRevision compares a revision of the page with the one before. A headline
+that only got another text or another article is still the same news, and keeps
+its ID and its time. An article that was gone and comes back with another text
+is news again. A revision that is not newer than the last one changes nothing.
+
+Key exports:
+  Repo, NewRepo - Reads and writes the headlines in world_events
+  Headline - A headline with its article and the time when it was new
+
+Connects to:
+  collector.go - stores each revision and announces the headlines it returns
+  handler.go (intel) - lists the latest headlines with Recent()
+*/
 
 package wikipedia
 
@@ -27,13 +44,6 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-// Editors reword a headline while it is on the page, or link it to another
-// article. It is still the same news and keeps its time. An article that was
-// not on the page before is other news, unless its headline is an old one.
-//
-// All of a revision is stored or nothing, or else the next call would take a
-// part of it for the page before. The newest headline is returned last, because
-// the snapshot keeps the last event.
 func (r *Repo) StoreRevision(
 	ctx context.Context,
 	revID int64,
@@ -101,7 +111,6 @@ func (r *Repo) StoreRevision(
 	return changed, nil
 }
 
-// An article can be in the news more than once. Only the last time counts.
 func (r *Repo) Recent(ctx context.Context, limit int) ([]Headline, error) {
 	headlines := []Headline{}
 	err := r.db.SelectContext(ctx, &headlines, `

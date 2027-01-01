@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // main.zig
+//
+// Entry point of zingela
+//
+// Hands the arguments to the command that comes first: smoke, tx or scan. Without
+// arguments, or with --help anywhere among them, it prints the help instead. What
+// the command returns is the exit status: 0 for a run that got to its end, 1 for
+// one that failed or is incomplete, 2 for a mistake on the command line.
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig, smoke.zig - run() of each command
+//   cli.zig - help, version, and the reply to an unknown command
+//   options.zig - wantsHelp()
 
 const std = @import("std");
 const cli = @import("cli");

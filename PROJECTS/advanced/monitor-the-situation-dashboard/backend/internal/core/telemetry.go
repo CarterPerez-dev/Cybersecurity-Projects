@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// telemetry.go
+/*
+AngelaMos | 2026
+telemetry.go
+
+Sets up tracing with OpenTelemetry
+
+NewTelemetry sends spans over gRPC to the endpoint in the configuration, by
+default for a tenth of the traces. Without an endpoint they go nowhere. The
+backend does not start any spans yet, so nothing is sent.
+
+Key exports:
+  Telemetry, NewTelemetry - The provider with its tracer, and Shutdown()
+  SpanFromContext, TraceIDFromContext - Find the span in a context, or its ID
+  AddSpanEvent, SetSpanError - Add an event or an error to that span
+
+Connects to:
+  config.go - OtelConfig has the endpoint, the name and the sample rate
+  main.go - creates it if otel.enabled is set, and shuts it down at the end
+*/
 
 package core
 

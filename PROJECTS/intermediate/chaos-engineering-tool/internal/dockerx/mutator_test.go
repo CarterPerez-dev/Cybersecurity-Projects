@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// mutator_test.go
+/*
+©AngelaMos | 2026
+mutator_test.go
+
+Tests for the helpers that change a secret, and for finding its mount
+
+Tests:
+  RemoveMutators() removes the helpers of one fault and nothing else
+  A path belongs to the deepest mount that contains it
+  A path on no mount is refused, and so is one on a tmpfs
+  A file that is itself a mount is told from a file inside of one
+  A helper gets a volume by its name, and a bind mount by its path on the host
+
+Connects to:
+  mutator.go - the code under test
+  daemon.go - stands in for Docker
+  refuse_test.go - has acceptableID
+*/
 
 package dockerx
 
@@ -89,11 +105,6 @@ func TestOnlyTheHelpersOfOneMutationAreRemoved(t *testing.T) {
 	}
 }
 
-// TestMountForPicksTheDEEPESTMount is the one that decides which mount khaos
-// replicates. A file inside a bind-mounted DIRECTORY that also has a
-// file-level bind mount of its own has two candidates, and taking the shallower
-// one would have the helper write into the directory underneath a mount the
-// target is actually reading through.
 func TestMountForPicksTheDeepestMount(t *testing.T) {
 	cases := map[string]string{
 		"/run/secrets/hmac":  "/run/secrets",
@@ -119,11 +130,6 @@ func TestMountForPicksTheDeepestMount(t *testing.T) {
 	}
 }
 
-// TestMountForRefusesWhatCannotBeUndone is the control for the two shapes khaos
-// declines rather than approximating: a path on no mount at all, which a helper
-// cannot reach and a cold start could not restore, and a tmpfs, which is
-// private to the container's own namespace so a helper mounting the same spec
-// would write into an empty filesystem and report a fault that landed nowhere.
 func TestMountForRefusesWhatCannotBeUndone(t *testing.T) {
 	for _, path := range []string{
 		"/etc/hostname",
@@ -160,9 +166,6 @@ func TestFileLevelMountIsTheMountPointItself(t *testing.T) {
 	}
 }
 
-// TestTheHelperMountsReadWriteWhateverTheTargetDid pins the measured reason the
-// helper exists at all: read-only is a property of the TARGET's mount rather
-// than of the volume, and the archive API refuses a `:ro` mount outright.
 func TestTheHelperMountsReadWriteWhateverTheTargetDid(t *testing.T) {
 	mount, err := MountFor(mounted(), "/run/secrets/hmac")
 	if err != nil {
@@ -193,16 +196,6 @@ func TestTheHelperMountsReadWriteWhateverTheTargetDid(t *testing.T) {
 	}
 }
 
-// TestATmpfsFromHostConfigIsStillATmpfs is the control for a measured API
-// asymmetry: a tmpfs declared the SHORT way - compose's `tmpfs:` key, or
-// `--tmpfs` - lands in HostConfig and leaves `Mounts` EMPTY, while the long
-// form appears in Mounts like every other mount.
-//
-// Measured on the range's own postgres, where `.Mounts` is `[]` and
-// `.HostConfig.Tmpfs` carries the path. Going by the first alone would refuse a
-// secret on such a tmpfs in the no-mount branch, which is still SAFE and names
-// the wrong reason - and a refusal that explains the wrong thing sends the
-// operator to fix something that is not the problem.
 func TestATmpfsFromHostConfigIsStillATmpfs(t *testing.T) {
 	short := Target{
 		Name: "shop-api",

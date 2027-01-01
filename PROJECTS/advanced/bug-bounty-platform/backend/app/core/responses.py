@@ -1,6 +1,18 @@
 """
 ⒸAngelaMos | 2025
 responses.py
+
+Error responses for the API documentation
+
+A route merges the constants it needs into its responses argument. They
+document what can come back and do not change it.
+
+Key exports:
+  AUTH_401, FORBIDDEN_403, NOT_FOUND_404, CONFLICT_409 - one status each
+
+Connects to:
+  error_schemas.py - ErrorDetail is the model of all four
+  routes.py of each module - merges them into responses
 """
 
 from typing import Any

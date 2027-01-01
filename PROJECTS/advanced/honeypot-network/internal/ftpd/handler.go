@@ -8,7 +8,8 @@ Implements the FTP control protocol with USER/PASS authentication,
 PASV and EPSV data channels for directory listings, and STOR upload
 capture limited to 1MB per file. Presents a realistic ProFTPD
 environment with fake directory listings that mirror an Ubuntu server
-layout.
+layout. CWD accepts any directory, but only / has entries. The state of
+the login is kept but never checked, so commands also work without one.
 
 Data ports come from a configured range, because a container has to
 publish them in advance. EPSV names only the port, while PASV also

@@ -1,22 +1,30 @@
 // ©AngelaMos | 2026
 // report.rs
-
-//! End to end coverage of the forensic report mode, and of what a run without it
-//! prints about the same matches.
-//!
-//! These drive the real binary against a vendored capture the way an analyst
-//! would, then assert on what it prints. Most of them name a database that does
-//! not exist, so the report runs as a pure fingerprint inventory with no
-//! intelligence side effects and no dependence on a seeded store, which keeps
-//! the tests hermetic.
+//
+// End to end coverage of the forensic report mode, and of what a run without it prints
+// about the same matches
+//
+// These drive the real binary against a vendored capture the way an analyst would, then
+// assert on what it prints. Some name a database that does not exist, so the report runs
+// as a pure fingerprint inventory with no intelligence side effects and no dependence on a
+// seeded store, which keeps the tests hermetic. The others seed one of their own, because
+// they are about matches and alerts.
+//
+// Tests:
+//   the sections, as text and as JSON, and how --top cuts them
+//   what the report says when nothing matched, or when it had nothing to compare with
+//   matches - in which order, and which names stand on a line, also without --report
+//   a second report on the same capture - points to the alerts on record
+//
+// Connects to:
+//   common/mod.rs - runs tlsfp
+//   src/report.rs - builds and renders the report
 
 mod common;
 
 use common::{capture, json, path_str, project_file, text};
 use tempfile::TempDir;
 
-/// The vendored capture used throughout: a browser session with TLS, QUIC, and
-/// certificate handshakes, enough to exercise every section of the report.
 const BROWSER_SESSION: &str = "tls-handshake.pcapng";
 
 #[test]
@@ -80,7 +88,6 @@ fn json_report_is_well_formed() {
     assert!(endpoints.iter().any(|e| e["ip"] == "192.168.1.168"));
 }
 
-/// The lines of one section of a text report.
 fn section<'r>(report: &'r str, name: &str) -> &'r str {
     let heading = format!("== {name} ==");
     let rest = report.split(&heading).nth(1).expect("the section exists");
@@ -116,7 +123,6 @@ fn top_limits_every_list_of_the_report() {
     }
 }
 
-/// A list that ends without a word reads like a complete one.
 #[test]
 fn the_report_says_how_many_endpoints_it_left_out() {
     let dir = TempDir::new().unwrap();
@@ -147,8 +153,6 @@ fn the_report_says_how_many_endpoints_it_left_out() {
     assert!(endpoints.contains(&left_out), "{endpoints}");
 }
 
-/// The line of an event has every fingerprint in it, and so must the report on
-/// the same capture.
 #[test]
 fn every_fingerprint_of_a_connection_is_in_the_report() {
     let dir = TempDir::new().unwrap();
@@ -178,8 +182,6 @@ fn every_fingerprint_of_a_connection_is_in_the_report() {
     }
 }
 
-/// "Nothing matched" is a finding, and an analyst will file it as one. Without
-/// anything to match against, the report must not say it.
 #[test]
 fn a_report_that_had_nothing_to_compare_with_says_so() {
     const CLAIMS: [&str; 2] = ["no fingerprints matched", "none raised"];
@@ -227,8 +229,6 @@ fn a_report_without_a_match_says_what_it_compared_with() {
     assert!(report.contains(&claim), "{report}");
 }
 
-/// The session holds hellos that are in the catalogue as Chrome, and others that
-/// only have its cipher list, which Chromium has as well.
 #[test]
 fn intelligence_lists_what_is_known_before_what_only_looks_alike() {
     let dir = TempDir::new().unwrap();
@@ -299,8 +299,6 @@ fn a_finding_names_the_malware_before_the_harmless_program_with_the_same_fingerp
     assert_eq!(line.trim(), both);
 }
 
-/// The feeds list many versions of Chrome, and what they have to say about a hello
-/// would otherwise be the same words over and over.
 #[test]
 fn a_line_of_intelligence_names_a_program_once_for_each_kind_of_match() {
     let dir = TempDir::new().unwrap();
@@ -322,8 +320,6 @@ fn a_line_of_intelligence_names_a_program_once_for_each_kind_of_match() {
     }
 }
 
-/// Alerts are raised once, so a second look at the same evidence raises none.
-/// That must not read as if there was nothing to see.
 #[test]
 fn a_second_report_on_the_same_capture_points_to_the_alerts_on_record() {
     let dir = TempDir::new().unwrap();

@@ -3,6 +3,19 @@
 update.go
 
 Message dispatch, per-stage key handling, and async engine result wiring
+
+The text fields turn tabs and line breaks into spaces, and drop other control
+characters and invalid ones, so onKey refuses a paste that has any. If it comes
+from the terminal, bubbletea has already dropped the invalid ones, and only
+ctrl+v gets them refused. A loaded file or a measurement counts only if the
+wizard still waits for it. The progress bar is an animation of about 0.8
+seconds, and the result waits for it as well as for the engine.
+
+Connects to:
+  model.go - has the stages, and moves between them
+  commands.go - has the messages, and the commands for files and the clipboard
+  secure.go, picker.go - take the keys of their steps
+  payload.go - has the errors that lead to the passphrase prompt
 */
 
 package tui

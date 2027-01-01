@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// keys.go
+/*
+©AngelaMos | 2026
+keys.go
+
+The key bindings of the terminal UI
+
+The help text of a binding is what the footer shows. The story page is scrolled
+by the viewport from bubbles, which has bindings of its own.
+
+Connects to:
+  model.go - compares each key press with these bindings
+  list.go (tui), view.go - pick the ones that the footer shows
+*/
 
 package tui
 

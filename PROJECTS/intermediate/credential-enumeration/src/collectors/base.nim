@@ -3,39 +3,34 @@
 #
 # Shared collector utilities and Finding constructors
 #
-# Foundation layer used by all seven collector modules, and the only
-# place that touches the scanned files. safeFileExists, safeDirExists,
-# readFileHead, readFileContent, readJson and walkEntries all apply the
-# exclude patterns first, record every path they cannot open in the
-# module's error list, and accept nothing but regular files and
-# directories, with an upper limit on how much is read. A collector
-# therefore gets content or nothing, never an empty string that stands
-# for a failure. directoryProblem explains why a scan target cannot be
-# entered, and scanTargets lists what a module looks at in it.
+# Foundation layer used by all seven collector modules, and the only place that touches the scanned
+# files. safeFileExists, safeDirExists, readFileHead, readFileContent and readJson apply the exclude
+# patterns first, stay silent about a path that is missing or of the wrong type (such as a FIFO),
+# record every other one they cannot look up or read in the module's error list, and read only up to
+# a limit. A collector therefore gets content or nothing, never an empty string that stands for a
+# failure. walkEntries leaves out excluded entries and special files, but records every directory it
+# cannot open, even a missing one. A directory that may be missing or excluded has to pass
+# safeDirExists first. readFileHead opens with O_NONBLOCK, because a path can be swapped for a FIFO
+# after the check, and a plain open would then wait for a writer. directoryProblem explains why a
+# scan target cannot be entered, and scanTargets lists what a module looks at in it.
 #
-# Wraps POSIX stat for permission inspection (getPermsString,
-# getNumericPerms). isWorldReadable and isGroupReadable also check that
-# every parent directory lets the other users through. escalate raises
-# the severity of a file that holds a credential by those two checks.
-# directorySeverity never goes above medium, because whoever can list a
-# directory only learns the names in it.
+# Wraps POSIX stat for permission inspection (getPermsString, getNumericPerms). isWorldReadable and
+# isGroupReadable also check that every parent directory lets the other users through. escalate
+# raises the severity of a file that holds a credential by those two checks. directorySeverity never
+# goes above medium, because whoever can list a directory only learns the names in it.
 #
-# hasSecretEntry and holdsSecret look for a key with a real value in
-# line-based and JSON configuration files. Not a real value are an empty
-# one, null, a comment and a ${...} reference. entries splits a line by
-# the ConfigSyntax of its format. In YAML one line can hold several
-# entries, as in user: {token: abc}. closingQuote finds the end of a
-# quoted text. makeFinding and makeFindingWithCred construct Finding
-# objects (auto-populates permissions, modification time, and file size).
-# addStoreFinding reports a database that is a finding by existing,
-# addAppFindings the data directory of an application and each secret
-# file in it that other users can read. Also provides redactValue for
-# credential preview masking and setMeta for type-safe metadata
-# insertion.
+# hasSecretEntry and holdsSecret look for a key with a real value in line-based and JSON
+# configuration files. Not a real value are an empty one, null, a comment and a ${...} reference.
+# entries splits a line by the ConfigSyntax of its format. In YAML one line can hold several
+# entries, as in user: {token: abc}. closingQuote finds the end of a quoted text. makeFinding and
+# makeFindingWithCred construct Finding objects (auto-populates permissions, modification time,
+# and file size). addStoreFinding reports a file that is a finding by existing, addAppFindings the
+# data directory of an application and each secret file in it that other users can read. Also
+# provides redactValue for credential preview masking and setMeta for metadata insertion.
 #
 # Connects to:
-#   types.nim       - Finding, Credential, Severity, Category,
-#                      HarvestConfig, AppTarget, ConfigSyntax
+#   types.nim       - Finding, Credential, Severity, Category, HarvestConfig, AppTarget,
+#                      ConfigSyntax
 #   config.nim      - ModuleTargets, permission bits and read limits
 #   output/text.nim - characters, so that a preview shows whole ones
 
@@ -169,8 +164,6 @@ proc readFileHead*(
   if not safeFileExists(config, path, res):
     return
 
-  # Without O_NONBLOCK a path swapped for a FIFO since the check above
-  # would block the scan until someone writes to it.
   let fd = posix.open(path.cstring, O_RDONLY or O_NONBLOCK or O_CLOEXEC)
   if fd < 0:
     res.addError("read", path, $strerror(errno))

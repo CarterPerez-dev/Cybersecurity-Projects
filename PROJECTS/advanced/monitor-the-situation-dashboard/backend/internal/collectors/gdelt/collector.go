@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector that announces when a theme spikes in the news
+
+A poll counts the articles in the files of the last hour and a half that are
+not counted yet, and announces each theme with a score above 3. Before that it
+reads up to eight files that are missing from the day before, only to learn
+what is usual. If there is no file for an hour, or no article about a theme
+for a day, the poll has failed.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls GDELT
+  Name - Name of the feed
+
+Connects to:
+  client.go - finds the newest file and counts the articles of each
+  baseline.go - ZScore() and HasLost() judge the counts
+  repo.go - stores the counts and the spikes
+  main.go - creates and runs it
+*/
 
 package gdelt
 
@@ -22,15 +42,9 @@ const (
 	zScoreSpikeThreshold = 3.0
 	idHashBytes          = 16
 
-	// When somebody asks for a file before it is there, the cache in front of
-	// GDELT answers everybody with a 404 for the next hour. So a poll reads the
-	// files of the last hour and a half that are not counted yet, and the feed
-	// works while the newest are missing.
 	newFilesPerPoll = 6
 	maxFileAge      = 4 * quarterHour
 
-	// After a break, or on the first day, files are also missing from the
-	// baseline. A few of them with each poll keep the download small.
 	oldFilesPerPoll = 8
 )
 
@@ -156,12 +170,6 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 	return emitted, failed
 }
 
-// fillBaseline counts some of the files that are missing from the day before a
-// file, the latest first. It reports no spikes, because they would be old news.
-//
-// A file that is missing or broken gets an empty count, or every poll would ask
-// for it again. After any other error the next poll does, and this one goes on
-// with the file before.
 func (c *Collector) fillBaseline(
 	ctx context.Context,
 	before time.Time,
@@ -192,8 +200,6 @@ func (c *Collector) fillBaseline(
 	return nil
 }
 
-// readFile saves the count last. If anything fails before, the next poll reads
-// the file again.
 func (c *Collector) readFile(
 	ctx context.Context,
 	file time.Time,
@@ -228,8 +234,6 @@ func (c *Collector) reportSpike(
 	count int,
 	z float64,
 ) (isNew bool, err error) {
-	// The name of a file is the end of its quarter hour, which can be in the
-	// future.
 	start := file.Add(-quarterHour)
 	payload, err := json.Marshal(map[string]any{
 		"theme":  theme,

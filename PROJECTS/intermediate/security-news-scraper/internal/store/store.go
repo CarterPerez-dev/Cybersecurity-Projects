@@ -1,5 +1,27 @@
-// ©AngelaMos | 2026
-// store.go
+/*
+©AngelaMos | 2026
+store.go
+
+The SQLite store: saves what the feeds bring, and reads what the commands show
+
+StoreFeed writes the articles of a feed and its new ETag in one transaction,
+because an ETag without its articles would make the server answer 304 and hide
+them. ReplaceClusters hands out the same cluster IDs again after every scrape,
+so whatever has to last refers to an article. digest reads a story and all its
+parts in one transaction for the same reason.
+
+Key exports:
+  Store, Open - The database, created or upgraded when it is opened
+  UpsertSource, StoreFeed - Write a feed and what it brought
+  ClusterCandidates, ReplaceClusters - What the clustering reads and writes
+  DigestClusters, ListArticles, GetCVE - Read what the commands show
+  DigestCluster, CVE - A story with all its parts, and a CVE with all details
+
+Connects to:
+  migrate.go, enrichment.go, watch.go (store), ai_notes.go - the rest of it
+  ingest.go, rebuild.go - write the feeds and the clusters
+  digest.go, ideate.go, tui.go, list.go (cmd), cve.go - read the store
+*/
 
 package store
 
@@ -99,7 +121,6 @@ func Open(path string) (*Store, error) {
 	return &Store{writer: writer{db: db}, db: db, version: version}, nil
 }
 
-// SQLite ignores busy_timeout while it switches a new database to WAL
 func connect(db *sql.DB) error {
 	deadline := time.Now().Add(busyTimeout)
 	for {

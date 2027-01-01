@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 test_scripts.py
+
+Tests for install.sh and uninstall.sh, on a machine that is made up
+
+The scripts really run, but in a throwaway home and with a PATH that has nothing
+on it but SYSTEM_TOOLS and stand-ins. A program that a script starts to use has
+to be added there first. Every stand-in is a link to stub_tool.sh, which writes
+each call into a log and answers as the files in the state folder say. A call of
+sudo or doas is not in the log. A stand-in that it runs is, with root as user.
+
+Tests:
+  install.sh - clones, caches, ways to get Docker, root, ports, and signals
+  uninstall.sh - what it removes, what it leaves alone, and when it stops
+  Compose files - publish the app on 127.0.0.1 only
+  justfile - builds the images, and installs packages before the checks
+
+Connects to:
+  install.sh, uninstall.sh, compose.yml, dev.compose.yml, justfile - under test
+  stub_tool.sh - stands in for docker, git, sudo, and all the others
+  conftest.py - app_port, for the tests with a real curl, wget, or busybox
 """
 
 import os
@@ -153,24 +172,42 @@ class Machine:
         self.set("app", "answering")
 
     def add(self, *tools: str) -> None:
+        """
+        Put stand-ins for these tools on the PATH
+        """
         for tool in tools:
             (self.bin / tool).symlink_to(STUB)
 
     def remove(self, tool: str) -> None:
+        """
+        Take a tool off the PATH
+        """
         (self.bin / tool).unlink()
 
     def move(self, tool: str, folder: Path) -> None:
+        """
+        Move a tool to another folder
+        """
         (self.bin / tool).rename(folder / tool)
 
     def set(self, name: str, value: str) -> None:
+        """
+        Tell the stand-ins through a file how to answer
+        """
         (self.state / name).write_text(value)
 
     def become(self, system: str) -> None:
+        """
+        Make uname name another system
+        """
         self.remove("uname")
         self.add("uname")
         self.set("system", system)
 
     def add_clone(self) -> None:
+        """
+        Put a clone into the cache, as an earlier install would have done
+        """
         shutil.copytree(self.project, self.clone)
 
     def leave_to_somebody_else(self, *folders: Path) -> dict[str, str]:
@@ -183,19 +220,31 @@ class Machine:
         return {"THEIRS": ":".join(map(str, folders))}
 
     def add_other_project(self) -> None:
+        """
+        Put a compose project that is not rveng into the working folder
+        """
         layout = self.cwd / "infra" / "docker"
         layout.mkdir(parents = True)
         (layout / "api.dockerfile").touch()
         (self.cwd / "compose.yml").write_text("name: other\nservices: {}\n")
 
     def pipe(self, script: str, *args: str, **variables: str) -> Finished:
+        """
+        Run a script the way curl | bash does
+        """
         text = (self.project / script).read_text()
         return self._bash(["-s", "--", *args], text, variables)
 
     def run(self, script: Path, **variables: str) -> Finished:
+        """
+        Run a script from its file
+        """
         return self._bash([str(script)], "", variables)
 
     def paste(self, command: str, **variables: str) -> Finished:
+        """
+        Run a command line, as if the user had pasted it
+        """
         return self._bash(["-c", command], "", variables)
 
     def run_without_the_last_line(self, script: str, commands: str) -> str:
@@ -209,6 +258,9 @@ class Machine:
         return result.stdout
 
     def _bash(self, args: list[str], stdin: str, variables: dict[str, str]) -> Finished:
+        """
+        Start bash with the home, the PATH, and the stand-ins of this machine
+        """
         return subprocess.run(
             ["bash",
              *args],
@@ -229,33 +281,48 @@ class Machine:
         )
 
     def calls(self) -> list[str]:
+        """
+        List the calls in the log: who, in which folder, and what
+        """
         return (self.state / "log").read_text().splitlines()
 
     def compose_calls(self) -> list[str]:
+        """
+        List the calls of docker compose that do more than ask a question
+        """
         questions = (" version", " config -q")
         return [
             c for c in self.calls() if " compose " in c and not c.endswith(questions)
         ]
 
     def requested_packages(self) -> list[str]:
+        """
+        List the packages of Docker that a package manager was asked for
+        """
         installs = [c for c in self.calls() if PACKAGE_INSTALL.search(c)]
         words = [word for call in installs for word in call.split()]
         return [word for word in words if word.startswith(PACKAGES_WITH_DOCKER)]
 
 
 def _up(user: str, folder: Path, port: int = 8790) -> list[str]:
+    """
+    What the log has to show when the stack is started
+    """
     settings = f"NGINX_HOST_PORT={port}"
     return [f"{user}|{folder}|{settings} docker compose up -d --build"]
 
 
 def _calls_beside_id(machine: Machine) -> list[str]:
     """
-    List what was called apart from the question who runs the script
+    List the logged calls apart from the question who runs the script
     """
     return [call for call in machine.calls() if "|id " not in call]
 
 
 def _down(user: str, folder: Path) -> list[str]:
+    """
+    What the log has to show when both stacks are removed
+    """
     options = "down -v --rmi local --remove-orphans"
     return [
         f"{user}|{folder}|docker compose -f - {options} < name: {name}"
@@ -1874,6 +1941,9 @@ def test_stack_can_only_be_reached_from_this_machine(stack: str):
 
 
 def _commands_of(recipe: str) -> list[str]:
+    """
+    List the commands that a recipe of the justfile would run
+    """
     shown = subprocess.run(
         ["just",
          "--dry-run",

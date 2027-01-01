@@ -15,8 +15,8 @@ partition is exhausted.
 Key exports:
   DictionaryAttack::create   - Factory that opens and partitions a wordlist file
   DictionaryAttack::next     - Returns next word or AttackComplete
-  DictionaryAttack::total    - Total words in this thread's partition
-  DictionaryAttack::progress - Words read so far
+  DictionaryAttack::total    - Total lines in this thread's partition, blank ones too
+  DictionaryAttack::progress - Lines read so far, blank ones too
 
 Connects to:
   attack/DictionaryAttack.hpp - class declaration

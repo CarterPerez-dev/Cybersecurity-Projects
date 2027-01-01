@@ -5,7 +5,8 @@ errors.go
 Error pages in the words of an Apache server
 
 Go answers "404 page not found" where Apache has a whole page, and
-scanners know both. Every refusal of the HTTP honeypot uses this one.
+scanners know both. Every refusal of the HTTP honeypot uses this one,
+except for a login to phpMyAdmin, which has an error page of its own.
 */
 
 package httpd

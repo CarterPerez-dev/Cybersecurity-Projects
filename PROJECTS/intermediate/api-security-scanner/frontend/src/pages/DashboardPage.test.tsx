@@ -1,6 +1,22 @@
 // ===========================
 // ©AngelaMos | 2026
 // DashboardPage.test.tsx
+//
+// Tests for the dashboard, with the whole app around it
+//
+// In the first group two users log in one after the other in the same browser,
+// also without a logout in between.
+//
+// Tests:
+//   The next user finds neither the scans nor the scan form of the last one
+//   A scan that ends after its user has left tells the next user nothing
+//   The scan form: its ticks, the longest token, and the reason of a refusal
+//   A scan with a test that ended in an error is never shown as clean
+//
+// Connects to:
+//   app.tsx - opens the app and answers its requests
+//   DashboardPage.tsx, NewScanForm.tsx, ScansList.tsx - under test
+//   authStore.ts, useScan.ts - forget the last user, and stay silent
 // ===========================
 // @vitest-environment jsdom
 

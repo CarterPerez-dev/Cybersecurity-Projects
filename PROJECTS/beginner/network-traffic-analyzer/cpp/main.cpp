@@ -1,3 +1,22 @@
+/*
+main.cpp
+
+Entry point: runs one capture and shows it in the terminal
+
+A pcap file is read to its end before the screen opens. In a live capture,
+application_thread rebuilds the screen every 200 ms, while FTXUI draws it and
+handles the keys on the main thread. Ctrl+C closes the screen like q does,
+and from then on it is ignored until the exports are written. Every error
+ends as a message on stderr and exit code 1. A capture that breaks off does
+so too, but only after the exports.
+
+Connects to:
+  argsParse.hpp, filter.hpp - read the options and build the BPF expression
+  pcapCapture.hpp - PcapCapture fills the Stats
+  protocolStats.hpp - Stats, its exports and check_export_path()
+  view.hpp - View builds the screen from a snapshot of the Stats
+*/
+
 #include "include/TUI/view.hpp"
 #include "include/capture/pcapCapture.hpp"
 #include "include/cli/argsParse.hpp"
@@ -30,15 +49,11 @@ void update_tables(Stats &stats) {
 }
 
 int run(int argc, char **argv) {
-	/* initializing the command line parser */
 	const argsParser parser(argc, argv);
 
-	/* initialize stats */
 	Stats stats;
-	/* initialize capture */
 	PcapCapture capture;
 
-	/* check helper flags */
 	if (parser.vm.contains("help")) {
 		parser.print_help();
 		return EXIT_SUCCESS;
@@ -48,13 +63,11 @@ int run(int argc, char **argv) {
 		capture.print_interfaces();
 		return EXIT_SUCCESS;
 	}
-	/* take the arguments of the flags into variables */
 	const int count = parser.vm["count"].as<int>();
 	const int limit = parser.vm["limit"].as<int>();
 	const int time = parser.vm["time"].as<int>();
 	std::string filterString;
 
-	/* get a filter, use vector for multiple  */
 	std::vector<filter> filters;
 	if (parser.vm.contains("filter")) {
 		const auto &f = parser.vm["filter"].as<std::vector<std::string>>();
@@ -63,7 +76,6 @@ int run(int argc, char **argv) {
 			filterString += x + " ";
 		}
 	}
-	/* converting the filter to a pcap readable string */
 	const std::string expression = get_bpf_filter(filters);
 
 	const bool isOffline = parser.vm.contains("offline");
@@ -77,31 +89,24 @@ int run(int argc, char **argv) {
 		source = capture.default_interface();
 	}
 
-	/* set the flags to capture engine */
 	capture.set_capabilities(source, count, expression, limit, &stats);
 	stats.set_ip_order(parser.vm["sort"].as<SortField>(), parser.vm["order"].as<SortOrder>());
 
 	std::atomic<bool> capture_finished = isOffline;
 	std::atomic<bool> ui_running = true;
-	/* if we capture packets offline, we read the file in full, then print the result */
 	if (isOffline) {
 		capture.start_offline(source);
 		update_tables(stats);
-	}
-	/* otherwise start live capture */
-	else {
+	} else {
 		capture.start();
 	}
 
-	/* a live capture cannot be repeated, so a wrong path has to come up now and not when it is over */
 	for (const char *option : {"csv", "json"}) {
 		if (parser.vm.contains(option)) {
 			check_export_path(parser.vm[option].as<std::string>());
 		}
 	}
 
-	/* UI */
-	// Timer
 	const auto begin = std::chrono::steady_clock::now();
 	const auto deadline = begin + std::chrono::seconds(time);
 	auto screen = ftxui::ScreenInteractive::Fullscreen();
@@ -163,8 +168,6 @@ int run(int argc, char **argv) {
 		});
 	}
 
-	/* while the screen is open, FTXUI has its own handlers for these two and closes the screen. It puts back what
-	   was there before, and a second Ctrl+C must not end the program until the exports are written */
 	std::signal(SIGINT, SIG_IGN);
 	std::signal(SIGTERM, SIG_IGN);
 	screen.Loop(component);
@@ -175,7 +178,6 @@ int run(int argc, char **argv) {
 	}
 	capture.stop();
 
-	// Export stats if needed
 	if (parser.vm.contains("csv")) {
 		stats.export_csv(parser.vm["csv"].as<std::string>());
 	}

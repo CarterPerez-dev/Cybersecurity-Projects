@@ -7,9 +7,9 @@ End-to-end tests from ruleset text to findings and exported text
 Feeds iptables-save and nft list ruleset text through the parsers into
 the analyzer, the exporter and the comparison of two rulesets, so a
 condition that one module stores and another ignores shows up here. The
-tests inside each module build their structs by hand and cannot see that.
-These live in module main because parser, analyzer, generator and display
-never import each other.
+tests inside each module build their structs by hand or stop after
+parsing, and cannot see that. These live in module main because parser,
+analyzer, generator and display never import each other.
 
 Connects to:
   main.v                - calls parse_ruleset

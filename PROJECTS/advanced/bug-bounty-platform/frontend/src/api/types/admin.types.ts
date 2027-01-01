@@ -1,6 +1,22 @@
 // ===================
 // AngelaMos | 2026
 // admin.types.ts
+//
+// Schemas, types and messages for the admin panel
+//
+// The schemas describe what the admin routes of the backend send, with amounts
+// in cents. The two update schemas only give their types, no form is checked
+// with them. The requests for accounts are in user.types.ts.
+//
+// Key exports:
+//   AdminProgramResponse, AdminReportResponse, PlatformStatsResponse - answers
+//   isValidAdminReportResponse and the others - checks for the answers
+//   AdminResponseError - for an answer that fails its check
+//
+// Connects to:
+//   auth.types.ts, program.types.ts, report.types.ts - roles, states, severity
+//   useAdmin.ts - checks the answers and shows the messages
+//   admin/programs/index.tsx, admin/reports/index.tsx - types of their rows
 // ===================
 
 import { z } from 'zod'

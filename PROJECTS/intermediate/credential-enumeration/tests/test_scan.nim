@@ -3,12 +3,13 @@
 #
 # Rules that hold for every collector
 #
-# A home with one file per collector checks that the paths a module lists
-# are the ones it looks at, that --exclude reaches all of them, that
-# exposure depends on the parent directories, that a path the scanner
-# cannot open is an error and never a statement about its content, and
-# that special files, oversized files and raw bytes in the scanned home
-# neither stop the scan nor break the JSON report.
+# Homes with files for every collector, and small ones made for a single
+# rule, check that the paths a module lists are the ones it looks at,
+# that --exclude reaches all of them, that exposure depends on the parent
+# directories, that a path the scanner cannot open is an error and never
+# a statement about its content, and that special files, oversized files
+# and raw bytes in the scanned home neither stop the scan nor break the
+# JSON report.
 #
 # Connects to:
 #   config.nim      - ModuleTargets

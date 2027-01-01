@@ -7,38 +7,22 @@ Compose YAML the way Docker Compose reads it
 Services share settings through anchors and merge keys, and take values
 from variables with inline defaults. ParseComposeTree resolves all of
 that into a plain node tree, so reading a setting is a key lookup. Every
-node keeps the line of the text it came from. Nodes are shared, not
-copied, and merged keys go straight into the mapping that asks for them.
-A copy for every level of nested merge keys would fill the memory.
-
-Whoever walks the tree still meets a shared node once for every alias, and
-40 KB are enough to declare a million containers. countValues therefore
-counts a value again for each alias that leads to it, and a file with more
-than maxValues of them is refused. Compose has the same limit for files
-without aliases. Findings quote the text they are about and the name of
-the service, so a long text counts as several values, and a long key
-multiplies what is below it.
-
-A node counts as too many until its values are added up. That refuses
-every anchor that contains itself, as Compose does, and nothing that runs
-after the count has to expect one.
+node keeps the line of the text it came from. Nodes are shared, not copied.
 
 It returns two of these trees. Used has what Compose works with, and
 Written has everything in the file. They differ in the values with the tag
 !reset: an override file removes a setting of another file with it, and
 Compose ignores the value itself.
 
-Compose does not look into a value with the tag !override, so a !reset in
-there has no effect. If an anchor is used inside of such a value and
-outside of it, Compose removes the !reset values of that anchor for both.
-removeReset therefore changes the parsed file before Used is resolved.
+Whoever walks the tree still meets a shared node once for every alias, and
+40 KB are enough to declare a million containers. countValues therefore
+counts a value again for each alias that leads to it, and a file with more
+than maxValues of them is refused. Compose has the same limit for files
+without aliases.
 
-Compose merges the documents of a file, each one overriding those before
-it. ParseComposeTree does not, so it refuses a file with several: reading
-only the first would hide whatever the others change. MergeAdvice tells
-the user how to get a file in which Compose has already done its merging.
-Without --no-path-resolution that file has absolute paths, and a project
-in a home directory would seem to mount sensitive ones.
+MergeAdvice tells the user how to get a file in which Compose has already
+done its merging. Without --no-path-resolution that file has absolute
+paths, and a project in a home directory would seem to mount sensitive ones.
 
 Key exports:
   ParseComposeTree - parses compose YAML into resolved node trees

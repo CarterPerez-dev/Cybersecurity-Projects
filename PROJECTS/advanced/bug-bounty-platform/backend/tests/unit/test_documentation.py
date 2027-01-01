@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_documentation.py
+
+Tests that the README and the learn pages describe this code
+
+GETTING-STARTED.md builds a smaller project of its own. Its backend files
+are copied out of the page into an empty folder, and their tests are run.
+
+Tests:
+  Links and just recipes lead somewhere, and so do paths outside the tutorial
+  Tables, indexes and the claims of the access token match the code
+  The backend of the tutorial passes its own tests
+  The API document names the license of the project
+
+Connects to:
+  README.md, DEMO.md and the pages in learn - under test
+  Base.py, security.py, factory.py - tables, access token, API document
+  justfile - its recipes
 """
 
 import json

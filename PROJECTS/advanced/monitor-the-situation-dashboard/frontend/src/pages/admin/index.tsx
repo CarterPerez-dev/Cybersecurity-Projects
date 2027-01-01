@@ -1,7 +1,21 @@
-/**
- * ©AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2025
+// index.tsx
+//
+// Admin page that lists, creates, edits and deletes user accounts
+//
+// Shows 20 users per page. Creating, editing and deleting happen in dialogs,
+// which close when the backend has accepted the change. Only the name and the
+// role of an existing account can be edited.
+//
+// Key components:
+//   Component - The page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAdmin.ts - loads the users and sends the changes
+//   auth.types.ts - UserRole and UserResponse
+//   routers.tsx - loads the page for users with the role admin
+// ===================
 
 import { useState } from 'react'
 import { LuPencil, LuPlus, LuTrash2, LuX } from 'react-icons/lu'

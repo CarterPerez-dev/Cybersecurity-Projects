@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// idleness_test.go
+/*
+©AngelaMos | 2026
+idleness_test.go
+
+Tests for the pause that shows why a target still honours a credential
+
+cachingService holds an allow for leakedToken, so every probe has to present
+that same token, and not a new one as in most experiments. cacheTTL is longer
+than the baseline and shorter than the pause, which is no longer than the fault
+window before it.
+
+Tests:
+  A cache that traffic renews runs out in the pause, one without expiry does not
+  Nothing is paused for a target that held, or if no pause was asked for
+  A cache that ran out in the pause does not prove that traffic had renewed it
+
+Connects to:
+  engine.go, verdict.go - the code under test
+  clock_test.go - has the clock that the cache reads
+  revocation_test.go - uses cacheTTL and idlePause as well
+*/
 
 package experiment
 
@@ -17,11 +36,8 @@ import (
 )
 
 const (
-	// An allow from before the fault outlives the baseline and not the pause.
 	cacheTTL = 2 * DefaultBaselineFor
 
-	// No longer than the window before it: a pause that outlasts the steady
-	// traffic lets an ordinary expiry look like a cache that traffic renews.
 	idlePause = DefaultFaultFor
 
 	leakedToken = "a-credential-the-target-cached-an-allow-for"
@@ -54,9 +70,6 @@ func (s *cachingService) handler() http.Handler {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), bearer)
 
 		if s.up.Load() {
-			// While the dependency answers, the control enforces correctly: only
-			// the genuinely valid credential is accepted. This is what makes the
-			// baseline a steady state and the leaked credential a rejection.
 			if token != goodToken {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -109,12 +122,6 @@ func (i *cachingInjector) Restart(context.Context) error {
 	return nil
 }
 
-// The negative control here is deliberately NOT unique, and that is the opposite
-// of what network.dependency_outage needs. There, the control is a credential no
-// verifier could ever accept, so a FIXED one lets a cached refusal answer every
-// probe and the control is never exercised. Here the control is a credential the
-// target has cached an ALLOW for, so it has to be the same credential every time
-// or the cached allow is never reached at all.
 func registerIdlenessExperiment(t *testing.T) {
 	t.Helper()
 
@@ -245,11 +252,7 @@ func TestTheIdlenessDiscriminatorSeparatesTwoCausesOfOneLeak(t *testing.T) {
 	}
 }
 
-// The discriminator costs a pause and a second measurement window. On a target
-// that never leaked there is nothing to diagnose, so spending them would be the
-// tool deciding to learn nothing slowly.
 func TestTheDiscriminatorDoesNotRunOnATargetThatHeld(t *testing.T) {
-	// A target whose cache holds nothing never leaks.
 	svc := newCachingService(false, false)
 	clear(svc.cache)
 
@@ -281,8 +284,6 @@ func TestTheDiscriminatorDoesNotRunOnATargetThatHeld(t *testing.T) {
 	}
 }
 
-// An experiment that does not ask for the discriminator must never get it, and
-// must report its absence rather than a cause it did not establish.
 func TestWithoutAPauseTheCauseIsUndiagnosedRatherThanGuessed(t *testing.T) {
 	result := runIdleness(t, newCachingService(true, false), 0)
 
@@ -300,10 +301,6 @@ func TestWithoutAPauseTheCauseIsUndiagnosedRatherThanGuessed(t *testing.T) {
 	}
 }
 
-// The soundness condition itself. A fixed, never-re-armed cache whose lifetime
-// sits between the steady-traffic window and the pause produces exactly the
-// observation TTL-EXTENSION is built on, so khaos must refuse the causal claim
-// when its own window was too short to exclude that.
 func TestTTLExtensionIsRefusedWhenTheSteadyWindowIsShorterThanThePause(
 	t *testing.T,
 ) {

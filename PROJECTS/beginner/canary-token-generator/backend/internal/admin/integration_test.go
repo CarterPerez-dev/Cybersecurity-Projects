@@ -1,7 +1,24 @@
-// ©AngelaMos | 2026
-// integration_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+integration_test.go
+
+Tests for the admin API behind the bearer check, on a Postgres in a container
+
+setupIntgStack mounts the routes below /api/admin with OperatorBearer in front,
+and nothing else of what main.go adds.
+
+Tests:
+  Without the operator token, or with a wrong one, the answer is a 404
+  The statistics and the list show what is in the database
+  A disabled token stays disabled there, and an unknown one is a 404
+
+Connects to:
+  handler.go, operator_bearer.go - the code under test
+  repository.go (token), repository.go (event) - store the test data
+  postgres.go - NewTestDB() starts the container
+*/
 
 package admin_test
 

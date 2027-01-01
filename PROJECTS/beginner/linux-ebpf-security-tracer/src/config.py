@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 config.py
+
+Limits, event types and detection rule metadata for the whole tracer
+
+EventType, MAX_FILENAME_LEN, DIR_DEPTH and DIR_NAME_LEN repeat values of the C
+files, so both sides have to change together. The lists of paths and names are
+what the rules in detector.py compare with.
+
+Key exports:
+  EventType, EVENT_TYPE_CATEGORIES - Traced events and the category of each
+  DetectionRule, DETECTION_RULES - ID, name, severity and ATT&CK technique
+
+Connects to:
+  loader.py - ring buffer size, poll timeout and oldest supported kernel
+  processor.py - field sizes, event names and the order of severities
+  detector.py - rule metadata, paths, shell names and the time window
+  renderer.py, main.py - severity colors, and the values that options accept
 """
 from __future__ import annotations
 

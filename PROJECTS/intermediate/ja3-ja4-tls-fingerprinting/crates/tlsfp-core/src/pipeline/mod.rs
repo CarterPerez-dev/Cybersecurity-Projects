@@ -1,16 +1,35 @@
 // ©AngelaMos | 2026
 // mod.rs
-
-//! The passive fingerprinting pipeline: frames in, fingerprint events out.
-//!
-//! The stages are deliberately separable. A [`PacketSource`] yields raw link
-//! layer frames from a capture file or, later, a live interface. The decoder
-//! strips the frame down to a TCP segment. The flow table reassembles each
-//! direction of each conversation into a contiguous byte stream, surviving
-//! reordering, retransmission, and overlap. The protocol layer watches each
-//! stream until it recognizes a TLS flight or an HTTP request head and emits
-//! fingerprints. Nothing in here touches a network interface, so the whole
-//! pipeline runs byte exact in tests against vendored captures.
+//
+// The passive fingerprinting pipeline: frames in, fingerprint events out
+//
+// The stages are deliberately separable. A PacketSource yields raw link layer
+// frames from a capture file or a live interface. The decoder strips the frame
+// down to a TCP segment or a UDP datagram. The flow table finds what is known
+// about its two addresses, where each direction of each connection becomes a
+// contiguous byte stream, surviving reordering, retransmission, and overlap.
+// The protocol layer fingerprints the TLS handshake or every HTTP request in
+// it. A datagram can hold several QUIC Initials, and they are decrypted first.
+// Nothing in here touches a network interface, so the whole pipeline runs byte
+// exact in tests against vendored captures.
+//
+// The limits of one direction multiply by the number of flows, so it takes
+// max_buffered_bytes to keep a hostile capture from filling the memory. Above
+// it, the transport that holds more gives up its heaviest flows, and a flood
+// over one does not cost the other its handshakes. It frees a quarter of the
+// budget on top, because finding those flows means looking at all of them.
+//
+// Key exports:
+//   Pipeline - run() drains a source; with feed(), finish() has to come last,
+//     or the counters miss what the open streams leave unread
+//   PipelineConfig - the limits for flows, silence, and buffers
+//   Counters - what was read and what could not be
+//
+// Connects to:
+//   source.rs, decode.rs, event.rs - the frames, their payloads, and the result
+//   table.rs, conversation.rs - the flows, and the connections in a flow
+//   quic.rs, ja4t.rs - find an Initial in a datagram, and fingerprint a SYN
+//   cli.rs, serve.rs - feed it with captures and live traffic
 
 mod conversation;
 pub mod decode;
@@ -33,29 +52,13 @@ use crate::pipeline::source::{PacketSource, RawFrame, SourceError};
 use crate::pipeline::table::{Eviction, FlowTable};
 use crate::quic::{InitialPacket, Side};
 
-/// Tuning knobs for the pipeline.
-///
-/// The defaults are sized for handshake harvesting: generous enough that a
-/// fat certificate chain or a multi segment ClientHello always fits, small
-/// enough that an adversarial capture cannot turn the flow table into a
-/// memory bomb.
 #[derive(Debug, Clone, Copy)]
 pub struct PipelineConfig {
-    /// Flows tracked at once per transport, before the table gives up its
-    /// oldest entries.
     pub max_flows: usize,
-    /// A flow that is silent for this long is over, and its state is reclaimed,
-    /// if it was closed or if it stopped in the middle of something.
     pub idle_timeout_nanos: u64,
-    /// Contiguous bytes kept per direction.
     pub max_assembled_bytes: usize,
-    /// Out of order bytes parked per direction.
     pub max_pending_bytes: usize,
-    /// Out of order segments parked per direction.
     pub max_pending_segments: usize,
-    /// Memory all reassembly buffers may hold together. The limits above
-    /// multiply by the number of flows, so this is the one that bounds what an
-    /// adversarial capture costs.
     pub max_buffered_bytes: usize,
 }
 
@@ -67,8 +70,6 @@ impl PipelineConfig {
     pub const DEFAULT_MAX_PENDING_SEGMENTS: usize = 128;
     pub const DEFAULT_MAX_BUFFERED_BYTES: usize = 64 * 1024 * 1024;
 
-    /// The share of the buffer budget freed when it is exceeded, as a divisor.
-    /// Freeing a quarter at once keeps the search for the heaviest flows rare.
     const SHED_DIVISOR: usize = 4;
 
     fn limits(&self) -> ReassemblyLimits {
@@ -93,9 +94,6 @@ impl Default for PipelineConfig {
     }
 }
 
-/// What the pipeline saw, for the operator and for the miss rate honesty
-/// check: a fingerprinting tool that cannot say what it failed to read is a
-/// tool whose silence gets mistaken for absence.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Counters {
     pub frames: u64,
@@ -105,53 +103,25 @@ pub struct Counters {
     pub skipped_unsupported_link_type: u64,
     pub skipped_not_ip: u64,
     pub skipped_not_transport: u64,
-    /// Frames that were damaged, or cut so short by the capture that nothing
-    /// in them could be used.
     pub skipped_malformed: u64,
     pub flows_created: u64,
     pub flows_evicted_idle: u64,
     pub flows_evicted_pressure: u64,
     pub segments_dropped: u64,
-    /// TCP segments the capture kept only the start of.
     pub segments_clipped: u64,
     pub events: u64,
     pub streams_capped: u64,
-    /// TCP streams that carried data but whose opening bytes are not in the
-    /// capture, so nothing said what protocol they were. Each direction of a
-    /// connection is one. A request that starts later on such a stream is still
-    /// read.
     pub streams_headless: u64,
-    /// Gaps between the requests on HTTP connections. What lay in one is not in the
-    /// capture, and what waited behind one that never closed was not read either.
     pub http_gaps: u64,
-    /// HTTP request heads that began and were never read, because they are longer
-    /// than what is kept of one, make no sense, or did not end.
     pub http_heads_unread: u64,
-    /// TCP streams recognized as TLS that yielded a complete ClientHello or
-    /// ServerHello. The denominator, with `unfinished_tls_streams`, of the miss
-    /// rate: how many handshakes the tool actually read.
     pub tls_handshakes_fingerprinted: u64,
     pub unfinished_tls_streams: u64,
-    /// QUIC long header Initial packets observed, both directions.
     pub quic_initials: u64,
-    /// Initials whose protection was removed and payload decrypted. The keys of
-    /// both directions come from the first packet of the client, so the gap to
-    /// `quic_initials` is what belongs to connections the capture joined late.
     pub quic_decrypted: u64,
-    /// Initials carrying a QUIC version this build has no salt for.
     pub quic_version_unsupported: u64,
 }
 
 impl Counters {
-    /// The share of recognized TLS streams the capture clipped before a
-    /// complete handshake message could be read.
-    ///
-    /// A fingerprinting tool that cannot say what it failed to read is one
-    /// whose silence gets mistaken for absence. A truncated or multi segment
-    /// ClientHello whose later segments never arrived counts as a miss here, so
-    /// an operator can tell a clean link from a clipped capture before trusting
-    /// the count of fingerprints. Zero recognized streams reports a zero rate
-    /// rather than dividing by nothing.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn tls_miss_rate(&self) -> f64 {
@@ -163,7 +133,6 @@ impl Counters {
         }
     }
 
-    /// Frames that gave the pipeline nothing to read, whatever the reason.
     #[must_use]
     pub fn frames_skipped(&self) -> u64 {
         self.skipped_unsupported_link_type
@@ -188,8 +157,6 @@ impl Counters {
         self.events += 1;
     }
 
-    /// Books another connection on a 4-tuple that was already in use, once for both
-    /// of its directions, and the one that is no longer followed because of it.
     fn reused(&mut self, by: Side, displaced: Option<&Stream>) {
         self.flows_created += u64::from(by == Side::Client);
         if let Some(stream) = displaced {
@@ -197,9 +164,6 @@ impl Counters {
         }
     }
 
-    /// Books what a stream leaves unread when it is no longer followed, which
-    /// is what an operator needs to know before trusting an absence of
-    /// fingerprints.
     fn settle(&mut self, stream: &Stream) {
         self.unfinished_tls_streams += u64::from(stream.unfinished_tls());
         self.streams_capped += u64::from(stream.capped());
@@ -209,12 +173,6 @@ impl Counters {
     }
 }
 
-/// The passive fingerprinting engine.
-///
-/// Feed it frames, take events out through the sink closure. The pipeline is
-/// synchronous and single threaded by design: one pipeline owns its flow
-/// table outright, and running one per worker beats sharing a locked table
-/// between workers.
 pub struct Pipeline {
     config: PipelineConfig,
     flows: FlowTable<TcpFlow>,
@@ -238,14 +196,11 @@ impl Pipeline {
         &self.counters
     }
 
-    /// The memory all reassembly buffers hold right now, which stays within
-    /// [`PipelineConfig::max_buffered_bytes`] after every frame.
     #[must_use]
     pub fn buffered_bytes(&self) -> usize {
         self.flows.buffered_bytes() + self.quic_flows.buffered_bytes()
     }
 
-    /// Drains a source through the pipeline, sending every event to `sink`.
     pub fn run<S: PacketSource>(
         &mut self,
         source: &mut S,
@@ -258,7 +213,6 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Processes one captured frame, dispatching to the TCP or QUIC path.
     pub fn feed(&mut self, frame: &RawFrame<'_>, sink: &mut impl FnMut(FingerprintEvent)) {
         self.counters.frames += 1;
         self.counters.bytes += frame.data.len() as u64;
@@ -288,8 +242,6 @@ impl Pipeline {
         self.keep_to_budget();
     }
 
-    /// Feeds one TCP segment into the stream it belongs to and that stream's
-    /// protocol layer.
     fn feed_tcp(
         &mut self,
         segment: &DecodedSegment<'_>,
@@ -364,9 +316,6 @@ impl Pipeline {
 
             let tunnel_opened = was_http && !stream.is_http();
             if tunnel_opened {
-                // So far the other side was the proxy, and this segment confirms
-                // the last of what it had to say. Behind that comes the server at
-                // the far end, which has a handshake of its own.
                 let start = segment.tcp.ack;
                 flow.half(direction.reverse()).listen_again(start);
             }
@@ -374,14 +323,6 @@ impl Pipeline {
         self.retire(evicted);
     }
 
-    /// Feeds one UDP datagram into its QUIC flow, decrypting any Initial packets
-    /// and reassembling the hello they carry.
-    ///
-    /// A datagram may coalesce several QUIC packets, so the parse walks them
-    /// in turn. A flow only exists once a packet has parsed as an Initial,
-    /// because UDP carries far more than QUIC and a busy resolver would
-    /// otherwise fill the table. A complete hello is fingerprinted exactly like
-    /// a TCP one, only carrying the QUIC transport marker.
     fn feed_quic(
         &mut self,
         datagram: &DecodedDatagram<'_>,
@@ -423,7 +364,6 @@ impl Pipeline {
         }
     }
 
-    /// Settles the books at end of capture.
     pub fn finish(&mut self) {
         for flow in self.flows.drain() {
             for stream in flow.streams() {
@@ -433,9 +373,6 @@ impl Pipeline {
         self.quic_flows.drain().for_each(drop);
     }
 
-    /// Frees a share of the buffers once they hold more than the budget. The
-    /// transport that holds the most pays, so a flood over one of them does
-    /// not cost the other its handshakes.
     fn keep_to_budget(&mut self) {
         let budget = self.config.max_buffered_bytes;
         while self.buffered_bytes() > budget {

@@ -15,7 +15,7 @@
 # null for N/A scores and for controls without a CIS number.
 #
 # Connects to:
-#   lib/constants.sh - VERSION, CIS_BENCHMARK, STATUS_*
+#   lib/constants.sh - VERSION, CIS_BENCHMARK, SECTION_ORDER
 #   lib/utils.sh     - is_utf8
 #   lib/registry.sh  - RESULT_ORDER, RESULT_STATUS, RESULT_EVIDENCE,
 #                       CTRL_CIS_ID, CTRL_TITLE, CTRL_SECTION,

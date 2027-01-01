@@ -5,20 +5,22 @@ test_cli.py
 Tests for what the netanal commands print and write
 
 The commands run in the test process on small pcap files and prepared frames.
-Only the tests that send a signal start a process of their own, because it has
-to be the same signal a terminal or a service manager would send.
+A capture without a limit gets a process of its own, where a test can send it
+the same signal as a terminal or a service manager, or stop reading its output.
 
 Tests:
   TestCapture - what a capture announces, reports, and saves
   TestAnalyze - IPv6 traffic, JSON output, and incomplete files
   TestCaptureTime - duration and bandwidth follow the timestamps in the file
   TestFileNames - brackets in a file name are not taken for markup
-  TestUnusualFrames - an ARP frame without addresses does not stop any command
-  TestFailures - everyday mistakes end in one line on stderr and exit code 1
+  TestUnusualFrames - an ARP frame without addresses stops no report, export, or capture
+  TestFailures - everyday mistakes end in one line on stderr and exit code 1, impossible
+    option values in a usage error
 
 Connects to:
   conftest.py - provides the netanal and replay fixtures
-  main.py - replaces the queue size of its CaptureEngine, the printing of packets, and the export
+  main.py - replaces its permission check, the queue size of its CaptureEngine, the
+    printing of packets, and the export
   replay.py - imports prepared frames, and runs as the capture subprocess
 """
 
@@ -153,6 +155,9 @@ class TestCapture:
         output = tmp_path / "out.json"
 
         def interrupted_export(*arguments):
+            """
+            Send a signal right before the results are written
+            """
             signal.raise_signal(signal.SIGINT)
             export_to_json(*arguments)
 
@@ -550,6 +555,9 @@ class TestFailures:
         Run a command that has to fail with a single line on stderr
         """
         def run(*arguments):
+            """
+            Run the command, check how it failed, and return its result
+            """
             result = netanal(*arguments)
             assert isinstance(result.exception, SystemExit), result.exception
             assert result.exit_code == 1

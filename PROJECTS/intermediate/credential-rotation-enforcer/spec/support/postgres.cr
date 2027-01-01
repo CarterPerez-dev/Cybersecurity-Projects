@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # postgres.cr
+#
+# Databases and roles on the Postgres server of the integration specs
+#
+# The specs empty every table, and DATABASE_URL may hold an operator's real
+# database. So the server is only used if the name of that database ends in
+# _test. Without such a server, every spec that needs one is pending.
+#
+# Key exports:
+#   PostgresSpec.with_database - a new database that is dropped afterwards
+#   PostgresSpec.with_roles - an owner role and a daemon role
+#   PostgresSpec.connect - opens a database, also as one of these roles
+#
+# Connects to:
+#   postgres_persistence.cr - the adapter that connect returns
+#   justfile - db-up starts such a server, test-integration names it
 # ===================
 
 require "uri"
@@ -9,7 +24,6 @@ require "../../src/cre/persistence/postgres/postgres_persistence"
 module PostgresSpec
   SERVER = test_database(ENV["DATABASE_URL"]?)
 
-  # The specs empty every table, and an operator has the real database in the same variable.
   def self.test_database(url : String?) : String?
     url if url && url.starts_with?("postgres") && URI.parse(url).path.ends_with?("_test")
   end

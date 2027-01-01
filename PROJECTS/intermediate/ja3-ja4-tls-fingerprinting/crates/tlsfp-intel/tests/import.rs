@@ -1,13 +1,29 @@
 // ©AngelaMos | 2026
 // import.rs
-
-//! What an import makes of the records in a list.
-//!
-//! The rows are a few of those FoxIO publishes in ja4plus-mapping.csv, written
-//! the way they stand there. They show what such a list is like in practice:
-//! malware is named in the first column and almost nowhere else, its JA4H comes
-//! without the sections that depend on a user's cookies, and a row can carry
-//! fingerprints that have little to do with the program it names.
+//
+// What an import makes of the records in a list
+//
+// The rows at the top are a few of those FoxIO publishes in ja4plus-mapping.csv,
+// written the way they stand there. Only ACCESS_POINT is not in that list. They
+// show what such a list is like in practice: malware is named in the first column
+// and almost nowhere else, its JA4H comes without the section that depends on a
+// user's cookies, and a row can carry fingerprints that have little to do with
+// the program it names. every_form writes such rows as FoxIO's table and as a
+// dump of ja4db, both in CSV and in JSON. The names and words for malware repeat
+// the lists of the importer, and nothing fails if a new one is missing here. The
+// lists in the timing tests are smaller than the 1 MiB that install.sh downloads
+// at most, and anything that small has to import within seconds.
+//
+// Tests:
+//   who is accused - by names, classifications, and remarks, and what casts doubt
+//   who is not - ordinary programs, hosts around the malware, the recordings
+//   what is counted - merged, skipped, shared, unsupported, and unknown values
+//   what is refused - a file that is no list, a table with an open quote
+//   importing again - a list replaces the old one, a dump only what it lists
+//
+// Connects to:
+//   src/import.rs, accusation.rs - the importer, and the lists repeated here
+//   testdata/pcap, testdata/clients - the recordings that no row may accuse
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -24,7 +40,6 @@ use tlsfp_intel::{
 
 const COLUMNS: &str = "Application,Library,Device,OS,ja4,ja4s,ja4h,ja4x,ja4t,ja4tscan,Notes";
 
-/// The fields in which ja4db has the same.
 const FIELDS: &str = "application,library,device,os,ja4_fingerprint,ja4s_fingerprint,\
     ja4h_fingerprint,ja4x_fingerprint,ja4t_fingerprint,ja4tscan_fingerprint,notes";
 
@@ -60,7 +75,6 @@ fn table(fields: &str, rows: &[&str]) -> String {
     [&[fields], rows].concat().join("\n")
 }
 
-/// An array of records that have this for an empty cell.
 fn records(fields: &str, rows: &[&str], empty: &Value) -> String {
     let records = rows.iter().map(|row| {
         let cells = row.split(',').map(|cell| match cell {
@@ -73,18 +87,14 @@ fn records(fields: &str, rows: &[&str], empty: &Value) -> String {
     records.collect::<Value>().to_string()
 }
 
-/// The rows as FoxIO publishes them.
 fn list(rows: &[&str]) -> String {
     table(COLUMNS, rows)
 }
 
-/// The same rows the way a dump of ja4db has them.
 fn dump(rows: &[&str]) -> String {
     records(FIELDS, rows, &Value::Null)
 }
 
-/// FoxIO's list as it is and as JSON, then a dump of ja4db as it is and as a table. A
-/// program that converts one leaves the names of the fields alone.
 fn every_form(rows: &[&str]) -> [String; 4] {
     [
         list(rows),
@@ -116,13 +126,11 @@ fn labels_in(store: &IntelStore, category: Category) -> Vec<String> {
     labels
 }
 
-/// Everything that is stored, and what each entry says about its origin.
 fn content(store: &IntelStore) -> Vec<Value> {
     let entries = store.search("", None, 100).unwrap();
     entries.iter().map(|entry| json!(entry)).collect()
 }
 
-/// What the store knows a fingerprint as.
 fn known_as(store: &IntelStore, kind: FpKind, value: &str) -> (Vec<(String, Category)>, Verdict) {
     let report = store.match_fingerprint(kind, value).unwrap();
     let mut hits: Vec<_> = report
@@ -164,9 +172,6 @@ fn published_ja4h_indicators_match_a_whole_observation() {
     }
 }
 
-/// The cookies in a request come from the program and from the server it talks to.
-/// Which headers there are, and in which order, is up to an HTTP library, and FoxIO
-/// lists Darkgate and Lumma by nothing else.
 #[test]
 fn a_request_proves_malware_only_by_the_names_of_its_cookies() {
     let alone = |name: &str, category| (vec![(name.to_owned(), category)], Verdict::Malicious);
@@ -212,8 +217,6 @@ fn a_request_proves_malware_only_by_the_names_of_its_cookies() {
     }
 }
 
-/// FoxIO's list and its Wireshark plugin end the JA4T of a packet without a window
-/// scale in `00`, and its Rust tool ends it in `0`.
 #[test]
 fn a_ja4t_matches_whichever_way_a_missing_part_is_written() {
     let bulb = ["5744_2_1436_00", "5744_2_1436_0"];
@@ -265,8 +268,6 @@ fn malware_is_recognized_by_its_name() {
     }
 }
 
-/// The examples in FoxIO's README call some of the malware by other names than the
-/// list does.
 #[test]
 fn malware_is_recognized_by_every_name_foxio_has_for_it() {
     for name in [
@@ -986,7 +987,6 @@ fn ordinary_programs_and_systems_accuse_nobody() {
     }
 }
 
-/// The captures in a folder of the test data.
 fn recordings(folder: &str) -> Vec<PathBuf> {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata")
@@ -998,7 +998,6 @@ fn recordings(folder: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Runs a capture through the engine and returns the alerts of known malware.
 fn accusations(store: &mut IntelStore, capture: &Path) -> Vec<Alert> {
     let mut source = PcapFileSource::open(capture).unwrap();
     let mut alerts = Vec::new();
@@ -1109,7 +1108,6 @@ fn every_character_in_front_of_the_first_hash_is_checked() {
     }
 }
 
-/// None of the recordings has any of this malware in it.
 #[test]
 fn the_malware_in_a_list_accuses_nobody_in_the_recordings() {
     let malware = list(&[
@@ -1130,9 +1128,6 @@ fn the_malware_in_a_list_accuses_nobody_in_the_recordings() {
     }
 }
 
-/// The JA4S in the Sliver record is how any OpenSSL server answers a client that
-/// prefers AES-128, which nine servers in this browser session did. The JA4T of
-/// an implant is that of the operating system it runs on.
 #[test]
 fn a_malware_record_does_not_accuse_the_hosts_around_the_malware() {
     let records = json!([
@@ -1152,10 +1147,6 @@ fn a_malware_record_does_not_accuse_the_hosts_around_the_malware() {
     assert!(accused.is_empty(), "{accused:#?}");
 }
 
-/// Sliver is written in Go and uses Go's TLS library, so FoxIO lists this JA4
-/// under both names. Neither of them is the whole truth: a match can be an
-/// implant, and nearly always is some other program written in Go. The record of
-/// the implant names the library, so it says so on its own as well.
 #[test]
 fn a_fingerprint_listed_for_malware_and_for_its_tls_library_is_known_as_both() {
     for rows in [&[GO, SLIVER][..], &[SLIVER, GO], &[SLIVER]] {
@@ -1171,8 +1162,6 @@ fn a_fingerprint_listed_for_malware_and_for_its_tls_library_is_known_as_both() {
     }
 }
 
-/// A library says nothing about a certificate, and malware can be a library: by its
-/// name, or because the record is about nothing else.
 #[test]
 fn a_library_shares_the_hello_of_malware_and_nothing_else() {
     let proof = (Category::C2, Verdict::Malicious);
@@ -1219,8 +1208,6 @@ fn a_library_shares_the_hello_of_malware_and_nothing_else() {
     }
 }
 
-/// With this note FoxIO says that there is something called Aegir which has the same
-/// fingerprint and is not the malware.
 #[test]
 fn a_program_that_a_note_excludes_is_listed_beside_the_malware() {
     const PIKABOT_JA4X: &str = "1a59268f55e5_1a59268f55e5_795797892f9c";
@@ -1338,8 +1325,6 @@ fn a_remark_excludes_a_program_in_any_case_and_in_both_columns() {
     }
 }
 
-/// The list has no column for a JA4TS, and FoxIO says in the note when a value is
-/// one.
 #[test]
 fn a_ja4t_that_its_note_calls_a_ja4ts_is_one() {
     const ANSWER: &str = "65535_2-1-1-4-1-3_1400_13";
@@ -1366,7 +1351,6 @@ fn any_note_can_say_that_a_ja4t_is_a_ja4ts() {
     }
 }
 
-/// Where there is a column for a JA4TS, the note is about the value in that one.
 #[test]
 fn a_note_about_a_ja4ts_leaves_the_ja4t_next_to_it_alone() {
     const SYN: &str = "64240_2-1-3-1-1-4_1460_8";
@@ -1385,7 +1369,6 @@ fn a_note_about_a_ja4ts_leaves_the_ja4t_next_to_it_alone() {
     }
 }
 
-/// A feed that says something twice has one vote.
 #[test]
 fn records_of_the_same_kind_of_program_share_one_entry() {
     let records = json!([
@@ -1405,8 +1388,6 @@ fn records_of_the_same_kind_of_program_share_one_entry() {
     assert_eq!(hit.reference.as_deref(), Some("crypto/tls"));
 }
 
-/// Popular fingerprints have hundreds of records. The label stays readable, and
-/// it keeps the name that decides whether a client may be called a liar.
 #[test]
 fn a_label_lists_a_few_programs_and_a_browser_among_them() {
     let mut records: Vec<Value> = (1..=40)
@@ -1420,7 +1401,6 @@ fn a_label_lists_a_few_programs_and_a_browser_among_them() {
     );
 }
 
-/// Whatever an import leaves out has to show up in its numbers.
 #[test]
 fn an_import_accounts_for_every_value() {
     let rows = [GO, SLIVER, CHROMIUM, CHROMIUM, CUT_SHORT, ROUTER];
@@ -1476,10 +1456,6 @@ fn a_cell_counts_once_if_nothing_in_it_is_a_fingerprint() {
     }
 }
 
-/// A JA3 is one hash of everything, which does not show that a hello is the one of
-/// Windows. A JA4TScan ends in the pauses between the answers a server repeats while
-/// the scanner keeps silent, and whoever only watches sees clients that reply. The
-/// raw form of a JA4 is another spelling of the value next to it.
 #[test]
 fn a_fingerprint_of_a_kind_that_is_not_taken_is_counted_under_its_name() {
     let (store, summary) = import(
@@ -1528,8 +1504,6 @@ fn a_cell_of_a_kind_that_is_not_taken_counts_with_every_fingerprint_in_it() {
     }
 }
 
-/// Two values that are joined by a comma and not in quotes are two cells, and a
-/// spreadsheet pads every row with empty ones.
 #[test]
 fn a_value_that_stands_in_no_column_is_counted() {
     const ANOTHER_JA4X: &str = "000000000000_7c32fa18c13e_bf0f0589fc03";
@@ -1582,7 +1556,6 @@ fn a_cell_with_two_values_holds_two_fingerprints() {
     assert_eq!((summary.imported, summary.skipped), (2, 0));
 }
 
-/// None of these can ever match, so storing one would only look like knowledge.
 #[test]
 fn a_value_without_the_shape_of_its_kind_is_left_out_and_counted() {
     let sound = |column| match column {
@@ -1643,8 +1616,6 @@ fn a_value_without_the_shape_of_its_kind_is_left_out_and_counted() {
     assert_eq!((summary.imported, summary.skipped), (1, 1));
 }
 
-/// Spreadsheets start a file with a byte order mark, end lines in CRLF, and put
-/// any cell in quotes.
 #[test]
 fn a_list_may_have_been_through_a_spreadsheet() {
     let plain = list(&[GO, SLIVER_SERVER]);
@@ -1688,7 +1659,6 @@ fn any_of_the_columns_that_name_somebody_makes_a_list() {
     }
 }
 
-/// The first character gives the format away, because a download can have any name.
 #[test]
 fn json_is_recognized_by_its_content() {
     let dump = dump(&[GO]);
@@ -1698,10 +1668,6 @@ fn json_is_recognized_by_its_content() {
     }
 }
 
-/// An address that wants an account answers with a page to sign in, or with a record
-/// that says so. What does not say whose the fingerprints are is neither of the lists.
-/// And a file with nothing to take from it must not cost anybody the list on record,
-/// nor put an empty one there.
 #[test]
 fn a_file_that_is_no_list_is_refused_and_changes_nothing() {
     let mut store = imported(&list(&[GO]));
@@ -1729,8 +1695,6 @@ fn a_file_that_is_no_list_is_refused_and_changes_nothing() {
     }
 }
 
-/// The CSV reader would take the rows behind such a quote for a part of the cell. They
-/// would be lost, or filed under a program that is not theirs.
 #[test]
 fn a_table_with_a_quote_that_is_not_closed_is_refused() {
     let table = |cell: &str, last: &str| {
@@ -1788,8 +1752,6 @@ fn a_table_with_a_quote_that_is_not_closed_is_refused() {
     }
 }
 
-/// FoxIO adds a column with every new method, and other lists have names of their own.
-/// Nobody should have to compare the counts to learn that something was left out.
 #[test]
 fn a_column_that_nobody_has_heard_of_is_named() {
     let table = format!(
@@ -1811,7 +1773,6 @@ fn a_column_that_nobody_has_heard_of_is_named() {
     }
 }
 
-/// Some records of ja4db name no program, only the browser as it calls itself.
 #[test]
 fn a_user_agent_says_whose_a_fingerprint_of_ja4db_is() {
     let agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36";
@@ -1821,8 +1782,6 @@ fn a_user_agent_says_whose_a_fingerprint_of_ja4db_is() {
     assert_eq!(entries[0]["reference"], agent);
 }
 
-/// The installer limits the size of what it downloads, and the time for the download.
-/// Whatever fits into that must not keep the import busy for minutes.
 #[test]
 fn a_row_with_very_many_columns_is_read_quickly() {
     const COLUMNS: usize = 40_000;
@@ -1952,8 +1911,6 @@ fn a_second_import_changes_nothing() {
     }
 }
 
-/// The server that answered a harmless program is worth knowing. Once the program
-/// turns out to be malware, that server is only one of many that answer alike.
 #[test]
 fn importing_again_corrects_what_is_already_stored() {
     let mut record = json!([
@@ -1969,11 +1926,6 @@ fn importing_again_corrects_what_is_already_stored() {
     assert_eq!(store.stats().unwrap().total, 1);
 }
 
-/// FoxIO publishes the whole list every time, so a record that is gone from it must
-/// not go on accusing anybody. A dump can hold any part of the database. It has the
-/// last word about the fingerprints in it, and says nothing about the others. What is
-/// gone looks the same if the file is only a part of what it was meant to be, so the
-/// import says how much that is.
 #[test]
 fn a_list_replaces_all_of_the_one_before_it_and_a_dump_only_what_it_lists() {
     let before = [SLIVER_SERVER, QAKBOT, GO, SLIVER];

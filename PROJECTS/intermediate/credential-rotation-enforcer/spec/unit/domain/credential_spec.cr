@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # credential_spec.cr
+#
+# Tests for the kind, the tags and the age of a credential
+#
+# Tests:
+#   A tag is found by a string or by a symbol, and a missing one is nil
+#   A kind answers for itself, as in kind.env_file?
+#   rotation_anchor is the last rotation, or created_at before the first one
+#
+# Connects to:
+#   credential.cr - the code under test
 # ===================
 
 require "../../spec_helper"

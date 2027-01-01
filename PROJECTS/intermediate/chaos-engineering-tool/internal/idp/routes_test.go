@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// routes_test.go
+/*
+©AngelaMos | 2026
+routes_test.go
+
+Test that the provider answers below the path of its issuer
+
+Tests:
+  The discovery document is at the root and below the issuer, and every address
+    in it works
+  The issuer in it is exactly the one that was set, with a slash at its end too
+
+Connects to:
+  routes.go - the code under test
+  helpers_test.go - has listening() and httpClient()
+*/
 
 package idp
 
@@ -10,9 +23,6 @@ import (
 	"testing"
 )
 
-// OIDC Discovery puts the document below the issuer, path included, and takes a
-// slash at the end of the issuer off first. A target compares the issuer itself
-// as a string, so there the slash has to stay.
 func TestAnIssuerWithAPathIsServedWhereItSaysItIs(t *testing.T) {
 	p := listening(t)
 	address, err := p.Addr()

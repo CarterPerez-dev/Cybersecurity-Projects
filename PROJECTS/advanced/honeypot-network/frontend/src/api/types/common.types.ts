@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // common.types.ts
+//
+// Names, locations and envelopes that several answers of the API share
+//
+// The names are those of types.go, and the envelopes are those of handlers.go.
+// A new service has to be added twice, to SERVICE_TYPE_VALUES for the schemas
+// and to ServiceType for the code. EventType and the schemas of the envelopes
+// are not used so far.
+//
+// Key exports:
+//   SERVICE_TYPE_VALUES, ServiceType - The six services
+//   geoInfoSchema, GeoInfo - Location and network of an address
+//   ApiResponse, PaginatedResponse - One answer, and one page of a list
+//
+// Connects to:
+//   attacker.types.ts, event.types.ts, session.types.ts - build on the schemas
+//   service-badge.tsx - shows a ServiceType
+//   useAttackers.ts and the other hooks - receive the envelopes
 // ===================
 
 import { z } from 'zod'

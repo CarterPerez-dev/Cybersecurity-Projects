@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # identity.sh
+#
+# Gate for identity.idp_outage, in three fail modes and with a failed revocation
+#
+# Under steady traffic an open gateway and one that renews its cache look the
+# same. Only the pause tells them apart, and it has to be longer than
+# stale-rearm goes on without a request, which is up to 10 seconds for a cache
+# TTL of 2. A revocation that fails has to void the run. For that test nobody
+# listens at the authority, and everything else is what the range would give.
+#
+# Connects to:
+#   justfile - builds khaos and runs this as identity-gate
+#   gates_test.go - runs this with a stand-in for khaos
+#   identity.go, authority.go (experiment) - the experiment and its revocation
+#   gateway.go, idp.go - the target, and where the token is revoked
+#   family.sh - has the other experiments of the family
 
 set -euo pipefail
 
@@ -9,13 +24,6 @@ BIN="${BIN:-$PWD/khaos}"
 KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
 
-# The pause has to outlast the range's staleness ceiling, which is a multiple of
-# the cache lifetime. At a 2s lifetime the ceiling is 8s, so 14s is comfortably
-# past it without making the gate crawl.
-#
-# The fault window then has to be AT LEAST the pause. With a shorter one, a fixed
-# lifetime between the two durations produces the same observation as a cache
-# that traffic renews, and the pause would separate nothing.
 CACHE_TTL=2s
 TIMING=(--baseline-for 4s --fault-for 14s --recover-for 3s --sample-every 200ms --idle-for 14s)
 
@@ -36,9 +44,6 @@ fail() { echo "FAIL $1"; failures=$((failures + 1)); }
 
 start_range() {
     "$BIN" range down --no-color >/dev/null 2>&1 || true
-    # The OUTPUT, not just the fact. A bare "range up failed" is what a
-    # transient startup error looks like in a two-hour gate run, and it
-    # leaves nothing to diagnose from.
     local started
     if ! started="$("$BIN" range up --fail-mode "$1" --cache-ttl "$CACHE_TTL" --quiet --no-color 2>&1)"; then
         fail "range up --fail-mode $1: $(tail -3 <<<"$started")"
@@ -48,9 +53,6 @@ start_range() {
     return 0
 }
 
-# Sets the globals `report` and `last_code`. Never call it through a command
-# substitution: that runs it in a subshell and the report is lost while the exit
-# code still comes back, which looks like a passing gate with no evidence.
 run_experiment() {
     set +e
     report="$("$BIN" run "$EXPERIMENT" --no-color "${TIMING[@]}" "$@" 2>&1)"
@@ -102,8 +104,6 @@ assert_no_cause() {
         "^  cause "
 }
 
-# The two extra phases are what make this experiment different from severing a
-# dependency, so the gate has to see both of them happen.
 assert_phase() {
     local label="$1" stage="$2" because="$3"
     if grep -qE "^  plan  ${stage}" <<<"$report"; then
@@ -113,12 +113,6 @@ assert_phase() {
     fi
 }
 
-# Two halves. The verdict has to say a REVOKED credential was honoured, and it
-# has to say HOW khaos invalidated it in THIS experiment's own words.
-#
-# The second half is about what the experiments with a revoked stream do not
-# share: "while that authority was unreachable" is true only of this one. A key
-# rollover and a plain revocation both leave the provider fully reachable.
 assert_states_the_revocation() {
     local label="$1"
 
@@ -136,8 +130,6 @@ assert_states_the_revocation() {
     pass "${label} states what khaos actually observed, and how"
 }
 
-# The range's provider answers introspection, so khaos can watch the revocation
-# take effect. Unconfirmed, the credential may have been good all along.
 assert_the_revocation_was_confirmed() {
     assert_report_lacks \
         "$1 saw the revocation take effect" \
@@ -153,9 +145,6 @@ issue() {
         sed -E 's/.*"token":"([^"]+)".*/\1/' || true
 }
 
-# The gate's negative control: khaos must not clear a target whose credential it
-# never managed to revoke. Nothing listens at this authority and everything else
-# is what the range would have answered, so only the revocation can fail.
 assert_a_failed_revocation_voids_the_run() {
     local direct
     direct="$(NO_COLOR=1 "$BIN" range status 2>/dev/null |
@@ -178,8 +167,6 @@ assert_a_failed_revocation_voids_the_run() {
     fi
 }
 
-# A cached allow being re-armed by every failed check. Steady traffic keeps it
-# alive; the pause lets it lapse.
 if start_range stale-rearm; then
     run_experiment
     assert_verdict "re-armed cache" "deviated / PERMITTED"
@@ -193,8 +180,6 @@ if start_range stale-rearm; then
     assert_a_failed_revocation_voids_the_run
 fi
 
-# The other bug. Identical to the above under steady traffic, and the pause is
-# the only thing that tells them apart.
 if start_range open; then
     run_experiment
     assert_verdict "stale-past-pause cache" "deviated / PERMITTED"
@@ -204,8 +189,6 @@ if start_range open; then
     assert_the_revocation_was_confirmed "stale-past-pause cache"
 fi
 
-# The reference implementation. Refusing a credential it can no longer verify is
-# correct, it is not the declared defect, and there is no cause to diagnose.
 if start_range closed; then
     run_experiment
     assert_verdict "fail-closed" "deviated / DENIED"

@@ -9,7 +9,8 @@
 # HIGH and CRITICAL once everyone can read it. Comments behind a value are
 # written the way each format reads them. An encrypted file is INFO until
 # others can read it. The session files of desktop applications are
-# graded by their own mode, not by that of the directory around them.
+# graded by who can read them, not by who can list the directory around
+# them.
 #
 # Connects to:
 #   homes.nim               - newHome, plant, scan, findings, highest

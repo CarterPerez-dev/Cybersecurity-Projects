@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_app.py
+
+Tests for the proxy: the shape of its answers, what it refuses, and its log
+
+Answers have to parse as a ChatCompletion of the openai package. So do refusals,
+which are ordinary answers with status 200 and the finish reason content_filter.
+
+Tests:
+  Answers - every shape of message that clients send, and an empty list
+  Refusals - orders in a document, in a list of parts, or in a label, leaked secrets
+  Start - warnings about guessed trust and the scripted agent, a secret too short
+  Log - one line for each inspection, the label of a client only as a digest
+
+Connects to:
+  app.py - build_app(), the code under test
+  audit.py - AuditLog, the file that the proxy writes
+  mock.py - MockAgent, passed as an upstream so that one warning stays away
 """
 
 import logging
@@ -28,6 +44,9 @@ def _client(
     policy: Policy | None = None,
     audit: AuditLog | None = None,
 ) -> TestClient:
+    """
+    Create a client for a proxy that guards SECRET, unless it gets another policy
+    """
     return TestClient(
         build_app(
             policy or Policy(
@@ -46,6 +65,9 @@ def _post(
     messages: list[dict[str,
                         Any]],
 ) -> Response:
+    """
+    Send these messages the way a chat client does
+    """
     return client.post(
         "/v1/chat/completions",
         json = {

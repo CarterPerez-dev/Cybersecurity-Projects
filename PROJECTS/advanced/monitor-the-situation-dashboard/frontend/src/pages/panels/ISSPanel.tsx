@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // ISSPanel.tsx
+//
+// Panel with the current position, altitude and speed of the ISS
+//
+// Shows the last answer of wheretheiss.at that the backend has passed on, or
+// dashes as long as there is none. The dot turns gray when that answer is more
+// than 30 seconds old.
+//
+// Connects to:
+//   useIssPosition.ts - last position from the snapshot or the WebSocket
+//   Panel.tsx - frame around the values
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useIssPosition } from '@/api/hooks'
 import styles from './ISSPanel.module.scss'

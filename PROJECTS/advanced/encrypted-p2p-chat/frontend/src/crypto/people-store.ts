@@ -1,16 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // people-store.ts
+//
+// Remembers who belongs to a room, a username and an account
+//
+// The server says who the other person is, and the browser keeps the first
+// answer. If a later one names somebody else, findReplaced() returns the person
+// from before and remembers nothing new. Comparing and remembering happen in
+// one transaction, so two tabs cannot keep different people.
+//
+// Connects to:
+//   room.service.ts - closes a chat whose person was replaced
+//   database.ts - transact() on the object store people
+//   people.ts - isSamePerson() compares user id and username
 // ===================
 import { isSamePerson } from '../lib/people'
 import type { Person } from '../types'
 import { STORES, transact } from './database'
 
-/**
- * A room, a username and an account keep the person they were first seen
- * with. Returns that person when the server now names another one, and does
- * not remember what it said in that case
- */
 export async function findReplaced(
   roomId: string,
   { user_id, username }: Person

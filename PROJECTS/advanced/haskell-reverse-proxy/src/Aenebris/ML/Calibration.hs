@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 Calibration.hs
+
+Corrects the score of the model so that it can be read as a probability
+
+A boosted model gets the order of requests right, but its 0.8 does not mean that 80 of
+100 such requests are bots. fitPlatt fits a sigmoid and gets by with few samples.
+fitIsotonic fits a curve that never falls, by merging neighbors that are out of order,
+and needs more of them. With fewer than two samples both return NoCalibrator.
+
+Key exports:
+  Calibrator - none, Platt or isotonic, with the values that were fitted
+  calibrate - applies one to a score
+  fitPlatt, fitIsotonic - learn one from scores and what the requests really were
+
+Connects to:
+  Engine.hs - calibrates each score before it looks at the thresholds
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}

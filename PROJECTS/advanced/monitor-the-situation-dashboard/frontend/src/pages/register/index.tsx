@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2025
+// index.tsx
+//
+// Page for creating an account
+//
+// The form asks for a name, an email address and twice for the password. If
+// something is wrong with it, a toast names the first mistake and nothing is
+// sent. The new account is not logged in yet, so the login page opens next.
+//
+// Key components:
+//   Component - The page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useUsers.ts - useRegister() creates the account
+//   user.types.ts - userCreateRequestSchema checks all but the second password
+//   auth.form.store.ts - keeps the email address until the account exists
+//   routers.tsx - loads the page
+// ===================
 
 import { useState } from 'react'
 import { FiArrowLeft } from 'react-icons/fi'

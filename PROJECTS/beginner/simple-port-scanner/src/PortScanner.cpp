@@ -1,3 +1,22 @@
+/*
+PortScanner.cpp
+
+Implements the scan, with many connections at a time on a single thread
+
+finish() prints the row of a port and calls scan() for the next one, so
+at most max_connections are open. The timer only closes the socket, and
+the handler that was waiting reports FILTERED or OPEN. printable() escapes
+banners, because the scanned host may send terminal escape sequences.
+
+Key exports:
+  PortScanner::set_options - Checks the values and resolves the host, IPv4 first
+  PortScanner::start - Resets the counters and posts the first calls to scan()
+  PortScanner::run - Scans until every port is done and prints the totals
+
+Connects to:
+  PortScanner.hpp - class declaration
+*/
+
 #include "PortScanner.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/classification.hpp>

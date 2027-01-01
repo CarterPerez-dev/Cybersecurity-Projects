@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 challenge.py
+
+The model of a challenge, and the grader that reveals its source
+
+An answer is a number or a text, the name of a symbol, or a patch. The names of
+these three categories are written out again in schemas.py and in config.ts of
+the frontend, so a change here has to be made there too. grade() returns the
+source only for a right answer, and grades nonsense as wrong without an error.
+
+Key exports:
+  Challenge - one challenge with its binary, source, answer, and gate
+  FoundValue, IdentifiedSymbol, PatchedBytes - the three kinds of answers
+  grade(), GradeResult - checks a submission, and what came of it
+  normalize_int() - reads 0x539, 539h, and 1337 as the same number
+
+Connects to:
+  patch.py - verify_patch() tells whether a patch is the right one
+  store.py - builds a Challenge from each folder
+  routes.py - grades submissions
 """
 
 from dataclasses import dataclass
@@ -68,6 +86,9 @@ class Challenge:
 
     @property
     def category(self) -> Category:
+        """
+        The name of the kind of answer, spelled as in challenge.json
+        """
         match self.answer:
             case FoundValue():
                 return FOUND_VALUE
@@ -105,6 +126,9 @@ def normalize_int(text: str) -> int:
 
 
 def _grade_found_value(spec: FoundValue, submitted: str) -> bool:
+    """
+    Compare numbers by their value, and texts without regard to case
+    """
     if isinstance(spec.expected, int):
         try:
             return normalize_int(submitted) == spec.expected
@@ -114,10 +138,16 @@ def _grade_found_value(spec: FoundValue, submitted: str) -> bool:
 
 
 def _grade_identified_symbol(spec: IdentifiedSymbol, submitted: str) -> bool:
+    """
+    Compare names without regard to case
+    """
     return submitted.strip().lower() == spec.name.strip().lower()
 
 
 def _grade_patched_bytes(spec: PatchedBytes, original: bytes, submitted: bytes) -> bool:
+    """
+    Check that the submitted bytes turn the original into the known-good file
+    """
     return patch.verify_patch(original, spec.offset, submitted, spec.known_good)
 
 
@@ -145,12 +175,18 @@ def grade(challenge: Challenge, submission: str | bytes) -> GradeResult:
 
 
 def _as_text(submission: str | bytes) -> str:
+    """
+    Return a submission as text
+    """
     if isinstance(submission, bytes):
         return submission.decode("utf-8", "replace")
     return submission
 
 
 def _as_bytes(submission: str | bytes) -> bytes:
+    """
+    Return a submission as bytes, where text is read as hex
+    """
     if isinstance(submission, str):
         try:
             return bytes.fromhex(submission.strip().replace(" ", ""))

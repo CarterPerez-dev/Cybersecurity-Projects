@@ -1,6 +1,20 @@
-/**
- * 8-bit styled skeleton loading component
- */
+// ===================
+// © AngelaMos | 2025
+// Skeleton.tsx
+//
+// 8-bit styled skeleton loading component
+//
+// Gray bars that pulse in the place of content that is still loading. The last
+// line of a text is shorter than the others. The variant circular is a square
+// here. Nothing uses any of them yet.
+//
+// Key components:
+//   Skeleton - Takes variant, width, height and lines, all optional
+//   MessageSkeleton, ConversationSkeleton, AvatarSkeleton - Ready-made shapes
+//
+// Connects to:
+//   components.ts - SkeletonProps
+// ===================
 
 import type { JSX } from 'solid-js'
 import { For } from 'solid-js'

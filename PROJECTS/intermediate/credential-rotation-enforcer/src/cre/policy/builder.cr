@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # builder.cr
+#
+# Collects the lines of a policy block and makes a Policy of them
+#
+# Every line that a block can have is a method here. build refuses a policy
+# without match, max_age or enforce, and a warn_at that would never warn because
+# it is not shorter than max_age. The compiler checks the symbol of enforce, but
+# not the list in notify_via, so a wrong channel is only found when cre starts.
+#
+# Key exports:
+#   Builder - the lines of a policy block, and build
+#   BuilderError - names the policy and what is wrong with it
+#
+# Connects to:
+#   dsl.cr - runs the policy block on a Builder
+#   policy.cr - what build returns
+#   tier_1.cr - builds the policy of 'cre demo' without the DSL
 # ===================
 
 require "./policy"

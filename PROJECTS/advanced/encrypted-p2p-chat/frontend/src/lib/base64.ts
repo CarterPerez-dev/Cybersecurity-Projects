@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // base64.ts
+//
+// Turns bytes into base64url text, and back
+//
+// Keys, ciphertext and the answers of passkeys are sent as text. Encoding leaves
+// out the padding at the end. Decoding does not need it but accepts it, and it
+// takes ordinary base64 as well.
+//
+// Key exports:
+//   base64UrlEncode, base64UrlDecode - The two directions
+//
+// Connects to:
+//   primitives.ts - keys, nonces and ciphertext
+//   auth.service.ts - challenges, ids and signatures of passkeys
 // ===================
 
 export function base64UrlEncode(buffer: ArrayBuffer | Uint8Array): string {

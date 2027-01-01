@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # control_mapping_spec.cr
+#
+# Tests for the tables that map audit events to controls
+#
+# One test searches src/ for the event types that cre writes. It only finds
+# those that stand as a literal behind .append(, so a new type has to be written
+# like that.
+#
+# Tests:
+#   SOC 2 and PCI DSS have the expected controls
+#   Every framework covers the reading of a stored secret
+#   No table names an event type that cre never writes
+#   An unknown framework is an error
+#
+# Connects to:
+#   control_mapping.cr - the code under test
+#   audit_subscriber.cr, secret.cr - where the event types are found
 # ===================
 
 require "../../spec_helper"

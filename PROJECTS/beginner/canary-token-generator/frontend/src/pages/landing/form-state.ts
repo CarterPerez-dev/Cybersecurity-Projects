@@ -1,6 +1,24 @@
 // ===================
 // ©AngelaMos | 2026
 // form-state.ts
+//
+// State of the form for a new token, and how it becomes a request
+//
+// buildPayload leaves out the fields of the other channel and the settings of
+// the other types. Only the filename stays in, even for a type that has no
+// file. validateForm checks the result with the schema of the request.
+// buildSubmissionState sorts what the backend finds wrong by field.
+//
+// Key exports:
+//   FormState, INITIAL_FORM - What the form holds, and what it starts with
+//   validateForm, buildPayload - Make the request, or say what is wrong
+//   buildSubmissionState, FieldErrors - Messages of the backend by field
+//   FILE_KIND_TYPES - The types whose artifact has a filename
+//
+// Connects to:
+//   index.tsx - holds the state and calls these functions
+//   token.ts - has createTokenRequestSchema
+//   errors.ts - ApiError brings the messages of the backend
 // ===================
 
 import {

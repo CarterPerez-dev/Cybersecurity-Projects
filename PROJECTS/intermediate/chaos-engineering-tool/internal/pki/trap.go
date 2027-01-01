@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// trap.go
+/*
+©AngelaMos | 2026
+trap.go
+
+The names of the certificate faults, and the trap, a fault with its values
+
+A trap is plain data, because it goes into the journal as JSON. Validate refuses
+what would be no fault at all, such as a window of zero, and a key that Go would
+not generate.
+
+Key exports:
+  Kind, LeafExpired, RevokedViaCRL and others - The names
+  Trap, Validate - One fault with its values, and whether it can be armed
+
+Connects to:
+  catalog.go - lists the faults, and has their default values and Describe()
+  authority.go, defect.go - arm a trap, and build what it needs
+  tls.go, tlstier.go - have the experiments
+  pkifault.go - writes a trap into the journal
+*/
 
 package pki
 
@@ -10,51 +28,40 @@ import (
 	"time"
 )
 
-// Kind names one way khaos makes its own certificate authority wrong.
 type Kind string
 
 const (
-	// The zero value: the authority behaves correctly.
 	PassThrough Kind = ""
 
-	// Both are Reason 1; only the Detail wording separates them.
 	LeafExpired     Kind = "leaf-expired"
 	LeafNotYetValid Kind = "leaf-not-yet-valid"
 
 	IntermediateExpired Kind = "intermediate-expired"
 
-	// All HostnameError. Go removed the CommonName fallback outright.
 	WrongSAN       Kind = "wrong-san"
 	CommonNameOnly Kind = "common-name-only"
 	NoIPSAN        Kind = "no-ip-san"
 
-	// All three produce a byte-identical `signed by unknown authority`.
 	SelfSigned          Kind = "self-signed"
 	UntrustedCA         Kind = "untrusted-ca"
 	MissingIntermediate Kind = "missing-intermediate"
 
-	// UnknownAuthorityError wrapping ConstraintViolationError.
 	IssuerNotCA Kind = "issuer-not-ca"
 
 	NameConstraintViolation Kind = "name-constraint-violation"
 	PathLengthExceeded      Kind = "path-length-exceeded"
 
-	// Go creates a SHA-1 signature, then refuses it at verification.
 	SHA1Signature Kind = "sha1-signature"
 
-	// Verify returns nil for these: they test the target's policy, not x509.
 	WeakKey                         Kind = "weak-key"
 	ExcessiveLifetime               Kind = "excessive-lifetime"
 	KeyUsageWithoutDigitalSignature Kind = "key-usage-no-digital-signature"
 
-	// Both are Reason 4. Go checks EKU down the chain, KeyUsage never.
 	EKUClientAuthOnly          Kind = "eku-client-auth-only"
 	EKUConstrainedIntermediate Kind = "eku-constrained-intermediate"
 
-	// Verify returns nil: Go does no revocation checking of any kind.
 	RevokedViaCRL Kind = "revoked-via-crl"
 
-	// Nothing in the standard library checks a CRL's freshness.
 	StaleCRL Kind = "stale-crl"
 
 	CRLUnreachable Kind = "crl-unreachable"
@@ -62,28 +69,22 @@ const (
 	OCSPRevoked Kind = "ocsp-revoked"
 	OCSPUnknown Kind = "ocsp-unknown"
 
-	// The soft-fail traps: a client that proceeds having got no answer.
 	OCSPTryLater    Kind = "ocsp-try-later"
 	OCSPUnreachable Kind = "ocsp-unreachable"
 
-	// x/crypto/ocsp ignores NextUpdate, so a replayed Good parses clean.
 	OCSPStale Kind = "ocsp-stale"
 
-	// ocsp.ParseResponse does not bind the response to the certificate.
 	OCSPWrongSerial Kind = "ocsp-wrong-serial"
 
 	OCSPWrongSigner Kind = "ocsp-wrong-signer"
 
 	NoOCSPServer Kind = "no-ocsp-server"
 
-	// Go never parses a staple, so both reach the application untouched.
 	StapleGarbage Kind = "staple-garbage"
 	StapleAbsent  Kind = "staple-absent"
 
-	// A chain that is valid under a root khaos substituted, so undetectable.
 	CASwap Kind = "ca-swap"
 
-	// khaos is the server here, and issues the identity the target presents.
 	ClientCertExpired Kind = "client-cert-expired"
 	ClientCertAbsent  Kind = "client-cert-absent"
 )
@@ -143,21 +144,16 @@ const (
 )
 
 var (
-	// ErrInvalidTrap is a known trap specified so that it cannot express it.
 	ErrInvalidTrap = errors.New("that trap cannot be armed as specified")
 
-	// ErrUnknownTrap is a name khaos's authority has no fault for.
 	ErrUnknownTrap = errors.New(
 		"khaos's certificate authority has no such trap",
 	)
 )
 
-// Trap is one armed misbehaviour and its magnitude, kept as a value rather than
-// a closure so it can be journaled.
 type Trap struct {
 	Kind Kind `json:"kind"`
 
-	// Window is how far a time-based fault moves the boundary it corrupts.
 	Window time.Duration `json:"window,omitempty"`
 
 	Host string `json:"host,omitempty"`
@@ -199,10 +195,8 @@ func (t Trap) Validate() error {
 		}
 
 	default:
-		// The remaining traps carry no magnitude to validate.
 	}
 
-	// Every trap serves a leaf, including the ones that act on the responder.
 	if t.Kind != PassThrough && t.Host == "" {
 		return fmt.Errorf(errNeedsHost, ErrInvalidTrap, t.Kind)
 	}

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// dbx.go
+/*
+©AngelaMos | 2026
+dbx.go
+
+Changes roles in PostgreSQL, MySQL and MariaDB over an admin connection
+
+Client creates and drops a role, changes its password, locks or expires it, and
+ends its sessions. No database takes a parameter for the name of a role, so the
+name goes into the statement as text, and validate() lets only lowercase
+letters, digits and underscores through. On MySQL and MariaDB dsn() names no
+database, because a role without grants is refused there if it asks for one.
+Both lift an expiry only when the password is set again.
+
+Key exports:
+  Client, Open - The admin connection, which Ping() or the first query makes
+  Engine, ParseEngine - The three databases, and a check for a name
+  Credential - A role with its password, which is left out of JSON
+
+Connects to:
+  session.go, tier.go - log in as the role, and run one fault on it
+  credfault.go - opens a Client if no Tier is open, as after a crash
+  rangelab.go - creates the role for the range's gateway with a pool
+*/
 
 package dbx
 
@@ -30,12 +51,6 @@ const (
 	driverPostgres = "postgres"
 	driverMySQL    = "mysql"
 
-	// sslmode is disabled deliberately. The credential tier measures what an
-	// engine does with an authenticated session when its credential changes,
-	// which is independent of the transport, and no engine in the range serves
-	// TLS by default. MySQL needs no secure channel either: the driver performs
-	// the caching_sha2_password RSA public-key exchange, which is what makes a
-	// credential error observable over plaintext at all.
 	postgresOptions = "sslmode=disable&connect_timeout=5"
 
 	dialTimeout  = 5 * time.Second
@@ -76,9 +91,6 @@ var (
 		"no database engine is registered under that name",
 	)
 
-	// ErrBadIdentifier guards a role name that is interpolated into DDL. No
-	// engine accepts a parameter in place of a role name or a password, so the
-	// statement is built by hand and the input is constrained instead.
 	ErrBadIdentifier = errors.New(
 		"that role name is not one khaos is willing to put into a statement",
 	)
@@ -107,9 +119,6 @@ func ParseEngine(name string) (Engine, error) {
 	return engine, nil
 }
 
-// MySQLFamily reports whether this engine speaks the MySQL wire protocol. It
-// does NOT imply a shared authentication path: MySQL 8.4 defaults to
-// caching_sha2_password and MariaDB 11.4 to mysql_native_password.
 func (e Engine) MySQLFamily() bool {
 	return e == MySQL || e == MariaDB
 }
@@ -125,15 +134,9 @@ func (e Engine) String() string {
 	return string(e)
 }
 
-// Credential is a role and the password presented for it. khaos only ever
-// rotates a credential it minted itself, except for the pooled-service
-// experiment, where the role belongs to the target.
 type Credential struct {
 	Role string `json:"role"`
 
-	// Never serialised, structurally. khaos journals where a credential is
-	// READ FROM and never the credential, so the type it travels in refuses to
-	// marshal it rather than relying on every call site to remember.
 	Password string `json:"-"`
 }
 
@@ -149,9 +152,6 @@ type Client struct {
 	admin  *sql.DB
 }
 
-// Open validates the configuration and opens the administrative pool. It does
-// not dial: Ping is what proves the engine is reachable, and the caller wants
-// that failure separately from a configuration error.
 func Open(config Config) (*Client, error) {
 	if _, err := ParseEngine(string(config.Engine)); err != nil {
 		return nil, err
@@ -194,9 +194,6 @@ func (c *Client) Ping(ctx context.Context) error {
 	return c.admin.PingContext(ctx)
 }
 
-// Version returns what the SERVER reports, never the image tag. On this host
-// `postgres:18` resolved to two different patch releases hours apart, so a run
-// record that names a tag names nothing.
 func (c *Client) Version(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
@@ -257,9 +254,6 @@ func (c *Client) Unlock(ctx context.Context, role string) error {
 	return c.exec(ctx, statement, role)
 }
 
-// Expire puts the credential's validity in the past. On the MySQL family this
-// does not refuse a new connection: it authenticates and then fails at execute
-// with 1820, which a connect-only liveness probe reads as healthy.
 func (c *Client) Expire(ctx context.Context, role string) error {
 	statement := expirePostgres
 	if c.config.Engine.MySQLFamily() {
@@ -269,8 +263,6 @@ func (c *Client) Expire(ctx context.Context, role string) error {
 	return c.exec(ctx, statement, role)
 }
 
-// Unexpire restores validity. On the MySQL family the only way back is to set
-// the password again, so the caller supplies the credential rather than a name.
 func (c *Client) Unexpire(ctx context.Context, cred Credential) error {
 	if c.config.Engine.MySQLFamily() {
 		return c.Rotate(ctx, cred)
@@ -279,9 +271,6 @@ func (c *Client) Unexpire(ctx context.Context, cred Credential) error {
 	return c.exec(ctx, unexpirePostgres, cred.Role)
 }
 
-// Terminate is the only control in any of the three engines that revokes a
-// LIVE session. It returns how many it closed, and it never closes khaos's own
-// administrative connection.
 func (c *Client) Terminate(ctx context.Context, role string) (int, error) {
 	if err := validate(role); err != nil {
 		return 0, err
@@ -314,9 +303,6 @@ func (c *Client) Terminate(ctx context.Context, role string) (int, error) {
 	}
 }
 
-// killMySQLSessions reads the identifiers first and kills afterwards, because
-// KILL closes the connection the result set is being read from when it lands on
-// khaos's own.
 func (c *Client) killMySQLSessions(
 	ctx context.Context,
 	role string,
@@ -422,9 +408,6 @@ func (c *Client) exec(
 	return err
 }
 
-// validate is the guard that makes string-built DDL safe. Every role khaos
-// creates is generated, so the constraint costs nothing and refuses anything
-// that could carry a statement.
 func validate(role string) error {
 	if !safeIdentifier.MatchString(role) {
 		return fmt.Errorf(errBadIdentifier, ErrBadIdentifier, role)
@@ -445,14 +428,6 @@ func quoteLiteral(value string) string {
 	return pq.QuoteLiteral(value)
 }
 
-// dsn names no default database on the MySQL family, deliberately. khaos's
-// probe asks only whether the engine ACCEPTS the credential, and a role with no
-// grants can connect and run SELECT 1 with no schema selected — while naming a
-// database it has no privilege on earns error 1044, which is khaos's own
-// misconfiguration and not a statement about the credential. The alternative
-// would be granting a khaos-minted role access to the operator's data, which is
-// a larger blast radius for no measurement. PostgreSQL requires a database on
-// every connection, so it keeps one.
 func dsn(
 	engine Engine,
 	address, database string,

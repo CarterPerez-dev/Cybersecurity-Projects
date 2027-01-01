@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// session_test.go
+/*
+©AngelaMos | 2026
+session_test.go
+
+Tests for the faults of one run, with a fault that only counts its calls
+
+fake is that fault. With its channels entered and release a test can stop it in
+the middle of Apply() and look at the journal.
+
+Tests:
+  A fault is in the journal, with all a revert needs, before it is applied
+  Faults are reverted from the last to the first, also after one that fails
+  None is reverted twice, and expiredOnly spares one until its lease is over
+  A fault that is being applied can be renewed, and reclaim does not lose it
+  Renew() does not bring back what somebody else has reverted
+
+Connects to:
+  session.go, reclaim.go - the code under test
+  audit_test.go, tidy_test.go, daemon_test.go and others - use its helpers
+*/
 
 package run
 
@@ -36,9 +54,6 @@ type fake struct {
 	path           string
 	unconfirmable  bool
 
-	// entered is closed when Apply begins and blocks until release is
-	// closed, so a test can act on the journal with a mutation held INSIDE
-	// its application.
 	entered chan struct{}
 	release chan struct{}
 }
@@ -475,12 +490,6 @@ func TestAnUnknownKindIsRefused(t *testing.T) {
 	}
 }
 
-// A mutation settled by the reaper while its own Apply is still running
-// leaves a live fault that no later recovery can see, because Outstanding
-// treats the reversion as terminal.
-//
-// The window is held open by a channel rather than a sleep, so this fails for
-// the reason it names rather than on a slow machine.
 func TestAMutationBeingAppliedIsNotSettledByTheReaper(t *testing.T) {
 	log := tempJournal(t)
 
@@ -490,7 +499,6 @@ func TestAMutationBeingAppliedIsNotSettledByTheReaper(t *testing.T) {
 	}
 	registry := registryOf(map[string]inject.Mutator{fakeKind: mutator})
 
-	// A lease far shorter than the application takes.
 	session := newSessionWith(inject.Env{}, log, time.Millisecond, registry)
 
 	done := make(chan error, 1)
@@ -500,8 +508,6 @@ func TestAMutationBeingAppliedIsNotSettledByTheReaper(t *testing.T) {
 
 	<-mutator.entered
 
-	// The reaper runs while Apply is still inside the mutator, with a clock
-	// well past the lease.
 	sweep := reclaimWith(
 		context.Background(),
 		inject.Env{},
@@ -518,13 +524,9 @@ func TestAMutationBeingAppliedIsNotSettledByTheReaper(t *testing.T) {
 	}
 
 	if len(sweep.Results) == 0 {
-		// The reaper left it alone, which is the outcome this test wants.
-		// Nothing further to check.
 		return
 	}
 
-	// It was reverted mid-apply. Then the fault MUST still be accounted for,
-	// because Apply completed and the target is carrying it.
 	live, err := journal.Outstanding(log.Path())
 	if err != nil {
 		t.Fatalf("outstanding: %v", err)
@@ -538,8 +540,6 @@ func TestAMutationBeingAppliedIsNotSettledByTheReaper(t *testing.T) {
 	}
 }
 
-// A mutation INSIDE its own Apply has to be renewable, or its durable expiry
-// lapses while the work is in flight.
 func TestAMutationIsRenewableWhileItIsStillBeingApplied(t *testing.T) {
 	log := tempJournal(t)
 
@@ -581,9 +581,6 @@ func TestAMutationIsRenewableWhileItIsStillBeingApplied(t *testing.T) {
 	}
 }
 
-// And a renewal has to SAY it is a renewal: while it is indistinguishable
-// from an application, a reversion can never be safely re-opened by a real
-// one.
 func TestARenewalIsJournaledAsARenewalNotAnApplication(t *testing.T) {
 	log := tempJournal(t)
 	registry := registryOf(map[string]inject.Mutator{fakeKind: &fake{}})
@@ -618,8 +615,6 @@ func TestARenewalIsJournaledAsARenewalNotAnApplication(t *testing.T) {
 	}
 }
 
-// expiryOf reads the latest expiry the journal carries for any outstanding
-// mutation.
 func expiryOf(t *testing.T, path string) time.Time {
 	t.Helper()
 

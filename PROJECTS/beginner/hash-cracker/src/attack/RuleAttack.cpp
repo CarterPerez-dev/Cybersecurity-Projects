@@ -14,8 +14,8 @@ calling load_next_word() when the buffer is exhausted.
 
 Key exports:
   RuleAttack::create   - Factory wrapping a DictionaryAttack with mutation config
-  RuleAttack::next     - Returns next mutation or AttackComplete
-  RuleAttack::total    - Underlying dictionary word count (mutations multiply this)
+  RuleAttack::next     - Returns next candidate, the plain word first, or AttackComplete
+  RuleAttack::total    - Line count of this thread's partition (mutations multiply this)
   RuleAttack::progress - Total candidates yielded so far
 
 Connects to:

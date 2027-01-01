@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// open_end_test.go
+/*
+©AngelaMos | 2026
+open_end_test.go
+
+Tests for windows in which khaos did not see what became of a credential
+
+A timeout, a redirect or a failed probe leaves open whether a credential got in.
+Several tests try hundreds of windows under every polarity in the catalog.
+
+Tests:
+  A target is not cleared while a credential may get in, or may have got in
+  Nothing that khaos missed could turn a cleared target into one with a defect
+  Invalid, forged and revoked credentials are read the same way
+  The verdict does not depend on which of several instances answered last
+
+Connects to:
+  verdict.go, sample.go - the code under test
+  silence_test.go, unavailable_test.go - have adviceIn() and underFault()
+  shift_test.go, recovery_test.go and others - use answers() and mustJudge()
+*/
 
 package experiment
 

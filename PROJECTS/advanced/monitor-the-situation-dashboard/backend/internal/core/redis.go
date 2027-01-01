@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// redis.go
+/*
+AngelaMos | 2026
+redis.go
+
+Client for Redis with a pool of connections
+
+NewRedis takes the address and the size of the pool from the configuration and
+fails if Redis does not answer. With ContextTimeoutEnabled a command ends at
+the deadline of its context. Without it, go-redis would only follow its own
+timeouts. Cancelling the context does not end a command that waits for its
+answer. Such a command goes on until the read timeout of go-redis.
+
+Key exports:
+  Redis, NewRedis - The client, with Ping(), PoolStats() and Close()
+
+Connects to:
+  config.go - RedisConfig has the address and the size of the pool
+  main.go - creates it and gives the Client to whatever uses Redis
+*/
 
 package core
 

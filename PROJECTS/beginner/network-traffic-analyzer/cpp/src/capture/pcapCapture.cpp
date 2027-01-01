@@ -1,3 +1,23 @@
+/*
+pcapCapture.cpp
+
+Implements PcapCapture, which finds the IP packet in every captured frame
+
+got_packet() steps over the link-layer header and any VLAN tags and gives the
+rest to IPv4 or IPv6. Everything else counts as skipped. For a new link type,
+get_ether_type may read the header and one byte behind it, because no more
+has been checked at that point. An interface without an IPv4 address has no
+netmask. That is no error, only filters for IPv4 broadcasts need one. During
+a capture, pcap_breakloop() is the only libpcap call that another thread may
+make, so update_dropped() has to run on the capture thread.
+
+Connects to:
+  pcapCapture.hpp - declares the class
+  IP.hpp - IPv4, IPv6 and ip_version()
+  packet.hpp - record() builds a Packet
+  protocolStats.hpp - Stats gets packets, arrivals, skipped and dropped ones
+*/
+
 #include "../../include/capture/pcapCapture.hpp"
 #include "../../include/stats/protocolStats.hpp"
 #include <algorithm>
@@ -29,7 +49,6 @@ double to_seconds(const timeval &time) {
 }
 } // namespace
 
-/* get a list of all available network interfaces */
 void PcapCapture::initialize() {
 	pcap_if_t *found = nullptr;
 	if (pcap_findalldevs(&found, errbuf) == PCAP_ERROR) {
@@ -38,7 +57,6 @@ void PcapCapture::initialize() {
 	interfaces.reset(found);
 }
 
-/* libpcap lists the interface that is most likely to see traffic first */
 std::string PcapCapture::default_interface() const {
 	if (interfaces == nullptr) {
 		throw std::runtime_error("No network interface found, choose one with -i");
@@ -67,7 +85,6 @@ void PcapCapture::datalink_type(int type) {
 		break;
 	}
 
-	/* tunnel interfaces such as tun0 and wg0 have no link layer, the packet starts with its IP version */
 	case DLT_RAW: {
 		offset = 0;
 		get_ether_type = [](const u_char *p) {
@@ -88,13 +105,11 @@ void PcapCapture::apply_filter(bpf_u_int32 netmask) {
 		return;
 	}
 
-	/* compile the filter expression */
 	bpf_program program{};
 	if (pcap_compile(handle.get(), &program, filter_exp.c_str(), 0, netmask) == PCAP_ERROR) {
 		throw std::runtime_error("Couldn't parse filter " + filter_exp + ": " + pcap_geterr(handle.get()));
 	}
 
-	/* apply the compiled filter */
 	const int result = pcap_setfilter(handle.get(), &program);
 	pcap_freecode(&program);
 	if (result == PCAP_ERROR) {
@@ -102,31 +117,18 @@ void PcapCapture::apply_filter(bpf_u_int32 netmask) {
 	}
 }
 
-/**
- * Start live packet capture.
- *
- * Steps:
- *  1. Resolve network mask
- *  2. Open device in promiscuous mode
- *  3. Compile and apply BPF filter (if provided)
- *  4. Start pcap_loop in a separate thread
- */
 void PcapCapture::start() {
-	/* only filters for IPv4 broadcasts use the netmask, and not every interface has one */
 	bpf_u_int32 net = 0;
 	bpf_u_int32 mask = 0;
 	if (pcap_lookupnet(interface.c_str(), &net, &mask, errbuf) == PCAP_ERROR) {
 		mask = PCAP_NETMASK_UNKNOWN;
 	}
 
-	/* open capture device */
 	handle.reset(pcap_open_live(interface.c_str(), SNAP_LEN, 1, BUFFER_TIMEOUT_MS, errbuf));
 	if (handle == nullptr) {
 		throw std::runtime_error("Couldn't open device " + interface + ": " + errbuf);
 	}
 
-	/* a loopback packet leaves and arrives on the same interface, and the kernel offers both copies. libpcap
-	   skips the first, but without this option every packet that finds the buffer full is dropped twice */
 	if (interface == LOOPBACK) {
 		const int enabled = 1;
 		setsockopt(pcap_fileno(handle.get()), SOL_PACKET, PACKET_IGNORE_OUTGOING, &enabled, sizeof(enabled));
@@ -136,7 +138,6 @@ void PcapCapture::start() {
 	apply_filter(mask);
 	update_dropped();
 
-	/* start a separate thread */
 	running = true;
 	thread = std::thread([this]() { run_loop(); });
 }
@@ -151,11 +152,6 @@ void PcapCapture::run_loop() {
 	running = false;
 }
 
-/**
- * Get the number of packets that found the capture buffer full.
- *
- * libpcap handles are not thread-safe, so only the capture thread may ask while it is running.
- */
 void PcapCapture::update_dropped() {
 	pcap_stat counters{};
 	if (pcap_stats(handle.get(), &counters) == 0) {
@@ -172,7 +168,6 @@ void PcapCapture::stop() {
 	}
 }
 
-/* print all available interfaces */
 void PcapCapture::print_interfaces() {
 	int i = 0;
 	for (const pcap_if_t *dev = interfaces.get(); dev != nullptr; dev = dev->next) {
@@ -184,16 +179,6 @@ void PcapCapture::print_interfaces() {
 		}
 	}
 }
-/**
- * @brief Static wrapper required by libpcap C API.
- *
- * Since libpcap expects a C-style function pointer,
- * we forward the call to the current class instance.
- *
- * @param user   Pointer to PcapCapture instance
- * @param header Packet metadata
- * @param packet Raw packet bytes
- */
 void PcapCapture::callback(u_char *user, const struct pcap_pkthdr *header, const u_char *packet) {
 	auto *const self = reinterpret_cast<PcapCapture *>(user);
 	if (!self->isRunning()) {
@@ -202,19 +187,6 @@ void PcapCapture::callback(u_char *user, const struct pcap_pkthdr *header, const
 	self->got_packet(header, packet);
 }
 
-/**
- * @brief Parses a single captured packet.
- *
- * Responsibilities:
- *  - Parse Ethernet header
- *  - Detect IP version (IPv4 / IPv6)
- *  - Extract transport & application protocols
- *  - Construct Packet abstraction
- *  - Forward packet to Stats engine
- *
- * Only IPv4 and IPv6 are currently processed, with or without VLAN tags in front.
- * Other Ethernet types and packets without a readable IP header are counted as skipped.
- */
 void PcapCapture::got_packet(const struct pcap_pkthdr *header, const u_char *packet) {
 	if (offline) {
 		stats->add_arrival(to_seconds(header->ts));
@@ -223,7 +195,6 @@ void PcapCapture::got_packet(const struct pcap_pkthdr *header, const u_char *pac
 		update_dropped();
 	}
 
-	/* get_ether_type() may read the whole link layer header, and the first byte behind it for DLT_RAW */
 	const std::span<const uint8_t> frame(packet, header->caplen);
 	if (frame.size() <= offset) {
 		stats->add_skipped();
@@ -267,19 +238,6 @@ void PcapCapture::set_capabilities(const std::string &interface, int num_packets
 	this->stats = stats;
 	this->stats->set_packets_limit(packets_limit);
 }
-/**
- * @brief Processes packets from an offline .pcap file.
- *
- * Differences from live mode:
- *  - Runs synchronously
- *  - No additional thread is created
- *  - Blocks until entire file is processed
- *  - Bandwidth follows the timestamps in the file
- *
- * A file that ends in the middle of a packet keeps the packets before it, get_error() has the reason.
- *
- * Used for post-capture analysis and exporting results.
- */
 void PcapCapture::start_offline(const std::string &fpath) {
 	handle.reset(pcap_open_offline(fpath.c_str(), errbuf));
 	if (handle == nullptr) {

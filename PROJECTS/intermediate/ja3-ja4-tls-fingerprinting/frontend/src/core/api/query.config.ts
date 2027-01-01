@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // query.config.ts
+//
+// Query client of the app, with its rules for retries, toasts and old data
+//
+// A failed query is tried again after 1, 2 and 4 seconds, unless the answer was
+// a 400, 401, 403 or 404. It shows a toast only if there is older data, because
+// otherwise the panel itself says that it has no answer. The rules for
+// mutations and QUERY_STRATEGIES are not used yet.
+//
+// Key exports:
+//   queryClient - The client, with the defaults for every query
+//   QUERY_STRATEGIES - Settings that a hook can take instead of the defaults
+//
+// Connects to:
+//   config.ts - QUERY_CONFIG has the times
+//   errors.ts - ApiError has the code, and the text for a toast
+//   App.tsx - gives the client to the app
 // ===================
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'

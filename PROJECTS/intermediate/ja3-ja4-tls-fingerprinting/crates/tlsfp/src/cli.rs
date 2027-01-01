@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // cli.rs
+//
+// Command line of tlsfp: pcap, live, serve, and intel
+//
+// clap compiles the /// lines on the commands and their options into --help, so removing
+// one removes text that users read. pcap and live wire a packet source to the pipeline
+// and its events to Checks, and print the result to stdout, as a line per event, as JSON,
+// or as one report. Warnings and counters go to the log on stderr. A report never creates
+// a database, and pcap and live only do with --detect.
+//
+// Key exports:
+//   Cli - the parsed arguments, with init_tracing() and run()
+//   Command, IntelCommand - the subcommands and their options
+//
+// Connects to:
+//   main.rs - parses Cli and runs it
+//   checks.rs - opens the database, matches and detects
+//   live.rs, report.rs, serve.rs - the work behind live, pcap --report, and serve
+//   shutdown.rs - ends a live capture on ctrl-c or SIGTERM
+//   install.sh - shows the first line that intel import prints
 
 use std::collections::BTreeMap;
 use std::io::{BufWriter, StdoutLock, Write as _};
@@ -25,19 +44,11 @@ use tlsfp_intel::{
     is_read_only,
 };
 
-/// How many alerts `intel alerts` shows when no count is given, and the floor a
-/// zero or negative count is raised to.
 const DEFAULT_ALERT_LIMIT: i64 = 50;
 
-/// How many columns the report of an import names, and how much of each name.
 const MAX_COLUMNS: usize = 5;
 const MAX_COLUMN_NAME: usize = 40;
 
-/// JA3/JA4 TLS fingerprinting tool.
-///
-/// Fingerprints TLS clients and servers from live capture or packet captures,
-/// matches them against a local intelligence database, and flags anomalies such
-/// as a fingerprint that disagrees with its own User-Agent.
 #[derive(Debug, Parser)]
 #[command(name = "tlsfp", version, about, long_about = None)]
 pub struct Cli {
@@ -192,7 +203,6 @@ pub enum Command {
     },
 }
 
-/// The subcommands under `tlsfp intel`.
 #[derive(Debug, Subcommand)]
 pub enum IntelCommand {
     /// Create the database if needed and load the three bundled feeds.
@@ -260,8 +270,6 @@ pub enum IntelCommand {
     },
 }
 
-/// The help of `tlsfp intel import`, with the address that the importer itself
-/// puts on record for the list.
 fn import_help() -> String {
     format!(
         "\
@@ -371,10 +379,6 @@ impl IntelCommand {
     }
 }
 
-/// Prints what a command has to say to stdout.
-///
-/// Everything a command prints goes through a writer and not through `println!`,
-/// which panics when the output is piped into a program that stops reading.
 fn print(write: impl FnOnce(&mut BufWriter<StdoutLock>) -> std::io::Result<()>) -> Result<()> {
     let mut out = BufWriter::new(std::io::stdout().lock());
     write(&mut out)
@@ -382,18 +386,11 @@ fn print(write: impl FnOnce(&mut BufWriter<StdoutLock>) -> std::io::Result<()>) 
         .context("writing to stdout")
 }
 
-/// Writes one value as indented JSON, for the commands that print a single one.
 fn write_json(out: &mut impl std::io::Write, value: &impl serde::Serialize) -> std::io::Result<()> {
     serde_json::to_writer_pretty(&mut *out, value)?;
     writeln!(out)
 }
 
-/// Fingerprints a capture file and prints one event per line on stdout.
-///
-/// The summary goes to the log rather than stdout so that piping the output
-/// into a tool sees only events, while a human still learns how much of the
-/// capture was readable and whether the file was cut short mid packet. Once an
-/// event cannot be written, the rest of the capture is not read.
 #[allow(clippy::fn_params_excessive_bools)]
 fn run_pcap(
     path: &Path,
@@ -439,7 +436,6 @@ fn run_pcap(
     checks.conclude()
 }
 
-/// Logs what a finished run read and, field by field, what it could not.
 fn log_counters(counters: &Counters, outcome: &str) {
     tracing::info!(
         frames = counters.frames,
@@ -468,16 +464,6 @@ fn log_counters(counters: &Counters, outcome: &str) {
     );
 }
 
-/// Reads a whole capture and prints one forensic summary instead of a stream
-/// of events.
-///
-/// Unlike the streaming path, the report builds an in process picture of every
-/// endpoint, fingerprint, and miss before printing, so it folds intelligence
-/// and detection in automatically whenever a database is present rather than
-/// asking for the flags. With no database it falls back to a pure fingerprint
-/// inventory. The intel lookups and detection writes are the same calls the
-/// streaming path makes, so the report can never disagree with a live sensor
-/// pointed at the same store.
 fn run_pcap_report(path: &Path, json: bool, top: usize, db: Option<&Path>) -> Result<()> {
     let mut source = PcapFileSource::open(path)
         .with_context(|| format!("cannot open capture {}", path.display()))?;
@@ -516,11 +502,6 @@ fn run_pcap_report(path: &Path, json: bool, top: usize, db: Option<&Path>) -> Re
     checks.conclude()
 }
 
-/// Opens the store for a report run. A report folds in intelligence and
-/// detection whenever a database is there to answer, so this opens an existing
-/// database but never creates one: a forensic read of a capture should not
-/// quietly leave a new database behind, and with none present the report is
-/// still a complete fingerprint inventory.
 fn open_for_report(db: Option<&Path>) -> Result<Checks> {
     let path = db.map_or_else(default_db_path, Path::to_path_buf);
     if !path.exists() {
@@ -548,9 +529,6 @@ fn open_for_report(db: Option<&Path>) -> Result<Checks> {
     Ok(Checks::detecting(store, true))
 }
 
-/// Builds the dashboard configuration from the command line and starts the
-/// server. The live feed is a replayed capture, a live interface, or, by
-/// default, the alerts an external sensor tails into the same database.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn run_serve(
     bind: String,
@@ -593,13 +571,6 @@ fn run_serve(
     })
 }
 
-/// Captures from an interface until it is asked to end and fingerprints in real
-/// time.
-///
-/// The capture itself runs on a dedicated OS thread inside [`LiveSource`];
-/// this function owns the tokio side of the bridge. The runtime is built
-/// here rather than in main so the file path stays a plain synchronous
-/// program.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn run_live(
     interface: &str,
@@ -628,12 +599,6 @@ fn run_live(
     })
 }
 
-/// Drains the live source through the same pipeline the file path uses.
-///
-/// Events flush per line so the stream is followable as it happens. The
-/// first request to end asks the capture thread to stop and lets the channel
-/// drain, which makes the final counters trustworthy; a second one exits
-/// without ceremony. An event that cannot be written ends the capture too.
 async fn drive_live(
     mut source: LiveSource,
     mut shutdown: ShutdownRequests,
@@ -692,9 +657,6 @@ async fn drive_live(
     }
 }
 
-/// Writes one event and flushes it immediately, recording the first
-/// failure instead of panicking inside the pipeline's sink. Later calls
-/// become no-ops once a write has failed.
 fn write_live_event(
     out: &mut impl std::io::Write,
     checks: &mut Checks,
@@ -713,9 +675,6 @@ fn write_live_event(
     }
 }
 
-/// One event plus any intelligence that matched it, the shape both the file and
-/// the live path serialise. The intel field is omitted when nothing matched, so
-/// a run without enrichment produces exactly the same JSON as before.
 #[derive(serde::Serialize)]
 struct EnrichedEvent<'a> {
     #[serde(flatten)]
@@ -726,7 +685,6 @@ struct EnrichedEvent<'a> {
     alerts: Vec<Alert>,
 }
 
-/// Writes one event, as JSON or as a readable line, followed by any intel.
 fn write_event(
     out: &mut impl std::io::Write,
     event: &FingerprintEvent,
@@ -749,8 +707,6 @@ fn write_event(
     }
 }
 
-/// Writes one indented pair of lines per alert beneath its event: the rule and
-/// severity that name it, then the evidence that tripped it.
 fn write_alert_lines(out: &mut impl std::io::Write, alerts: &[Alert]) -> std::io::Result<()> {
     for alert in alerts {
         writeln!(
@@ -765,8 +721,6 @@ fn write_alert_lines(out: &mut impl std::io::Write, alerts: &[Alert]) -> std::io
     Ok(())
 }
 
-/// Writes one indented line per intel report beneath its event. It names a program
-/// once for each kind of match, however many of its versions a feed lists.
 fn write_intel_lines(
     out: &mut impl std::io::Write,
     reports: &[MatchReport],
@@ -791,10 +745,6 @@ fn write_intel_lines(
     Ok(())
 }
 
-/// Opens the store for a capture run. Enrichment that finds no database runs
-/// without annotation rather than failing. Detection needs somewhere to record
-/// observations, so it creates the database, warning that known-bad matching
-/// stays dark until the feeds are seeded.
 fn open_for_run(intel: bool, detect: bool, db: Option<&Path>) -> Result<Checks> {
     if !intel && !detect {
         return Ok(Checks::default());
@@ -819,12 +769,10 @@ fn open_for_run(intel: bool, detect: bool, db: Option<&Path>) -> Result<Checks> 
     Ok(Checks::matching(open_to_read(&path)?))
 }
 
-/// Resolves the database path from the flag or the default data directory.
 fn resolve_db(db: Option<PathBuf>) -> PathBuf {
     db.unwrap_or_else(default_db_path)
 }
 
-/// Opens a store that is expected to already exist, with a hint to seed first.
 fn open_existing(path: &Path) -> Result<IntelReader> {
     if !path.exists() {
         anyhow::bail!(
@@ -860,9 +808,6 @@ fn run_intel_import(path: &Path, db: Option<PathBuf>) -> Result<()> {
     print(|out| write_import(out, &summary))
 }
 
-/// Writes what an import brought on a line of its own, because the installer
-/// repeats the first line at its end, and below it what is gone from the database
-/// and what became of the other values.
 fn write_import(out: &mut impl std::io::Write, summary: &ImportSummary) -> std::io::Result<()> {
     writeln!(
         out,
@@ -908,8 +853,6 @@ fn write_import(out: &mut impl std::io::Write, summary: &ImportSummary) -> std::
     Ok(())
 }
 
-/// Names a few of the columns that were counted. Whoever wrote the list chose how many
-/// there are and what they are called.
 fn columns_in(counted: &BTreeMap<String, usize>) -> String {
     let names: Vec<String> = counted
         .keys()
@@ -995,8 +938,6 @@ fn run_intel_alerts(json: bool, limit: i64, db: Option<PathBuf>) -> Result<()> {
     })
 }
 
-/// Writes one alert as readable lines: a header naming when, how urgent, which
-/// rule, and the subject, then the evidence beneath it.
 fn write_alert(out: &mut impl std::io::Write, alert: &Alert) -> std::io::Result<()> {
     let secs = alert.ts_nanos / 1_000_000_000;
     let millis = alert.ts_nanos % 1_000_000_000 / 1_000_000;
@@ -1011,7 +952,6 @@ fn write_alert(out: &mut impl std::io::Write, alert: &Alert) -> std::io::Result<
     writeln!(out, "    {}", Printable(&alert.detail))
 }
 
-/// Writes a lookup report as readable lines.
 fn write_report(out: &mut impl std::io::Write, report: &MatchReport) -> std::io::Result<()> {
     writeln!(
         out,
@@ -1041,7 +981,6 @@ fn write_report(out: &mut impl std::io::Write, report: &MatchReport) -> std::io:
     Ok(())
 }
 
-/// Reads the importer's input from a file or from standard input for `-`.
 fn read_input(path: &Path) -> Result<String> {
     if path.as_os_str() == "-" {
         let mut buffer = String::new();

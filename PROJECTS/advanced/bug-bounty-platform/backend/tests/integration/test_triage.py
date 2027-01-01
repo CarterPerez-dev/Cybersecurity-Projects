@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_triage.py
+
+Tests for triage, and for the bounties and points that come out of it
+
+WORKFLOW and POINTS repeat the rules of Report.py by hand, so whoever
+changes a rule there has to change it here as well.
+
+Tests:
+  Statuses follow the workflow, and a stage is stamped when first reached
+  A duplicate links to an original report of the same program
+  Bounties and points count for accepted, resolved and disclosed reports
+  The statistics of a user and the user list for admins give the same score
+  The researcher cannot triage their own report, strangers are not tried
+
+Connects to:
+  report/routes.py, admin/routes.py - triage, statistics and the user list
+  conftest.py - ProgramFactory, ReportFactory, UserFactory and bearer
 """
 
 from uuid import UUID, uuid4
@@ -316,7 +332,7 @@ async def reputation(
                         str],
 ) -> int:
     """
-    Score on the dashboard of a user, which has to be the one admins see
+    Score on the dashboard of a user, which has to be the one in the list for admins
     """
     stats = (await client.get(URL_STATS, headers = bearer(user))).json()
     users = (await client.get(URL_ADMIN_USERS, headers = admin_headers)).json()

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Connects khaos to Docker, and says why if that fails
+
+A Unix socket is tried on its own first, so that a missing one, one without
+permission and one where nobody listens are different errors. The ID of the
+daemon comes from Docker itself, because the same daemon can have several
+addresses. An empty one means that Docker did not tell it.
+
+Key exports:
+  Client, Open, Connect - The connection, to the resolved or to a given address
+  Daemon - The ID, which the journal and the record of a run keep
+  ErrSocketDenied, ErrDaemonSilent and others - Why there is no connection
+
+Connects to:
+  endpoint.go - ResolveEndpoint() has the address for Open()
+  doctor.go - explains these errors
+  workspace.go, targets.go, resolvercmd.go - open a connection
+  reclaim.go (run), configuration.go (cli) - compare the ID with a recorded one
+*/
 
 package dockerx
 
@@ -68,9 +88,6 @@ func Connect(ctx context.Context, endpoint Endpoint) (*Client, error) {
 
 	c := &Client{api: api, endpoint: endpoint, version: ping.APIVersion}
 
-	// The daemon's own ID, read from the daemon rather than derived from the
-	// endpoint string: one daemon is reachable as a socket path, a TCP address
-	// and an SSH context, and all three are the same place.
 	if info, err := api.Info(ctx, client.InfoOptions{}); err == nil {
 		c.daemon = info.Info.ID
 		c.serverVersion = info.Info.ServerVersion
@@ -79,9 +96,6 @@ func Connect(ctx context.Context, endpoint Endpoint) (*Client, error) {
 	return c, nil
 }
 
-// Daemon is a stable identity for the daemon this client is attached to, empty
-// when the daemon would not say, which callers must treat as unknown rather
-// than as a match.
 func (c *Client) Daemon() string {
 	return c.daemon
 }

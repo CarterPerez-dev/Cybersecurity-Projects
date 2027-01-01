@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # batch_sealer_scheduler_spec.cr
+#
+# Tests for the fiber that seals the audit log
+#
+# They run on a real engine, because the record of each seal goes over the bus
+# into the log again.
+#
+# Tests:
+#   A log in which nothing happens gets no second batch
+#   Sealing that fails raises one alert, and another one when it fails again
+#   The record of a seal is sealed together with the next entry
+#
+# Connects to:
+#   batch_sealer_scheduler.cr - the code under test
+#   engine.cr - records the seals and the alerts
+#   cli.cr, daemon.cr (support) - a signing key, and a database in memory
 # ===================
 
 require "../../spec_helper"

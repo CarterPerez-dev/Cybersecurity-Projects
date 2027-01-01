@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the box with the news on the main page of Wikipedia
+
+Fetch returns the HTML of Template:In_the_news and the number of its revision.
+The answer does not say how old that is, so FetchEditTime asks in a second
+request when the revision was edited.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests
+
+Connects to:
+  collector.go - calls both methods through Fetcher
+  parser.go - DecodeResponse() reads the answer, Response is the result
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package wikipedia
 

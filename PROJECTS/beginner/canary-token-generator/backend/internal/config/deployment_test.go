@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// deployment_test.go
+/*
+©AngelaMos | 2026
+deployment_test.go
+
+Tests that the Compose files, the image and the docs fit the settings
+
+They read files from the whole project. In the dev container, which has only
+backend/, they are skipped.
+
+Tests:
+  Every setting in .env.example is used by a Compose file
+  The Compose files pass the backend only variables that it reads
+  The directory of the GeoIP databases is a volume, and nonroot can write to it
+  README.md and learn/, except the challenges, name only settings that exist
+
+Connects to:
+  config.go - has envKeyMap and the default directory
+  config_test.go - has withDefaults()
+*/
 
 package config
 

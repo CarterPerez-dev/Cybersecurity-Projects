@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// entity.go
+/*
+©AngelaMos | 2026
+entity.go
+
+Database rows of the notification channels
+
+A Channel is a Slack or Discord webhook, a TelegramWebhook is the bot of a
+user. The webhook URL and the bot token are only stored encrypted, each with
+its nonce.
+
+Key exports:
+  Channel, TelegramWebhook - Rows of alert_channels and telegram_webhooks
+  ChannelTypeSlack, ChannelTypeDiscord, ChannelTypeTelegram - Service names
+
+Connects to:
+  repository.go - reads and writes the rows
+  service.go - creates them and sends through them
+  bridge.go - turns them into channels of the alert engine
+*/
 
 package notifications
 

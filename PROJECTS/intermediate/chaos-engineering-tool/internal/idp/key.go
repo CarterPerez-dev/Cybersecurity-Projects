@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// key.go
+/*
+©AngelaMos | 2026
+key.go
+
+The signing keys of the provider, one of which is too weak on purpose
+
+crypto/rsa refuses every RSA key below 1024 bits, so khaos makes the one with
+512 bits itself, and signs and verifies with it in code of its own. That code
+takes no care about timing, so it must never get a key that has to stay secret.
+It refuses e < 3 as well, because with e = 1 anyone can forge a signature. The
+ID of a key is its thumbprint from RFC 7638.
+
+Key exports:
+  Key, NewRSAKey, NewWeakRSAKey, NewECKey - A key that can sign
+  Algorithm - RS256, ES256, HS256 and none
+  VerifyPKCS1v15Raw, SPKIPEMBytes - Verify with any key size, and a key as PEM
+
+Connects to:
+  jwk.go - has the public form of a Key
+  mint.go - signs the tokens
+  observe.go - shows that crypto/rsa refuses what the weak key has signed
+  verifier.go (verifier) - uses the raw check in its mode any-key-size
+*/
 
 package idp
 
@@ -18,7 +39,6 @@ import (
 	"math/big"
 )
 
-// Algorithm is a JWS `alg` khaos can SIGN with, not one it endorses.
 type Algorithm string
 
 const (
@@ -39,13 +59,10 @@ const (
 
 	strongBits = 2048
 
-	// Below crypto/rsa's floor, which refuses a key this size at GenerateKey,
-	// at SignPKCS1v15 and at VerifyPKCS1v15 alike, hence the raw path below.
 	weakBits = 512
 
 	weakPrimeBits = weakBits / 2
 
-	// crypto/rsa's floor, waived only by the rsa1024min GODEBUG khaos never sets.
 	libraryFloorBits = 1024
 
 	primeAttempts = 64
@@ -68,7 +85,6 @@ var ErrKeyAlgorithmMismatch = errors.New(
 	"that key cannot sign under that algorithm",
 )
 
-// Key is one signing key, whose RFC 7638 thumbprint is its `kid`.
 type Key struct {
 	ID  string
 	Alg Algorithm
@@ -81,7 +97,6 @@ func NewRSAKey() (*Key, error) {
 	return newRSAKey(strongBits)
 }
 
-// Built by hand: crypto/rsa validates no PrivateKey on construction.
 func NewWeakRSAKey() (*Key, error) {
 	key, err := weakRSAPrivateKey()
 	if err != nil {
@@ -191,7 +206,6 @@ func (k *Key) signEC(signingInput []byte) ([]byte, error) {
 	return out, nil
 }
 
-// Thumbprint is the RFC 7638 JWK thumbprint, which khaos uses as the `kid`.
 func (k *Key) Thumbprint() (string, error) {
 	canonical, err := k.canonicalJWK()
 	if err != nil {
@@ -213,8 +227,6 @@ func (k *Key) canonicalJWK() ([]byte, error) {
 	return nil, fmt.Errorf(errBadAlg, ErrUnsupportedAlgorithm, k.Alg)
 }
 
-// Written literally rather than marshalled, because encoding/json orders
-// fields by declaration and a reorder would change every kid khaos derives.
 func canonicalRSAJWK(pub *rsa.PublicKey) []byte {
 	return []byte(fmt.Sprintf(
 		`{"e":%q,"kty":%q,"n":%q}`,
@@ -224,7 +236,6 @@ func canonicalRSAJWK(pub *rsa.PublicKey) []byte {
 	))
 }
 
-// Big-endian with no leading zero octets, which would change the thumbprint.
 func exponentBytes(e int) []byte {
 	return new(big.Int).SetInt64(int64(e)).Bytes()
 }
@@ -242,8 +253,6 @@ func canonicalECJWK(pub *ecdsa.PublicKey) []byte {
 	))
 }
 
-// Derived from the curve rather than hardcoded: FillBytes panics on a buffer
-// too small, and a padded short coordinate is a different key.
 func curveShape(curve elliptic.Curve) (string, int) {
 	switch curve {
 	case elliptic.P384():
@@ -325,19 +334,15 @@ const defaultExponent = 65537
 
 var one = big.NewInt(1)
 
-// RFC 8017's DER DigestInfo prefix for SHA-256: fixed, not computed.
 var sha256DigestInfo = []byte{
 	0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48,
 	0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
 }
 
-// RFC 8017's RSASSA-PKCS1-v1_5 over a modulus crypto/rsa refuses. No
-// constant-time concern: the key is a throwaway, weak on purpose.
 func signPKCS1v15Raw(key *rsa.PrivateKey, digest []byte) ([]byte, error) {
 	size := (key.N.BitLen() + 7) / 8
 	framed := len(sha256DigestInfo) + len(digest)
 
-	// EM = 0x00 || 0x01 || PS || 0x00 || T, and PS must be at least 8 bytes.
 	if size < framed+11 {
 		return nil, fmt.Errorf(errShortModulus, framed+11, size)
 	}
@@ -362,8 +367,6 @@ func signPKCS1v15Raw(key *rsa.PrivateKey, digest []byte) ([]byte, error) {
 }
 
 func verifyPKCS1v15Raw(pub *rsa.PublicKey, digest, signature []byte) bool {
-	// Load-bearing: with e = 1 the exponentiation is the identity, so the
-	// signature IS the encoded message. crypto/rsa's FIPS path rejects e < 2.
 	if pub.N == nil || pub.E < 3 || pub.E%2 == 0 {
 		return false
 	}
@@ -411,12 +414,10 @@ func verifyPKCS1v15Raw(pub *rsa.PublicKey, digest, signature []byte) bool {
 	return true
 }
 
-// VerifyPKCS1v15Raw verifies under a modulus crypto/rsa refuses to touch.
 func VerifyPKCS1v15Raw(pub *rsa.PublicKey, digest, signature []byte) bool {
 	return verifyPKCS1v15Raw(pub, digest, signature)
 }
 
-// The bytes a verifier handed "the issuer's public key" is usually holding.
 func SPKIPEMBytes(pub *rsa.PublicKey) ([]byte, error) {
 	der, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {

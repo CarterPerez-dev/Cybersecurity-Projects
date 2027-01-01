@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # usage_spec.cr
+#
+# Tests that the help and the guides describe cre as it is
+#
+# The guides are README.md, CONFIGURATION.md and everything in learn/. They are
+# read as text, so a renamed option or variable fails here until they follow. A
+# new command has to be added to COMMANDS.
+#
+# Tests:
+#   The usage text names only options that a command takes
+#   Each cre command line in a guide exists and takes the options it is given
+#   CONFIGURATION.md names every variable that cre reads, and no guide another
+#
+# Connects to:
+#   cli.cr (src) - USAGE, and the help of each command
+#   docker-compose.yml - reads the CRE_DEMO_ variables that the guides name
 # ===================
 
 require "../../spec_helper"

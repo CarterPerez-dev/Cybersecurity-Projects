@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # policy_spec.cr
+#
+# Tests for 'cre policy list' and 'cre policy show'
+#
+# Tests:
+#   The action is spelled as in a policy file, in text and in JSON
+#   show names the channels of a policy, or says that it tells all of them
+#
+# Connects to:
+#   policy.cr (commands) - the code under test
+#   daemon.cr (support) - makes the policies
+#   cli.cr (support) - runs cre
 # ===================
 
 require "../../../spec_helper"

@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 routes.py
+
+Routes for sign-up and your own account, under /v1/users
+
+Sign-up has the stricter rate limit, because it hashes a password, and
+always counts by address. An account can be read by its owner and by
+admins, other users get a 404. The rest of the routes for admins is in
+admin/routes.py.
+
+Key exports:
+  router - sign-up, one account by ID, changes to your own profile
+
+Connects to:
+  core/dependencies.py - CurrentUser
+  dependencies.py - UserService does the work
+  rate_limit.py - limiter for sign-up
+  factory.py - mounts the router
 """
 
 from uuid import UUID

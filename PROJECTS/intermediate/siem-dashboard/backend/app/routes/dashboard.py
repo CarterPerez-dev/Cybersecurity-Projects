@@ -4,8 +4,8 @@ dashboard.py
 
 Route handlers for the dashboard API (/v1/dashboard)
 
-Mounts GET / (overview stats), GET /timeline, GET /severity-breakdown,
-and GET /top-sources.
+Mounts GET on the prefix itself (overview stats), GET /timeline,
+GET /severity-breakdown, and GET /top-sources.
 
 Connects to:
   controllers/dashboard_ctrl.py - business logic

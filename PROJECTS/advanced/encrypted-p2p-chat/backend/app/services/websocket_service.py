@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 websocket_service.py
+
+Acts on what clients send over the WebSocket
+
+route_message() checks a message against the schema for its type and calls the
+handler. A refusal is answered with a code, a reason and the temp_id of the
+client, so a sender knows what did not arrive. A chat message only goes through
+if both people are in the room, the X25519 identity keys it names for them are
+the published ones, and the sender stays below the limit per minute.
+
+Key exports:
+  websocket_service - The instance that the endpoint uses
+  RejectedMessageError - A refusal with its code and reason
+
+Connects to:
+  websocket.py (api) - passes on what it receives
+  websocket.py (schemas) - models for the four types of messages
+  message_service.py, presence_service.py - do what a message asks for
+  prekey_service.py - looks up the published X25519 identity keys
 """
 
 import logging
@@ -118,6 +136,9 @@ class WebSocketService:
         message: dict[str,
                       Any],
     ) -> None:
+        """
+        Check a message against its schema and hand it to the right handler
+        """
         if not isinstance(kind, str) or kind not in self._handlers:
             raise RejectedMessageError("unknown_type", "Unknown message type")
 
@@ -126,6 +147,9 @@ class WebSocketService:
 
     @staticmethod
     def _parse(schema: type[BaseModel], message: dict[str, Any]) -> Any:
+        """
+        Validate a message, or refuse it with the names of the bad fields
+        """
         try:
             return schema.model_validate(message)
         except ValidationError as exc:
@@ -164,6 +188,9 @@ class WebSocketService:
         connection: Connection,
         message: SendMessageWS,
     ) -> None:
+        """
+        Check the rate, the room and both X25519 identity keys, then store the message
+        """
         if not self._take_send_slot(connection.user_id):
             raise RejectedMessageError("rate_limited", "Sending too fast")
         await self._members_including(
@@ -190,6 +217,9 @@ class WebSocketService:
         await message_service.send(connection.user_id, connection.username, message)
 
     async def _set_typing(self, connection: Connection, message: SetTypingWS) -> None:
+        """
+        Tell the other members of a room that somebody started or stopped typing
+        """
         members = await self._members_including(message.room_id, connection.user_id)
         user_id = str(connection.user_id)
         connection_manager.send_to_users(
@@ -207,10 +237,16 @@ class WebSocketService:
         connection: Connection,
         message: SetPresenceWS,
     ) -> None:
+        """
+        Save the status of one tab and announce the presence of its user
+        """
         connection.status = message.status
         await presence_service.announce(connection.user_id)
 
     async def _mark_read(self, connection: Connection, message: MarkReadWS) -> None:
+        """
+        Mark a message as read by the user of this socket
+        """
         await message_service.mark_read(connection.user_id, message.message_id)
 
 

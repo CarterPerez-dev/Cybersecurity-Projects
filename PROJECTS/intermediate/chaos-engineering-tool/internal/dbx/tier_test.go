@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// tier_test.go
+/*
+©AngelaMos | 2026
+tier_test.go
+
+Tests for a fault on a database role, with a stand-in for PostgreSQL
+
+Tests:
+  A database with no connection left says nothing about a password
+  It does not confirm an expiry either, although the login fails
+  A closed session counts as terminated only while the database still answers
+  Arm() fails and names the PROCESS privilege if it could end no session
+  A termination is confirmed only if the held session is closed
+
+Connects to:
+  tier.go, session.go, answer.go - the code under test
+  standin_test.go - the stand-in
+  live_test.go - has wantAnswer()
+*/
 
 package dbx
 

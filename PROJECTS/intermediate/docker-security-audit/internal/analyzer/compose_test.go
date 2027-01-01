@@ -6,37 +6,12 @@ Tests: ComposeAnalyzer against the forms Docker Compose accepts
 
 Compose files spell the same setting in many ways: anchors and merge
 keys, YAML 1.1 booleans, variables with inline defaults, home-relative
-paths. Every case starts from a service that has no findings, so what is
-reported comes from the lines the case adds.
+paths. Most cases start from a service that has no findings, so what is
+reported comes from the lines the case adds. The list below is a selection.
 
 Tests:
-  TestCompose_HardenedServiceIsClean - the shared starting point
-  TestCompose_AnchoredSettings - aliases and merge keys are followed
-  TestCompose_AnchoredLimits - hardening set through an anchor counts
-  TestCompose_MergePrecedence - local keys and earlier sources win
-  TestCompose_AnchoredLocation - findings point at the text to change
-  TestCompose_SharedLists - many services may use one list, but not so many
-that the findings would fill the memory
-  TestCompose_AllCapabilities - cap_add ALL is critical
-  TestCompose_BooleanSpellings - privileged and read_only
-  TestCompose_InlineDefaultsAreInEffect - defaults apply to settings
-  TestCompose_HostNamespaces - each one a service can share with the host
-  TestCompose_SecurityProfiles - switched off, in both spellings
-  TestCompose_HomeDirectoryMounts - paths relative to the home directory
-  TestCompose_TimeZoneMounts - the usual way to share the host's time zone
-  TestCompose_RuntimeSocketMounts - sockets and the directories they are in
-  TestCompose_VolumesAreNotHostPaths - anonymous and named volumes
   TestCompose_MergedFileMounts - Compose prints a source that starts with a
 variable as a volume
-  TestCompose_Limits - zero, null, and negative values limit nothing
-  TestCompose_PrivilegedPorts - every way to publish a port
-  TestCompose_BindsToAllInterfaces - both syntaxes, IPv4 and IPv6
-  TestCompose_RootUser - root with and without a group, and no user at all
-  TestCompose_VariableReferencesAreNotSecrets - values set elsewhere
-  TestCompose_SettingsAreNotSecrets - switches, file names, and variables
-that describe a credential
-  TestCompose_LiteralsAreSecrets - values written in the file
-  TestCompose_APISocket - use_api_socket mounts the Docker socket too
   TestCompose_InitContainers - what a pre_start step sets itself
   TestCompose_InheritedSettings - what it takes from its service is reported
 once, for the service
@@ -45,30 +20,16 @@ once, for the service
 copy hundreds of settings nor repeat what is found in them
   TestCompose_TimeGrowth - thousands of steps do not each search thousands of
 settings of their service
-  TestCompose_Hooks - commands that Compose runs in the container of a
-service, like docker exec
-  TestCompose_WatchSections - develop and its former name, x-develop
   TestCompose_WatchActions - only sync+exec runs the command, but a secret is
 in the file with any action
-  TestCompose_Locations - a finding points at the line of the setting, not at
-the service, the hook, or the first entry of a list
-  TestCompose_MissingSettingLocations - or at the start of the container that
-lacks one
-  TestCompose_Jobs - containers outside of services
   TestCompose_Providers - without an image there is no container that could
 lack something, but what is set counts
   TestCompose_ExtendedProviders - and another service can take it over
-  TestCompose_RemovedSettings - what an override file resets is not set, and
-neither is null
   TestCompose_ResetWithinOverride - where Compose does not look for !reset
   TestCompose_RemovedSecrets - they are in the file all the same, and one
 that is also in use is reported once
   TestCompose_UnreadFiles - include and extends name files that hold more
 of the service than this one
-  TestCompose_NothingUnread - a service of the same file is not a gap
-  TestCompose_RemovedServices - an override file may leave none to check
-  TestCompose_FilesWithoutServices - nothing to analyze is an error
-  TestCompose_SeveralDocuments - a second document is not skipped
 
 Connects to:
   compose.go - ComposeAnalyzer under test

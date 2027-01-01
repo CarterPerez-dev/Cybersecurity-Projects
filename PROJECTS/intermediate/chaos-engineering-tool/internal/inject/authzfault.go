@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// authzfault.go
+/*
+©AngelaMos | 2026
+authzfault.go
+
+The fault in which khaos's own authorization service denies one credential
+
+Pausing the real service would leave the target without an answer. This fault
+gives it a clear 403 for one credential and a 200 for every other one. The
+denied credential never gets into the journal, so Apply takes it from Env and
+not from the payload. If khaos was killed, nothing is left to revert.
+
+Key exports:
+  AuthzKind, NeedsAuthz - The kind of such a fault, and whether a kind is one
+  ErrNoAuthz - This run did not start the service
+
+Connects to:
+  authz.go, trap.go (authz) - the service, and what it can be armed with
+  apikey.go - has the experiment, and makes the service answer 503 later on
+  experiment.go (cli) - starts the service and puts it into Env
+*/
 
 package inject
 
@@ -30,10 +48,6 @@ func AuthzKind(kind authz.Kind) string {
 	return KindAuthzPrefix + string(kind)
 }
 
-// authzMutator leaves the dependency REACHABLE and answering. That is the whole
-// tier: a paused container and a severed path both produce an absent answer, so
-// a caller's error branch is the only one they can ever reach, and the defect
-// this hunts lives in the branch that reads a definitive refusal.
 type authzMutator struct {
 	kind authz.Kind
 }
@@ -54,10 +68,6 @@ func (m authzMutator) Describe(env Env, _ dockerx.Target) string {
 	return fmt.Sprintf(describeAuthz, trap.Describe())
 }
 
-// Plan journals the SHAPE of the fault and never the credential. The credential
-// belongs to the operator's target, a journal entry would leave it on disk, and
-// the revert does not need it: khaos's dependency allows everything it has not
-// been told to deny, so lifting the fault is a reset rather than an undo.
 func (m authzMutator) Plan(
 	_ context.Context,
 	env Env,
@@ -96,9 +106,6 @@ func (m authzMutator) Apply(
 	return env.Authz.Arm(env.AuthzTrap)
 }
 
-// Confirm reads the dependency back through its own HTTP surface against a
-// control credential, never the flag that was set: a dependency whose handler
-// was wrong would otherwise confirm a fault it is not serving.
 func (m authzMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -115,9 +122,6 @@ func (m authzMutator) Confirm(
 	return env.Authz.Observe(ctx)
 }
 
-// Revert is a cold start's no-op by construction. khaos's dependency lives in
-// khaos's process, so a killed run takes the fault with it and there is nothing
-// outstanding for a reclaim to undo.
 func (m authzMutator) Revert(
 	_ context.Context,
 	env Env,
@@ -132,8 +136,6 @@ func (m authzMutator) Revert(
 	return nil
 }
 
-// NeedsAuthz tells the run to stand the dependency up before the baseline,
-// derived from the registry rather than from the kind's spelling.
 func NeedsAuthz(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -145,5 +147,4 @@ func NeedsAuthz(kind string) bool {
 	return isAuthz
 }
 
-// Prefix declares this tier's kinds to the registry.
 func (authzMutator) Prefix() string { return KindAuthzPrefix }

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// logging.go
+/*
+©AngelaMos | 2026
+logging.go
+
+One log line per request, and a logger for whatever handles the request
+
+The line comes when the request is done, as an error for a 5xx and as a warning
+for a 4xx. remote_addr is whoever has connected, so behind nginx it is always
+nginx. If the request is traced, the line has the IDs of the trace and the span.
+
+Key exports:
+  Logger - The middleware
+  GetLogger - The logger of a request, which adds its ID and path to each line
+
+Connects to:
+  main.go (canary) - mounts it
+  request_id.go, tracing.go - make the IDs
+  turnstile.go - logs with GetLogger()
+*/
 
 package middleware
 

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_flow_tracker.py
+
+Tests for FlowTracker and for putting streams together
+
+Hypothesis cuts a stream into segments that overlap, repeat, and arrive in
+any order, and the original bytes have to come out. Only some runs draw a
+sequence number that wraps around to 0. test_network_scanner.py tests that
+every time.
+
+Tests:
+  make_flow_key() - directions, ports, and protocols
+  FlowTracker - counts and times of a flow, and looking it up
+  reassemble_sides() - order, data sent twice, both sides, and UDP
+
+Connects to:
+  flow_tracker.py, pcap.py - all of these, and PacketInfo
 """
 
 from itertools import pairwise

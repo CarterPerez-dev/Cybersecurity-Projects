@@ -3,6 +3,17 @@
 wav.go
 
 16-bit PCM WAV: a reader that takes the plain header or the extensible one used above 48 kHz or two channels, and a writer
+
+A chunk ends where it says or where the file ends, whichever comes first. So a
+recording that was written into a pipe, with 0xFFFFFFFF as its length, can be
+read. A length that is too small is believed, and a recorder that was killed may
+leave one behind. The rest of the sound is then missing in the stego, and with 0
+there are no samples. An incomplete frame at the end is left out, because other
+programs drop it, and payload bits in it would go with it. encodeWAV writes the
+plain header only, so the speaker layout of an extensible one is lost.
+
+Connects to:
+  audio.go - calls decodeWAV() and encodeWAV(), and has pcm and the errors
 */
 
 package audio

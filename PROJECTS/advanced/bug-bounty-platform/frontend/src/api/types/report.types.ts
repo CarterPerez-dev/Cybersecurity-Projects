@@ -1,6 +1,25 @@
 // ===================
 // AngelaMos | 2025
 // report.types.ts
+//
+// Schemas, types and labels for reports, comments and triage
+//
+// NEXT_REPORT_STATUSES is a copy of NEXT_STATUSES in Report.py of the backend.
+// The server refuses any other step in a triage, and no test compares the two.
+// A comment has the ID of its author and no name, so getCommentAuthor only says
+// which side wrote it. Bounties are in cents.
+//
+// Key exports:
+//   ReportStatus, NEXT_REPORT_STATUSES - the states, and what can follow each
+//   ReportSummary, ReportDetail, Comment - what the server sends
+//   isValidReportList, isValidReportDetail and the others - checks for answers
+//   getCommentAuthor - You, Researcher or Program team
+//
+// Connects to:
+//   program.types.ts, config.ts - Severity and REPORT_CONSTRAINTS
+//   useReports.ts - checks what it loads
+//   company/reports/[id].tsx - offers the next states
+//   comments.tsx - shows the author of a comment
 // ===================
 
 import { z } from 'zod'
@@ -190,7 +209,6 @@ export const REPORT_STATUS_COLORS: Record<ReportStatus, string> = {
   disclosed: '#10b981',
 }
 
-// The server refuses every other step, see NEXT_STATUSES in backend/app/report/Report.py
 export const NEXT_REPORT_STATUSES: Record<ReportStatus, ReportStatus[]> = {
   new: [ReportStatus.TRIAGING],
   triaging: [

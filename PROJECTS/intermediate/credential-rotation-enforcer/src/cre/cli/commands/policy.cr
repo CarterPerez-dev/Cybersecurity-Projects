@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # policy.cr
+#
+# 'cre policy list' and 'cre policy show'
+#
+# Policies are compiled in, so this shows what a binary really enforces.
+# Actions and channels are spelled the way a policy file spells them. A policy
+# without notify_via tells every channel, and show says so.
+#
+# Connects to:
+#   policy.cr (policy) - registry holds the compiled policies
+#   output.cr - prints the list as json or ndjson
+#   cli.cr - runs it
 # ===================
 
 require "../../policy/policy"

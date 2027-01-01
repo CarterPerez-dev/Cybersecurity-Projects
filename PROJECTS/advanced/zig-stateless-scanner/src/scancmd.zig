@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // scancmd.zig
+//
+// The scan command, from the arguments to the exit status
+//
+// run() checks the options and sets up the targets. Scan.start() finds the next hop
+// and builds the SYN, UDP or IPv6 probe. Without CAP_NET_RAW, an Ethernet link or a
+// next hop that answers, --backend auto falls back to connect.zig, but only if all
+// given options work there too. Scan.sweep() sends, receives and grabs banners in
+// tasks of their own, while the main thread writes results and draws the dashboard.
+// The help text in cli.zig repeats the option defaults, and no test compares them.
+//
+// Connects to:
+//   main.zig - calls run()
+//   options.zig, stealth.zig - check the command line
+//   nexthop.zig, packet_io.zig - find the way out and open it
+//   tx.zig, rx.zig, service.zig - what the tasks do
+//   nftables.zig - keeps the kernel from resetting the banner connections
 
 const std = @import("std");
 const targets = @import("targets");

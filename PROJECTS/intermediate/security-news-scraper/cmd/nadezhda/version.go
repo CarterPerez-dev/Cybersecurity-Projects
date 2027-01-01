@@ -1,5 +1,9 @@
-// ©AngelaMos | 2026
-// version.go
+/*
+©AngelaMos | 2026
+version.go
+
+The version command, which prints the name and the version of this build
+*/
 
 package main
 

@@ -5,11 +5,11 @@ commands.go
 Fake command execution for the SSH honeypot shell
 
 Dispatches typed commands to handlers that return realistic output
-matching what an Ubuntu 22.04 server would produce. Unknown commands
-return the standard bash error format. Commands like wget and curl
-are logged but produce simulated network errors to prevent the
-honeypot from making real outbound connections. Handlers leave the exit
-code of a command in the context, because scripts check it.
+modeled on an Ubuntu 22.04 server. Unknown commands return the
+standard bash error format. Commands like wget and curl are logged
+but produce simulated network errors to prevent the honeypot from
+making real outbound connections. Handlers leave the exit code of a
+command in the context, because scripts check it.
 
 A line can repeat a short command with a long answer many thousand
 times. It ends once it has produced more output than any real one, so

@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // process_tracer.c
+//
+// Probes for starting programs and for new processes and threads
+//
+// execve and execveat are reported as one event type, with the path of the
+// program. clone, clone3, fork and vfork are another, which has only the common
+// fields. A probe runs when the call is entered, so an exec that fails is
+// reported as well, and the process still has the name of the calling program.
+// fork and vfork are inside #ifdef, because arm64 does not have them.
+//
+// Connects to:
+//   common.c - record_path() and record_call()
+//   loader.py - adds it to the program for -t process and -t all
 
 #define EVENT_EXECVE 1
 #define EVENT_CLONE  2

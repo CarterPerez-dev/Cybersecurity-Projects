@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// operator_bearer.go
+/*
+©AngelaMos | 2026
+operator_bearer.go
+
+Lets only the operator into the admin API
+
+Everybody else gets the 404 of a path that does not exist, so nobody can see
+that there is an admin API. The scheme has to be spelled Bearer, and the token
+is compared in constant time. If no token is configured, nobody gets in.
+
+Connects to:
+  main.go (canary) - puts it in front of the admin routes
+  handler.go (admin) - has these routes, and no check of its own
+  config.go - OperatorConfig has the token
+*/
 
 package middleware
 

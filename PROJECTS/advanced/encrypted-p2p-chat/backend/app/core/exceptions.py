@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 exceptions.py
+
+Exceptions for what can go wrong while a request is handled
+
+Each type stands for one status code, which exception_handlers.py assigns. The
+message is sent to the client, except for a DatabaseError, whose message only
+goes to the log.
+
+Key exports:
+  AppException - Base class of all of them, which holds the message
+  DatabaseError - A database refused something or could not be reached
+
+Connects to:
+  exception_handlers.py - turns each type into a response
+  auth_service.py, prekey_service.py, surreal_manager.py - raise them
+  message_service.py, presence_service.py - catch DatabaseError and carry on
 """
 
 

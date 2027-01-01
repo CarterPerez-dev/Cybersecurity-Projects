@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for Word documents whose footer links an image on this server
+
+Generate copies the embedded template.docx and writes the trigger URL in place
+of HONEY_TRACK_URL, which the footer has in a field and as the target of its
+image. A program that loads the image sets off the token. Trigger returns the
+event for that request, and the 1x1 GIF as the answer.
+
+Key exports:
+  Generator, New - Implements token.Generator for docx tokens
+
+Connects to:
+  registry.go - creates the generator
+  main.go (builddocxtemplate) - writes the template
+  pixel.go (token) - PixelResponse() is the answer
+  realip.go - finds the visitor's address and makes the headers storable
+*/
 
 package docx
 

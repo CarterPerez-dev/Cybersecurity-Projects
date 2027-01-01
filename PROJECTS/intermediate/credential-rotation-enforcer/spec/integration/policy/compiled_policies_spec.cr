@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # compiled_policies_spec.cr
+#
+# Tests for the real binary, compiled with two policy files
+#
+# It is built once, in a temporary folder and under the name enforcer. The test
+# about that name calls it by a relative path, because the path of the folder
+# may have cre in it.
+#
+# Tests:
+#   Every .cr file in policies/ is part of the binary, the example included
+#   The binary works under another name than cre
+#   cre run still stops in order when nobody reads its output any more
+#   Ctrl+C gives the terminal back in cre watch and cre tui-demo
+#   So does cre watch when the audit log fails, and it names its log file
+#
+# Connects to:
+#   cre.cr - the program that is built
+#   production.cr.example - one of the two policy files
+#   cli.cr, daemon.cr (support) - give it a folder, a database, a credential
 # ===================
 
 require "file_utils"
@@ -58,7 +76,6 @@ describe "the compiled binary" do
     listed.should contain "from-a-second-file"
   end
 
-  # Called by a relative name, because the path of the directory may have "cre" in it.
   it "works under whatever name it is installed" do
     execute("./enforcer", "version", chdir: tree).output.chomp.should eq CRE::VERSION
     execute("./enforcer", "no-such-command", chdir: tree).code.should eq 64

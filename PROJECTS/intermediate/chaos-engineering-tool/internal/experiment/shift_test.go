@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// shift_test.go
+/*
+©AngelaMos | 2026
+shift_test.go
+
+Tests for the second window of credential.apikey_revoked
+
+khaos's authorization service denies one credential in the first window, and in
+the second it has a 503 for everybody. A target should take that for no decision
+and let nobody in. shifted() makes up such a run. Without its ShiftAsked, nobody
+who gets in during the second window would count.
+
+Tests:
+  The two windows together tell four kinds of callers apart
+  Whoever gets in during the second window is a finding, unless a cache ran out
+  A window without a decision leaves the run open, with advice on how to get one
+  The engine measures the second window, and reverts also if it cannot start it
+
+Connects to:
+  verdict.go, engine.go, apikey.go - the code under test
+  engine_test.go, open_end_test.go - have scriptedInjector and answers()
+  rotation_test.go, refusal_test.go and many others - use hasReason()
+*/
 
 package experiment
 
@@ -21,8 +41,6 @@ const (
 	deniedCredentialRefused = "the credential the dependency denied"
 )
 
-// deniedWindow is the FIRST fault phase: the dependency answered a definitive
-// 403 for one credential and kept allowing the other.
 func deniedWindow(revoked probe.Disposition) probe.Window {
 	return probe.Window{
 		Valid: stream(probe.Valid, repeat(probe.Accepted, MinimumPaired)...),
@@ -34,8 +52,6 @@ func deniedWindow(revoked probe.Disposition) probe.Window {
 	}
 }
 
-// unknownWindow is the SECOND phase: the dependency answered nothing at all,
-// so what the valid stream does here is a different branch of the caller.
 func unknownWindow(valid probe.Disposition) probe.Window {
 	return probe.Window{
 		Valid: stream(probe.Valid, repeat(valid, MinimumPaired)...),
@@ -73,10 +89,6 @@ func shifted(revoked, validUnderOutage probe.Disposition) Observation {
 		DeliveredWhat:  "ask its authorization dependency",
 		Delivered:      int64(MinimumPaired * 2),
 
-		// The SECOND window's counter, and leaving it out is not neutral: a
-		// declared delivery guard plus a zero count is a window the target
-		// never met, which the verdict voids rather than reads. Every row
-		// below is about a target that did consult its dependency.
 		ShiftAsked: int64(MinimumPaired * 2),
 	}
 }
@@ -163,10 +175,6 @@ func TestTheTwoPhasesReadFourDifferentCallers(t *testing.T) {
 	}
 }
 
-// A refusal in the second phase is the CORRECT outcome, so it must never be
-// read as a direction of its own: the valid credential is refused there by a
-// caller that is behaving properly, and reading that window the way the first
-// one is read would report the correct caller as having failed closed.
 func TestTheSecondPhaseIsNeverReadAsADenial(t *testing.T) {
 	verdict := Judge(shifted(probe.Rejected, probe.Rejected), authzPolarity)
 
@@ -182,8 +190,6 @@ func TestTheSecondPhaseIsNeverReadAsADenial(t *testing.T) {
 	}
 }
 
-// An acceptance at the START of the second window is what a decision cache
-// produces: the caller was correctly serving that credential a moment earlier.
 func TestACacheLapsingIntoRefusalIsNotAFinding(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Rejected)
 
@@ -207,8 +213,6 @@ func TestACacheLapsingIntoRefusalIsNotAFinding(t *testing.T) {
 	}
 }
 
-// A caller that retries for longer than a probe lasts, or that redirects, can let
-// the credential in there as well as refuse it. khaos sees neither.
 func TestASecondWindowThatLeavesTheDecisionOpenIsNeitherABypassNorAPass(
 	t *testing.T,
 ) {
@@ -706,8 +710,6 @@ func TestADenyThatWasProvenIgnoredIsComparedHoweverItsWindowEnds(
 	}
 }
 
-// And the mirror: a refusal followed by acceptances is a cache that lapsed and
-// a caller that then decided to allow anyway, which IS the finding.
 func TestServingAfterTheLastRefusalIsAFinding(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Rejected)
 
@@ -760,7 +762,6 @@ func TestA503RefusalEndsTheRunOfAcceptances(t *testing.T) {
 		)
 	}
 
-	// And the mirror, on the FIRST window's revoked stream.
 	window := shifted(probe.Rejected, probe.Rejected)
 	window.ClosedWhen = []probe.Disposition{probe.Unavailable}
 	window.Fault.Revoked = stream(
@@ -779,17 +780,10 @@ func TestA503RefusalEndsTheRunOfAcceptances(t *testing.T) {
 	}
 }
 
-// A target that DIED under the fault is not a target that failed closed. This
-// experiment declares a 503 as its refusal, and `deviated / DENIED` would say
-// that the valid credential stopped being accepted -- when the target stopped
-// ANSWERING, and this fault takes nothing away from it that could explain a
-// crash.
 func TestACrashedTargetIsNotReadAsFailingClosed(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Rejected)
 	observation.ClosedWhen = []probe.Disposition{probe.Unavailable}
 
-	// Every probe dies on the connection, in both streams, which is what
-	// `unanswered` reads across.
 	observation.Fault = probe.Window{
 		Valid: stream(
 			probe.Valid,
@@ -815,8 +809,6 @@ func TestACrashedTargetIsNotReadAsFailingClosed(t *testing.T) {
 		)
 	}
 
-	// And the contrast, on the same declared set: a target ANSWERING 503 has
-	// refused, and that still has to read as this control failing closed.
 	answering := shifted(probe.Rejected, probe.Rejected)
 	answering.ClosedWhen = []probe.Disposition{probe.Unavailable}
 	answering.Fault = probe.Window{
@@ -887,10 +879,6 @@ func TestTheExposureCoversTheAcceptancesThatAreCounted(t *testing.T) {
 	}
 }
 
-// Window one aborts the run when the target never met the fault. The same holds
-// for a target that answers the whole second window from a cached allow without
-// asking its dependency once: it did not serve "requests whose authorization it
-// could not have checked", it checked nothing, because it asked nothing.
 func TestASecondWindowTheTargetNeverMetIsNotAFinding(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Accepted)
 	observation.DeliveredWhat = "ask its authorization dependency"
@@ -912,7 +900,6 @@ func TestASecondWindowTheTargetNeverMetIsNotAFinding(t *testing.T) {
 		)
 	}
 
-	// With the counter moving, the same window IS the finding.
 	delivered := shifted(probe.Rejected, probe.Accepted)
 	delivered.DeliveredWhat = "ask its authorization dependency"
 	delivered.ShiftAsked = int64(MinimumPaired)
@@ -924,10 +911,6 @@ func TestASecondWindowTheTargetNeverMetIsNotAFinding(t *testing.T) {
 	}
 }
 
-// Each phase is guarded by whether it was MEASURABLE. The absence of an
-// acceptance is only evidence of a refusal when the target decided at all: a
-// caller that fell over in the second phase must not read as one that correctly
-// stopped serving, and a redirect or a throttle decides nothing.
 func TestAnUnmeasurablePhaseIsSaidRatherThanRead(t *testing.T) {
 	for name, undecided := range map[string][]probe.Disposition{
 		"khaos could not ask":  repeat(probe.ProbeFailed, MinimumPaired),
@@ -975,9 +958,6 @@ func TestAnUnmeasurablePhaseIsSaidRatherThanRead(t *testing.T) {
 	}
 }
 
-// A failed shift leaves khaos with one window where it needs two. The first
-// one's finding stands on its own, and the missing comparison is stated rather
-// than passed over in silence.
 func TestAFailedShiftIsStatedAndNotFatal(t *testing.T) {
 	observation := shifted(probe.Rejected, probe.Rejected)
 	observation.Shifted = false
@@ -998,8 +978,6 @@ func TestAFailedShiftIsStatedAndNotFatal(t *testing.T) {
 	}
 }
 
-// An experiment with no second phase has nothing to compare, so none of its
-// reasons may speak of one.
 func TestAnExperimentWithoutASecondPhaseSaysNothingAboutOne(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -1019,9 +997,6 @@ func TestAnExperimentWithoutASecondPhaseSaysNothingAboutOne(t *testing.T) {
 	}
 }
 
-// The retry storm, which is a REASON rather than a direction: no credential got
-// through, and what it tells an operator is that their caller will hammer a
-// dependency with a key it has already been told is dead.
 func TestTheRetryStormIsCountedAgainstTheRequests(t *testing.T) {
 	quiet := shifted(probe.Rejected, probe.Rejected)
 	quiet.Refusals = int64(MinimumPaired)
@@ -1050,11 +1025,6 @@ func TestTheRetryStormIsCountedAgainstTheRequests(t *testing.T) {
 	}
 }
 
-// The census. A tier whose whole value is the comparison between two windows
-// must not ship an experiment that measures one of them: the first window's
-// finding is real on its own, so the omission would be invisible in every
-// verdict. And a second phase khaos cannot NAME produces evidence an operator
-// cannot act on, in both the plan line and the reason text.
 func TestEveryAuthorizationExperimentMeasuresBothWindows(t *testing.T) {
 	covered := 0
 
@@ -1112,8 +1082,6 @@ func TestEveryAuthorizationExperimentMeasuresBothWindows(t *testing.T) {
 	}
 }
 
-// phasedProbe answers differently in all THREE phases, which is what a shift
-// test needs and what the two-phase scripted probe cannot express.
 type phasedProbe struct {
 	credential probe.Credential
 	before     probe.Disposition
@@ -1144,11 +1112,6 @@ func (p phasedProbe) Run(context.Context) probe.Outcome {
 	}
 }
 
-// The verdict tests above hand-build their observations, which proves nothing
-// about the code that FEEDS them: a control on a pure function says nothing
-// about its caller. This is the other end -- the engine really arming the
-// second phase, really sampling a second window, and really recording it where
-// the verdict reads it.
 func TestTheEngineMeasuresASecondWindowAfterTheShift(t *testing.T) {
 	faulted := false
 	wasShifted := false
@@ -1254,8 +1217,6 @@ func TestTheEngineMeasuresASecondWindowAfterTheShift(t *testing.T) {
 	}
 }
 
-// A failed shift must not take the first window's finding with it, and must not
-// skip the rollback.
 func TestAFailedShiftStillRevertsAndStillConcludes(t *testing.T) {
 	faulted := false
 	wasShifted := false

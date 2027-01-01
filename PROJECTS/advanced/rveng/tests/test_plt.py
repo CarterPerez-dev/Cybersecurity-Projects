@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_plt.py
+
+Tests for the names of imported functions
+
+gate has only a .plt, and gate_hardened has .plt.sec and .plt.got as well. For
+layouts that neither of them has, the tests write other stubs into a fixture, or
+another size for the stubs into the header of their section.
+
+Tests:
+  plt_map() - classic, stripped, and hardened builds, and stubs of other sizes
+  resolve_call() - a name for an import, and none for a local function
+  _stub_got_slot() - a whole stub, one that is cut off, and one without a jump
+
+Connects to:
+  plt.py - the code under test
+  elf.py, patch.py - find the stubs in a fixture and overwrite them
 """
 
 import struct
@@ -22,10 +37,16 @@ LOCAL_SLOT = 0x4008
 
 
 def _short_stub(address: int, slot: int) -> bytes:
+    """
+    Make a stub of eight bytes that jumps through a slot of the GOT
+    """
     return struct.pack("<2si2s", b"\xff\x25", slot - address - 6, b"\x66\x90")
 
 
 def _with_entsize(data: bytes, name: str, size: int) -> bytes:
+    """
+    Write another entry size into the header of a section
+    """
     image = ElfImage(data)
     section = image.section(name)
     assert section is not None
@@ -34,6 +55,9 @@ def _with_entsize(data: bytes, name: str, size: int) -> bytes:
 
 
 def _with_short_stubs(data: bytes, first: int, second: int) -> ElfImage:
+    """
+    Fill .plt.got with two short stubs that jump through these slots
+    """
     stubs = _short_stub(PLT_GOT, first) + _short_stub(PLT_GOT + SHORT_STUB, second)
     resized = _with_entsize(data, ".plt.got", SHORT_STUB)
     return ElfImage(patch.apply(resized, PLT_GOT, stubs))

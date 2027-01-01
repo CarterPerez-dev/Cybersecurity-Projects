@@ -6,8 +6,9 @@
 # newHome creates an empty home under one temporary root and plant adds
 # a file with an exact mode, so permission rules can be tested on real
 # files. scan runs the real collectors in process, runCli runs the built
-# binary with a time limit and an empty HOME of its own. The remaining
-# procs pick findings and errors out of a Report.
+# binary with a time limit and an empty HOME of its own. setMode changes
+# the mode of a path. The remaining procs pick findings and errors out of
+# a Report.
 #
 # The root has to be reachable for every user, because severities depend
 # on the parent directories. Its destructor removes it when the test

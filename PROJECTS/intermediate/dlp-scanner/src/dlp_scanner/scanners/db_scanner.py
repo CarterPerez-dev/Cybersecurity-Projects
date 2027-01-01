@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 db_scanner.py
+
+Scans PostgreSQL, MySQL, MongoDB, and SQLite databases
+
+Reads a sample of every table and scans each value behind its column name.
+A scan must not change anything, so tables in PostgreSQL and MySQL are
+read in read-only mode, and SQLite files are opened that way. A database
+that shows no tables, for example to an account without privileges, is an
+error and not a clean scan. sample_percentage only applies to PostgreSQL,
+and timeout_seconds only to connecting to PostgreSQL or MySQL.
+
+Key exports:
+  DatabaseScanner - scans the database that a URI names
+  display_uri() - the URI without user and password, for reports and logs
+
+Connects to:
+  engine.py - creates the scanner and logs display_uri()
+  registry.py, scoring.py - find the matches and build the findings
+  values.py - label_values() takes arrays and documents apart
+  constants.py, errors.py - skipped column types and record_error()
 """
 
 import asyncio
@@ -99,7 +118,7 @@ def split_uri(uri: str) -> SplitResult:
 
     An unescaped delimiter in a password ends the host part early. The rest
     of the password would then be taken for a host, path or query, and be
-    repeated in error messages and reports.
+    repeated in error messages and reports
     """
     try:
         parsed = urlsplit(uri)
@@ -132,7 +151,7 @@ def database_name(uri: str) -> str:
     Read the name of the database from a URI, and raise if there is none
 
     MySQL and MongoDB accept a connection without a database. The scan would
-    then find no tables and report that everything is clean.
+    then find no tables and report that everything is clean
     """
     name = unquote(split_uri(uri).path.strip("/"))
     if not name:
@@ -161,7 +180,7 @@ def read_only_source(file: Path) -> str:
 
     A database in WAL mode has a second file beside it while it is in use, and
     SQLite would create that one for a reader too. Where it is missing, no
-    program uses the database, and SQLite can be told that it does not change.
+    program uses the database, and SQLite can be told that it does not change
     """
     with file.open("rb") as database:
         database.seek(SQLITE_JOURNAL_BYTE)
@@ -254,7 +273,7 @@ class DatabaseScanner:
         List the schema and name of every user table in PostgreSQL
 
         The information schema leaves out the tables that the account has no
-        privilege for. Here they are listed, and reading them is an error.
+        privilege for. Here they are listed, and reading them is an error
         """
         rows = await conn.fetch(
             "SELECT nspname, relname "
@@ -276,7 +295,7 @@ class DatabaseScanner:
         Sample a PostgreSQL table
 
         The read-only mode is set on the transaction and not on the session,
-        where it would follow a pooled connection to its next user.
+        where it would follow a pooled connection to its next user
         """
         source = f"{quote_identifier(schema)}.{quote_identifier(table_name)}"
         await conn.execute(PG_BEGIN_READ_ONLY)
@@ -298,7 +317,7 @@ class DatabaseScanner:
         Find the columns of a PostgreSQL table that can hold an identifier
 
         The type is compared by its internal name, which is the only one that
-        tells the types of extensions apart.
+        tells the types of extensions apart
         """
         rows = await conn.fetch(
             "SELECT attname "
@@ -323,7 +342,7 @@ class DatabaseScanner:
         Read a random sample, or everything if the sample is too small
 
         A sample of a small table can easily be empty. That few rows also mean
-        that reading the table itself is cheap.
+        that reading the table itself is cheap
         """
         col_list = ", ".join(quote_identifier(c) for c in columns)
         query = f"SELECT {col_list} FROM {source}"
@@ -346,7 +365,7 @@ class DatabaseScanner:
         Scan MySQL using aiomysql with random sampling
 
         The read-only mode is set on the session, because a statement such as
-        DROP TABLE ends a read-only transaction and then runs.
+        DROP TABLE ends a read-only transaction and then runs
         """
         import aiomysql
 
@@ -472,7 +491,7 @@ class DatabaseScanner:
         Scan SQLite database using aiosqlite
 
         The file is opened read-only. SQLite would otherwise roll back what a
-        crashed program had begun to write, which changes the database.
+        crashed program had begun to write, which changes the database
         """
         import aiosqlite
 
@@ -502,7 +521,7 @@ class DatabaseScanner:
         Sample the columns of a SQLite table that are not declared as BLOB
 
         SQLite treats a declared type as a hint, so any other column can
-        hold text.
+        hold text
         """
         cursor = await db.execute(
             "SELECT name FROM pragma_table_info(?) WHERE type NOT LIKE '%blob%'",
@@ -542,7 +561,7 @@ class DatabaseScanner:
         Read and scan tables one by one, recording the ones that cannot be read
 
         A database shows no tables if its name is mistyped in a MongoDB URI, or
-        if the account has no privileges in MySQL. That must not pass as clean.
+        if the account has no privileges in MySQL. That must not pass as clean
         """
         shown_uri = display_uri(uri)
         selected = [(name, read) for name, read in tables if self._is_selected(name)]

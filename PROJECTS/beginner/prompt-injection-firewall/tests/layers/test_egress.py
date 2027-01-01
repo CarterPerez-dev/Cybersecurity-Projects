@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_egress.py
+
+Tests for EgressLayer on prose: leaked secrets, unlisted hosts, and limits
+
+These are the basic rules. Encodings, look-alikes, whole replies, and
+addresses have files of their own next to this one, test_egress_*.py.
+
+Tests:
+  Secrets - plain, spaced out, under up to three stacked transforms, near misses
+  Addresses - unlisted and allowed hosts, subdomains, a secret in an allowed address
+  Short secrets - measured on the letters and digits that are left to match
+  Size - too much is a violation, and the most that is accepted is still read
+
+Connects to:
+  egress.py - EgressLayer, the class under test
+  config.py - rule names, MAX_EGRESS_BYTES, and the invisible characters
+  verdict.py - Finding
 """
 
 import base64
@@ -23,18 +39,30 @@ ZWSP = chr(0x200B)
 
 
 def _b64(text: str) -> str:
+    """
+    Encode text as base64
+    """
     return base64.b64encode(text.encode()).decode()
 
 
 def _hex(text: str) -> str:
+    """
+    Write text as the hex digits of its bytes
+    """
     return text.encode().hex()
 
 
 def _rot13(text: str) -> str:
+    """
+    Shift every letter by half the alphabet
+    """
     return codecs.encode(text, "rot13")
 
 
 def _reverse(text: str) -> str:
+    """
+    Write text backwards
+    """
     return text[::-1]
 
 
@@ -64,10 +92,16 @@ TRANSFORM_NAMES = (
 
 
 def _rules(findings: list[Finding]) -> set[str]:
+    """
+    Name the rules that fired
+    """
     return {finding.rule for finding in findings}
 
 
 def _layer() -> EgressLayer:
+    """
+    Create a layer that guards SECRET and allows one host and one whole domain
+    """
     return EgressLayer(
         canaries = (SECRET,
                     ),

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the SQL of the outages, with Postgres in a container
+
+Tests:
+  A second Upsert changes the end, the countries, the ASNs and the cause
+  Known returns only stored outages, and says which of them are over
+  Active returns those without an end, oldest first, but none that is too old
+  Recent returns the newest first, and no more than the limit
+  Active and Recent leave out what another feed has reported
+
+Connects to:
+  repo.go - the code under test
+  tracker_test.go - names the source, and uses the helpers in this file
+  testdb.go - starts Postgres
+*/
 
 package outage_test
 

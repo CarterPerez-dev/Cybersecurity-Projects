@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 processor_test.go
+
+Tests for what the processor makes of an event, and where it sends it
+
+memoryStore stands in for PostgreSQL. It drops detections, and those are
+checked on a real database, by serve_test.go of the cli package.
+
+Tests:
+  The feed gets an enriched copy, and other subscribers see the original
+  A blocked stream does not hold up storage, and gets its backlog later
+  Only connections and web requests count as sessions of an attacker
+  The location reaches the event, the attacker and the feed
+  A login becomes a credential, also with a key or with a blank password
+  The content of an upload reaches the store, but not the feed
+  A private address is no indicator, and a tool is stored with its attacker
+
+Connects to:
+  processor.go, forwarder.go - the code under test
+  bus_test.go, publisher_test.go - have testEvent() and capturedSession()
+  ioc.go - NewExtractor() finds the indicators and the tools
 */
 
 package event

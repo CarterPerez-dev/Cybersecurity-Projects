@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2026
 repository.py
+
+Queries for the admin panel
+
+The lists join what the API sends: programs with their owner and the
+number of reports, reports with program and researcher, users with
+their counts and reputation, which no admin page shows. In the
+statistics, a bounty counts as paid once its report is accepted, and
+"this month" means the last 30 days.
+
+Key exports:
+  AdminRepository - lists, counts and statistics across all accounts
+
+Connects to:
+  program/repository.py, report/repository.py - summary, severity, reputation
+  Report.py - ACCEPTED_STATUSES
+  service.py - calls the queries
 """
 
 from typing import Any

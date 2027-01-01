@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # credential_events.cr
+#
+# Events about one credential: violations, requests and rotations
+#
+# Every event of a rotation has to get the Origin of its request. Subscribers
+# learn from nothing else who asked for it and which notifiers may report it.
+# Leaving it out is no error: the event then counts as one of cre itself and
+# goes to every notifier. anchor is the rotation_anchor that a policy saw when
+# it asked, and nil in the request of a person.
+#
+# Key exports:
+#   Origin - who asked for a rotation, and which channels may report it
+#   PolicyViolation, RotationScheduled - a violation, a request to rotate
+#   RotationEvent - base class of the six events of a rotation
+#
+# Connects to:
+#   rotation_orchestrator.cr - publishes the events of a rotation
+#   evaluator.cr, telegram_bot.cr - publish the requests
+#   rotation_worker.cr - compares anchor before it rotates
 # ===================
 
 require "uuid"
@@ -9,8 +27,6 @@ require "./event"
 module CRE::Events
   SYSTEM_ACTOR = "system"
 
-  # Every event of a rotation has to carry this, because the subscribers have no other way to know who
-  # asked for the rotation and which notifiers may report it.
   record Origin, actor : String = SYSTEM_ACTOR, channels : Array(Policy::Channel) = [] of Policy::Channel
 
   abstract class CredentialEvent < Event
@@ -34,8 +50,6 @@ module CRE::Events
     getter rotator_kind : String
     getter origin : Origin
 
-    # The rotation_anchor for which a policy asked for this rotation. Once the credential has
-    # another one, it has been rotated since. A person's request has none and always counts.
     getter anchor : Time?
 
     def initialize(credential_id : UUID, @rotator_kind : String, @origin : Origin = Origin.new, @anchor : Time? = nil)

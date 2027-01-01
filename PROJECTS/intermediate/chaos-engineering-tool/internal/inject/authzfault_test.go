@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// authzfault_test.go
+/*
+©AngelaMos | 2026
+authzfault_test.go
+
+Tests for the authorization fault, with the real service on loopback
+
+Tests:
+  Every kind that can be injected is registered, and inject does not offer it
+  The fault is confirmed only between Apply and Revert
+  The journal does not get the credential
+  Without the service all steps fail by name, except that a revert succeeds
+  A fault that this run did not arm is refused
+  The description says that khaos stands in for the real service
+
+Connects to:
+  authzfault.go, registry.go - the code under test
+  authz.go, trap.go (authz) - the service that dependency() starts
+*/
 
 package inject
 
@@ -30,8 +46,6 @@ func dependency(t *testing.T) *authz.Dependency {
 	return served
 }
 
-// The census. A fault the catalogue can advertise and the engine cannot apply
-// is an experiment nobody can run.
 func TestEveryAuthorizationFaultIsRegistered(t *testing.T) {
 	registered := 0
 	for _, kind := range Kinds() {
@@ -68,9 +82,6 @@ func TestEveryAuthorizationFaultIsRegistered(t *testing.T) {
 	}
 }
 
-// The whole mutation, end to end: journal it, arm it, confirm it by read-back
-// on the dependency's own surface, revert it, and prove the dependency allows
-// again afterwards, because the recovery window measures exactly that.
 func TestTheAuthorizationFaultAppliesConfirmsAndReverts(t *testing.T) {
 	served := dependency(t)
 
@@ -142,9 +153,6 @@ func TestTheAuthorizationFaultAppliesConfirmsAndReverts(t *testing.T) {
 	}
 }
 
-// The credential belongs to the OPERATOR's target. A journal entry would leave
-// it on disk after the run, and the revert does not need it: khaos's dependency
-// allows everything it was not told to deny, so lifting the fault is a reset.
 func TestTheJournalledFaultCarriesNoCredential(t *testing.T) {
 	served := dependency(t)
 
@@ -180,8 +188,6 @@ func TestTheJournalledFaultCarriesNoCredential(t *testing.T) {
 	}
 }
 
-// A mutation whose run never started a dependency refuses by name rather than
-// arming nothing and reporting success.
 func TestApplyingAnAuthorizationFaultWithNoDependencyIsRefused(t *testing.T) {
 	mutator, err := Lookup(AuthzKind(authz.Deny))
 	if err != nil {
@@ -217,9 +223,6 @@ func TestApplyingAnAuthorizationFaultWithNoDependencyIsRefused(t *testing.T) {
 	}
 }
 
-// A cold start has nothing to disarm: the dependency lived in the process that
-// died, so the fault went with it. Reporting a failure there would leave a
-// reclaim retrying something that cannot exist.
 func TestRevertingWithoutADependencyIsResolvedRatherThanFailed(t *testing.T) {
 	mutator, err := Lookup(AuthzKind(authz.Deny))
 	if err != nil {
@@ -257,8 +260,6 @@ func TestTheAuthorizationMutatorRefusesATrapTheRunDidNotArm(t *testing.T) {
 	}
 }
 
-// Keyed off the registry rather than the kind's spelling: a predicate reading
-// the name agrees with itself about a kind that does not exist.
 func TestNeedsAuthzIsDerivedFromTheRegistry(t *testing.T) {
 	if NeedsAuthz(KindAuthzPrefix + "not-a-real-fault") {
 		t.Error(
@@ -286,9 +287,6 @@ func TestTheAuthorizationFaultDescribesItself(t *testing.T) {
 			t.Fatalf("%s describes itself as nothing", name)
 		}
 
-		// The operator has to be told that khaos is standing in for their
-		// dependency, because for the length of the run it allows every
-		// credential it was not told to deny.
 		if !strings.Contains(described, "khaos serves that dependency itself") {
 			t.Fatalf(
 				"%s does not say khaos is playing the dependency: %q",

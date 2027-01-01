@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the earthquakes of the last day from USGS
+
+Fetch reads the feed of all quakes with a magnitude of 2.5 or more. A quake
+without an ID, a magnitude, a time or a depth is left out. A feed without any
+quake is an error, and so is one in which no quake has a place or a list of
+its IDs, because USGS has probably changed the format then.
+
+Key exports:
+  Client, NewClient, ClientConfig - Fetches the feed
+  Feed, Metadata - The answer, and the time at which USGS made it
+  Feature, Properties, Geometry - A quake, and the payload of its events
+
+Connects to:
+  collector.go - calls Fetch() and asks AllIDs() for every ID of a quake
+  client.go (httpx) - limits and repeats the requests
+  complete.go (httpx) - Complete() leaves out the incomplete quakes
+*/
 
 package usgs
 
@@ -71,8 +90,6 @@ type Feature struct {
 	Geometry   Geometry   `json:"geometry"`
 }
 
-// AllIDs lists every id of the quake. Each network that reports it gives it one,
-// and which of them USGS prefers as the ID can change.
 func (f Feature) AllIDs() []string {
 	if f.listsItsID() {
 		return f.listedIDs()
@@ -116,7 +133,6 @@ func (c *Client) Fetch(ctx context.Context) (Feed, error) {
 	if err := c.hx.GetJSON(ctx, pathQuakes2_5_day, nil, &feed); err != nil {
 		return Feed{}, fmt.Errorf("fetch usgs feed: %w", err)
 	}
-	// Dozens of earthquakes reach a magnitude of 2.5 every day.
 	if len(feed.Features) == 0 {
 		return Feed{}, errors.New("usgs feed has no earthquakes")
 	}

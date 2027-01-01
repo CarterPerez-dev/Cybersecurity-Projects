@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// normalize.go
+/*
+©AngelaMos | 2026
+normalize.go
+
+Brings addresses, titles, and text from outside into one form
+
+CanonicalURL gives an article its key in the store, so another rule there would
+store known articles a second time. StripHTML puts MarkupEdge, an invisible
+character, between two digits that only markup separates, because extract.go has
+to know where a CVE ID may end. A terminal obeys control characters, so text
+from outside goes through CleanText or CleanLine before it is stored.
+
+Key exports:
+  CanonicalURL, Fragment - An address without tracking, and its anchor
+  StripHTML, WithoutEdges - HTML as text, and a text without the marks
+  CleanText, CleanLine - Text that is safe to print, in paragraphs or one line
+
+Connects to:
+  ingest.go, parse.go, enrich.go (enrich) - clean feeds and CVE records
+  extract.go - looks for CVE IDs around the marks
+  prompt.go, http.go (ai) - clean the answers of a provider
+*/
 
 package normalize
 

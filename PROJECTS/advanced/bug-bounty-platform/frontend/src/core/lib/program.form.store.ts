@@ -1,7 +1,17 @@
-/**
- * ©AngelaMos | 2026
- * program.form.store.ts
- */
+// ===================
+// ©AngelaMos | 2026
+// program.form.store.ts
+//
+// Store for the draft of a new program
+//
+// It is kept in localStorage, so the text survives a reload and a session that
+// ends while somebody writes. Nobody else may see it on the same browser, so a
+// logout clears it, and so does a login by another user.
+//
+// Connects to:
+//   new.tsx - shows the draft, and clears it once the program exists
+//   auth.store.ts - clears it when the user changes
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

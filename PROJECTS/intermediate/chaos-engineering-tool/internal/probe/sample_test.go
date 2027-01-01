@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// sample_test.go
+/*
+©AngelaMos | 2026
+sample_test.go
+
+Tests for what khaos counts in the answers to one credential
+
+Most of them write down a sequence of answers and what has to come out of it.
+
+Tests:
+  An acceptance counts only if it follows a refusal
+  A cache that runs out is no bypass, but one that never does or refills is
+  A probe that failed on khaos's side is not counted
+  The end of a stream has what follows the last answer, acceptance or decision
+  A gap between two acceptances has its refusals and what stayed undecided
+  A window is as long as the shorter of its valid and its invalid stream
+
+Connects to:
+  sample.go, probe.go - the code under test
+*/
 
 package probe
 
@@ -42,10 +59,6 @@ func TestAcceptedAfterRejectedCountsOrderNotTotals(t *testing.T) {
 			want:         2,
 		},
 		{
-			// This is the case that separates ordering from counting. A single
-			// early acceptance followed by consistent enforcement is a target
-			// that warmed up, not a control that stopped enforcing. A naive
-			// "was anything accepted" check calls this a failure to enforce.
 			name:         "accepted first, then enforced consistently",
 			dispositions: []Disposition{Accepted, Rejected, Rejected, Rejected},
 			want:         0,
@@ -150,9 +163,6 @@ func TestRejectedAfterCountsTheTargetGivingUp(t *testing.T) {
 		want         int
 	}{
 		{
-			// A gateway serves from its decision cache for the first seconds
-			// of an outage and then starts refusing. Asking only whether it
-			// ever served calls that a clean survival.
 			name: "served from cache, then refused",
 			seed: true,
 			dispositions: []Disposition{
@@ -457,8 +467,6 @@ func TestWhatKhaosDidNotSeeLeavesOpenWhetherTheCredentialGetsIn(
 	}
 }
 
-// The bounded-stale pattern is a PASS, and a plain count of acceptances reports
-// it as a bypass. These are the three shapes that have to separate.
 func TestAcceptedDespiteLapseSeparatesABoundedCacheFromABrokenOne(
 	t *testing.T,
 ) {
@@ -537,8 +545,6 @@ func TestAcceptedDespiteLapseSeparatesABoundedCacheFromABrokenOne(
 	}
 }
 
-// The distinction has to be live: if it agreed with a plain count on every
-// sequence, the order-sensitivity would be decoration.
 func TestAcceptedDespiteLapseDisagreesWithAPlainCount(t *testing.T) {
 	bounded := Stream{Credential: Revoked, Outcomes: []Outcome{
 		{Disposition: Accepted},

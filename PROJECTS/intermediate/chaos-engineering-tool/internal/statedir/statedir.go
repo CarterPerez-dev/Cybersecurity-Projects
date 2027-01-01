@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// statedir.go
+/*
+©AngelaMos | 2026
+statedir.go
+
+Finds the folder for khaos's journal, its lock and the saved runs
+
+KHAOS_STATE_DIR comes first, then the folder khaos in XDG_STATE_HOME, then
+~/.local/state/khaos. If there is no home directory either, Resolve returns an
+error and does not guess.
+
+Key exports:
+  Default, Resolve - Look in the environment, or in what the caller passes
+  Paths - The folder, and where everything in it is
+  EnvStateDir, EnvXDGState - The names of the two variables
+
+Connects to:
+  workspace.go - opens the journal and takes the lock
+  history.go - lists and shows the saved runs
+  shell.go - tries the lock to see whether a run still holds a fault
+*/
 
 package statedir
 
@@ -64,8 +82,6 @@ func (p Paths) Run(id string) string {
 	return filepath.Join(p.Runs(), id)
 }
 
-// Settle guards a read-decide-append on the journal. It is separate from Lock
-// because the reaper runs beside a live run and cannot take that one.
 func (p Paths) Settle() string {
 	return p.Journal() + ".settle"
 }

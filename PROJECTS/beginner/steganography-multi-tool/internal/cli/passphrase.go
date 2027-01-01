@@ -3,6 +3,17 @@
 passphrase.go
 
 Passphrase acquisition from flag, environment, or a no-echo terminal prompt
+
+-k comes first, then CRYPHA_PASSPHRASE, then the prompt. An empty -k is an
+error, because somebody asked for a key and it got lost on the way. The prompt
+reads stdin, so a payload that is piped in (-f -) needs one of the other two.
+interactive and readSecret are variables, so that tests can replace them.
+
+Connects to:
+  hide.go - calls resolveHidePassphrase()
+  reveal.go - calls passphraseFromFlagOrEnv() and promptPassphrase()
+  config.go - has the name of the variable
+  interactive_test.go - replaces interactive and readSecret
 */
 
 package cli

@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_docs.py
+
+Tests that learn/ describes the event record as the code has it
+
+A field that is new in the record breaks these tests until the listings and the
+table in learn/ have it too.
+
+Tests:
+  03-IMPLEMENTATION.md - Shows the struct event and the RawEvent in use
+  02-ARCHITECTURE.md - Lists every field, with sizes that add up to the record
+
+Connects to:
+  common.c - the struct that the probes fill
+  processor.py - RawEvent
+  config.py - sizes that the listing of RawEvent refers to
 """
 from __future__ import annotations
 

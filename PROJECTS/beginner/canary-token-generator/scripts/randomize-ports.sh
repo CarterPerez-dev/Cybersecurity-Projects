@@ -3,10 +3,18 @@
 # ©AngelaMos | 2026
 # randomize-ports.sh
 # =============================================================================
+#
 # Picks new random host ports and writes them to:
 #   .env and compose.override.yml          nginx in the production stack
 #   .env.development and dev.compose.yml   nginx and Vite in the dev stack
 # A PUBLIC_BASE_URL of http://localhost:<port> follows its nginx port.
+#
+# sed -i.bak does the same on Linux and macOS. A bare -i does not: the sed of
+# macOS takes the next argument for the suffix of a backup file.
+#
+# Connects to:
+#   justfile - just ports runs it
+#   init.sh - creates the two .env files, which have to be there
 # =============================================================================
 
 set -euo pipefail
@@ -20,7 +28,6 @@ for file in .env .env.development; do
   fi
 done
 
-# Each port has a range of its own, so no two can be the same
 PROD_NGINX=$((30000 + RANDOM % 10000))
 DEV_NGINX=$((40000 + RANDOM % 10000))
 DEV_FRONTEND=$((50000 + RANDOM % 10000))
@@ -31,8 +38,6 @@ echo "  dev   nginx:    $DEV_NGINX"
 echo "  dev   frontend: $DEV_FRONTEND"
 echo ""
 
-# BSD sed, which macOS has, takes the argument after a bare -i for the suffix.
-# With the suffix attached, GNU and BSD sed do the same
 edit() {
   local file="$1"
   shift

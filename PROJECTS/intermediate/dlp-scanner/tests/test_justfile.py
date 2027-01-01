@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_justfile.py
+
+Tests for the recipes in the justfile
+
+A stand-in for uv prints the arguments that just passes to it. That shows
+if a file name with spaces and a quote still arrives in one piece. The
+arguments of the test recipe are also given to pytest, which has to collect
+tests with them. Without just, both tests are skipped.
+
+Tests:
+  just run - arguments reach dlp-scan as they were typed
+  just test - the folder that it names has tests
+
+Connects to:
+  justfile - the recipes
 """
 
 import shutil
@@ -36,6 +50,9 @@ def handed_to_uv(
     monkeypatch.setenv("PATH", str(tmp_path))
 
     def run(*arguments: str) -> list[str]:
+        """
+        Run just with these arguments and read what uv was given
+        """
         done = subprocess.run(
             [just,
              *arguments],

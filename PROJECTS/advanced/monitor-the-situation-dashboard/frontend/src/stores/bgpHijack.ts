@@ -1,5 +1,15 @@
+// ===================
 // ©AngelaMos | 2026
 // bgpHijack.ts
+//
+// Store for up to 100 BGP hijacks, with the last detected one first
+//
+// Connects to:
+//   feed.ts - createFeedStore() makes the store
+//   useBgpHijackData.ts - loads the list into it
+//   lifecycle.ts - adds the hijacks that arrive over the WebSocket
+//   globeLayers.ts - marks the countries of the hijackers on the globe
+// ===================
 
 import type { BgpHijack } from '@/api/types'
 import { createFeedStore, timestamp } from './feed'

@@ -18,7 +18,7 @@
 // Connects to:
 //   auth.store.ts - calls login, logout, setAccessToken, updateUser
 //   api.ts - apiClient for HTTP calls
-//   auth.types.ts - schemas, types, and error class
+//   auth.types.ts - type guards, types, messages, and error class
 // ===================
 
 import {

@@ -1,14 +1,28 @@
 # ===================
 # ©AngelaMos | 2026
 # finding.cr
+#
+# What the policies have to say about one credential
+#
+# The daemon, 'cre check' and the screen all get their findings from here, so
+# they never disagree. If several policies match, none is enforced, because the
+# choice would depend on the order in which the files were compiled. That and a
+# match block that raises are found at any age, not only once a rotation is due.
+#
+# Key exports:
+#   Finding - for judges one credential, all judges a list of them
+#   Finding::Kind - every kind but DueSoon counts as a violation
+#
+# Connects to:
+#   policy.cr - matches?, overdue? and in_warning_window?
+#   evaluator.cr - turns findings into events
+#   check.cr, snapshotter.cr - list them and count them
 # ===================
 
 require "./policy"
 require "../domain/credential"
 
 module CRE::Policy
-  # What the policies have to say about one credential. The daemon acts on findings, 'cre check' and
-  # the TUI show them, and all three get them from here, so that they never disagree.
   record Finding, kind : Kind, credential : Domain::Credential, policies : Array(Policy), reason : String do
     enum Kind
       DueSoon
@@ -21,9 +35,6 @@ module CRE::Policy
       credentials.compact_map { |credential| self.for(credential, policies, now) }
     end
 
-    # When more than one policy matches, none is picked: that would leave it to the order in which
-    # the files were compiled. A credential that is not due yet is reported too, so that the mistake
-    # is found in time.
     def self.for(c : Domain::Credential, policies : Array(Policy), now : Time) : Finding?
       matching = policies.select do |policy|
         policy.matches?(c)

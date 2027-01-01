@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // census.ts
+//
+// Counts and marks the characters of a ticket that a reader cannot see
+//
+// The ranges are those of the firewall, but the firewall makes exceptions that
+// this file does not know. A red heart ends in an invisible selector, and the
+// flag of England is spelled with tag letters. Both count as hidden here, and
+// the firewall reports neither.
+//
+// Key exports:
+//   census(), hiddenTotal() - the numbers for a text, and how many are hidden
+//   segments() - the text in pieces, with each hidden character on its own
+//   CodepointSets, FALLBACK_CODEPOINTS - the ranges, and those to begin with
+//
+// Connects to:
+//   index.tsx (arena) - shows the numbers and the marks
+//   config.ts - CODEPOINT_CLASSES has the ranges to begin with
+//   app.py - serves the ranges that take their place
 // ===================
 
 import { CENSUS_MARKS, type CensusMark, CODEPOINT_CLASSES } from '@/config'

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// persister.go
+/*
+©AngelaMos | 2026
+persister.go
+
+Writes the last event of every topic to Redis without holding up the event bus
+
+Save only puts an event aside, and Run writes what is waiting. There is one
+place for each topic, or for each symbol of a price. So while Redis is slow, a
+newer event takes the place of the one before. What Redis refuses stays there
+and is written along with the next event.
+
+Key exports:
+  Persister, NewPersister - Save() for the bus, Run() for a goroutine
+
+Connects to:
+  bus.go - calls Save() for every event, through an interface
+  store.go - writes to Redis
+  main.go - creates it and runs it next to the collectors
+*/
 
 package snapshot
 
@@ -39,8 +56,6 @@ func NewPersister(store *Store, logger *slog.Logger) *Persister {
 	}
 }
 
-// Save leaves the payload for Run, where it replaces the one before. A queue
-// would fill up while Redis is slow, and then lose the newest events.
 func (p *Persister) Save(topic events.Topic, payload []byte) {
 	at := slot{topic: topic}
 	if topic == events.TopicCoinbasePrice {

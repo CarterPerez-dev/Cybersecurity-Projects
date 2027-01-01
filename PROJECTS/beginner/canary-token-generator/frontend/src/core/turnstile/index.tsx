@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Turnstile, the human check of Cloudflare, as a widget for the form
+//
+// The script comes from Cloudflare, but not before the widget is shown. While
+// the widget has a token, client.ts sends it along with every request. The site
+// key is built into the frontend, so a new one needs a new build.
+//
+// Key exports:
+//   Turnstile - The widget, which takes the site key
+//   getTurnstileSiteKey - The site key, or null if none is set
+//
+// Connects to:
+//   index.tsx (landing) - shows the widget if there is a site key
+//   client.ts - gets the token through setTurnstileTokenProvider()
 // ===================
 
 import { useEffect, useRef, useState } from 'react'

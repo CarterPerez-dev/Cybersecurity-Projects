@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # seed_examples.cr
+#
+# Seed statements of CONFIGURATION.md, and a check that they can be rotated
+#
+# STATEMENTS has every INSERT INTO credentials from the sql blocks of the guide.
+# should_be_rotatable wants exactly one for each kind of credential, with tags
+# that its rotator accepts, and a deliver_to tag where the rotator needs one. So
+# a new kind also needs an example in the guide.
+#
+# Connects to:
+#   CONFIGURATION.md - where the statements come from
+#   cli.cr (support) - gives a worker with every integration turned on
+#   sqlite_persistence_spec.cr, postgres_persistence_spec.cr - run them
 # ===================
 
 require "../../src/cre/engine/delivery"

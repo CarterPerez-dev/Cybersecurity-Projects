@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// engine_test.go
+/*
+©AngelaMos | 2026
+engine_test.go
+
+Tests for the stages of a run, with a scripted target and a scripted fault
+
+A scriptedProbe has one answer for before the fault and one for during it. The
+scriptedInjector switches between the two and counts what the engine asks for.
+
+Tests:
+  All stages run in order, and a target that gives way under the fault is found
+  Without a negative control, or if it is not refused, there is no fault at all
+  A failed injection or restart still reverts, and an interrupt proves nothing
+  Only a cold start restarts the target, and it is an error if it stays away
+
+Connects to:
+  engine.go, experiment.go - the code under test
+  clock_test.go - has the clock that skips the waiting
+  cleanup_test.go, health_test.go, recovery_test.go - use the scripted parts too
+*/
 
 package experiment
 
@@ -53,12 +71,8 @@ type scriptedInjector struct {
 	reverts       int
 	restarts      int
 
-	// restarted lets a probe see that the target went away, so a test can
-	// model a container that does not come back.
 	restarted *bool
 
-	// touched stays set once khaos has acted on the target, and injecting is
-	// what else happens at that moment.
 	touched   *atomic.Bool
 	injecting func()
 }
@@ -416,10 +430,6 @@ func TestTheHypothesisUsesTheCanonicalTemplate(t *testing.T) {
 	}
 }
 
-// goneAfterRestart answers normally until the target is restarted and never
-// again, which is what a container that does not come back looks like. The
-// baseline has to be measurable or the run is voided before the restart and
-// the test passes for the wrong reason.
 type goneAfterRestart struct {
 	credential probe.Credential
 	restarted  *bool
@@ -444,8 +454,6 @@ func (p goneAfterRestart) Run(context.Context) probe.Outcome {
 	}
 }
 
-// coldSpec is a run whose fault is the target INITIALISING without a
-// dependency it had a moment ago.
 func coldSpec(valid, invalid probe.Probe) Experiment {
 	out := spec(valid, invalid)
 	out.ColdStart = true
@@ -453,9 +461,6 @@ func coldSpec(valid, invalid probe.Probe) Experiment {
 	return out
 }
 
-// The restart is the injection for this experiment, so a coldStart that
-// silently did nothing would leave the verdict, the exit code and the stage
-// line unchanged: the stage is emitted BEFORE the restart is attempted.
 func TestAColdStartRunActuallyRestartsTheTarget(t *testing.T) {
 	faulted := false
 	calls := 0
@@ -490,8 +495,6 @@ func TestAColdStartRunActuallyRestartsTheTarget(t *testing.T) {
 	}
 }
 
-// And an experiment that does NOT declare it must not restart anything, or
-// every other family pays for this one.
 func TestAnOrdinaryRunNeverRestartsTheTarget(t *testing.T) {
 	faulted := false
 	calls := 0
@@ -526,9 +529,6 @@ func TestAnOrdinaryRunNeverRestartsTheTarget(t *testing.T) {
 	}
 }
 
-// A restart khaos could not perform means the fault window would measure a
-// target in the wrong state, so the run is abandoned and the fault reverted
-// rather than reported.
 func TestAFailedRestartAbandonsTheRunAndRevertsTheFault(t *testing.T) {
 	faulted := false
 	calls := 0
@@ -568,9 +568,6 @@ func TestAFailedRestartAbandonsTheRunAndRevertsTheFault(t *testing.T) {
 	}
 }
 
-// A target that never answers again produces a NAMED refusal rather than a
-// measured window: there is nothing to measure, and reporting HELD would
-// claim a survival khaos never saw.
 func TestATargetThatNeverComesBackIsNamedRatherThanMeasured(t *testing.T) {
 	faulted := false
 	calls := 0

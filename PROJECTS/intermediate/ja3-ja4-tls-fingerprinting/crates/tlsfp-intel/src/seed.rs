@@ -1,26 +1,35 @@
 // ©AngelaMos | 2026
 // seed.rs
-
-//! Loading the three vendored feeds into the database.
-//!
-//! The feeds are compiled into the binary, so seeding needs no network. Each
-//! feed has its own column layout, so each gets its own small parser, but they
-//! share one write path that computes the JA4 partial match columns. Parsing uses
-//! a real CSV reader rather than splitting on commas, because the salesforce
-//! application names are quoted and can contain commas, and its licence header is
-//! a quoted field that spans several lines.
-//!
-//! A database that was seeded always holds the feeds of the program that opens it.
-//! It outlives the version that filled it, and what an older feed says about an
-//! ordinary machine may have been corrected since. The checksum on record for a
-//! feed tells whether it is the one in this program.
-//!
-//! Every malicious feed row is classified by the feed it came from: abuse.ch
-//! SSLBL is a blocklist, so its rows are malware, and the salesforce list is a
-//! benign application catalogue, so its rows are benign. The curated file
-//! carries an explicit category per row. The point of loading both a malicious
-//! and a benign feed is that some hashes appear in both, and the matcher needs
-//! to see that disagreement to score it.
+//
+// Loading the three vendored feeds into the database
+//
+// The feeds are compiled into the binary, so seeding needs no network. Each feed has its
+// own column layout, so each gets its own small parser, but they share one write path that
+// computes the JA4 partial match columns. Parsing uses a real CSV reader rather than
+// splitting on commas, because the salesforce application names are quoted and can contain
+// commas, and its licence header is a quoted field that spans several lines.
+//
+// A database that was seeded takes on the feeds of the program that opens it, if that
+// program may write to it. It outlives the version that filled it, and what an older feed
+// says about an ordinary machine may have been corrected since. The checksum on record for
+// a feed tells whether it is the one in this program. It is made from the content of the
+// feed alone, so a change to a parser does not reach a database that was seeded before.
+//
+// The rows of the two public feeds are classified by the feed they came from: abuse.ch
+// SSLBL is a blocklist, so its rows are malware, and the salesforce list is a benign
+// application catalogue, so its rows are benign. The curated file carries an explicit
+// category per row. The point of loading both a malicious and a benign feed is that some
+// hashes appear in both, and the matcher needs to see that disagreement to score it.
+//
+// Key exports:
+//   load_bundled - puts the three feeds in place of the bundled ones on record
+//   refresh_bundled - does that if is_current says that the ones on record are not these
+//   SeedSummary, FeedLoad - how many rows each feed has
+//
+// Connects to:
+//   lib.rs - loads and refreshes the feeds, and has write_fingerprint, their write path
+//   hash.rs - sha256_hex12 makes the checksum
+//   PROVENANCE.md - says where the feeds are from, and a test compares its checksums
 
 use std::collections::HashMap;
 
@@ -31,7 +40,6 @@ use tlsfp_core::hash::sha256_hex12;
 use super::model::{Category, FpKind};
 use super::{Listing, get_or_create_source, refresh_source_count, write_fingerprint};
 
-/// What marks the bundled feeds among the sources on record.
 const BUNDLED: &str = "bundled";
 
 const FEEDS: [Feed; 3] = [SSLBL, SALESFORCE, CURATED];
@@ -60,24 +68,19 @@ const CURATED: Feed = Feed {
     load: load_curated,
 };
 
-/// A feed that is compiled into this program.
 struct Feed {
     name: &'static str,
     url: Option<&'static str>,
     license: &'static str,
     content: &'static str,
-    /// Writes every row of the content under a source, and counts them.
     load: fn(&Connection, i64, &str) -> Result<usize>,
 }
 
 impl Feed {
-    /// Tells a database whether it holds this version of the feed. A change to what
-    /// `load` makes of the same content does not show in it.
     fn checksum(&self) -> String {
         sha256_hex12(self.content.as_bytes())
     }
 
-    /// Puts the whole feed on record.
     fn write(&self, conn: &Connection) -> Result<FeedLoad> {
         let source_id =
             get_or_create_source(conn, self.name, self.url, Some(self.license), BUNDLED)?;
@@ -94,14 +97,12 @@ impl Feed {
     }
 }
 
-/// How many fingerprints one feed contributed on a seed run.
 #[derive(Debug, Clone)]
 pub struct FeedLoad {
     pub name: String,
     pub fingerprints: usize,
 }
 
-/// The result of a full seed run across every feed.
 #[derive(Debug, Clone)]
 pub struct SeedSummary {
     pub feeds: Vec<FeedLoad>,
@@ -113,8 +114,6 @@ impl SeedSummary {
     }
 }
 
-/// Loads all three vendored feeds inside a single transaction, in place of the bundled
-/// feeds on record.
 pub fn load_bundled(conn: &mut Connection) -> Result<SeedSummary> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM intel_source WHERE kind = ?1", [BUNDLED])?;
@@ -126,8 +125,6 @@ pub fn load_bundled(conn: &mut Connection) -> Result<SeedSummary> {
     Ok(SeedSummary { feeds })
 }
 
-/// Loads the vendored feeds again if those on record are not the ones in this program.
-/// A database that was never seeded stays without them.
 pub fn refresh_bundled(conn: &mut Connection) -> Result<()> {
     if !is_current(conn)? {
         load_bundled(conn)?;
@@ -147,8 +144,6 @@ pub fn is_current(conn: &Connection) -> Result<bool> {
     Ok(on_record.is_empty() || on_record == in_this_program)
 }
 
-/// abuse.ch SSLBL: `ja3_md5, Firstseen, Lastseen, Listingreason`, every row a
-/// known malicious JA3.
 fn load_sslbl(conn: &Connection, source_id: i64, feed: &str) -> Result<usize> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
@@ -181,9 +176,6 @@ fn load_sslbl(conn: &Connection, source_id: i64, feed: &str) -> Result<usize> {
     Ok(fingerprints)
 }
 
-/// salesforce osx-nix: `ja3_md5, "application name(s)"`, every row a benign app.
-/// The quoted multi line licence header is the first record and is dropped by
-/// the hex check, since its first field is prose rather than a hash.
 fn load_salesforce(conn: &Connection, source_id: i64, feed: &str) -> Result<usize> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
@@ -214,8 +206,6 @@ fn load_salesforce(conn: &Connection, source_id: i64, feed: &str) -> Result<usiz
     Ok(fingerprints)
 }
 
-/// The curated file: `fp_kind, value, label, category, reference`, each row a
-/// hand classified entry from a named source.
 fn load_curated(conn: &Connection, source_id: i64, feed: &str) -> Result<usize> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
@@ -254,8 +244,6 @@ fn load_curated(conn: &Connection, source_id: i64, feed: &str) -> Result<usize> 
     Ok(fingerprints)
 }
 
-/// Whether a string is a lowercase or uppercase 32 character hex digest, the
-/// shape of every JA3 value and the test that skips comment and header rows.
 fn is_hex_md5(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -312,7 +300,6 @@ mod tests {
 
     const IMPORTED: &str = "Application,ja4\nDrive,t13d1412h2_e33ad33b3d25_6b314db333b6";
 
-    /// A database that holds the bundled feeds and one row that was imported.
     fn in_use() -> IntelStore {
         let mut store = IntelStore::open_in_memory().unwrap();
         store.seed_bundled().unwrap();
@@ -325,12 +312,10 @@ mod tests {
         entries.iter().map(|entry| json!(entry)).collect()
     }
 
-    /// Opens a database the way the next command does.
     fn opened_again(store: IntelStore) -> IntelStore {
         IntelStore::prepare(store.conn).unwrap()
     }
 
-    /// Each of these is a database that another version of the program has seeded.
     #[test]
     fn the_feeds_on_record_are_the_ones_of_the_program_that_opens_the_database() {
         let current = content(&in_use());
@@ -411,8 +396,6 @@ mod tests {
         }
     }
 
-    /// Whoever doubts a label looks up its reference, and has to find who said
-    /// so in it: a publisher and what they published, or a recording.
     #[test]
     fn every_curated_row_names_its_source() {
         let mut feed = csv::ReaderBuilder::new()

@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # smoke.sh
+#
+# Gate for which containers khaos takes as a target, on a real Docker
+#
+# It starts containers that khaos has to refuse for eight different reasons,
+# and two without the label, which it must not list. All of them carry the
+# process ID of this script, and only those are removed at the end. The
+# container sock gets an empty file in place of the Docker socket, because
+# khaos goes by the path.
+#
+# Connects to:
+#   justfile, ci.yml - build khaos and run this
+#   discover.go, refuse.go (dockerx) - find the containers, and have the reasons
+#   targets.go - prints the list that is checked here
 
 set -euo pipefail
 
@@ -64,8 +77,6 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     docker pull "$IMAGE" >/dev/null
 fi
 
-# A decoy socket. The predicate reasons about the mount path, never the file,
-# so the live daemon socket is never handed to a test fixture.
 mkdir -p "${WORKDIR}/run"
 touch "${WORKDIR}/run/docker.sock"
 

@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # canonical.cr
+#
+# JSON record of an audit entry, the text that its hash covers
+#
+# Apart from the previous hash, the hash of an entry covers this text and no
+# column. So the record repeats event_id, occurred_at, event_type, actor and
+# target_id, and covers? compares them with the columns. A column added to
+# audit_events is protected only once build writes it and covers? compares it.
+# Records without a format number are from earlier versions and lack event_id
+# and occurred_at, so these two are not compared for them.
+#
+# Key exports:
+#   Canonical - build, covers? and timestamp
+#
+# Connects to:
+#   audit_log.cr - stores the record of each entry and checks it again
+#   verify_bundle.cr - checks the rows of an exported bundle
+#   bundle.cr - exports occurred_at in the format of the record
 # ===================
 
 require "json"
@@ -8,8 +25,6 @@ require "uuid"
 require "../persistence/repos"
 
 module CRE::Audit
-  # The record that content_hash covers. It repeats every plain column, so a column added to
-  # audit_events is protected only once it is written here and compared in covers?.
   module Canonical
     FORMAT = 2
 
@@ -25,8 +40,6 @@ module CRE::Audit
       }.to_json
     end
 
-    # A record without a format number carries no event_id or occurred_at, so for such a record
-    # those two columns are not checked.
     def self.covers?(entry : Persistence::AuditEntry) : Bool
       record = JSON.parse(entry.payload).as_h?
       return false if record.nil?

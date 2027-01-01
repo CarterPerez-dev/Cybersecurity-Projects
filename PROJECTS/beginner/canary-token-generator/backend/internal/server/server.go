@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// server.go
+/*
+©AngelaMos | 2026
+server.go
+
+HTTP server with a chi router, and a shutdown that waits for load balancers
+
+New adds the middleware that helps chi to find a route: it tidies the path and
+replaces unusual methods. The request itself keeps both as they were sent.
+Shutdown reports not ready, goes on serving for drainDelay, and then gives open
+requests time to finish. No test covers Start and Shutdown.
+
+Key exports:
+  Server, New, Config - The server, and what it needs
+
+Connects to:
+  main.go (canary) - mounts the routes on Router(), starts it and shuts it down
+  anymethod.go - lets the trigger routes take any method
+  handler.go (health) - answers 503 once Shutdown has begun
+  config.go - ServerConfig has the address and the timeouts
+*/
 
 package server
 

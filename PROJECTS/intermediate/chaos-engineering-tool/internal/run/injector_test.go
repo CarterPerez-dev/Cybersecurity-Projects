@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// injector_test.go
+/*
+©AngelaMos | 2026
+injector_test.go
+
+Tests that khaos only touches the container that it has checked
+
+Tests:
+  A container that has taken over the name of the target is refused
+  A restart is refused as long as no fault was applied
+
+Connects to:
+  injector.go - the code under test
+  refuse.go - has the check that compares the IDs
+*/
 
 package run
 
@@ -42,11 +54,6 @@ func TestInjectorPreservesTheBaselineTargetIdentity(t *testing.T) {
 	}
 }
 
-// The cold-start experiment restarts the container the fault was applied to.
-// Asked before anything is applied, khaos has no container it can be SURE was
-// meant, and guessing would restart something the operator never consented
-// for. Mutating this guard to a nil return makes the whole phase a silent
-// no-op, which is indistinguishable from a target that restarted cleanly.
 func TestRestartingBeforeAnythingIsAppliedIsRefused(t *testing.T) {
 	injector := &Injector{}
 

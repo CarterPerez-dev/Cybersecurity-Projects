@@ -15,8 +15,9 @@ read as well, see envfile.go.
 
 The directories are those systemd loads units from by default. The ones
 it fills itself at boot, for generated and transient units, are left
-out. /lib/systemd/system is where units live on distributions that still
-keep /lib apart from /usr/lib.
+out. So are system.control and system.attached below /run/systemd, and
+everything below /run/user. /lib/systemd/system is where units live on
+distributions that still keep /lib apart from /usr/lib.
 
 When two of them are the same place, its units are reported under the
 one that comes first. systemd installs /etc/xdg/systemd/user as a link

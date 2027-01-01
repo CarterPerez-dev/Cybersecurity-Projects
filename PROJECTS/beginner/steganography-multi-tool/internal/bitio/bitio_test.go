@@ -3,6 +3,15 @@
 bitio_test.go
 
 Round-trip and boundary tests for the MSB-first bit reader and writer
+
+Tests:
+  Bytes that are read and written bit by bit stay the same, also none at all
+  The highest bit of a byte is read first
+  An incomplete last byte is filled up with zeros
+  The counters give the bits in all, the bits left and the bits written
+
+Connects to:
+  bitio.go - the code under test
 */
 
 package bitio

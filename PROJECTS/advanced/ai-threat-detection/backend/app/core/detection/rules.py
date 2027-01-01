@@ -25,16 +25,11 @@ dispatcher can raise one alert for a scan or a flood instead
 of one per request
 
 Connects to:
-  core/features/
-    matcher        - matching_rules, request_uri
-  core/features/
-    patterns       - DOUBLE_ENCODED
-  core/features/
-    signatures     - is_known_scanner
-  core/detection/
-    ensemble       - classify_severity
-  core/ingestion/
-    parsers        - ParsedLogEntry
+  core/features/matcher    - matching_rules, request_uri
+  core/features/patterns   - DOUBLE_ENCODED
+  core/features/signatures - is_known_scanner
+  core/detection/ensemble  - classify_severity
+  core/ingestion/parsers   - ParsedLogEntry
 """
 
 from dataclasses import dataclass, field
@@ -83,7 +78,7 @@ _BOOST_PER_ADDITIONAL_RULE = 0.05
 @dataclass(frozen = True, slots = True)
 class RuleResult:
     """
-    Output of the rule-based detection engine for a single request.
+    Output of the rule-based detection engine for a single request
     """
 
     threat_score: float
@@ -106,7 +101,7 @@ class RuleEngine:
         entry: ParsedLogEntry,
     ) -> RuleResult:
         """
-        Evaluate all rules against a request and return a composite score.
+        Evaluate all rules against a request and return a composite score
         """
         payloads = [(rule.name, rule.score) for rule in matching_rules(entry)]
         behavior = self._match_behavior(features, entry)

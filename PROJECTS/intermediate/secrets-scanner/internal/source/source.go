@@ -8,78 +8,24 @@ Defines the Source interface: Chunks sends text chunks on a channel for the
 pipeline to consume. The two implementations are Directory (filesystem walk)
 and Git (commit history or staged index). Both send their content with
 sendChunks, so a finding gets the same line number from either one. A blank file
-gets a chunk as well, because the pipeline counts the files that were read by
-their chunks.
+gets a chunk as well, because the pipeline counts files by their chunks.
 
 A file is only left out by its name if it is on the global path allowlist or if
-the user excluded it. Everything else is opened, because a name says little:
-Jest calls its text files .snap, and a .docx is a zip archive. What is in a file
-decides:
-  UTF-16 with a byte order mark is text like UTF-8, and is searched.
-  A Git LFS pointer is named and not searched. The file itself is elsewhere. All
-    of it has to be a pointer. Without Git LFS a pointer looks like any other
-    text file, and what a script appends to it is not stored elsewhere.
-  A compressed file is named and searched as it is. Most of it is out of reach,
-    but an archive can store a file without compressing it.
-  So is a binary file. Databases, programs, and the swap files of an editor hold
-    plain text, but not only that. A zero byte makes a file binary. A file that
-    is not UTF-8 is binary without one if it has a control character that text
-    does not use, like most small compressed files, or neither a space nor a
-    line feed, like text in EBCDIC.
+the user excluded it. Everything else is opened, because a name says little. A
+Git LFS pointer is named and not searched, because the file itself is elsewhere.
+Compressed and binary files are named and searched as they are.
 
 The rules read UTF-8, and one encoding is often not all of a file. Windows
 PowerShell 5.1 appends UTF-16 to any file, and other shells append plain text to
-UTF-16. So decodeText reads a file with UTF-16 in it in several ways:
-  The whole file as UTF-16, if it starts with a byte order mark, or if it starts
-    with a letter in UTF-16 and has no zero character. With a mark this reading
-    comes first, because decode tells by it whether the file is binary.
-  The bytes as they are, for the plain text.
-  Every line on its own, if it has enough UTF-16 letters in a row for a rule. A
-    letter takes two bytes, and plain text of an odd length shifts all that
-    follow it. So decodeLines looks for letters from the first byte of a line
-    and from the second.
-
-decodeLines reads little endian, which is what PowerShell appends. It finds big
-endian as well, because a big-endian letter looks like a little-endian one that
-starts a byte later. Only the last letter of a file that ends without a line
-break has no zero byte behind it, so decodeText adds one. Letters above U+00FF
-have no zero byte at all, and in big endian they come out wrong.
-
-decodeLines ends a line at every byte of a line feed, and letters such as U+4E0A
-have one in them. So it leaves out the letters that the reading of the whole
-file has. Otherwise a password with a letter like that would be reported twice,
-once in full and once cut short. A big-endian reading needs a zero byte before
-every letter. If a line begins with the letter itself, that one is missing
-there, so decodeLines reads the line. In a file that is all big endian this is
-the second byte of a letter such as U+0A70. It cannot be a zero, because there
-is no U+0A00. A line that begins with one follows a little-endian line break.
-
-What a file says is only certain if it is text in one encoding. In any other, a
-value can have a wrong letter or run on into what is stored next to it. Chunks
-of such a file are Inexact. That is every file that decode calls compressed or
-binary, and a file with a mark that has something else in it: an odd number of
-bytes, UTF-16 that is misplaced for the byte order of the mark, a line feed of
-the other byte order, or a line that ends in plain text. A line feed of the
-other byte order reads as U+0A00, and no letter has that number. The number of
-line feeds would not do as a sign, because U+1F60A and U+4E0A have the byte of
-one in them.
-
-The bytes of letters can look like a line of plain text as well. U+4E3B, U+673A,
-and U+4E0A, which mean "on the host" in Chinese, are ;N:g and a line feed. So
-hasPlainText goes by where the byte of the line feed is. A line feed in UTF-16
-has it at every other position only, and so do the Chinese letters with one. In
-between, four readable bytes in front of it are plain text, because only
-Gurmukhi and Gujarati letters have it there, and those do not follow readable
-bytes. In all other places and at the end of a file, there have to be as many as
-in the shortest line that a rule can find a password in.
+UTF-16. So decodeText reads a file with UTF-16 in it in several ways: as a
+whole, as the bytes are, and every line on its own. Only the first gets letters
+above U+00FF right in big endian. What a file says is only certain if it is text
+in one encoding. In any other, a value can have a wrong letter or run on into
+what is stored next to it. Chunks of such a file are Inexact.
 
 NotScanned says in plain words what the last scan left out although it could
-hold a secret, one line for each reason, with the first few names. A scan that
-says nothing about such files reads like one that has seen them. It stays silent
-about the files that were left out by their name.
-
-A blank exclude pattern is ignored. An empty string is part of every path, so
-the end of "vendor/," would exclude the whole tree.
+hold a secret, one line for each reason, with the first few names. It stays
+silent about the files that were left out by their name.
 
 Connects to:
   source/directory.go - implements Source

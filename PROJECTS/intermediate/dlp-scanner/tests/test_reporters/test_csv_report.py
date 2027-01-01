@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_csv_report.py
+
+Tests for the CSV report
+
+They check the columns and the row of a finding, and that text from a
+scanned file never starts a cell in a way that a spreadsheet would run as
+a formula. One of them scans a real file with such text in it.
+
+Tests:
+  CsvReporter - columns, rows, and the quote in front of formulas
+
+Connects to:
+  csv_report.py - CsvReporter and CSV_COLUMNS
+  engine.py, config.py - ScanEngine and ScanConfig for the real scan
+  models.py - Finding, Location, and ScanResult to report on
 """
 
 import csv

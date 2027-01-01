@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // room.service.test.ts
+//
+// Tests for who a chat belongs to
+//
+// The server is a list of rooms that each test fills. The people that the
+// browser remembers are really stored, in an in-memory IndexedDB with one
+// account per test.
+//
+// Tests:
+//   The same person brings no warning, visit after visit
+//   A chat closes if room, username and account lead to different people
+//   A chat with a username that no account can have does not open
+//   Other chats stay open, and a refused answer is not remembered
+//
+// Connects to:
+//   room.service.ts - under test
+//   people-store.ts, database.ts - real, to remember the people
+//   api-client.ts - replaced
 // ===================
 
 import 'fake-indexeddb/auto'

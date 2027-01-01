@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the AbuseIPDB client, against a local server
+
+Tests:
+  The request has the key, the address and the 90 days, and the answer is read
+  A 404 or an answer without data means that the address is unknown
+  A lookup gives up soon while the server only answers with a 503
+
+Connects to:
+  client.go - the code under test
+*/
 
 package abuseipdb_test
 

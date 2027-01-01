@@ -7,13 +7,15 @@
 # ~/.local/share/keyrings for .keyring database files. scanKdeWallet
 # checks ~/.local/share/kwalletd for .kwl wallets, which sit next to a
 # .salt file each. scanKeePass recursively searches up to depth 5 for
-# .kdbx database files, skipping hidden/vendored directories.
+# .kdbx database files, skipping vendored directories and the hidden
+# ones other than .config, .local, .keepass and .keepassxc.
 # scanPassStore checks ~/.password-store and counts the GPG-encrypted
-# entries in all of its folders. scanBitwarden checks for Bitwarden
-# desktop and CLI local vaults. Each finding's severity is based on file
-# permissions (world-readable escalates to critical). A directory that
-# cannot be listed is an error only, never a statement about how many
-# entries it has.
+# entries in its folders, five levels deep and without the hidden ones.
+# scanBitwarden checks for Bitwarden desktop and CLI local vaults. The
+# severity of a database or vault file is based on its permissions
+# (world-readable escalates to critical), a password store is always
+# INFO. A directory that cannot be listed is an error only, never a
+# statement about how many entries it has.
 #
 # Connects to:
 #   collectors/base.nim - expandHome, safeDirExists, walkEntries,

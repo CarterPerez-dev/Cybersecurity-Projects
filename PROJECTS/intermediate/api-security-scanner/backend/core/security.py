@@ -1,5 +1,22 @@
 """
-Security utilities for password hashing and JWT token management.
+ⒸAngelaMos | 2025
+security.py
+
+Security utilities for password hashing and JWT token management
+
+Passwords go through bcrypt, which makes a new salt for each and is slow on
+purpose. A token holds what the caller passes in and the time it expires.
+decode_token() accepts the algorithm from the settings and no other, which
+rules out unsigned tokens, and raises ValueError for everything it refuses.
+
+Key exports:
+  hash_password(), verify_password() - for passwords up to 72 bytes
+  create_access_token(), decode_token() - sign a token, or check one
+
+Connects to:
+  config.py - signing key, algorithm, and lifetime of a token
+  auth_service.py - hashes at sign-up, checks and signs at login
+  dependencies.py - decodes the token of a request
 """
 
 from datetime import (
@@ -27,7 +44,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Verify a plain text password against a hashed password
 
     No stored hash belongs to a password bcrypt cannot hash, and checkpw
-    raises an error for one.
+    raises an error for one
     """
     password_bytes = plain_password.encode("utf-8")
     hashed_bytes = hashed_password.encode("utf-8")

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// registry_test.go
+/*
+©AngelaMos | 2026
+registry_test.go
+
+Tests that all generators have to pass together
+
+Some of them send requests through the real token service and handler, with a
+store that has one token or none.
+
+Tests:
+  Every token type has a generator, and mysql gets the configured address
+  No artifact and no answer names the project or still has a placeholder
+  docx, pdf, envfile and mysql tokens answer like an ID that does not exist
+  Under /k/ every type does
+  The description of the web bug fits the picture that is served
+
+Connects to:
+  registry.go - the code under test
+  service.go (token), handler.go (token) - answer the requests
+  types.go (token) - has the description
+*/
 
 package registry_test
 

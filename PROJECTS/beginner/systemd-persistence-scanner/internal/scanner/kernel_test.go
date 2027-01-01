@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 kernel_test.go
+
+Tests for the kernel module scanner
+
+Tests:
+  A hook that runs /bin/sh or a program in a temp directory is found
+  Tabs, continued lines and escaped letters do not hide it
+  Blocked modules and the stock hook for iwlwifi give no finding
+  Every module of a list is a finding, however its lines end
+  All directories are read, and a list with two names only once
+  containsShellCommand finds /bin/bash, a network tool and inline Python
+
+Connects to:
+  kernel.go, helpers.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

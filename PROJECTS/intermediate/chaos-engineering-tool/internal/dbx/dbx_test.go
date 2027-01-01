@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// dbx_test.go
+/*
+©AngelaMos | 2026
+dbx_test.go
+
+Tests for the parts of dbx that need no database
+
+Tests:
+  A role name that could carry a statement is refused
+  Quotes in a password are escaped, and both connection strings keep it whole
+  No connection asks for TLS, and MariaDB's mysql_native_password stays allowed
+  The error codes give the right answer, with the database's message quoted
+  PostgreSQL's refusal does not settle on one of the reasons it can have
+  Every wrong password is a new one, and no password gets into JSON
+  An unknown database, a missing address and an incomplete admin are refused
+
+Connects to:
+  dbx.go, answer.go, tier.go - the code under test
+  live_test.go - shows that real databases send these codes
+*/
 
 package dbx
 
@@ -18,10 +35,6 @@ const (
 	testDatabase = "appdb"
 )
 
-// TestValidateRefusesAnythingThatCouldCarryAStatement is the control for the
-// guard that makes string-built DDL safe. No engine accepts a parameter in
-// place of a role name or a password, so the statement is interpolated and the
-// input is constrained; this is the input set that must be refused.
 func TestValidateRefusesAnythingThatCouldCarryAStatement(t *testing.T) {
 	refused := []string{
 		"",
@@ -78,9 +91,6 @@ func TestQuoteLiteralDoublesSingleQuotes(t *testing.T) {
 	}
 }
 
-// TestDSNCarriesTheCredentialAndNoTLS pins both halves of the transport
-// decision: the credential reaches the driver intact even when it contains
-// characters a URL would otherwise eat, and neither engine is asked for TLS.
 func TestDSNCarriesTheCredentialAndNoTLS(t *testing.T) {
 	awkward := Credential{Role: "appuser", Password: "p@ss:w/rd?&=#"}
 
@@ -195,10 +205,6 @@ func TestOpenRefusesAnIncompleteClient(t *testing.T) {
 	}
 }
 
-// TestClassifyReadsTheCodeAndQuotesTheMessage pins the per-engine mapping. The
-// live differential in live_test.go is what proves the engines actually emit
-// these codes; this is the mapping, including the one case khaos must refuse to
-// resolve.
 func TestClassifyReadsTheCodeAndQuotesTheMessage(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -418,10 +424,6 @@ func TestClassifyReadsTheCodeAndQuotesTheMessage(t *testing.T) {
 	}
 }
 
-// TestPostgresRefusalRefusesToNameACause is the control for the one collision
-// khaos must not resolve. A wrong password, a credential whose validity has
-// passed and a role that does not exist all produce 28P01, so a detail that
-// named any single cause would be confidently wrong a third of the time.
 func TestPostgresRefusalRefusesToNameACause(t *testing.T) {
 	result := classify(Postgres, &pq.Error{
 		Code:    "28P01",
@@ -460,10 +462,6 @@ func TestDecidedExcludesWhatTheEngineNeverSaid(t *testing.T) {
 	}
 }
 
-// TestWrongMintsAFreshPasswordPerSample is the control for the negative
-// control. A fixed invalid credential keeps a target's decision cache warm, so
-// the catalogue census requires freshness and this is where it is observable:
-// the engine cannot tell khaos whether the password it refused was new.
 func TestWrongMintsAFreshPasswordPerSample(t *testing.T) {
 	tier := NewTier(Trap{Kind: Rotate, Role: "khaos_cred_abcdef", Minted: true})
 
@@ -493,9 +491,6 @@ func TestWrongMintsAFreshPasswordPerSample(t *testing.T) {
 	}
 }
 
-// TestACredentialCannotBeSerialisedWithItsSecret is the structural control for
-// the rule that khaos journals where a credential is read from and never the
-// credential. Enforcing it in the type beats enforcing it at every call site.
 func TestACredentialCannotBeSerialisedWithItsSecret(t *testing.T) {
 	encoded, err := json.Marshal(Credential{
 		Role:     "appuser",

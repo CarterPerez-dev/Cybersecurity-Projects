@@ -1,6 +1,8 @@
 // ===================
 // ©AngelaMos | 2026
 // index.ts
+//
+// Exports all types and schemas of this folder under one path, @/api/types
 // ===================
 
 export * from './admin.types'

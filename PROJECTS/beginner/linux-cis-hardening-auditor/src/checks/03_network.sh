@@ -21,7 +21,7 @@
 # which files a sysctl check reads. An interface set to 1 still sends
 # and accepts redirects, and accepts router advertisements, when
 # conf/all is 0, so 3.1.2, 3.1.4, and 3.2.6 read every interface.
-# Source routes need both values, so conf/all = 0 is enough for 3.1.3.
+# Source routes need both values, so 3.1.3 reads only all and default.
 # rp_filter uses the higher value, so for 3.2.4 an interface set to 2
 # (loose) overrides conf/all = 1. lo carries no outside traffic and is
 # left out. conf/default applies to interfaces created later.

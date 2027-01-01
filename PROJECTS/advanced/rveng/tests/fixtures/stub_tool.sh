@@ -5,6 +5,8 @@
 # Stands in for every outside tool that install.sh and uninstall.sh call. The
 # tests link it onto a bare PATH under each tool's name. It logs who called it,
 # from where and with what, and changes nothing outside the test's own folder.
+# As sudo or doas it logs nothing. It runs the command with STUB_USER=root, and
+# a stand-in that is called that way logs root as the one who called it.
 
 set -euo pipefail
 

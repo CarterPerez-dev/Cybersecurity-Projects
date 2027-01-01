@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// parser_test.go
+/*
+©AngelaMos | 2026
+parser_test.go
+
+Tests for reading headlines out of the answers of Wikipedia
+
+Tests:
+  Every headline on two recorded pages is found, with its article
+  The article is the one in bold, and an item without a bold link is skipped
+  An answer with an error, without a revision or without JSON is an error
+
+Connects to:
+  parser.go - the code under test
+  collector_test.go - uses readPage() as well
+*/
 
 package wikipedia_test
 

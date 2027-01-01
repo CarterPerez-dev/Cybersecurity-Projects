@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // event-row.tsx
+//
+// One hit in the event log of the manage page
+//
+// Shows when it was in UTC, where it came from, and whether an alert went out.
+// Whatever extra holds can be unfolded below. That is a browser fingerprint for
+// slowredirect, the request for envfile and kubeconfig, the login for mysql.
+//
+// Key components:
+//   EventRow - Takes an event and its number in the list
+//
+// Connects to:
+//   index.tsx - renders one for each event
+//   event.ts - has the type of an event
+//   copy.ts - NOTIFY_TONE has the color for the status
 // ===================
 
 import type { EventExtra, EventResponse, GeoView } from '@/api'

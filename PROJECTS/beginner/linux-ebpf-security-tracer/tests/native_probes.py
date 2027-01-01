@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 native_probes.py
+
+Runs the C probes as ordinary functions in the test process
+
+compile_probes() drops the kernel headers, puts kernel_stub.h in their place and
+builds all tracers as one shared library. The ctypes classes have to match the
+structs they stand for in kernel_stub.h, and Mount the one in common.c. The BPF
+verifier plays no part here, so a kernel may still reject a probe that passes.
+
+Key exports:
+  NativeProbes - enter() fires one probe, directory() builds a path with mounts
+  compile_probes() - Builds the library with the given C compiler
+
+Connects to:
+  kernel_stub.h - the fake kernel below the probes
+  loader.py - build_program() and compiler_flags()
+  processor.py - parse_raw_event() turns the records into events
 """
 from __future__ import annotations
 

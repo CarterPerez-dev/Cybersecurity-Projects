@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the position and the orbit of the ISS
+
+Every ten seconds it fetches the position and sends it as an event. If the
+position is more than five minutes old, the poll has failed and nothing is sent.
+Once a day it also downloads the orbital elements. Each download is reserved in
+Redis first, so a restart does not repeat it. Without Redis there is none.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls both services
+  Name - Name of the feed
+
+Connects to:
+  client.go - fetches the position and the orbit
+  tle_store.go - reserves the downloads and keeps the orbit
+  main.go - creates and runs it
+*/
 
 package iss
 
@@ -18,8 +36,6 @@ const (
 	defaultPositionInterval = 10 * time.Second
 	defaultTLEInterval      = 24 * time.Hour
 
-	// The answer says for which second the position was computed, normally the
-	// current one. The limit leaves room for a clock that is not exact.
 	maxPositionAge = 5 * time.Minute
 )
 
@@ -117,8 +133,6 @@ func (c *Collector) tickPosition(ctx context.Context) {
 	c.cfg.State.RecordSuccess(ctx, Name, 1)
 }
 
-// tickTLE returns the time until the next call. CelesTrak blocks clients that
-// download an orbit again before it has changed or repeat a refused request.
 func (c *Collector) tickTLE(ctx context.Context) time.Duration {
 	wait, err := c.cfg.TLEStore.Reserve(ctx, c.cfg.TLEInterval)
 	if err != nil {

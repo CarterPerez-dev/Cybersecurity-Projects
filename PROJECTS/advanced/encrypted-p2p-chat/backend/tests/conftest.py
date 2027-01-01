@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Fixtures that run the whole app without any server
+
+PostgreSQL is replaced by SQLite in memory, SurrealDB by the engine built into
+its SDK, and Redis by a class with a dictionary. SURREAL_URL can point the tests
+at a real SurrealDB instead. Users register through the API with a software
+passkey, which the WebAuthn library checks like any other.
+
+Key exports:
+  browser, register - A client with its own cookies, and a signed-up user in it
+  sessions, db_session, test_user - Database sessions, and a user without a passkey
+  surreal, redis - The other two stores, empty for each test
+  KEYS - Made-up public keys that the API accepts
+
+Connects to:
+  factory.py - create_app() builds the app
+  authenticator.py - the software passkey
 """
 
 import secrets
@@ -170,7 +187,7 @@ def browser(app: FastAPI) -> Callable[[], Any]:
 @pytest.fixture
 def register() -> Callable[..., Awaitable[dict[str, Any]]]:
     """
-    Register a user through the API with a real signature
+    Register a user through the API with a software passkey
     """
     async def _register(
         client: AsyncClient,

@@ -58,6 +58,9 @@ class Server:
         return response
 
     async def _forward(self, request: httpx.Request) -> httpx.Response:
+        """
+        Send a request to the application, and return a copy of its answer
+        """
         transport = httpx.ASGITransport(app = self._app)
         async with httpx.AsyncClient(transport = transport) as client:
             response = await client.request(
@@ -78,6 +81,9 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Server]:
     monkeypatch.setattr(cli_module, "REPLAY_WAIT_SECONDS", 0)
 
     def start(queue_size: int = 1000, lines_per_request: int = 1000) -> Server:
+        """
+        Create a server, and have every httpx.Client send its requests there
+        """
         server = Server(queue_size, lines_per_request)
         transport = httpx.MockTransport(server.answer)
         monkeypatch.setattr(

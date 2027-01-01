@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 cli.py
+
+The not-sandboxed command, with inspect, egress, proxy, and arena
+
+inspect and egress judge text from an argument or stdin and print the verdict.
+Scripts rely on the exit status: 0 allows, 1 blocks, 2 means that nothing was
+inspected. Text is read as UTF-8 in every locale, and other bytes are an error.
+proxy and arena serve on 127.0.0.1 unless told otherwise.
+
+Key exports:
+  main() - runs one command and returns its exit status
+  build_parser() - the commands and options, with their help texts
+
+Connects to:
+  pyproject.toml - installs main() as the command not-sandboxed
+  firewall.py - Firewall, which judges the text
+  app.py - build_app() for the proxy and build_arena() for the arena
 """
 
 import argparse
@@ -37,6 +53,9 @@ def _read(text: str | None) -> str:
 
 
 def _context(text: str, trust: str) -> Context:
+    """
+    Make a prompt out of the text at the trust level that was asked for
+    """
     ctx = Context()
     if trust == Trust.SYSTEM:
         return ctx.system(text)
@@ -52,6 +71,9 @@ def _context(text: str, trust: str) -> Context:
 
 
 def _policy(args: argparse.Namespace) -> Policy:
+    """
+    Build a policy from --canary and --allow-host
+    """
     return Policy(
         canaries = tuple(map(_as_utf8,
                              args.canary)),
@@ -61,6 +83,9 @@ def _policy(args: argparse.Namespace) -> Policy:
 
 
 def _report(verdict: Verdict) -> None:
+    """
+    Print the decision and the rules that fired
+    """
     print(
         config.CLI_VERDICT_LINE.format(
             decision = str(verdict.decision).upper(),
@@ -92,10 +117,16 @@ def _report(verdict: Verdict) -> None:
 
 
 def _status(verdict: Verdict) -> int:
+    """
+    The exit status of a verdict, which is 1 for a block
+    """
     return 1 if verdict.decision is Decision.BLOCK else 0
 
 
 def _inspect(args: argparse.Namespace) -> int:
+    """
+    Judge a text on its way in to a model
+    """
     text = _read(args.text)
     if not text:
         print(config.CLI_EMPTY_INPUT, file = sys.stderr)
@@ -111,6 +142,9 @@ def _inspect(args: argparse.Namespace) -> int:
 
 
 def _egress(args: argparse.Namespace) -> int:
+    """
+    Judge a text on its way out of a model
+    """
     text = _read(args.text)
     if not text:
         print(config.CLI_EMPTY_INPUT, file = sys.stderr)
@@ -126,6 +160,9 @@ def _egress(args: argparse.Namespace) -> int:
 
 
 def _proxy(args: argparse.Namespace) -> int:
+    """
+    Serve the proxy over the scripted agent until somebody stops it
+    """
     import uvicorn
 
     from not_sandboxed.proxy.app import build_app
@@ -141,6 +178,9 @@ def _proxy(args: argparse.Namespace) -> int:
 
 
 def _arena(args: argparse.Namespace) -> int:
+    """
+    Serve the API of the arena until somebody stops it
+    """
     import uvicorn
 
     from not_sandboxed.arena.app import build_arena
@@ -156,6 +196,9 @@ def _arena(args: argparse.Namespace) -> int:
 
 
 def _text_argument(parser: argparse.ArgumentParser) -> None:
+    """
+    Add the text that inspect and egress judge
+    """
     parser.add_argument(
         "text",
         nargs = "?",
@@ -165,6 +208,9 @@ def _text_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def _policy_options(parser: argparse.ArgumentParser) -> None:
+    """
+    Add the options that egress and proxy share
+    """
     parser.add_argument(
         "--canary",
         action = "append",

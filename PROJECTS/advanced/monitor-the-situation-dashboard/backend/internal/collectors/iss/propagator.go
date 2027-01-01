@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// propagator.go
+/*
+©AngelaMos | 2026
+propagator.go
+
+Computes where the ISS is at a given time, from its orbital elements
+
+go-satellite does the math with the SGP4 model. Propagate returns the point
+below the station and its altitude. LookAngles returns in which direction an
+observer has to look, and how far away the station is. Only the tests use this
+so far. The page shows the position that wheretheiss.at reports.
+
+Key exports:
+  LoadTLE, Sat - Reads the two lines of elements, and the orbit it returns
+  Propagate - Latitude, longitude and altitude in kilometers
+  LookAngles - Azimuth, elevation and distance, as seen from the ground
+
+Connects to:
+  propagator_test.go, client_test.go - the only callers
+*/
 
 package iss
 

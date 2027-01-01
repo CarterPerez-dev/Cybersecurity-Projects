@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 xref.py
+
+Lists which instruction refers to which address
+
+A reference is a direct call, a direct branch, or the address of data. A call
+through a register or a pointer has no target in the instruction, so no call is
+listed for it. The API passes the .text section only and finds no references
+from other code, such as .init and .plt.
+
+Key exports:
+  Reference - from which address to which, and of what kind
+  references() - all references of a list of instructions
+  xrefs_to() - those to one address
+  build_xrefs() - all of them by target, used only by the tests
+
+Connects to:
+  disasm.py - Instruction, which already has the targets
+  routes.py - answers who refers to an address
 """
 
 from dataclasses import dataclass

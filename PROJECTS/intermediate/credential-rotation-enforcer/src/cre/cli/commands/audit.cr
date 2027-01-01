@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # audit.cr
+#
+# 'cre audit verify' and 'cre audit public-key'
+#
+# verify checks the hash chain and the HMAC ratchet. With a public key it also
+# checks the signed batches and prints how far they reach, because entries cut
+# off the end leave no trace: only a copy of that line, kept outside the
+# database, can show later that the log once went further. The exit code is 2
+# when a check fails, and for an empty log unless --allow-empty is given.
+#
+# Connects to:
+#   audit_log.cr - has the checks
+#   bootstrap.cr - reads the keys and opens the database
+#   cli.cr - runs it
 # ===================
 
 require "../../audit/audit_log"
@@ -96,8 +109,6 @@ module CRE::Cli::Commands
       0
     end
 
-    # Entries cut off the end leave no trace in the log itself. Only this line, kept outside the
-    # database, can show later that the log once went further.
     private def last_seal(persist : CRE::Persistence::Persistence) : String?
       persist.audit.last_batch.try { |batch| "sealed up to seq #{batch.end_seq}, root #{batch.merkle_root.hexstring}" }
     end

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// parser.go
+/*
+©AngelaMos | 2026
+parser.go
+
+Reads the headlines out of the news box of Wikipedia
+
+DecodeResponse unpacks an answer of the API, and looks for an error in it,
+because that comes with the status 200 as well. ParseEntries takes the items
+of the list at the top level of the HTML. The link in bold names the article
+that a headline is about, and an item without one is skipped.
+
+Key exports:
+  Response, DecodeResponse - HTML of the box with the number of its revision
+  ITNEntry, ParseEntries - Text of a headline with the name of its article
+
+Connects to:
+  client.go - decodes the answer
+  collector.go - parses the HTML of each revision
+*/
 
 package wikipedia
 
@@ -13,12 +30,8 @@ import (
 )
 
 const (
-	// Only the headlines are a list at the top level of the page. The lists of
-	// the footer and of the toolbox for editors are further down.
 	headlineSelector = ".mw-parser-output > ul > li"
 
-	// Every headline has its article in bold. The other links only explain
-	// names and places.
 	articleSelector = "b a, a:has(b)"
 )
 
@@ -46,8 +59,6 @@ type rawAPI struct {
 	} `json:"parse"`
 }
 
-// DecodeResponse has to look for an error itself, because Wikipedia sends it
-// with status 200.
 func DecodeResponse(body []byte) (Response, error) {
 	var r rawAPI
 	if err := json.Unmarshal(body, &r); err != nil {

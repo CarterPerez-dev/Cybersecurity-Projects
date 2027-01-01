@@ -3,6 +3,20 @@
 payload.go
 
 Envelope types, constants, and errors shared across the crypha payload codec
+
+A nil Passphrase in Options means no encryption. Pack refuses one that is empty
+but not nil, because somebody asked for a key and it got lost on the way.
+
+Key exports:
+  Options, Cipher, Strength - How Pack treats a payload
+  Overhead - Bytes that an envelope adds, 14 without encryption and 68 with it
+  EnvelopeSize - Length of the envelope that Pack would build
+  ErrDecrypt, ErrPassphraseRequired and others - What can go wrong
+
+Connects to:
+  envelope.go, crypto.go, compress.go - use the constants and the errors
+  engine.go - takes Options, and passes both functions on
+  report.go - subtracts Overhead() from a capacity
 */
 
 package payload

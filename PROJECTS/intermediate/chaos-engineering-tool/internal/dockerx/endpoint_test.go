@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// endpoint_test.go
+/*
+©AngelaMos | 2026
+endpoint_test.go
+
+Tests for which Docker daemon khaos picks
+
+The tests write a Docker configuration into a temporary home. An empty file
+stands for the rootless socket, because only its presence counts.
+
+Tests:
+  DOCKER_HOST wins over DOCKER_CONTEXT, and that over the saved context
+  The context `default` stands for the local daemon, whatever is saved
+  A context that was named and has no metadata is an error
+  Without any setting khaos takes the system socket, or says there is none
+  DOCKER_CONFIG gives khaos and Compose the same other configuration
+
+Connects to:
+  endpoint.go - the code under test
+*/
 
 package dockerx
 
@@ -227,11 +244,6 @@ func TestSocketPathRejectsNonUnixHosts(t *testing.T) {
 	}
 }
 
-// An explicit DOCKER_CONTEXT=default selects the default endpoint. It is not
-// the same as leaving the variable unset: whatever context is saved as the
-// current one, docker 29.1.3 then uses the LOCAL daemon. `khaos range` shells out
-// to that CLI, so reading the variable any other way has the two halves of one
-// command act on different machines.
 func TestAnExplicitDefaultContextSelectsTheLocalDaemon(t *testing.T) {
 	home := t.TempDir()
 	writeContext(t, home, "ag-server", "ssh://ag-server")
@@ -253,7 +265,6 @@ func TestAnExplicitDefaultContextSelectsTheLocalDaemon(t *testing.T) {
 		t.Fatalf("socket: %v", err)
 	}
 
-	// Control: with nothing set, the saved context wins.
 	saved, err := ResolveEndpoint(runtime, home)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -293,7 +304,6 @@ func TestAnExplicitDefaultContextSelectsTheLocalDaemon(t *testing.T) {
 	}
 }
 
-// DOCKER_HOST still outranks DOCKER_CONTEXT, which is what the Docker CLI does.
 func TestDockerHostStillOutranksDockerContext(t *testing.T) {
 	home := t.TempDir()
 	writeContext(t, home, "ag-server", "ssh://ag-server")

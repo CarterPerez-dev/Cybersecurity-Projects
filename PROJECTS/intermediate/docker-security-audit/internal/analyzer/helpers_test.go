@@ -10,8 +10,8 @@ Analyze() method. locate looks up the text of the line each finding points
 at.
 
 Connects to:
-  docker/dockertest - fake daemon used by the daemon and image tests
-  compose_test.go, dockerfile_test.go, daemon_test.go - callers
+  docker/dockertest - the fake daemon, which TestMain starts
+  *_test.go - every other test file of this package uses these helpers
 */
 
 package analyzer

@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // ChatHeader.tsx
+//
+// Bar above an open chat with the name and the presence of the other person
+//
+// The username stands next to the display name, because several people can have
+// the same display name. The presence follows the store while the chat is open.
+// The buttons for the safety number and for settings are only there if the page
+// passes a handler, and nothing passes onSettingsClick yet.
+//
+// Key components:
+//   ChatHeader - Takes room, and optionally onInfoClick and onSettingsClick
+//
+// Connects to:
+//   Chat.tsx - renders it and opens the safety number in onInfoClick
+//   presence.store.ts - $presenceByUser, the status of everybody known
+//   rooms.store.ts - getOtherParticipant() finds the person in the room
+//   EncryptionBadge.tsx, OnlineStatus.tsx, IconButton.tsx - lock, dot and buttons
 // ===================
 
 import type { JSX } from 'solid-js'

@@ -5,12 +5,12 @@ tracker.go
 Thread-safe active session tracker
 
 Manages the lifecycle of honeypot sessions from connect to
-disconnect. Each connection gets a unique session ID (UUID v7)
-and is tracked in an in-memory map. Session metadata accumulates
-as the attacker interacts: command counts, login status, and the
-client version. MITRE techniques are not kept here, the store reads
-them from the detections because a session often ends before its last
-events have been classified.
+disconnect. Each connection, and for HTTP each request, gets a unique
+session ID (UUID v7) and is tracked in an in-memory map. Session
+metadata accumulates as the attacker interacts: command counts, login
+status, and the client version. MITRE techniques are not kept here, the
+store reads them from the detections because a session often ends before
+its last events have been classified.
 */
 
 package session

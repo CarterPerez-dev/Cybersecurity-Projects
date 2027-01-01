@@ -4,10 +4,10 @@ filesystem.go
 
 In-memory fake filesystem for the SSH shell environment
 
-Presents a realistic Ubuntu server filesystem with populated
-/etc, /proc, /var, /home directories. Each file has plausible
-contents that engaged attackers would expect to see after
-compromising a Linux host.
+Presents a realistic Ubuntu server filesystem with the usual
+directories, of which only /etc and /proc hold files. Each file has
+plausible contents that engaged attackers would expect to see after
+compromising a Linux host, except /etc/shadow, which is empty.
 */
 
 package sshd

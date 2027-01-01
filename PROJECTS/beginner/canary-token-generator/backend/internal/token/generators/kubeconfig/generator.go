@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for kubeconfig files that lead kubectl to this server
+
+Generate renders template.yaml.tmpl. The server in it is the base URL with /k/
+and the token ID, and the token ID is the bearer token as well. The cluster is
+always prod-cluster and the user svc-backup-reader. Trigger, the other half of
+the Generator, is in handler.go.
+
+Key exports:
+  Generator, New - Implements token.Generator for kubeconfig tokens
+
+Connects to:
+  handler.go - answers kubectl
+  registry.go - creates the generator
+  template.yaml.tmpl - the file that is rendered
+*/
 
 package kubeconfig
 

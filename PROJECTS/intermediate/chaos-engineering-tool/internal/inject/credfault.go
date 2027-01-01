@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// credfault.go
+/*
+©AngelaMos | 2026
+credfault.go
+
+The faults that change a role in a real database, and their revert after a crash
+
+khaos changes the role over an admin connection of its own. The journal says
+which variable of which container has a password, but never has the password. A
+revert after a crash reads it there again and asks Docker for the address,
+because the recorded one may belong to another container by then. A role that
+khaos created is dropped, and any other is put back as it was.
+
+Key exports:
+  CredPlan, CredSource - How to reach the database, and where a password is
+  CredKind, NeedsCred - The kind of such a fault, and whether a kind is one
+  IsPoolFault - Whether it changes the role of the target's own connection pool
+
+Connects to:
+  tier.go (dbx) - Arm(), Observe() and Disarm() do the work during a run
+  dbx.go - has the client for a revert after a crash
+  credlifecycle.go - uses credPayload, readSource() and revertFromRecipe()
+  experiment.go (cli) - credRecipe() fills in the CredPlan
+*/
 
 package inject
 
@@ -35,17 +56,12 @@ var ErrNoCredRecipe = errors.New(
 	"this credential fault cannot be reverted from a cold start",
 )
 
-// CredSource is where a credential is READ FROM rather than the credential.
-// The journal records this and never the secret: a flag would put it in
-// /proc/<pid>/cmdline, which is world-readable on a normal host, and a journal
-// entry would leave it on disk after the run.
 type CredSource struct {
 	ContainerID string `json:"container_id"`
 	Role        string `json:"role"`
 	PasswordVar string `json:"password_var"`
 }
 
-// CredPlan is everything a cold-started khaos needs to undo a credential fault.
 type CredPlan struct {
 	Engine   dbx.Engine  `json:"engine"`
 	Address  string      `json:"address"`
@@ -58,9 +74,6 @@ func CredKind(kind dbx.Kind) string {
 	return KindCredPrefix + string(kind)
 }
 
-// credMutator's authority is a stock database that behaves CORRECTLY. Every
-// other tier exists because no correct dependency emits the defect; here the
-// finding is that three correct engines never re-evaluate authentication.
 type credMutator struct {
 	kind dbx.Kind
 }
@@ -145,9 +158,6 @@ func (m credMutator) Confirm(
 	return env.Cred.Observe(ctx)
 }
 
-// Revert prefers the open tier, which knows the credential it replaced. From a
-// cold start it rebuilds a client out of the journal's recipe and re-reads both
-// credentials from the containers that hold them.
 func (m credMutator) Revert(
 	ctx context.Context,
 	env Env,
@@ -200,8 +210,6 @@ func revertFromRecipe(
 
 	var failures []error
 
-	// A role khaos minted takes the fault with it, so the revert is removal
-	// rather than restoration and there is nothing to guess.
 	if payload.Trap.Minted {
 		if _, err := client.Terminate(ctx, payload.Trap.Role); err != nil {
 			failures = append(failures, err)
@@ -232,10 +240,6 @@ func revertFromRecipe(
 	}
 }
 
-// currentAddress asks the daemon where the engine is now and takes only the
-// port from the journal. Docker gives a restarted container another address and
-// the old one to whoever starts next, so dialling the journaled address could
-// offer the administrative credential to a stranger.
 func currentAddress(
 	ctx context.Context,
 	docker *dockerx.Client,
@@ -254,9 +258,6 @@ func currentAddress(
 	return net.JoinHostPort(host, port), nil
 }
 
-// readSource re-reads a credential from the container that owns it. The
-// container is the only authority on it, and the value never travels through
-// khaos's own state.
 func readSource(
 	ctx context.Context,
 	docker *dockerx.Client,
@@ -279,9 +280,6 @@ func readSource(
 	return dbx.Credential{Role: source.Role, Password: password}, nil
 }
 
-// IsPoolFault reports whether this mutation acts on a role belonging to the
-// TARGET rather than one khaos minted, which decides which container the range
-// points the experiment at.
 func IsPoolFault(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -293,8 +291,6 @@ func IsPoolFault(kind string) bool {
 	return isCred && cred.kind == dbx.PoolRotate
 }
 
-// NeedsCred tells the run to open a credential tier before the baseline,
-// derived from the registry rather than from the kind's spelling.
 func NeedsCred(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -306,5 +302,4 @@ func NeedsCred(kind string) bool {
 	return isCred
 }
 
-// Prefix declares this tier's kinds to the registry.
 func (credMutator) Prefix() string { return KindCredPrefix }

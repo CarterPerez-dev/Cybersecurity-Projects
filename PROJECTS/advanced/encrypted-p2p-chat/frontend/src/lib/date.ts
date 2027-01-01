@@ -1,6 +1,22 @@
-/**
- * Date formatting utilities for chat timestamps
- */
+// ===================
+// © AngelaMos | 2026
+// date.ts
+//
+// Date formatting utilities for chat timestamps
+//
+// The labels are in English, with a 12-hour clock and in the time zone of the
+// reader. Other files only use formatTime() and formatRelativeTime() so far.
+//
+// Key exports:
+//   formatTime, formatMessageTime - "2:34 PM", one function with two names
+//   formatRelativeTime - "5m ago", and the date after a week
+//   formatMessageDate - "Today", "Yesterday", "Tue", "Jan 15" or "Jan 15, 2025"
+//   formatLastSeen - "Active 5m ago", and after a day "Last seen Yesterday"
+//
+// Connects to:
+//   MessageBubble.tsx - the time of a message
+//   ConversationItem.tsx - how long ago a room was active
+// ===================
 
 const SECONDS_IN_MINUTE = 60
 const SECONDS_IN_HOUR = 3600

@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// bus_test.go
+/*
+©AngelaMos | 2026
+bus_test.go
+
+Tests for the event bus, with fakes that record what it saves and sends
+
+Tests:
+  An event reaches both fakes, and Run ends when its context is cancelled
+  Emit drops events instead of waiting when the buffer is full
+
+Connects to:
+  bus.go - the code under test
+  persister.go - Broadcast keeps what one of the fakes has sent
+*/
 
 package bus_test
 

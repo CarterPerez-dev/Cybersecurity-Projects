@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_documented_commands.py
+
+Tests for the commands that the docs and the installer show
+
+Each dlp-scan command in README.md, 00-OVERVIEW.md, and the output of
+install.sh is run with --help, which fails if the command or an option does
+not exist. The installer runs with stand-ins for uv and curl and a home
+directory of its own. A new shell then has to find dlp-scan.
+
+Tests:
+  Documentation - every shown command exists
+  install.sh - the PATH, a second run, and a command that finds nothing
+
+Connects to:
+  README.md, 00-OVERVIEW.md, install.sh - show the commands
+  cli.py - app
 """
 
 import re

@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // packet.zig
+//
+// Packet headers, checksums, scan types and SYN fingerprints
+//
+// The headers are extern structs with the layout of the wire. Whoever fills one in
+// converts its fields to network byte order. ScanType and OsProfile decide how a
+// TCP probe looks: flags, options, window and TTL. The scanner never calls
+// checksumSimd(), which is much faster only on long input. It has to load each block as
+// a vector of bytes: Zig 0.17.1 turns a @bitCast from an array into scalar shifts,
+// and then it takes longer than checksum(). Only bench.zig shows that, no test does.
+//
+// Key exports:
+//   EthHdr, ArpHdr, Ipv4Hdr, Ipv6Hdr, TcpHdr, UdpHdr - the headers
+//   Addr - an IPv4 or an IPv6 address
+//   checksum, tcpChecksum, tcpChecksum6, udpChecksum - RFC 1071, per protocol
+//   ScanType, OsProfile - the choices of --scan-type and --os-template
+//
+// Connects to:
+//   template.zig, udp.zig, segment.zig - build the frames of a scan
+//   arp.zig, ndp.zig - build the questions for a MAC address
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -147,7 +166,6 @@ pub fn checksumSimd(bytes: []const u8) u16 {
     var acc: @Vector(lanes, u32) = @splat(0);
     var i: usize = 0;
     while (i + stride <= bytes.len) : (i += stride) {
-        // Loaded as a vector, because Zig 0.17.1 turns a @bitCast from an array into scalar shifts.
         const block: @Vector(stride, u8) = bytes[i..][0..stride].*;
         var words: @Vector(lanes, u16) = @bitCast(block);
         if (native_le) words = @byteSwap(words);

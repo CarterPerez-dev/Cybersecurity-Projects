@@ -1,5 +1,20 @@
 // ©AngelaMos | 2026
 // numtheory.zig
+//
+// Modular arithmetic for the address permutation
+//
+// targets.zig walks through all targets as the powers of a primitive root modulo a
+// prime. This file finds both: the prime just above the number of targets, and a
+// random primitive root, by factoring prime - 1 and trying candidates. Products are
+// computed in 128 bits, so they cannot overflow. isPrime() is a Miller-Rabin test
+// with the first twelve primes as bases, which is never wrong for 64-bit numbers.
+//
+// Key exports:
+//   smallestPrimeAbove, findPrimitiveRoot - the two numbers of a permutation
+//   mulMod, modExp - products and powers modulo a 64-bit number
+//
+// Connects to:
+//   targets.zig - Engine and Engine6 walk the targets with these
 
 const std = @import("std");
 

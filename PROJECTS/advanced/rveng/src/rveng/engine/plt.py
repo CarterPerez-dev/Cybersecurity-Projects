@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 plt.py
+
+Finds out which imported function a PLT stub stands for
+
+A call into a library goes to a stub, and the stub jumps through a slot of the
+GOT. The relocation of that slot says which symbol belongs there. strip leaves
+all of these tables in the file, so a stripped binary still names its imports. A
+statically linked one has no dynamic symbols, and plt_map() is empty for it.
+
+Key exports:
+  plt_map() - the name of the import for the address of each stub
+  resolve_call() - the name for one address, used only by the tests
+
+Connects to:
+  elf.py - ElfImage and read_int()
+  routes.py - puts the names into a listing
 """
 
 from rveng.engine.elf import ElfImage, read_int
@@ -25,6 +40,9 @@ JMP_RIP_LEN = 6
 
 
 def _cstring(blob: bytes, offset: int) -> str:
+    """
+    Read the text from offset up to the next zero byte
+    """
     end = blob.find(b"\x00", offset)
     if end == -1:
         end = len(blob)
@@ -32,6 +50,9 @@ def _cstring(blob: bytes, offset: int) -> str:
 
 
 def _dynamic_names(image: ElfImage) -> list[str]:
+    """
+    List the names of the dynamic symbols in the order of their table
+    """
     dynsym = image.section(DYNSYM)
     dynstr = image.section(DYNSTR)
     if dynsym is None or dynstr is None or dynsym.entsize == 0:
@@ -47,6 +68,9 @@ def _dynamic_names(image: ElfImage) -> list[str]:
 
 
 def _got_to_name(image: ElfImage, names: list[str]) -> dict[int, str]:
+    """
+    Map each slot of the GOT to the symbol that its relocation names
+    """
     en = image.header.endian
     mapping = {}
     for section in image.sections:
@@ -63,6 +87,9 @@ def _got_to_name(image: ElfImage, names: list[str]) -> dict[int, str]:
 
 
 def _stub_got_slot(entry: bytes, entry_addr: int, endian: str) -> int | None:
+    """
+    Work out the slot of the GOT that a stub jumps through
+    """
     jmp = entry.find(JMP_RIP)
     if jmp == -1 or jmp + JMP_RIP_LEN > len(entry):
         return None

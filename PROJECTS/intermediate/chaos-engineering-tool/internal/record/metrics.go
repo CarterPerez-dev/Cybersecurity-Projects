@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// metrics.go
+/*
+©AngelaMos | 2026
+metrics.go
+
+Turns a record into a metrics file for the textfile collector of node_exporter
+
+The collector reads all files of its folder as one page. So every series has
+labels for the experiment, its family and the target, and two files that differ
+in one of them never share a series. The run ID and the words of the verdict are
+labels of khaos_run_info, which is always 1. A file that breaks a rule of the
+format is dropped as a whole.
+
+Connects to:
+  record.go - has the record
+  emit.go - writes the result to the path in --metrics-out
+  projection_test.go - checks the rules of the format
+*/
 
 package record
 
@@ -10,18 +25,6 @@ import (
 	"strings"
 )
 
-// Prometheus text exposition, written to a FILE for node_exporter's textfile
-// collector. No client library, no server, no port, no lifecycle.
-//
-//	the last line must end with \n, or the file is a parse failure and a
-//	parse failure drops the WHOLE file;
-//
-//	only one HELP and one TYPE line may exist per metric name, TYPE must
-//	precede the first sample for that name, and all lines for a metric must
-//	be one contiguous group.
-//
-// Label values escape backslash, double quote and line feed. HELP text
-// escapes backslash and line feed.
 const (
 	metricPrefix = "khaos_"
 
@@ -54,13 +57,9 @@ const (
 	typeObservations = "# TYPE " + metricPrefix + "observations gauge\n"
 )
 
-// Metrics projects the record onto the text exposition format. It takes the
-// record, so it cannot report anything the record does not carry.
 func Metrics(rec Record) []byte {
 	out := &strings.Builder{}
 
-	// On every series, because node_exporter reads all the files in its
-	// directory as one page and keeps one value of a series that two carry.
 	subject := fmt.Sprintf(
 		"experiment=%s,family=%s,target=%s",
 		quote(rec.Experiment.Name),
@@ -68,9 +67,6 @@ func Metrics(rec Record) []byte {
 		quote(rec.Fault.Target),
 	)
 
-	// run_info carries the identity as LABELS on a constant 1, which is the
-	// conventional shape: putting a run id or a verdict word in a metric
-	// NAME makes every run a new series.
 	out.WriteString(helpInfo)
 	out.WriteString(typeInfo)
 	fmt.Fprintf(
@@ -122,10 +118,6 @@ func Metrics(rec Record) []byte {
 	return []byte(out.String())
 }
 
-// writeObservations emits one contiguous group for the one series that has
-// labels varying per sample, because the format requires every line for a
-// metric name to be grouped together and each name-plus-labels combination
-// to be unique.
 func writeObservations(out *strings.Builder, rec Record, subject string) {
 	type sample struct {
 		key   string
@@ -155,8 +147,6 @@ func writeObservations(out *strings.Builder, rec Record, subject string) {
 		return
 	}
 
-	// Sorted, because Go map iteration is random and a file whose line order
-	// changes between runs is a file nobody can diff.
 	sort.Slice(samples, func(i, j int) bool {
 		return samples[i].key < samples[j].key
 	})
@@ -175,8 +165,6 @@ func writeObservations(out *strings.Builder, rec Record, subject string) {
 	}
 }
 
-// number spells the non-finite values the way the format does, rather than
-// Go's, because `+Inf` and `NaN` are what a parser accepts.
 func number(value float64) string {
 	switch {
 	case value != value:
@@ -197,8 +185,6 @@ func flag(set bool) float64 {
 	return 0
 }
 
-// quote escapes exactly what the format says a label value escapes: the
-// backslash first, or escaping the quote would then double its own slash.
 func quote(value string) string {
 	value = strings.ReplaceAll(value, `\`, `\\`)
 	value = strings.ReplaceAll(value, `"`, `\"`)

@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Engine.hs
+
+Decides whether a request comes from a human or a bot, or has to prove itself
+
+The calibrated probability of the model decides at both ends: up to 0.3 it is a human,
+from 0.7 on a bot. In between, the Isolation Forest has the last word. A request that it
+finds unusual is a bot too, and any other gets a challenge. The two scores are never
+mixed into one.
+
+Key exports:
+  Engine, makeEngine - the model, its calibrator, and a forest if there is one
+  runEngine - the decision, with the scores behind it
+  EngineConfig - the thresholds, and whether unclear requests get a challenge
+
+Connects to:
+  Inference.hs, Calibration.hs, IForest.hs - the three steps
+  Middleware.hs - asks once per request and acts on the answer
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}

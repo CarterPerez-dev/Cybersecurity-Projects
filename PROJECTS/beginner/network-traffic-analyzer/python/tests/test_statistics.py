@@ -10,7 +10,7 @@ those timestamps and not the clock of the machine that reads them.
 
 Tests:
   TestSession - start, end, and average of a session
-  TestBandwidthSamples - one sample per second, also around bursts and silence
+  TestBandwidthSamples - one sample per second of traffic, and at most two for a silence after it
 
 Connects to:
   statistics.py - imports StatisticsCollector under test

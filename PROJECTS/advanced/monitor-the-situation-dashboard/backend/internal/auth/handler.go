@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// handler.go
+/*
+AngelaMos | 2026
+handler.go
+
+HTTP API for registering, logging in and out, sessions and the own password
+
+Serves /auth. Login, register and refresh answer with an access token and put
+the refresh token into the cookie mts_rt, which scripts cannot read and which
+the browser sends to no path outside of /api/v1/auth. With SecureCookies it
+also needs HTTPS.
+
+Connects to:
+  service.go - does the work behind every route
+  dto.go - has the bodies of the requests and responses
+  auth.go (middleware) - knows who is signed in and which token they use
+  clientip.go - ClientIP() finds the address that is stored with a session
+  main.go - mounts the routes under /v1 and sets SecureCookies in production
+  useAuth.ts, useUsers.ts, api.config.ts - log in, register and refresh
+*/
 
 package auth
 

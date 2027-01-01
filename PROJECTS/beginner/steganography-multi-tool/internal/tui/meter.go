@@ -3,6 +3,17 @@
 meter.go
 
 The spectral capacity meter: payload-vs-carrier fill for hide, comparative table for capacity
+
+A capacity of math.MaxInt32 means that there is no limit, as in a text or behind
+the end of a PDF. For hide the bar shows how much of the cover the envelope
+fills, and the number turns red at 80 percent. In the table every bar is
+measured against the largest capacity that has a limit.
+
+Connects to:
+  view.go - shows the bar at the review step, and the table for capacity
+  model.go - buildCapRows() makes the rows
+  theme.go - draws the bars and has the styles
+  chrome.go - kv() puts a label in front of a value
 */
 
 package tui

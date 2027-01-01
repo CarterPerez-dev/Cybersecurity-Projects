@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_finding_locations.py
+
+Tests that a finding says where it was found
+
+Most of them put an SSN at a known place, scan it, and look for that place
+in the result or in a report. A text file has lines, a PDF pages, a workbook
+sheets, a database tables and columns, and a capture packets and flows.
+
+Tests:
+  Lines - in text files, archives, CSV tables, and random texts
+  Places - in all four report formats, and in a report that is saved
+  Packets - numbers that count frames without TCP or UDP as well
+
+Connects to:
+  engine.py, cli.py - scan, and write or convert the reports
+  scoring.py, captures.py - matches_to_findings(), and frames to scan
 """
 
 import csv

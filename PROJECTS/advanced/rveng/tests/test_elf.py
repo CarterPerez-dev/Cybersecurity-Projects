@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_elf.py
+
+Tests for the ELF parser
+
+The expected numbers are the ones that readelf shows for the fixture gate. The
+last test reads the same file with pyelftools as well, a library that the engine
+itself does not use, but only compares four numbers: the entry point, the number
+of sections, and the addresses of .text and check().
+
+Tests:
+  Header (without e_phoff), .text, .rodata, check, main - the values for gate
+  .bss - has no bytes in the file
+  Something that is no ELF file - is refused
+
+Connects to:
+  elf.py - the code under test
 """
 
 from io import BytesIO

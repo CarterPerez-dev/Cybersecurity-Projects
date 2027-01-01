@@ -1,6 +1,18 @@
 // ===========================
 // ©AngelaMos | 2026
 // index-html.test.ts
+//
+// Tests that index.html and the web manifest only link to files that exist
+//
+// The build does not notice a link to an icon or a manifest that is missing.
+//
+// Tests:
+//   Every link of index.html that begins with a slash leads to a file
+//   The manifest has the name of the app, and its icons exist
+//
+// Connects to:
+//   index.html, site.webmanifest - the files under test
+//   constants.ts - APP_NAME
 // ===========================
 
 import { existsSync, readFileSync } from 'node:fs'

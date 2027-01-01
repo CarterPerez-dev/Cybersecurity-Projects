@@ -8,20 +8,11 @@ Defines all shared data structures: Rule (pattern + metadata for a detection
 rule), Chunk (a slice of file or commit content to scan), Finding (a confirmed
 secret with location and severity), and ScanResult (aggregate output of a full
 scan run). Also defines the SecretType, Severity, and HIBPStatus enums used
-to classify findings.
+to classify findings, and the Allowlist of a rule or of the config file.
 
 Rule.SecretGroup is the first capture group that can hold the secret. A pattern
 with alternatives has one group for each, from that number on, and the group
-that took part in the match is the one used. A group with a name can hold code
-instead of a secret, such as a call, and the detector drops that.
-
-A secret has to reach Entropy if the rule has it. Where the rule has MixedEntropy
-as well, that is enough for a secret of at least 8 characters with a letter and a
-digit in it, unless it is the name of a field such as password2.
-
-A rule only looks at lines with one of its keywords. With KeywordsAreContext it
-looks at every line of a chunk that has one. A rule that is a LastResort does not
-report what another rule found on the same line.
+that took part in the match is the one used.
 
 The name of a value can be up to LinesAbove lines above it, and so can the
 command of an option. Chunk.Above has as many lines of the chunk before. They
@@ -37,15 +28,12 @@ as a database or a script with UTF-16 in the middle. It is searched as well as
 possible, but a secret from it can have a wrong letter or one too many. So if no
 breach list has it, that says nothing about the real one.
 
-ScanResult.Warnings says what keeps the result from being complete, such as
-files that could not be read and breach lookups that failed.
-
 Connects to:
   rules/registry.go - stores and retrieves Rule values
   engine/detector.go - produces Finding values from Chunk inputs
   engine/pipeline.go - returns ScanResult after aggregating findings
   reporter/*.go - reads ScanResult and Finding for output
-  hibp/client.go - reads and sets HIBPStatus on findings
+  cli/scan.go - sets HIBPStatus on findings, and the Warnings of a ScanResult
 */
 
 package types

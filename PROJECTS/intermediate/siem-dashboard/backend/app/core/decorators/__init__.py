@@ -1,6 +1,6 @@
 """
 ©AngelaMos | 2026
-decorators/__init__.py
+__init__.py
 """
 
 from app.core.decorators.endpoint import endpoint

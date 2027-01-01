@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// discovery_test.go
+/*
+©AngelaMos | 2026
+discovery_test.go
+
+Tests for reading a running range back from Docker
+
+tieredReader has ports and variables of its own for each container. fakeReader
+in rangelab_test.go answers the same for all, so it cannot tell gateways apart.
+
+Tests:
+  The first three gateways are found, each with a URL of its own on loopback
+  A gateway that is missing hides no other one
+  One that does not say where it connects to is refused by its name
+  khaos's provider listens on the Docker bridge, and its issuer stays the same
+    except for a slash at the end
+  Five of the ports for a new range are high and all different
+
+Connects to:
+  rangelab.go - has Discover(), IdPEndpoint() and FreePorts(), which are tested
+*/
 
 package rangelab
 
@@ -13,15 +31,6 @@ import (
 
 	"github.com/CarterPerez-dev/khaos/internal/dockerx"
 )
-
-// The discovery surface decides which of the range's three gateways an
-// experiment is pointed at and where khaos binds its two in-process services.
-// The Docker gate that covers it end to end takes a quarter of an hour, so a
-// wiring mistake only that gate can see costs a full range cycle to find.
-//
-// These tests need a reader that answers PER CONTAINER. The package's existing
-// fake returns one port and one environment for every container, which cannot
-// tell the gateways apart at all.
 
 const (
 	directID   = "direct-id"
@@ -97,8 +106,6 @@ func container(id, name string) dockerx.Target {
 	}
 }
 
-// fullRange is every container a complete range runs, with the two khaos-side
-// addresses carried in the environment of the container that will dial them.
 func fullRange() tieredReader {
 	return tieredReader{
 		targets: []dockerx.Target{
@@ -187,9 +194,6 @@ func TestDiscoveryDoesNotDependOnEarlierOptionalTiers(t *testing.T) {
 	}
 }
 
-// Each tier is probed at its own URL, and they must all differ. Pointing an
-// experiment at the wrong one measures a service with no causal connection to
-// its fault and reports a clean survival over an armed fault.
 func TestTheThreeTiersResolveToThreeDistinctURLs(t *testing.T) {
 	lab, err := Discover(context.Background(), fullRange())
 	if err != nil {
@@ -210,17 +214,12 @@ func TestTheThreeTiersResolveToThreeDistinctURLs(t *testing.T) {
 		}
 		seen[url] = tier
 
-		// The range is a deliberately vulnerable stack. Every entry point it
-		// publishes must be loopback-only.
 		if !strings.HasPrefix(url, "http://127.0.0.1:") {
 			t.Errorf("the %s tier is reachable off loopback at %q", tier, url)
 		}
 	}
 }
 
-// A Docker-native or proxy experiment has no use for the verifier gateway, so
-// its absence must not fail the whole discovery. Failing over it would break
-// every experiment that does not arm khaos's provider.
 func TestAMissingVerifierGatewayIsNotFatal(t *testing.T) {
 	reader := fullRange()
 	reader.targets = reader.targets[:3]
@@ -261,10 +260,6 @@ func TestAMissingVerifierGatewayIsNotFatal(t *testing.T) {
 	}
 }
 
-// khaos reads the issuer out of the container rather than remembering what it
-// chose, so a container that does not carry one is a named refusal. Guessing
-// would mint tokens under an issuer the target refuses, and that refusal reads
-// exactly like the target catching the trap.
 func TestAVerifierGatewayWithNoUsableIssuerIsRefusedByName(t *testing.T) {
 	cases := map[string]map[string]string{
 		"no issuer at all":   {},
@@ -296,7 +291,6 @@ func TestAVerifierGatewayWithNoUsableIssuerIsRefusedByName(t *testing.T) {
 	}
 }
 
-// The same guard on the proxy side.
 func TestAProxiedGatewayWithNoUsableUpstreamIsRefusedByName(t *testing.T) {
 	cases := map[string]map[string]string{
 		"no upstream at all": {},
@@ -325,13 +319,6 @@ func TestAProxiedGatewayWithNoUsableUpstreamIsRefusedByName(t *testing.T) {
 	}
 }
 
-// Where khaos binds its identity provider, and under which name it mints.
-//
-// Both halves are load-bearing and they are never the same string: khaos binds
-// the bridge gateway's numeric address because that is the one a container can
-// reach, and mints under the name the container was configured to trust. Mixing
-// them up gets every token refused on the issuer check while the run blames the
-// target.
 func TestIdPEndpointBindsTheBridgeAndKeepsTheIssuerVerbatim(t *testing.T) {
 	reader := fullRange()
 
@@ -389,8 +376,6 @@ func TestIdPEndpointBindsTheBridgeAndKeepsTheIssuerVerbatim(t *testing.T) {
 	}
 }
 
-// A trailing slash on the issuer would make `iss` differ from what the target
-// compares against by exactly one character.
 func TestTheIssuerIsNormalisedTheSameWayTheTargetNormalisesIt(t *testing.T) {
 	reader := fullRange()
 	reader.environ[verifierID] = map[string]string{EnvIssuer: testIssuer + "/"}
@@ -410,9 +395,6 @@ func TestTheIssuerIsNormalisedTheSameWayTheTargetNormalisesIt(t *testing.T) {
 	}
 }
 
-// Every host port khaos binds is a random high one, and all five must differ.
-// Two services handed the same port means the second one fails to bind, and the
-// range's own compose refuses a missing one rather than defaulting.
 func TestFreePortsAreFiveDistinctHighPorts(t *testing.T) {
 	for range 20 {
 		ports, err := FreePorts()

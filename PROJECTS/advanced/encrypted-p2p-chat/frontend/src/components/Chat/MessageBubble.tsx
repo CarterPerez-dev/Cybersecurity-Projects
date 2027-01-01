@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // MessageBubble.tsx
+//
+// One message of a chat, with its time and what became of it
+//
+// Own messages stand on the right and have a status icon, from a clock while
+// they are sent to a green double check once they were read. A failed one has a
+// button to try again. A message that came with other keys than the contact was
+// using has a warning below the text.
+//
+// Key components:
+//   MessageBubble - Takes message, isOwnMessage, showSender and onRetry
+//
+// Connects to:
+//   MessageList.tsx - draws one for each message
+//   chat.ts - Message and MessageStatus
+//   date.ts - formatTime()
+//   EncryptionBadge.tsx - the lock in every bubble
 // ===================
 
 import type { JSX } from 'solid-js'

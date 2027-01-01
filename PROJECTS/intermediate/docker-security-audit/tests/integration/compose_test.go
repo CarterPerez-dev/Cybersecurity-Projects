@@ -24,10 +24,11 @@ environment
   TestComposeAnalyzer_BadNoLimits - missing memory, CPU, and PIDs limits
   TestComposeAnalyzer_GoodProduction - clean file produces no findings
   TestComposeAnalyzer_AllFiles - table-driven coverage across all fixtures
+but bad-mounts and bad-no-limits
 
 Connects to:
   analyzer/compose.go - ComposeAnalyzer under test
-  finding.go - asserts on Severity, RuleID, and Collection filtering
+  finding.go - asserts on Severity, RuleID, and Collection methods
 */
 
 package integration_test

@@ -7,7 +7,8 @@ FTP honeypot service accepting file transfer client connections
 Emulates a ProFTPD 1.3.8b server with accept-all authentication.
 Logs every credential attempt, command, and uploaded file to the
 event bus. Passive mode data channels are opened on demand for
-directory listings and upload capture.
+directory listings and upload capture. A connection over the rate
+limit of its address is closed without an event.
 */
 
 package ftpd

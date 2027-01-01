@@ -13,8 +13,8 @@ in the same place and network. With complete = False, the side
 for addresses from 128.0.0.0 on leads nowhere
 
 Connects to:
-  tests/conftest   - databases that the stand-in for DB-IP serves
-  tests/test_geoip - databases in files
+  tests/dbip_server - databases that the stand-in for DB-IP serves
+  tests/test_geoip  - databases in files
 """
 
 import struct

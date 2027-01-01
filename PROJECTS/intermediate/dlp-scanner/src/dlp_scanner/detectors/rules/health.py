@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 health.py
+
+Detection rules for medical records, DEA numbers, and NPIs
+
+The rule for medical record numbers has no check digit to go by, so it
+needs a label such as MRN right in front of the number. DEA numbers and
+NPIs have one. The check for an NPI is Luhn with 80840 in front of the
+number, and one in ten numbers of ten digits passes it. So an NPI stays
+below the default min_confidence without a keyword like "npi" nearby.
+
+Key exports:
+  HEALTH_RULES - the three rules
+
+Connects to:
+  base.py - DetectionRule
+  registry.py - adds the rules to ALL_RULES
 """
 
 import re

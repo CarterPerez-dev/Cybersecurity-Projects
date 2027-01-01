@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_rate_limit.py
+
+Tests for the request limits, and for whose requests count together
+
+Without REDIS_URL the limiter counts in memory, and the app fixture resets
+it before each test. Most tests send one request more than a limit allows.
+
+Tests:
+  Login and sign-up count by address, whatever token is sent
+  A password change counts by account, whatever the address is
+  Other routes have the default limit, counted for each route and client
+  Requests go on, and are still limited, while Redis does not answer
+
+Connects to:
+  rate_limit.py - limiter, which gets a silent Redis for one test
+  auth/routes.py, user/routes.py - the routes with a stricter limit
+  conftest.py - client and proxied_client
 """
 
 import secrets

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// secrets.go
+/*
+©AngelaMos | 2026
+secrets.go
+
+Keeps bot tokens and webhook URLs out of errors and logs
+
+Go puts the URL into the error of every request that fails, and WithoutURL takes
+it out again. A receiver can repeat it in a reply, whole or in parts. So every
+part of a bot token, a path or a query that has eight characters or more becomes
+[hidden], as it was sent and decoded. Shorter parts and the host name stay.
+
+Key exports:
+  WithoutURL - The cause of an error, without the URL around it
+
+Connects to:
+  service.go - hides the secrets of a token in the error that it logs
+  retry.go - hides the address that a reply came from
+  sender.go (telegram), sender.go (webhook) - call WithoutURL()
+*/
 
 package notify
 

@@ -5,7 +5,6 @@ buildargs.go
 ARG and ENV values at every point of a Dockerfile
 
 What a variable is worth depends on the line that uses it:
-
   - FROM sees the ARG lines above the first stage, and the platform
   - a stage sees its own ARG and ENV lines, the later one if two set the
     same name, and everything the stage it builds on has set
@@ -17,31 +16,21 @@ with ARG, BuildKit passes the ENV on to the stages that build on it. Here
 they get the ARG. FROM --reset=env keeps the ARG values of the parent
 stage in BuildKit. Here it clears both.
 
-The values are those of a docker build without --build-arg. An ARG that
-has no default is empty then. A variable that no line of the file sets is
-different: the base image can set it, so its value is unknown. A USER with
-such a variable stays the way it is written. In an ADD the variable is left
-out. The rest of a source still tells what kind it is, and a checksum that
-may be empty is not one to rely on.
-
-${NAME:?} stops the build if the value is missing or empty, so a word with
-that in it stays the way it is written. ${NAME?} accepts an empty value,
-and --build-arg NAME="$NAME" passes one if the shell does not have the
-variable. It therefore counts like $NAME.
+The values are those of a docker build without --build-arg. An ARG that has no
+default is empty then. A variable that no line of the file sets is different:
+the base image can set it, so its value is unknown. It is left out, unless
+that leaves a USER without a name. Such a USER stays the way it is written.
+${NAME:?} stops the build if the value is missing or empty, so a word without
+that value stays the way it is written. ${NAME?} accepts an empty value, and
+--build-arg NAME="$NAME" passes one if the shell does not have the variable.
+It therefore counts like $NAME. A few dozen lines like ENV A=$A$A would fill
+the memory, so a word that needs more than maxValueLength stays the way it is
+written as well. An image name with a tag and a digest stays below that limit.
 
 TARGETARCH and the variables like it change from build to build. FROM is
 therefore resolved once for every Linux platform that Docker has official
 images for. If that leads to several stages, the variables come from the
 first of them.
-
-A line like ENV A=$A$A doubles a value, so a few dozen of them would fill
-the memory. A word that needs more than maxValueLength also stays the way
-it is written, and limitedValues stops handing out text before it is put
-together. An image name with a tag and a digest stays below that limit.
-
-Thousands of variables in thousands of stages would fill it as well, so a
-stage points to the variables it inherits and does not copy them. Each
-lookup follows these links for maxStagesBack stages at most.
 
 Connects to:
   dockerfile.go - links stages and fills in USER and ADD

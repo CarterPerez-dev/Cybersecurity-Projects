@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// types.go
+/*
+©AngelaMos | 2026
+types.go
+
+The token types as the API lists them
+
+The form shows them in this order and with these names, but not with these
+descriptions. It has its own in TOKEN_BLURB (copy.ts). While the MySQL listener
+is off, mysql is disabled. The form then shows the reason, and CreateToken sends
+it to anybody who asks for such a token.
+
+Key exports:
+  TypeDescriptor, TypeDescriptors - One entry, and the whole list
+
+Connects to:
+  handler.go - GetTypes() sends the list, CreateToken() the reason
+  registry_test.go - compares the text about the web bug with the picture
+  token.ts - typeDescriptorSchema has to change together with TypeDescriptor
+*/
 
 package token
 

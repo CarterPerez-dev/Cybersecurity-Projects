@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2025
 // auth.types.ts
+//
+// Schemas, types and messages for accounts, sessions and passwords
+//
+// newPasswordSchema repeats the rules in field_types.py of the backend, so that
+// a form can name the broken one by itself. No test compares the two.
+// accountEmailSchema is for login and the admin panel, because accounts can
+// have addresses that email() refuses.
+//
+// Key exports:
+//   UserRole, UserResponse - the roles, and an account as the server sends it
+//   newPasswordSchema, accountEmailSchema, loginRequestSchema - for forms
+//   isValidUserResponse, isValidTokenResponse and the others - for answers
+//
+// Connects to:
+//   config.ts - PASSWORD_CONSTRAINTS
+//   user.types.ts - builds its schemas on the ones for address and password
+//   useAuth.ts, api.config.ts - check the answers
+//   login/index.tsx, settings/index.tsx - check their forms
 // ===================
 
 import { z } from 'zod'
@@ -24,8 +42,6 @@ export const ASSIGNABLE_ROLE_LABELS: Record<
   admin: 'Admin',
 }
 
-// The server takes more addresses than email() does by default, and whoever has one
-// must be able to log in and to be edited
 export const accountEmailSchema = z
   .string()
   .email({ pattern: z.regexes.unicodeEmail })

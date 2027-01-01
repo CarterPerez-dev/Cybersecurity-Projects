@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// tracker_test.go
+/*
+©AngelaMos | 2026
+tracker_test.go
+
+Tests for which outages the tracker announces
+
+Tests:
+  A new outage is announced once, and not at all if it began weeks ago
+  The end of a stored outage is announced, any other change is only stored
+  An outage that cannot be stored is an error and is not announced
+
+Connects to:
+  tracker.go - the code under test
+  repo.go - stores the outages in one of the two tests
+  repo_test.go - makes the outages and lists what is stored
+  testdb.go - starts Postgres for it
+*/
 
 package outage_test
 
@@ -25,7 +40,6 @@ type recorder struct {
 
 func (r *recorder) Emit(ev events.Event) { r.events = append(r.events, ev) }
 
-// announced returns the outages announced since the last call.
 func (r *recorder) announced(t *testing.T) []string {
 	t.Helper()
 	names := []string{}

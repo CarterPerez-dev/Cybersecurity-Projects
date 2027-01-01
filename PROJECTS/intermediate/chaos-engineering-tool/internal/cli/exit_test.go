@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// exit_test.go
+/*
+©AngelaMos | 2026
+exit_test.go
+
+Tests for the exit codes, their order, and what --fail-on can hide
+
+held() is a finished run with nothing wrong in it. Each case changes that.
+
+Tests:
+  Each outcome has a code of its own, with the number from the README
+  A failed rollback comes before a defect, and a defect before thin evidence
+  --fail-on hides what it does not name, but never a failed rollback
+  The record has the code that the process returns, whatever stopped the run
+  A target that goes down is never described as a control that did its job
+  reap refuses an interval that is not above zero
+
+Connects to:
+  exit.go, experiment.go, emit.go, reclaim.go - the code under test
+  recovery_test.go, replay_test.go - have onDaemon(), khaos() and quickly()
+*/
 
 package cli
 
@@ -22,10 +40,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/run"
 )
 
-// held is a finished run with nothing wrong with it, which every case below
-// mutates one field of. Building it here rather than per case is what keeps a
-// case honest: a case that passes because it forgot to set Conclusive is
-// testing the fixture, not the mapping.
 func held() experiment.Result {
 	return experiment.Result{
 		Verdict: experiment.Verdict{
@@ -53,11 +67,6 @@ func codeOf(t *testing.T, result experiment.Result) int {
 	return exit.Code
 }
 
-// Every epistemic value is reachable and assigned at a real site in the
-// verdict engine, so every one needs its own code. A single non-zero exit
-// would collapse "a control failed open", "the experiment was invalid" and
-// "khaos could not measure" into one signal, and those are three different
-// human responses.
 func TestEveryReachableOutcomeHasItsOwnExitCode(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -170,8 +179,6 @@ func TestEveryReachableOutcomeHasItsOwnExitCode(t *testing.T) {
 	}
 }
 
-// No two outcomes may share a code, or CI cannot tell them apart, which is
-// the entire reason the taxonomy exists.
 func TestNoTwoOutcomesShareACode(t *testing.T) {
 	codes := map[int]Outcome{}
 
@@ -191,9 +198,6 @@ func TestNoTwoOutcomesShareACode(t *testing.T) {
 	}
 }
 
-// codeFor walks the mapping the other way, through the states that produce
-// each outcome, so this census reads the real function rather than a table
-// written beside it.
 func codeFor(t *testing.T, outcome Outcome) int {
 	t.Helper()
 
@@ -226,8 +230,6 @@ func codeFor(t *testing.T, outcome Outcome) int {
 	return codeOf(t, result)
 }
 
-// A defect outranks the epistemic axis, because one leaked request is a proof
-// and khaos reports a proven bypass even on thin evidence.
 func TestADefectOutranksThinEvidence(t *testing.T) {
 	result := held()
 	result.Verdict.Epistemic = experiment.Deviated
@@ -239,7 +241,6 @@ func TestADefectOutranksThinEvidence(t *testing.T) {
 	}
 }
 
-// And the state khaos left the target in outranks the defect.
 func TestRollbackOutranksTheDefect(t *testing.T) {
 	result := held()
 	result.Verdict.Defect = true
@@ -296,9 +297,6 @@ func TestGatingOnTheDefectAloneSilencesTheRest(t *testing.T) {
 	}
 }
 
-// The two codes no gate may touch, asserted against EVERY gate value rather
-// than against the default: a --fail-on that could suppress an unreverted
-// fault would leave the environment dirty for every later job on the runner.
 func TestNoGateCanSuppressARollbackFailure(t *testing.T) {
 	for _, value := range []string{
 		FailOnAny,
@@ -328,8 +326,6 @@ func TestNoGateCanSuppressARollbackFailure(t *testing.T) {
 	}
 }
 
-// `never` is the one value that reports every measurable outcome as 0, and it
-// still cannot reach the rollback code above.
 func TestNeverSilencesEveryMeasurableOutcome(t *testing.T) {
 	gate, err := ParseGate(FailOnNever)
 	if err != nil {
@@ -345,8 +341,6 @@ func TestNeverSilencesEveryMeasurableOutcome(t *testing.T) {
 	}
 }
 
-// A typo that silenced the defect code would turn every run green, so an
-// unknown name is refused rather than gating on nothing.
 func TestAnUnknownOutcomeIsRefusedByName(t *testing.T) {
 	for _, value := range []string{
 		"open",
@@ -363,8 +357,6 @@ func TestAnUnknownOutcomeIsRefusedByName(t *testing.T) {
 	}
 }
 
-// The gate's vocabulary is the verdict's own vocabulary, so an operator reads
-// an outcome in the report and can type it into the flag.
 func TestTheGateNamesMatchTheVerdictsOwnWords(t *testing.T) {
 	for _, row := range []struct {
 		outcome   Outcome
@@ -376,8 +368,6 @@ func TestTheGateNamesMatchTheVerdictsOwnWords(t *testing.T) {
 		{OutcomeUnsupported, experiment.Unsupported},
 		{OutcomeInterrupted, experiment.Interrupted},
 	} {
-		// `void` is deliberately not `aborted`: the epistemic word describes
-		// what khaos did and the gate word describes what the operator got.
 		if row.outcome == OutcomeVoid {
 			continue
 		}
@@ -392,8 +382,6 @@ func TestTheGateNamesMatchTheVerdictsOwnWords(t *testing.T) {
 	}
 }
 
-// gated is what turns a narrowed code into a nil error, so a suppressed
-// outcome genuinely exits 0 rather than printing a failure with code 0.
 func TestASuppressedOutcomeReturnsNoError(t *testing.T) {
 	gate, err := ParseGate(FailOnNever)
 	if err != nil {
@@ -410,15 +398,12 @@ func TestASuppressedOutcomeReturnsNoError(t *testing.T) {
 		t.Fatalf("a suppressed outcome still returned an error: %v", suppressed)
 	}
 
-	// And an error the gate has no opinion about passes through untouched.
 	foreign := errors.New("the daemon refused the connection")
 	if got := gated(gate, foreign); !errors.Is(got, foreign) {
 		t.Fatalf("a non-verdict error was swallowed by the gate: %v", got)
 	}
 }
 
-// Nothing may quietly drop out of the gate's vocabulary: a code with no name
-// is a code no operator can gate on.
 func TestEverySuppressibleOutcomeIsParseable(t *testing.T) {
 	for _, outcome := range suppressible() {
 		gate, err := ParseGate(string(outcome))
@@ -432,10 +417,6 @@ func TestEverySuppressibleOutcomeIsParseable(t *testing.T) {
 	}
 }
 
-// The LITERAL numbers, because they are a published contract: a CI pipeline
-// keys off the integer, not off the name of the constant. Every other test
-// here compares a state against a named code, so all of them would survive a
-// wholesale renumbering together. This one would not.
 func TestTheExitCodesAreTheirPublishedNumbers(t *testing.T) {
 	for name, want := range map[string]struct {
 		got  int
@@ -460,9 +441,6 @@ func TestTheExitCodesAreTheirPublishedNumbers(t *testing.T) {
 	}
 }
 
-// The code in the record and the code the process returns are the SAME
-// contract. Computed by two lists they could disagree, and a rollback failure is
-// the one outcome no --fail-on value may suppress.
 func TestTheRecordedCodeIsTheCodeTheProcessReturns(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
@@ -489,9 +467,6 @@ func TestTheRecordedCodeIsTheCodeTheProcessReturns(t *testing.T) {
 			want: CodeRollback,
 		},
 
-		// errors.Join is where the precedence actually bites: the state khaos
-		// left the target in outranks the verdict about it, and the RECORD has
-		// to agree with that, not just the status.
 		"a rollback failure joined with a defect": {
 			err:  errors.Join(ErrDefectFound, run.ErrRevertFailed),
 			want: CodeRollback,
@@ -529,9 +504,6 @@ func TestTheRecordedCodeIsTheCodeTheProcessReturns(t *testing.T) {
 	}
 }
 
-// The error says why a run has the verdict it has. It must not decide the code
-// in the verdict's place, or the same void run is an outcome CI can gate on or
-// a usage error depending on what voided it.
 func TestAnErrorDoesNotChangeTheCodeOfItsVerdict(t *testing.T) {
 	cause := errors.New("khaos cannot reach the dependency directly")
 
@@ -591,8 +563,6 @@ func TestAnErrorDoesNotChangeTheCodeOfItsVerdict(t *testing.T) {
 	}
 }
 
-// A service that goes down lets nobody in either, and that is not its control
-// at work. Both exit 3, so what khaos says is all that tells them apart.
 func TestACrashIsNotDescribedAsAControlDoingItsJob(t *testing.T) {
 	credit := []string{
 		"this control held", "acceptable for this control", "correct outcome",
@@ -675,8 +645,6 @@ func TestACrashIsNotDescribedAsAControlDoingItsJob(t *testing.T) {
 	}
 }
 
-// A non-positive reap interval would reach time.NewTicker, which panics, with
-// the workspace lock already taken. Refused before anything opens.
 func TestANonPositiveReapIntervalIsRefusedBeforeAnythingOpens(t *testing.T) {
 	for _, interval := range []time.Duration{
 		0,

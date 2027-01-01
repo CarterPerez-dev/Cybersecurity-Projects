@@ -1,6 +1,18 @@
 /*
 ©AngelaMos | 2026
 netifhook_test.go
+
+Tests for the network hook scanner
+
+World-writable hooks are tested in scanner_test.go.
+
+Tests:
+  A hook that only calls ethtool gives no finding
+  A download piped into sh is found in each of the seven directories
+
+Connects to:
+  netifhook.go - the code under test
+  helpers_test.go - assertFixture() plants the hooks from testdata
 */
 
 package scanner

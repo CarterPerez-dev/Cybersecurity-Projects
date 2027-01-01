@@ -14,9 +14,9 @@ anomalous requests. encode/decode expose bottleneck access
 for analysis
 
 Connects to:
-  ml/export_onnx     - exported to ae.onnx
-  ml/orchestrator    - trained in _train_autoencoder
-  ml/scaler          - input normalized before training
+  ml/export_onnx       - exported to ae.onnx
+  ml/train_autoencoder - creates and trains the model
+  ml/scaler            - input normalized before training
 """
 
 import torch
@@ -25,14 +25,14 @@ from torch import Tensor, nn
 
 class ThreatAutoencoder(nn.Module):
     """
-    Symmetric autoencoder for HTTP request anomaly detection.
+    Symmetric autoencoder for HTTP request anomaly detection
 
     Architecture (35-dim input):
         Encoder: 35 → 24 → 12 → 6 (bottleneck)
         Decoder: 6 → 12 → 24 → 35
 
     Trained on normal traffic only. High reconstruction error
-    indicates an anomalous (potentially malicious) request.
+    indicates an anomalous (potentially malicious) request
     """
     def __init__(self, input_dim: int = 35) -> None:
         super().__init__()
@@ -70,25 +70,25 @@ class ThreatAutoencoder(nn.Module):
 
     def encode(self, x: Tensor) -> Tensor:
         """
-        Compress input through the encoder to the 6-dim bottleneck.
+        Compress input through the encoder to the 6-dim bottleneck
         """
         return self.encoder(x)  # type: ignore[no-any-return]
 
     def decode(self, z: Tensor) -> Tensor:
         """
-        Reconstruct input from the bottleneck representation.
+        Reconstruct input from the bottleneck representation
         """
         return self.decoder(z)  # type: ignore[no-any-return]
 
     def forward(self, x: Tensor) -> Tensor:
         """
-        Full forward pass: encode then decode.
+        Full forward pass: encode then decode
         """
         return self.decode(self.encode(x))
 
     def compute_reconstruction_error(self, x: Tensor) -> Tensor:
         """
-        Per-sample mean squared error between input and reconstruction.
+        Per-sample mean squared error between input and reconstruction
         """
         reconstructed = self.forward(x)
         return torch.mean((x - reconstructed)**2, dim = 1)

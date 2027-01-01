@@ -1,13 +1,29 @@
-/**
- * ©AngelaMos | 2026
- * marks.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// marks.tsx
+//
+// Frame of the panels, and the decoration around them
+//
+// A frame with tone="hot" lights up, as that of the anomaly panel does for an
+// alert. The ticker shows its items twice, because the animation in
+// marks.module.scss moves them by half the width and then starts over. Screen
+// readers skip everything but the frame.
+//
+// Key components:
+//   CropFrame - Takes a label, an aside for the other end of the head, and tone
+//   Ticker - Takes the items of the line at the bottom of the shell
+//   RegMark, Reticle - A small cross, and a target with a crosshair
+//
+// Connects to:
+//   alert-feed.tsx, search-panel.tsx and others - are built on CropFrame
+//   anomaly.tsx - sets tone, and has the reticle while there is no alert
+//   shell.tsx, index.tsx (landing) - have crosses, and the shell the ticker
+// ===================
 
 import type { ReactNode } from 'react'
 import { cx } from './cx'
 import styles from './marks.module.scss'
 
-// The small registration cross a scan sheet pins its corners with.
 export function RegMark({
   className,
 }: {
@@ -25,8 +41,6 @@ export function RegMark({
   )
 }
 
-// The targeting reticle from the surveillance sheet: a ranged circle with a
-// crosshair through it, used to mark the thing under inspection.
 export function Reticle({
   className,
 }: {
@@ -45,9 +59,6 @@ export function Reticle({
   )
 }
 
-// A panel a specimen is pinned inside: hairline rule, crop-mark corners, and a
-// stencilled label riding the top edge. `tone='hot'` lights the frame when what
-// it holds is an anomaly.
 export function CropFrame({
   label,
   aside,
@@ -83,8 +94,6 @@ export function CropFrame({
   )
 }
 
-// The crawling status line that runs along an edge of the console, the way a
-// poster runs its catalogue of credits along its bottom rule.
 export function Ticker({
   items,
   className,
@@ -92,8 +101,6 @@ export function Ticker({
   items: string[]
   className?: string
 }): React.ReactElement {
-  // Two labelled passes of the same items so the lane can scroll seamlessly
-  // without leaning on an array index for the key.
   return (
     <div className={cx(styles.ticker, className)} aria-hidden="true">
       <div className={styles.tickerLane}>

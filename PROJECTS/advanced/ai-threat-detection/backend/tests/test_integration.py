@@ -12,8 +12,8 @@ lines (normal, SQLi, XSS, path traversal) to the file, wait
 until the pipeline has dispatched every one of them, and read
 the stored ThreatEvent rows. Validates that MEDIUM+ threats
 are persisted, LOW severity requests are not stored, and
-stored events have correct severity, score, matched_rules,
-feature_vector length, and source_ip
+stored events have a severity, score, and matched_rules, and
+the correct feature_vector length and source_ip
 
 Connects to:
   core/ingestion/tailer    - LogTailer
@@ -85,7 +85,7 @@ def _write_lines(log_path: str, *lines: str) -> None:
 async def integration_env(monkeypatch: pytest.MonkeyPatch):
     """
     Full-stack integration environment with in-memory DB,
-    fake Redis, pipeline, and temp log directory.
+    fake Redis, pipeline, and temp log directory
     """
     monkeypatch.setattr(tailer_module, "POLL_INTERVAL_SECONDS", POLL_SECONDS)
 
@@ -151,7 +151,7 @@ async def _stored_after(env: dict, *lines: str) -> list[ThreatEvent]:
 async def test_tailer_to_db_end_to_end(integration_env) -> None:
     """
     Write log lines to a file - tailer picks them up - pipeline processes -
-    dispatcher stores MEDIUM+ threats in the database.
+    dispatcher stores MEDIUM+ threats in the database
     """
     events = await _stored_after(
         integration_env,
@@ -174,7 +174,7 @@ async def test_tailer_to_db_end_to_end(integration_env) -> None:
 async def test_only_medium_plus_stored(integration_env) -> None:
     """
     Normal (LOW severity) requests are NOT stored in the database.
-    Only MEDIUM and HIGH severity threats are persisted.
+    Only MEDIUM and HIGH severity threats are persisted
     """
     lines = [
         f"192.168.1.{i + 1} - - [11/Feb/2026:10:00:0{i} +0000] "
@@ -188,7 +188,7 @@ async def test_only_medium_plus_stored(integration_env) -> None:
 @pytest.mark.asyncio
 async def test_stored_threats_have_correct_fields(integration_env) -> None:
     """
-    Stored threat events have populated severity, score, and matched rules.
+    Stored threat events have populated severity, score, and matched rules
     """
     [event] = await _stored_after(integration_env, SQLI_LINE)
 

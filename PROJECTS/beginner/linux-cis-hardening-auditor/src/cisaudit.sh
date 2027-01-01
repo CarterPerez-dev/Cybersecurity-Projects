@@ -4,15 +4,17 @@
 #
 # Main entry point for the CIS benchmark compliance auditor
 #
-# Parses CLI arguments (level filtering, output format, categories,
-# baseline compare/save, test-root override, threshold), sources all
-# library modules and check files, then dispatches through run_checks
+# Sources all library modules and check files, parses CLI arguments
+# (level filtering, output format, categories, baseline compare/save,
+# test-root override, threshold), then dispatches through run_checks
 # to execute registered controls, compute_scores for scoring, and
 # generate_report for terminal/JSON/HTML output. A baseline is read
 # before the audit and compared before the new one is saved, so -b and
 # -s may name the same file. Supports --list-controls for a dry-run
 # control inventory. Exits 1 when the overall score falls below
-# --threshold and 2 when an option or its value is not valid.
+# --threshold and 2 when an option or its value is not valid. The Bash
+# version check has to stay above the first declare -g, where versions
+# before 4.2 stop, and may only use what Bash 3 can parse.
 #
 # Connects to:
 #   lib/constants.sh         - version, exit codes, ANSI colors, section names
@@ -28,8 +30,6 @@
 
 set -euo pipefail
 
-# Older versions stop at the first declare -g, so this check has to stay
-# above all of them and use nothing that Bash 3 cannot parse.
 MIN_BASH_VERSION="4.2"
 if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < ${MIN_BASH_VERSION%.*} * 100 + ${MIN_BASH_VERSION#*.} )); then
     echo "cisaudit needs Bash ${MIN_BASH_VERSION} or newer (found ${BASH_VERSION})" >&2

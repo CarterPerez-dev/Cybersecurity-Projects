@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// authority_cleanup_test.go
+/*
+©AngelaMos | 2026
+authority_cleanup_test.go
+
+Test for a certificate authority that gets only one of its two ports
+
+The port for TLS is taken on purpose. startAuthority opens the listener for
+revocation first and fails at the second one, so it has to close the first.
+
+Tests:
+  TestAuthorityPartialStartupReleasesItsFirstListener - nothing stays open
+
+Connects to:
+  experiment.go - has startAuthority()
+  server.go - Addr() has an address only while the listener is open
+*/
 
 package cli
 

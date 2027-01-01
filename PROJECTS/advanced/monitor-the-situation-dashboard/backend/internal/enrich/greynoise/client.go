@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for what GreyNoise knows about an IP address
+
+Lookup asks the community API. The backend uses the classification, such as
+malicious, and the name of the scanner, which is empty if GreyNoise does not
+know it. A request that fails is repeated for two seconds at most.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests with an API key
+  Verdict - The answer about an address
+  ErrUnknownIP - Error for an address that GreyNoise does not know
+
+Connects to:
+  cached.go - keeps the answers for a week
+  main.go - takes the classification and the name for the scan sources
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package greynoise
 
@@ -26,11 +44,8 @@ const (
 	defaultGNBreakerWin = 5 * time.Minute
 	defaultGNRequestTO  = 10 * time.Second
 
-	// A collector looks up one address after the other, and what it still has
-	// to announce waits for that. The answers are only an extra.
 	defaultGNMaxRetry = 2 * time.Second
 
-	// GreyNoise puts this in place of a name that it does not know.
 	nameUnknown = "unknown"
 )
 

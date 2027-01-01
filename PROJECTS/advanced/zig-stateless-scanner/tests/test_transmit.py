@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_transmit.py
+
+Tests for the frames that a scan sends: how many, what they look like, how fast
+
+The number of frames that the scanner reports is compared with a counter of the
+kernel or with what has arrived at the other end of the link. The Linux template is
+compared with a SYN of the running kernel, so a new kernel can make that test fail.
+
+Tests:
+  Counting - a device slower than the rate, and a link that goes down
+  Fingerprint - TTL, IP ID, timestamp and options of the OS templates
+  Pacing - the average rate with and without jitter, and --count with decoys
+
+Connects to:
+  netlab.py - LabCase, Capture, counter(), and a TAP device as the slow one
+  tx.zig, ratelimit.zig - send and pace
+  template.zig, afpacket.zig - build the frame and hand it to the kernel
 """
 
 import re

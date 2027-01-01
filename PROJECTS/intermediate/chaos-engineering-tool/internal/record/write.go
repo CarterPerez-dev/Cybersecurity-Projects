@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// write.go
+/*
+©AngelaMos | 2026
+write.go
+
+Writes run.json, events.jsonl and the report files of a run
+
+A file is written under another name in its own folder, synced to the disk and
+then renamed, so that nobody reads half of it. It has to be that folder, because
+a rename does not work across filesystems. The events are saved first, because
+the record has their hash. No test covers the folder, the sync or this order.
+khaos has only the rights of the user who picks the path, so it refuses none.
+
+Key exports:
+  Write, WriteRecord - Both files of a run, or only run.json again
+  Event, EventsOf - A line of events.jsonl, and all lines of a run
+  Encode - The JSON of a record, for the file and for stdout
+  WriteFile, PrivateMode, MetricsMode - Any other file, and who may read it
+
+Connects to:
+  record.go - has the record, the file names and the windows
+  read.go, history.go - check the hash, and find a run that was cut off here
+  emit.go - writes all files at the end of a run
+*/
 
 package record
 
@@ -19,13 +40,8 @@ import (
 const (
 	dirMode = 0o755
 
-	// PrivateMode is for the record and for what is built from its reasons. A
-	// probe outcome's Detail carries whatever the target answered, and a reason
-	// can quote an error it caused.
 	PrivateMode = 0o600
 
-	// MetricsMode is for a file of counts and names, which node_exporter opens
-	// as a user of its own.
 	MetricsMode = 0o644
 
 	tempPattern = ".khaos-*"
@@ -35,9 +51,6 @@ const (
 	errEncode    = "encode the run record: %w"
 )
 
-// Event is one line of events.jsonl. The window is on the line rather than
-// implied by position, so a consumer can filter without tracking state, and
-// `grep '"window":"fault"' events.jsonl` is a useful thing to be able to do.
 type Event struct {
 	At          string `json:"at"`
 	Window      string `json:"window"`
@@ -49,13 +62,6 @@ type Event struct {
 	Detail      string `json:"detail,omitempty"`
 }
 
-// Write puts the record and its events in dir, and fills the record's events
-// reference with the hash of what it actually wrote.
-//
-// The events go down FIRST: the record names their hash, so writing the
-// record before the bytes it hashes would leave a record pointing at a file
-// that does not exist yet, which is the window a reader is most likely to
-// land in when a run is killed.
 func Write(dir string, rec Record, events []Event) (Record, error) {
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return rec, fmt.Errorf(errWriteDir, err)
@@ -102,10 +108,6 @@ func WriteRecord(dir string, rec Record) error {
 	return nil
 }
 
-// Encode is the one JSON form, used for the files and for stdout alike, so
-// the two cannot differ. Indented because a record a human will not open is
-// a record nobody checks, and HTML escaping off because a URL in a reason
-// should read as a URL.
 func Encode(rec Record) ([]byte, error) {
 	buffer := &writeBuffer{}
 
@@ -144,10 +146,6 @@ func encodeEvents(events []Event) ([]byte, error) {
 	return buffer.bytes, nil
 }
 
-// writeAtomic writes a temporary file in the SAME directory and renames it
-// into place. Same directory because rename is only atomic within one
-// filesystem, and atomic because a reader that opens a half-written record
-// gets no error, just a truncated one.
 func writeAtomic(path string, body []byte, mode os.FileMode) error {
 	path = filepath.Clean(path)
 	dir := filepath.Dir(path)
@@ -159,8 +157,6 @@ func writeAtomic(path string, body []byte, mode os.FileMode) error {
 
 	name := temp.Name()
 
-	// Removed on every failure path below, so a run that could not finish
-	// writing does not leave litter next to the record it failed to produce.
 	defer func() { _ = os.Remove(name) }()
 
 	if err := temp.Chmod(mode); err != nil {
@@ -173,8 +169,6 @@ func writeAtomic(path string, body []byte, mode os.FileMode) error {
 		return err
 	}
 
-	// Durability before visibility: a rename that beats the data to disk
-	// leaves a correctly named, empty file after a crash.
 	if err := temp.Sync(); err != nil {
 		_ = temp.Close()
 		return err
@@ -185,13 +179,9 @@ func writeAtomic(path string, body []byte, mode os.FileMode) error {
 	}
 
 	//nolint:gosec // the operator's own --record destination, cleaned above;
-	// khaos holds no privilege they do not, so there is no boundary here to
-	// traverse
 	return os.Rename(name, path)
 }
 
-// Events flattens every window's streams into one time-ordered sequence,
-// which is the order they were observed in and the order a reader expects.
 func EventsOf(observation experiment.Observation) []Event {
 	out := []Event{}
 
@@ -228,8 +218,6 @@ func eventsOfWindow(window string, from probe.Window) []Event {
 		}
 	}
 
-	// Within a window the streams are recorded one after another, so a naive
-	// concatenation interleaves nothing and reads as four separate runs.
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].At < out[j].At
 	})
@@ -237,10 +225,6 @@ func eventsOfWindow(window string, from probe.Window) []Event {
 	return out
 }
 
-// WriteFile puts one projection where it was asked for, with the same
-// atomic rename the record gets: node_exporter reading a half-written
-// metrics file ships corrupted data rather than an error, and a CI reporter
-// parsing a half-written XML file reports a broken suite.
 func WriteFile(path string, body []byte, mode os.FileMode) error {
 	dir := filepath.Dir(filepath.Clean(path))
 

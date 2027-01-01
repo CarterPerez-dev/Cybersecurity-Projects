@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the handlers, with fakes for storage, events and generators
+
+Tests:
+  A refused request is a 400, a failing database a 500 and a line in the log
+  Answers have their times in UTC, and no trigger URL for a mysql token
+  A hit is recorded for every method and path, also after the client hung up
+  An unknown ID, a failing generator and a hanging database all give the GIF
+  Only JSON objects count as a fingerprint, and only up to a few kilobytes
+  The manage page gets its events in pages, and a failed query is a 500
+  The link in an alert opens the page but cannot delete the token
+
+Connects to:
+  handler.go, dto.go - the code under test
+  service_test.go - has fakeRepo
+*/
 
 package token_test
 

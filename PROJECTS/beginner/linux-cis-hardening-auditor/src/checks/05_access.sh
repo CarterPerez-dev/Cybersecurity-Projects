@@ -27,8 +27,7 @@
 # it adds a weak entry.
 #
 # Connects to:
-#   lib/constants.sh    - SSHD_CONFIG, SSHD_INCLUDE_DEPTH,
-#                         SSHD_GLOBAL_KEYWORDS
+#   lib/constants.sh    - SSHD_CONFIG, SSHD_INCLUDE_DEPTH, SSHD_GLOBAL_KEYWORDS
 #   lib/registry.sh     - record_result for each control
 #   lib/utils.sh        - service_is_enabled, service_is_active,
 #                         file_exists, unreadable_path, run_cmd,

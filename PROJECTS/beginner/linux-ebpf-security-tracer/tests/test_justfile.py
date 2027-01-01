@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_justfile.py
+
+Tests the test-all recipe of the justfile, with stand-ins for sudo and uv
+
+The recipe runs in a temporary project whose environment has no pytest, which is
+how install.sh leaves it. The uv of the test makes pytest available there when
+it is asked to sync. Without just, the tests are skipped.
+
+Tests:
+  test-all installs the development tools that are missing
+  test-all writes no .pytest_cache, which would belong to root
+
+Connects to:
+  justfile - copied into the temporary project
 """
 from __future__ import annotations
 

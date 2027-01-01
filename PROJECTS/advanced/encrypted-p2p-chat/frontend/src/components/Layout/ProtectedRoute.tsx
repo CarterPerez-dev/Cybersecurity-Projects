@@ -1,6 +1,24 @@
-/**
- * Protected route wrapper that redirects unauthenticated users
- */
+// ===================
+// © AngelaMos | 2025
+// ProtectedRoute.tsx
+//
+// Protected route wrapper that redirects unauthenticated users
+//
+// ProtectedRoute sends them to the login page and adds the path they wanted as
+// ?redirect=. GuestRoute is the counterpart for the login and registration pages.
+// As soon as somebody is signed in, it goes on to that path, or to /chat. Both
+// show a spinner while they redirect.
+//
+// Key components:
+//   ProtectedRoute - Takes children, and redirectTo if it is not /login
+//   GuestRoute - Takes children
+//
+// Connects to:
+//   Chat.tsx - is behind ProtectedRoute
+//   Login.tsx, Register.tsx - are behind GuestRoute
+//   auth.store.ts - $isAuthenticated
+//   Spinner.tsx - shown while redirecting
+// ===================
 
 import { useLocation, useNavigate } from '@solidjs/router'
 import type { JSX, ParentProps } from 'solid-js'

@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Landing page, with the form for a new token and then the result
+//
+// The form has sections for the type, the memo and the alert channel. Another
+// one follows for slowredirect and envfile, which have settings of their own,
+// and one for Turnstile if there is a site key. Once a token is created, the
+// result takes the place of the form.
+//
+// Key components:
+//   Component - The page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for /
+//   form-state.ts - checks the form and sorts the errors by field
+//   type-picker.tsx, result.tsx, copy.ts - the cards, the result and the texts
+//   useTokenTypes.ts, useCreateToken.ts - load the types and create the token
+//   index.tsx (turnstile) - the human check
 // ===================
 
 import { useMemo, useState } from 'react'

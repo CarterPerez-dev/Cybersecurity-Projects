@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2026
 // ticker.test.ts
+//
+// Tests for the items of the ticker
+//
+// Tests:
+//   Only the last 50 items are kept
+//   An item that is pushed twice is there once
+//   The last version of an item takes the place of the first
+//
+// Connects to:
+//   ticker.ts - useTicker is under test
+// ===================
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useTicker } from './ticker'
@@ -19,7 +31,6 @@ describe('useTicker', () => {
       })
     }
     expect(useTicker.getState().items).toHaveLength(50)
-    // oldest survivors are e50..e99
     expect(useTicker.getState().items[0].id).toBe('e50')
     expect(useTicker.getState().items.at(-1)?.id).toBe('e99')
   })

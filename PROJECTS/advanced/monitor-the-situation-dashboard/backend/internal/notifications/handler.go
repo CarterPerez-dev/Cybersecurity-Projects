@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+HTTP API for the notification channels of a user, and the webhook of Telegram
+
+If the Service is nil, because the encryption key is missing or invalid, every
+route answers a signed-in user with 503 and NOTIFICATIONS_DISABLED. Telegram
+calls its webhook without a login and proves itself with a secret token. A test
+message that does not get through is answered with 502 and the reason.
+
+Connects to:
+  service.go - does the work behind every route
+  sender.go - StatusError and ErrUnreachable are the reasons of a failed test
+  main.go - passes nil if there is no usable key
+  useNotifications.ts - calls the routes from the frontend
+*/
 
 package notifications
 
@@ -26,8 +41,6 @@ type Handler struct {
 	validator *validator.Validate
 }
 
-// NewHandler takes nil when there is no key to encrypt channels with. All
-// routes then answer that notifications are disabled.
 func NewHandler(service *Service) *Handler {
 	return &Handler{
 		service:   service,

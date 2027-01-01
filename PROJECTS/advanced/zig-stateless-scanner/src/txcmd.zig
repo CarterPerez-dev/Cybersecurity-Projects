@@ -1,5 +1,20 @@
 // ©AngelaMos | 2026
 // txcmd.zig
+//
+// The tx command, which sends probes and does not listen for answers
+//
+// run() checks the options, finds the next hop, builds the TCP probe and sends it to
+// every IPv4 target of a range, or to --count of them. If some of the frames never
+// left, it says why and returns exit status 1. The defaults for rate, ports and
+// source port are written a second time in the help text in cli.zig, and no test
+// compares them.
+//
+// Connects to:
+//   main.zig - calls run()
+//   options.zig, stealth.zig - check the command line
+//   nexthop.zig, packet_io.zig - find the way out and open it
+//   template.zig, tx.zig - build the probe and send it
+//   nftables.zig - RstGuard, for --suppress-rst
 
 const std = @import("std");
 const targets = @import("targets");

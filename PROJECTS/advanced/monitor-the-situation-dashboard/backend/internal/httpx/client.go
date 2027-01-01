@@ -1,5 +1,27 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+HTTP client for the APIs, feeds and files of the providers
+
+It limits how often it asks. A request that gets a 5xx or no answer is repeated,
+by default for up to a minute. After a 429 the client waits as long as the
+provider says. If that takes too long, requests fail at once until then, but for
+an hour at most. They also fail at once for a while after several requests in a
+row got no answer.
+
+Key exports:
+  Client, New, Config - Sends GET requests to one provider
+  OneAttempt - Value of MaxRetryElapsed with which no request is repeated
+  StatusError - Error for a 4xx other than 429, which is not repeated
+  RateLimitError - Error after a 429, with the time of the next attempt
+  ErrTooLarge - Error of GetBytes() for an answer above the limit
+
+Connects to:
+  limiter.go - has the rate limit and the circuit breaker
+  collectors - all that poll a provider use this client
+  abuseipdb, greynoise, isc - look up addresses with it
+*/
 
 package httpx
 
@@ -31,21 +53,15 @@ const (
 	defaultAPIKeyHeader        = "X-API-Key"
 	clientErrorBodyLimit       = 4096
 
-	// Wikimedia and DShield ask for a way to reach whoever runs a client, and may
-	// block one that names none.
 	defaultUserAgent = "monitor-the-situation/1.0 " +
 		"(+https://github.com/CarterPerez-dev/Cybersecurity-Projects)"
 
-	// A client that is refused asks again after an hour at the latest, in case
-	// the upstream names a time that makes no sense.
 	maxPause     = time.Hour
 	defaultPause = 5 * time.Minute
 )
 
-// OneAttempt as MaxRetryElapsed leaves no time to repeat a failed request.
 const OneAttempt = time.Nanosecond
 
-// ErrTooLarge is the error for an answer above the limit of GetBytes.
 var ErrTooLarge = errors.New("answer is too large")
 
 type Config struct {
@@ -126,8 +142,6 @@ func (c *Client) GetJSON(
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// GetBytes fails on an answer of more than limit bytes, so that a broken
-// upstream cannot fill the memory.
 func (c *Client) GetBytes(
 	ctx context.Context,
 	path string,
@@ -180,8 +194,6 @@ func (c *Client) Get(
 		)
 		switch {
 		case errors.Is(opErr, gobreaker.ErrOpenState):
-			// While the breaker is open, no attempt reaches the upstream.
-			// Retries would only hold up what the caller does next.
 			return backoff.Permanent(opErr)
 		case opErr != nil:
 			return opErr

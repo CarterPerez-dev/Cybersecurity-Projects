@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * stat-cluster.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// stat-cluster.tsx
+//
+// Four numbers for the head of the scope page
+//
+// The first three come from the server: the fingerprints in the database, the
+// alerts and the feeds. The fourth counts the fingerprints on the live stream.
+// It starts at zero whenever the page is opened, also after a look at the intel
+// page.
+//
+// Key components:
+//   StatCluster - Takes fingerprintCount, the fourth number
+//
+// Connects to:
+//   index.tsx (scope) - passes in the count of useLiveStream
+//   index.ts (hooks) - useStats() loads the other three
+//   events.ts - formatCount() shows a dash until they are there
+// ===================
 
 import { useStats } from '@/api/hooks'
 import { formatCount } from '@/api/types'

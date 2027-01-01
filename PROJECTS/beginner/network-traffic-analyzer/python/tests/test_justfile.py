@@ -45,6 +45,9 @@ def handed_to_uv(tmp_path, monkeypatch):
     just = shutil.which("just")
 
     def run(*arguments):
+        """
+        Run just, and read the arguments from what the stand-in for uv printed
+        """
         result = subprocess.run(
             [just,
              *arguments],

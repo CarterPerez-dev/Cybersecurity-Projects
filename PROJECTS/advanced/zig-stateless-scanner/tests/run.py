@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 run.py
+
+Starts the end-to-end tests with the two scanners that it is given
+
+zig build e2e runs it as root of a new user namespace, because the labs need that.
+The first argument is the scanner, the second one the scanner with AF_XDP, and all
+others go to unittest. If a program is missing that the tests use, it says which
+one and stops.
+
+Connects to:
+  build.zig - the e2e step, which builds both scanners
+  netlab.py - SCANNER for the two paths, PROGRAMS for what has to be installed
 """
 
 import os

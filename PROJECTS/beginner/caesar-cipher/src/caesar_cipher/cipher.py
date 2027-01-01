@@ -12,8 +12,8 @@ leaving ranking to the analyzer layer.
 
 Connects to:
   constants.py - imports UPPERCASE_LETTERS, ALPHABET_SIZE, MIN_KEY, MAX_KEY
-  main.py - all three CLI commands instantiate CaesarCipher
-  analyzer.py - crack() output is passed to FrequencyAnalyzer for ranking
+  main.py - encrypt and decrypt commands instantiate CaesarCipher, crack calls crack()
+  analyzer.py - main.py passes crack() output to FrequencyAnalyzer for ranking
 """
 
 from caesar_cipher.constants import (

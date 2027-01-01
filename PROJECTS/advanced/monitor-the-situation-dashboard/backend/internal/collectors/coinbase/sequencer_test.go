@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// sequencer_test.go
+/*
+©AngelaMos | 2026
+sequencer_test.go
+
+Tests for the detection of gaps in the sequence numbers
+
+Tests:
+  The first number is no gap, neither at the start nor after a reset
+  Numbers that follow each other are no gap
+  A number that skips others, repeats the last one or goes back is a gap
+
+Connects to:
+  sequencer.go - the code under test
+*/
 
 package coinbase_test
 

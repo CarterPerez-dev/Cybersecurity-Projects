@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// types.go
+/*
+©AngelaMos | 2026
+types.go
+
+Types for the entries of the DShield lists
+
+topPort and dailySummary only serve to check an entry, which is passed on as it
+came. The port is a pointer, because 0 is a port too and has to be told apart
+from one that is missing.
+
+Key exports:
+  RawSource - An address that scans, with the field names of the dashboard
+  EnrichedSource - The same with country, classification and actor, if known
+
+Connects to:
+  client.go - checks the first entry of a list, and makes the RawSources
+  collector.go - makes an EnrichedSource of each RawSource
+  threat.types.ts - checks the sources in the browser
+*/
 
 package dshield
 

@@ -1,6 +1,8 @@
 // ===================
 // ©AngelaMos | 2026
 // index.ts
+//
+// Exports all hooks of this folder under one path, @/api/hooks
 // ===================
 
 export * from './useAdmin'

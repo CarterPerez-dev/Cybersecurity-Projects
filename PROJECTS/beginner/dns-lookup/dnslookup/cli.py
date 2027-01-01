@@ -15,8 +15,8 @@ Results go to stdout and everything else goes to stderr, so the output of
 lookup failed, the name does not exist, or a file cannot be used, and with 2
 when its options are invalid. Typer would count a file without read permission
 as an invalid option, even the one that batch only writes to. That check is
-turned off for both files, and read_domains() and check_output() report every
-problem with them.
+turned off for both files, and read_domains(), check_output(), and
+save_results() report every problem with them.
 
 Key exports:
   app - The Typer application instance, used as the entry point in __main__.py

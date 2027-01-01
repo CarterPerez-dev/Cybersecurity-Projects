@@ -1,5 +1,26 @@
-// AngelaMos | 2026
-// service.go
+/*
+AngelaMos | 2026
+service.go
+
+Registers accounts, logs them in and out, and keeps track of their sessions
+
+Login, Register and Refresh return an access token and a refresh token that
+works once. Refresh marks it as used before it stores the next, as two requests
+can race. A used one that turns up later was copied, so it ends the session. A
+new password ends all sessions. CreateAdmin is the way to the first admin.
+
+Key exports:
+  Service, NewServiceWithConfig - Does the work behind the routes
+  UserProvider - What it needs from the package that has the accounts
+  RuleSeeder - Offers the default alert rules at registration and every login
+
+Connects to:
+  handler.go - calls it for the routes
+  repository.go, jwt.go - store the refresh tokens and create both kinds
+  verifier.go - asks it whether an access token was logged out
+  service.go (user) - implements UserProvider
+  main.go, create_admin.go - create it, for the server and the command line
+*/
 
 package auth
 
@@ -49,10 +70,6 @@ type UserProvider interface {
 	SetRole(ctx context.Context, userID, role string) error
 }
 
-// RuleSeeder is called after a fresh user registers, to populate
-// default alert rules. Wired by main.go using alerts.Repo.SeedDefaults.
-// Optional — auth works without it; user just won't get alerts until
-// they create rules manually.
 type RuleSeeder func(ctx context.Context, userID string) error
 
 type Service struct {
@@ -64,10 +81,6 @@ type Service struct {
 	ruleSeeder   RuleSeeder
 }
 
-// SetRuleSeeder registers a callback fired after Register succeeds.
-// Called from main.go after both auth.Service and alerts.Repo are
-// constructed; resolves the cyclic dependency (auth doesn't import
-// alerts, alerts doesn't import auth).
 func (s *Service) SetRuleSeeder(fn RuleSeeder) {
 	s.ruleSeeder = fn
 }
@@ -103,8 +116,6 @@ func NewServiceWithConfig(cfg ServiceConfig) *Service {
 	}
 }
 
-// CreateAdmin replaces the password of an account that already exists,
-// because anyone can have registered the address before the operator did.
 func (s *Service) CreateAdmin(
 	ctx context.Context,
 	email string,
@@ -168,8 +179,6 @@ func (s *Service) Login(
 	}
 
 	if s.ruleSeeder != nil {
-		// Cheap, and it offers each default rule only once. This is how
-		// existing accounts get a new default without a migration.
 		_ = s.ruleSeeder(ctx, user.ID)
 	}
 
@@ -195,8 +204,6 @@ func (s *Service) Register(
 	}
 
 	if s.ruleSeeder != nil {
-		// Best-effort. Don't block registration if seeding fails — the
-		// user can configure rules manually.
 		_ = s.ruleSeeder(ctx, user.ID)
 	}
 
@@ -258,8 +265,6 @@ func (s *Service) Logout(
 	storedToken, err := s.repo.FindByHash(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, core.ErrNotFound) {
-			// Refresh token already gone — still blacklist the access JTI
-			// so the current session can't make authenticated calls.
 			if accessJTI != "" {
 				if revErr := s.RevokeAccessToken(
 					ctx,
@@ -488,10 +493,6 @@ func (s *Service) createAuthResponse(
 
 	newTokenID := uuid.New().String()
 
-	// Claim the old token BEFORE inserting the new one. Two concurrent
-	// refresh attempts with the same token race on this UPDATE; only one
-	// flips is_used=false→true. The loser sees ErrNotFound and gets no new
-	// token, which keeps the rotation chain single-use.
 	if oldTokenID != nil {
 		if err := s.repo.MarkAsUsed(ctx, *oldTokenID, newTokenID); err != nil {
 			if errors.Is(err, core.ErrNotFound) {

@@ -1,6 +1,16 @@
 """
 ©AngelaMos | 2026
 test_models.py
+
+Test that the database deletes what belongs to a deleted row
+
+Every relationship with a delete cascade has to set passive_deletes and
+use a foreign key with ON DELETE CASCADE. Base only knows the models that
+were imported, which conftest.py does by importing the app.
+
+Connects to:
+  Base.py - its registry has the relationships of all models
+  conftest.py - imports the app before the tests are collected
 """
 
 from typing import Any

@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // useNotifications.ts
+//
+// Hooks for the Slack and Discord channels and the Telegram bot of a user
+//
+// useNotificationChannels loads the channels together with the state of the bot.
+// They are loaded again after every change and every test, because a test can
+// change whether a channel counts as invalid.
+//
+// Key exports:
+//   useNotificationChannels, useTelegramStatus - All of it, or only the bot
+//   useCreateChannel, useDeleteChannel, useTestChannel - Slack and Discord
+//   useRegisterTelegram, useUnlinkTelegram, useTestTelegram - Telegram
+//   notificationQueries - Keys under which the answers are cached
+//
+// Connects to:
+//   notification.types.ts - checks what is loaded, has texts for the messages
+//   index.tsx - the settings page, which uses all hooks but useTelegramStatus
 // ===================
 
 import {

@@ -4,20 +4,21 @@ test_capture.py
 
 Tests for the capture engine and its signal handling
 
-Every test runs the real engine and Scapy's real sniffing loop on prepared
-frames. They cover how a capture starts, how it ends (count, timeout, signal,
-stop(), or a failing callback), and that the results survive each of those
-endings.
+Every capture runs on the real engine and Scapy's real sniffing loop, with
+prepared frames. The tests cover how a capture starts, how it ends (count,
+timeout, signal, stop(), or a failing callback), and that the results survive
+each of those endings but the last, where the caller gets the error instead.
 
 Tests:
   TestCaptureStarts - the engine opens the socket its configuration asks for
-  TestCaptureCannotStart - every reason has its own exception
+  TestCaptureCannotStart - the exception for each reason why a capture cannot start
   TestCaptureEnds - timeouts, signals, and callback errors end the capture
   TestNothingIsLost - every captured frame reaches the statistics or is counted
   TestSignalHandlers - the handler does not block, and the previous ones come back
 
 Connects to:
   capture.py - imports CaptureEngine, GracefulCapture, capture_packets, check_capture_permissions under test
+  conftest.py - provides the replay fixture
   exceptions.py - imports the exceptions a capture can raise
   models.py - imports CaptureConfig
   replay.py - imports FrameSocket, InterfaceIsDown, HTTPS_FRAME, and LINK
@@ -74,14 +75,23 @@ def backlog(replay):
     Build an engine that calls a function once its queue is full and the rest dropped
     """
     def build(when_full, delay):
+        """
+        Prepare the frames and an engine whose callback holds up the queue
+        """
         holding = threading.Event()
 
         def frames():
+            """
+            Yield one frame, and the others once the callback is busy with it
+            """
             yield HTTPS_FRAME
             holding.wait(SAFETY_TIMEOUT)
             yield from [HTTPS_FRAME] * (BACKLOG + OVERFLOW)
 
         def hold_up_the_queue(_packet):
+            """
+            Keep the first packet until the queue has overflowed, then call when_full
+            """
             if not holding.is_set():
                 holding.set()
                 wait_until(lambda: engine.dropped_packets == OVERFLOW)
@@ -250,6 +260,9 @@ class TestCaptureEnds:
         seen = itertools.count(1)
 
         def interrupt_at_fifty(_packet):
+            """
+            Send the signal while the fiftieth packet is processed
+            """
             if next(seen) == 50:
                 os.kill(os.getpid(), signum)
 
@@ -411,10 +424,16 @@ class TestSignalHandlers:
             handler = signal.getsignal(signal.SIGINT)
 
             def interrupt(*_trace_event):
+                """
+                Call the handler again, at whatever step the first call has reached
+                """
                 handler(signal.SIGTERM, None)
                 return interrupt
 
             def handle_signal():
+                """
+                Call the handler, and interrupt it at each of its steps
+                """
                 sys.settrace(interrupt)
                 handler(signal.SIGINT, None)
                 sys.settrace(None)

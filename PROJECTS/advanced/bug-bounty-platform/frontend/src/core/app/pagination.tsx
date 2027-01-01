@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // pagination.tsx
+//
+// Buttons that lead through the pages of a list
+//
+// They are only shown if there is more than one page. A reader on a later page
+// keeps them even if the list has become shorter, because they are the way back.
+// The labels can be changed, because the comments run from new to old.
+//
+// Key components:
+//   Pagination - takes the page, the total and the size, and calls onChange
+//
+// Connects to:
+//   config.ts - PAGINATION, the first page and the usual size
+//   comments.tsx - calls the buttons Newer and Older
+//   programs/index.tsx, company/programs/index.tsx - show it below the programs
+//   reports/index.tsx, inbox/index.tsx - show it below the reports
 // ===================
 
 import { PAGINATION } from '@/config'

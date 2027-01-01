@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the answers of Radar to rows and events
+
+One test uses the real client, repositories and tracker, with a Postgres in a
+container. The others replace them with fakes.
+
+Tests:
+  A hijack is announced once, and not at all if it is stored already
+  Outages and hijacks are stored as Radar reports them
+  If one half cannot be stored, the poll has failed, but the other half counts
+  A new hijack gets what AbuseIPDB knows, and nothing without an Enricher
+  A lookup that is refused for hours does not hold up the polls
+
+Connects to:
+  collector.go - the code under test
+  client_test.go - has newRadarServer()
+  testdb.go - starts Postgres
+*/
 
 package cfradar_test
 

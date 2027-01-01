@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_prekey_locking.py
+
+Tests for the row locks of the prekey service on a real PostgreSQL
+
+SQLite has no row locks, so these tests are skipped unless TEST_POSTGRES_URL
+names a server.
+
+Tests:
+  20 senders who ask at the same moment get 20 different one-time prekeys
+  20 uploads for one user at the same moment all succeed, and none of their
+    one-time prekeys is lost
+
+Connects to:
+  prekey_service.py - the service under test
+  justfile - test-databases runs them on the database of the dev stack
 """
 
 import asyncio
@@ -29,6 +43,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest_asyncio.fixture
 async def postgres() -> AsyncGenerator[async_sessionmaker[AsyncSession]]:
+    """
+    Sessions on the server that TEST_POSTGRES_URL names
+    """
     engine = create_async_engine(POSTGRES_URL, pool_size = WORKERS)
     async with engine.begin() as connection:
         await connection.run_sync(SQLModel.metadata.create_all)
@@ -42,6 +59,9 @@ async def postgres() -> AsyncGenerator[async_sessionmaker[AsyncSession]]:
 
 @pytest_asyncio.fixture
 async def user(postgres: async_sessionmaker[AsyncSession]) -> User:
+    """
+    A new user on that server, under a random name
+    """
     async with postgres() as session:
         user = User(
             username = secrets.token_hex(8),
@@ -59,6 +79,9 @@ async def _publish(
     signed: str,
     one_time: list[str],
 ) -> None:
+    """
+    Upload keys for a user in a session of its own
+    """
     async with postgres() as session:
         await prekey_service.store_client_keys(
             session,

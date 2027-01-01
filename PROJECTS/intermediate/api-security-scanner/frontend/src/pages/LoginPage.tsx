@@ -1,6 +1,8 @@
 // ===========================
-// LoginPage.tsx
 // ©AngelaMos | 2025
+// LoginPage.tsx
+//
+// Page at /login, with the login form in the middle
 // ===========================
 
 import { LoginForm } from '@/components/auth/LoginForm'

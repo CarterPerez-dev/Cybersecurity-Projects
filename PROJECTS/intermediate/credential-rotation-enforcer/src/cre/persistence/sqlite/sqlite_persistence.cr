@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # sqlite_persistence.cr
+#
+# Opens a SQLite file and hands out its repos
+#
+# This is the database for the demo and for small setups. The pool has a single
+# connection, and another process that writes gets 5 seconds to finish. WAL
+# lets the daemon write while somebody reads a long log. That mode is stored in
+# the file, so opening one leaves it alone and only allow_concurrent_readers
+# turns it on. synchronous is FULL, because with WAL and NORMAL a power cut can
+# take back a commit.
+#
+# Connects to:
+#   bootstrap.cr - opens it for a sqlite: URL
+#   persistence.cr - the class that it implements
+#   migrations.cr (sqlite) - migrate! applies the missing steps
+#   *_repo.cr (sqlite) - the four repos, created when they are first used
 # ===================
 
 require "db"
@@ -55,9 +70,6 @@ module CRE::Persistence::Sqlite
       @db.close
     end
 
-    # Without WAL a write has to wait for every reader, and 'cre audit verify' on a long log reads
-    # for longer than a write should wait. The mode is stored in the file, so opening a database
-    # does not set it: whoever only reads has to leave a backup as it is.
     def allow_concurrent_readers : Nil
       @db.exec("PRAGMA journal_mode = WAL")
     end
@@ -66,7 +78,6 @@ module CRE::Persistence::Sqlite
       @db
     end
 
-    # FULL, because in WAL mode NORMAL lets a power cut take back what was already committed.
     private def setup_pragmas
       @db.exec("PRAGMA busy_timeout = #{BUSY_TIMEOUT_MS}")
       @db.exec("PRAGMA foreign_keys = ON")

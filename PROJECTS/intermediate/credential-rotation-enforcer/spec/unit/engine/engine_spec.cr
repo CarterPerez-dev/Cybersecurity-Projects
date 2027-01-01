@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # engine_spec.cr
+#
+# Tests for starting, draining and stopping the engine
+#
+# Tests:
+#   An event that is published ends up in the audit log
+#   Entries are written while another connection reads the log
+#   drain waits until the log has caught up, and the engine goes on after it
+#   It gives up on a stuck log and frees everybody who waits for room
+#   Starting twice is an error
+#
+# Connects to:
+#   engine.cr - the code under test
+#   stuck_audit_repo.cr - an audit log that never answers
+#   sqlite_persistence.cr - the database
 # ===================
 
 require "file_utils"

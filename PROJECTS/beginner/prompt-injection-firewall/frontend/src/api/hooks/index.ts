@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // index.ts
+//
+// Hooks for the four requests of the arena page
+//
+// useSession keeps its session in localStorage, so a reload goes on with the
+// same secret. The server may have lost it, and then an attempt gets a 404.
+// After that useAttempt opens a new session, but the ticket is not sent again.
+//
+// Key exports:
+//   useLevels, useCodepoints - levels and hidden characters, never stale
+//   useSession - the stored session, or a new one
+//   useAttempt - sends a ticket and gets the verdict
+//
+// Connects to:
+//   index.tsx (arena) - calls all four
+//   api.config.ts, index.ts (types) - send the requests, and check the answers
+//   app.py, session.py - the API, and the sessions behind it
 // ===================
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'

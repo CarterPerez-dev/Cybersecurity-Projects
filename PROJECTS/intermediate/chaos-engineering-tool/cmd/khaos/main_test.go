@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// main_test.go
+/*
+©AngelaMos | 2026
+main_test.go
+
+Tests for when khaos opens its console, and for how it ends
+
+The color test starts this test binary again, and TestMain makes it khaos.
+
+Tests:
+  The console opens only without arguments and with a terminal on both ends
+  --no-color wins over an environment that forces color
+  A failed rollback decides the exit code, whatever else went wrong
+  A refusal says how to fix it, also when it has voided a run
+  A panic ends with 70 after the deferred cleanup, and other codes pass
+
+Connects to:
+  main.go - the code under test
+  exit.go, emit.go (cli) - have the codes, and pick one for an error
+  signals_test.go - has TestMain and pseudoTerminal()
+*/
 
 package main
 
@@ -45,8 +63,6 @@ func pipeEnd(t *testing.T) *os.File {
 	return reader
 }
 
-// A script or a CI job that runs khaos without a command gets the help, and only
-// somebody at a terminal gets the console.
 func TestTheConsoleOpensOnlyWithATerminalOnBothEnds(t *testing.T) {
 	_, screen := pseudoTerminal(t)
 	pipe, null := pipeEnd(t), notATTY(t)
@@ -104,12 +120,6 @@ func TestNoColorWinsOverAnEnvironmentThatForcesIt(t *testing.T) {
 	}
 }
 
-// Exit-code priority. Anything about the state khaos left the target in has to
-// outrank anything about the verdict, and both outrank interruption.
-//
-// errors.Join carries several at once, and the first branch that matches wins:
-// with cancellation in front, an interrupted run that also failed to revert its
-// fault would say "interrupted" and nothing about the rollback.
 func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 	cases := []struct {
 		name string
@@ -139,9 +149,6 @@ func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 		},
 		{"cancellation alone", context.Canceled, cli.CodeInterrupted},
 
-		// A finished run arrives carrying its own code, which is the shape
-		// exitFor actually produces. The bare sentinels below it reach here
-		// only from paths that never got a verdict.
 		{
 			"a defect carrying its code",
 			&cli.Exit{
@@ -189,8 +196,6 @@ func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 	}
 }
 
-// A refusal can stop a run after the baseline, and then it arrives with the
-// code of a verdict. The operator needs the way out of it just the same.
 func TestARefusalNamesItsFixWhateverItsCode(t *testing.T) {
 	refusal := &dockerx.Refusal{Fix: "recreate it without --rm"}
 
@@ -233,9 +238,6 @@ func onStderr(t *testing.T, print func()) string {
 	return string(said)
 }
 
-// A bug has to exit 70 rather than with whatever status the runtime chose.
-// The deferred cleanup matters more than the code: the panic still unwinds
-// every frame, so an applied fault is still reverted on the way out.
 func TestAPanicBecomesTheInternalCodeWithCleanupIntact(t *testing.T) {
 	reverted := false
 
@@ -260,8 +262,6 @@ func TestAPanicBecomesTheInternalCodeWithCleanupIntact(t *testing.T) {
 	}
 }
 
-// And the boundary is not a blanket: an ordinary run's code passes through
-// untouched, or every exit in the taxonomy would collapse to 70.
 func TestTheGuardLeavesAnOrdinaryExitAlone(t *testing.T) {
 	for _, want := range []int{
 		cli.CodeOK,

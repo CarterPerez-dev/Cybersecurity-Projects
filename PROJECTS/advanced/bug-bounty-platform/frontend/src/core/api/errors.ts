@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2025
- * errors.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// errors.ts
+//
+// Error of a failed request, with a code and a text for the user
+//
+// transformAxiosError picks the code by the status and takes the message from
+// the server. getErrorMessage names that reason if the user can act on it, as
+// after a 409 or a 422. After a 429, a 500 or no answer its text is general.
+// The declaration at the end makes ApiError the default error of TanStack Query.
+//
+// Key exports:
+//   ApiError, ApiErrorCode - the error and its codes
+//   transformAxiosError, getErrorMessage - make the error, and a text of it
+//
+// Connects to:
+//   api.config.ts - turns every failure into an ApiError
+//   query.config.ts - decides by the code if a query is tried again
+//   useAuth.ts, useReports.ts and the other hooks - show the text in a toast
+// ===================
 
 import type { AxiosError } from 'axios'
 

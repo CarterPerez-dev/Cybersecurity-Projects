@@ -11,7 +11,7 @@ The module-level settings singleton is imported across the entire app.
 
 Key exports:
   Settings - pydantic-settings class with all config fields
-  settings - singleton instance used by all other modules
+  settings - singleton instance used by other modules
 """
 
 from pathlib import Path

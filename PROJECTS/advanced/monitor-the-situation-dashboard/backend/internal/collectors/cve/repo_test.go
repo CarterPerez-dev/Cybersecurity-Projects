@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored CVEs and scores, with a Postgres in a container
+
+Tests:
+  An update returns the rating from before and does not erase the score
+  The KEV flag follows the catalog
+  UpdateEPSS returns only the CVEs that rose to the threshold
+  CVEs are counted by the hour in which they were published, for one day
+  The recent CVEs are listed by their last change, the newest first
+
+Connects to:
+  repo.go - the code under test
+  collector_test.go - uses store(), addToKEV() and scores() as well
+  testdb.go - starts Postgres
+*/
 
 package cve_test
 

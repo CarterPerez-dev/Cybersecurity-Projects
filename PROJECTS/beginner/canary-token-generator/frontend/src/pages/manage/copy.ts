@@ -1,6 +1,21 @@
 // ===================
 // ©AngelaMos | 2026
 // copy.ts
+//
+// Texts of the manage page, and the credit for the locations it shows
+//
+// DB-IP and MaxMind each ask for the words and the link in GEO_CREDIT wherever
+// their data is shown, so they have to stay as they are.
+//
+// Key exports:
+//   MANAGE_COPY - Headlines, explanations and buttons
+//   GEO_CREDIT - What to show for each source of locations
+//   NOTIFY_TONE - Color of the badge for each status of an alert
+//
+// Connects to:
+//   index.tsx - shows the texts and the credits
+//   event-row.tsx - colors the badge
+//   manage.test.tsx - looks for these texts on the page
 // ===================
 
 import type { GeoSource } from '@/api'

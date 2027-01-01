@@ -5,8 +5,9 @@ test_justfile.py
 Tests that the encrypt, decrypt, and crack recipes pass text to the CLI untouched
 
 Runs the real recipes through just and the shell. uv is pointed at the
-environment the tests already run in, so nothing is installed or synced,
-and Rich is told there is no terminal, so the output has no color codes.
+environment the tests already run in and told not to sync it, so nothing
+is installed, and Rich is told there is no terminal, so the output has
+no color codes.
 
 Tests:
   text containing shell syntax comes out exactly as the cipher produces it

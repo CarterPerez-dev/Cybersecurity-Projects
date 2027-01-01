@@ -1,6 +1,24 @@
 /*
 ©AngelaMos | 2026
 publisher_test.go
+
+Tests for new events, and for the budget that slows down a flood
+
+The budget is the one that serve gives the sensor, 200 events at once and
+then 50 a second. Waiting for it takes no time, because the clock belongs to
+synctest.
+
+Tests:
+  An event takes its address, ports and service from the session
+  Every kind of event has a topic
+  A flood has to wait, another address does not, and no event is lost
+  A disconnect never waits, and a large event uses up more of the budget
+  The event of a client that has hung up is still published
+
+Connects to:
+  publisher.go - the code under test
+  limiter.go - NewIPLimiter() makes the budget
+  processor_test.go - uses capturedSession() as well
 */
 
 package event

@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // routers.tsx
+//
+// Routes of the dashboard
+//
+// The code of a page is only loaded when somebody opens it, and React Router
+// renders what the file exports as Component. If the code cannot be loaded, it
+// shows an error page of its own. The scope and the intel page are inside the
+// shell. The landing page is not, and it also answers every unknown path.
+//
+// Key exports:
+//   router - The landing page, the scope and the intel page
+//
+// Connects to:
+//   App.tsx - renders the router
+//   shell.tsx - is the frame around scope and intel
+//   config.ts - ROUTES has the paths
+//   index.tsx - each page has one: landing, scope, intel
 // ===================
 
 import { createBrowserRouter, type RouteObject } from 'react-router-dom'

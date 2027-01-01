@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the files of GDELT to counts and spikes
+
+project publishes files like GDELT, and world adds a Postgres in a container.
+Each poll of a world has a new collector, so it only knows what is stored.
+
+Tests:
+  A spike needs more articles about a theme and a larger share of all
+  Every file is read once, also if it comes late or after a break of hours
+  A spike of hours ago is not announced, and no spike twice
+  A missing or broken old file is asked for once, a refused one again
+  No file for an hour, a broken new one or a day without a theme is an error
+  A spike that could not be stored is announced later
+
+Connects to:
+  collector.go - the code under test
+  client_test.go, baseline_test.go - have pack(), terror() and filesPerDay
+  testdb.go - starts Postgres
+*/
 
 package gdelt_test
 
@@ -24,7 +44,6 @@ import (
 
 const quarterHour = 15 * time.Minute
 
-// project publishes files like data.gdeltproject.org.
 type project struct {
 	mu       sync.Mutex
 	newest   time.Time
@@ -86,7 +105,6 @@ func (p *project) list(newest time.Time) {
 	p.newest = newest
 }
 
-// refuse makes the project refuse these files, and no others.
 func (p *project) refuse(files ...time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,9 +181,6 @@ type world struct {
 	newest  time.Time
 }
 
-// newWorld has the time of a file that GDELT published a few minutes ago. Real
-// ones are full quarters of an hour, but then the age of a file would depend on
-// the minute in which the test runs.
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	db, project := testdb.New(t), &project{}
@@ -185,8 +200,6 @@ func (w *world) file(filesAgo int) time.Time {
 	return w.newest.Add(-time.Duration(filesAgo) * quarterHour)
 }
 
-// remember stores what a collector has counted in the files of a day and three
-// hours before the newest, except for the latest ones.
 func (w *world) remember(t *testing.T, missing int) {
 	t.Helper()
 	for i := missing + 1; i <= filesPerDay+12; i++ {
@@ -195,7 +208,6 @@ func (w *world) remember(t *testing.T, missing int) {
 	}
 }
 
-// requests returns how many files ago each requested file was.
 func (w *world) requests() []int {
 	w.project.mu.Lock()
 	defer w.project.mu.Unlock()
@@ -208,7 +220,6 @@ func (w *world) requests() []int {
 	return filesAgo
 }
 
-// poll runs a new collector for one poll and returns its error, if any.
 func (w *world) poll(t *testing.T) (failure string) {
 	t.Helper()
 	state := &recordingState{}
@@ -244,8 +255,6 @@ func (w *world) spikesStored(t *testing.T) (headlines []string) {
 	return headlines
 }
 
-// ordinary is a day on which one article in twenty is about terror, with fewer
-// articles at night.
 func ordinary(filesAgo int) gdelt.Count {
 	const morning, evening = 32, 70
 	count := 40 + filesAgo%7

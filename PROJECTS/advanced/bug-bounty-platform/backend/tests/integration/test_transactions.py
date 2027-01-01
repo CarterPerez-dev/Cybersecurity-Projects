@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_transactions.py
+
+Tests that no request is confirmed before its data is stored
+
+failing_commit lets every commit fail, and the client then has to get a
+500. That works because DBSession has the scope "function". With the
+default scope of FastAPI the commit would come after the response.
+
+Tests:
+  A sign-up is not answered with a 201 if its commit fails
+  The edit of an admin is not confirmed either
+
+Connects to:
+  user/routes.py, admin/routes.py - one route of each
+  core/dependencies.py - DBSession, which both routes use
+  conftest.py - app and ProgramFactory
 """
 
 from collections.abc import AsyncIterator, Iterator

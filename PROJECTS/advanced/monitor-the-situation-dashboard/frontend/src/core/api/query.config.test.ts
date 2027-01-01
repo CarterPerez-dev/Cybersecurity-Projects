@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // query.config.test.ts
+//
+// Tests for the retries of a failed query
+//
+// Tests:
+//   After a 503 the query is tried again three times
+//   If the 503 says that a feature is switched off, it is not
+//
+// Connects to:
+//   query.config.ts - queryClient is under test
+//   api.config.ts - apiClient sends the requests
+//   harness.tsx - fakeBackend() answers them, advance() moves the clock
+// ===================
 
 import { beforeEach, expect, it, vi } from 'vitest'
 import { advance, fakeBackend } from '@/test/harness'

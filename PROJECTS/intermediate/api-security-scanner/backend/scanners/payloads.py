@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2025
+payloads.py
+
 Security testing payloads for various attack vectors
+
+Each scanner has a class here. Of the lists with SQL, sqli_scanner.py reads
+BASIC_AUTHENTICATION_BYPASS, BOOLEAN_BASED_BLIND, and TIME_BASED_BLIND only.
+STACKED_QUERIES would delete or change data at the target, and
+SQLiPayloads.get_all_payloads() includes it.
+
+Key exports:
+  SQLiPayloads, AuthPayloads, IDORPayloads - for the scanner of that name
+  RateLimitBypassPayloads - header names, and other spellings of a URL
+  XSSPayloads - no scanner uses these yet
+
+Connects to:
+  sqli_scanner.py, auth_scanner.py, idor_scanner.py - read their class
+  rate_limit_scanner.py - reads RateLimitBypassPayloads
 """
 
 
@@ -149,11 +165,11 @@ class SQLiPayloads:
 
 class AuthPayloads:
     """
-    Authentication and authorization test payloads
+    Authentication test payloads
 
     WEAK_JWT_SECRETS holds common words and the example secrets from the
     documentation of jwt.io, FastAPI, Flask-JWT-Extended, and jsonwebtoken.
-    None of them is a leaked key.
+    None of them is a leaked key
     """
 
     JWT_NONE_ALGORITHM_VARIANTS = [
@@ -182,12 +198,12 @@ class AuthPayloads:
     ]
 
     INVALID_TOKEN_FORMATS = [
-        "",  # Empty token
+        "",
         "invalid",
         "null",
         "undefined",
-        "Bearer",  # Just the prefix
-        "Bearer ",  # Prefix with space
+        "Bearer",
+        "Bearer ",
         "1234567890",
         "admin",
         "../../../etc/passwd",
@@ -195,9 +211,9 @@ class AuthPayloads:
     ]
 
     JWT_ATTACKS = [
-        "eyJhbGciOiJub25lIn0.eyJ1c2VyIjoiYWRtaW4ifQ.",  # None algorithm
-        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ",  # No signature
-        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30",  # Empty payload
+        "eyJhbGciOiJub25lIn0.eyJ1c2VyIjoiYWRtaW4ifQ.",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ",
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30",
     ]
 
     WEAK_JWT_SECRETS = [

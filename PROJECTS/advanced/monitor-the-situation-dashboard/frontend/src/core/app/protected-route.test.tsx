@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // protected-route.test.tsx
+//
+// Tests for a route that needs a login, with a stand-in for the settings page
+//
+// Tests:
+//   The page stays open while the backend fails
+//   The login page opens when the session has ended
+//
+// Connects to:
+//   protected-route.tsx - ProtectedRoute is under test
+//   auth.store.ts - has the user who is logged in
+//   harness.tsx - fakeBackend() answers the requests, render() shows the page
+// ===================
 
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'

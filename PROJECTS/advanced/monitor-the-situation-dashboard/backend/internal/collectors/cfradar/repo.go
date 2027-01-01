@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the BGP hijacks
+
+UpsertHijack stores a hijack or updates the one with the same ID.
+KnownHijackIDs picks the IDs that are stored already. RecentHijacks returns the
+newest hijacks, with their prefixes only in the payload.
+
+Key exports:
+  Repo, NewRepo - Reads and writes bgp_hijack_events
+  HijackRow - A stored hijack, with its event as the payload
+
+Connects to:
+  collector.go - stores the hijacks and asks which ones are known
+  handler.go (intel) - lists the payloads of the newest ones
+*/
 
 package cfradar
 
@@ -31,8 +47,6 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-// UpsertHijack merges the payload of a stored hijack instead of replacing it:
-// only the first poll looks up the enrichment, and later polls must keep it.
 func (r *Repo) UpsertHijack(ctx context.Context, h HijackRow) error {
 	if h.VictimASNs == nil {
 		h.VictimASNs = pq.Int64Array{}

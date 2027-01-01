@@ -1,7 +1,18 @@
-/**
- * ©AngelaMos | 2025
- * auth.form.store.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// auth.form.store.ts
+//
+// Store for the email addresses in the login form and the sign-up form
+//
+// They are kept in localStorage until the backend has accepted the form, so they
+// are still there after a reload. The passwords are not in the store.
+//
+// Key exports:
+//   useAuthFormStore - The store
+//
+// Connects to:
+//   index.tsx - the login page and the page to register, with the two forms
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

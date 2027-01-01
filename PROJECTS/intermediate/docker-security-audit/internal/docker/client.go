@@ -10,9 +10,9 @@ share one connection. Every API method creates a child context with
 an operation-specific timeout from config/constants.go. Provides
 ping, info, container list/inspect, and image list/inspect/history.
 
-Docker returns the mounts of a container, and images or containers of
-the same age, in random order. They are sorted here, so that two scans
-of an unchanged host give the same report.
+Docker returns the mounts of a container, and images of the same age, in
+random order. They are sorted here, so that two scans of an unchanged
+host give the same report.
 
 Key exports:
   Client - wraps the client.Client of the SDK with timeout-aware methods
@@ -21,7 +21,7 @@ Key exports:
 Connects to:
   config/constants.go - reads ConnectionTimeout, InspectTimeout,
 DefaultTimeout
-  analyzer/container.go - ListContainers, InspectContainer
+  analyzer/container.go - ListContainers, InspectContainer, Info
   analyzer/daemon.go - Info
   analyzer/image.go - ListImages, InspectImage, ImageHistory
   scanner.go - constructs Client and passes it to runtime analyzers

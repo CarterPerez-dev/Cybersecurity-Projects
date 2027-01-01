@@ -1,6 +1,8 @@
 """
 ©AngelaMos | 2026
 test_smoke.py
+
+Tests that the package can be imported and has a version
 """
 
 import not_sandboxed

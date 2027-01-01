@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// watch_test.go
+/*
+©AngelaMos | 2026
+watch_test.go
+
+Tests for which stories count as new, and for the life of an alert
+
+Tests:
+  NewlyFetchedClusters goes by fetch time, and DigestClusters by publish time
+  WatchingSince returns the earliest start
+  When stories grow or merge, sent wins over waiting, and KEV over other alerts
+  A waiting alert expires with the last article of its story, a sent one stays
+
+Connects to:
+  watch.go (store), store.go - the code under test
+  ai_notes_test.go, cve_test.go (store) - have the helpers for stories and CVEs
+  store_test.go - has openTemp
+*/
 
 package store
 

@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # daemon.cr
+#
+# Runs the parts of the daemon in a spec, without the command line
+#
+# run puts an engine, a worker, an evaluator and a scheduler with a tick of 50
+# milliseconds on one database, and stops them when its block ends. Telegram,
+# the TUI and the batch sealer are not part of it.
+#
+# Key exports:
+#   DaemonSpec.run - gives its block the event bus
+#   DaemonSpec.database, credential, policy - what the daemon works on
+#   DaemonSpec.wait_until - fails if its block is not true within 5 seconds
+#   DaemonSpec::TICK - that interval
+#
+# Connects to:
+#   engine.cr, rotation_worker.cr, evaluator.cr, scheduler.cr - what it runs
+#   builder.cr, sqlite_persistence.cr - policies, and a database in memory
 # ===================
 
 require "../../src/cre/engine/engine"
@@ -37,7 +53,6 @@ module DaemonSpec
     persist.try(&.close)
   end
 
-  # SQLite stores whole seconds, so a finer time would not equal the one that is read back.
   def self.credential(age : Time::Span = 400.days, tags = {} of String => String) : CRE::Domain::Credential
     id = UUID.random
     CRE::Domain::Credential.new(

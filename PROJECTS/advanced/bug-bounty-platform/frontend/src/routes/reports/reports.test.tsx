@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // reports.test.tsx
+//
+// Tests for the comments on a report, for the researcher and for the company
+//
+// Most of them run on the report pages of both. openThread serves comments as
+// the backend does, 20 at a time and the newest first.
+//
+// Tests:
+//   Each comment says who wrote it, and a report without any says so
+//   Pages start with the newest comments, and a new one leads back there
+//   Only the company is offered internal notes
+//   A report stays readable for the researcher if its comments cannot be loaded
+//
+// Connects to:
+//   comments.tsx, pagination.tsx - under test
+//   reports/[id]/index.tsx, company/reports/[id].tsx - the pages around them
+//   testing/app.tsx - renders the app, and has serve and the test data
 // ===================
 // @vitest-environment jsdom
 

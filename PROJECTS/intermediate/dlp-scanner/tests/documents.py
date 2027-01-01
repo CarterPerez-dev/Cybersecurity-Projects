@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 documents.py
+
+Builds Office files, PDFs, archives, and mails for the tests
+
+Each public function returns the bytes of one file, so a test can write it
+to disk or put it into another one. An Outlook mail is put together from
+OLE entries and MAPI properties, with every attachment in its own folder.
+
+Key exports:
+  docx_file(), xlsx_file(), pdf_file() - one document of each format
+  zip_file(), tar_file() - archives of the files that are passed in
+  mail_file(), outlook_file() - mails with attachments, as EML and MSG
+
+Connects to:
+  test_email.py, test_members.py, test_office.py - scan these files
+  test_file_coverage.py - packs a log with zip_file()
 """
 
 import io
@@ -120,7 +135,7 @@ def outlook_file(
 
     An attachment is the content of a file, a mail given as its body and
     attachments, or None for a file that the mail only refers to. A formatted
-    version of the body is stored under BODY_HTML or BODY_RTF.
+    version of the body is stored under BODY_HTML or BODY_RTF
     """
     writer = OleWriter()
     _add_outlook_mail(writer, [], (body, attachments or {}), formatted or {})

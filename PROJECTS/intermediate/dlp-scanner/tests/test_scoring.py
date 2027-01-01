@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_scoring.py
+
+Tests for matches_to_findings()
+
+The matches are made up, so a test can choose their scores. One that scores
+too low is not reported, but it has to be hidden in the snippets of the
+others. Line numbers are tested in test_finding_locations.py.
+
+Tests:
+  matches_to_findings() - the threshold and the compliance frameworks
+
+Connects to:
+  scoring.py - matches_to_findings() and ReportPolicy
+  config.py - ScanConfig
+  base.py, models.py - DetectorMatch, Finding, and Location
 """
 
 from dlp_scanner.config import ScanConfig

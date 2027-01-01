@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // message-store.ts
+//
+// Readable messages in IndexedDB, saved with the ratchet that opened them
+//
+// storeReceivedMessage() saves the text, the session and the answered handshake
+// in one transaction. If the id or the handshake is known already, nothing is
+// saved. updateStoredMessage() reads, decides and writes in one transaction
+// too, so every change sees what the one before it did.
+//
+// Key exports:
+//   storeReceivedMessage - Saves an opened message together with its contact
+//   storeMessage, storeUnlessKnown - Write one message, or only if it is new
+//   updateStoredMessage - Changes a message, and can give it another id
+//   getStoredMessage, getStoredMessages - One message, or a whole room by time
+//
+// Connects to:
+//   crypto-service.ts - saves what it has opened
+//   message.service.ts - saves own messages and what becomes of them
+//   database.ts - transact(), STORES and the index on room and time
 // ===================
 import type { Message, PeerRecord, X3DHHeader } from '../types'
 import { ROOM_HISTORY_INDEX, STORES, transact } from './database'
@@ -35,10 +53,6 @@ export async function storeMessage(message: Message): Promise<void> {
   )
 }
 
-/**
- * Another tab may have read the message in the meantime, and its text must
- * not be lost
- */
 export async function storeUnlessKnown(message: Message): Promise<void> {
   await transact([STORES.MESSAGES], 'readwrite', (tx) => {
     const messages = tx.objectStore(STORES.MESSAGES)
@@ -50,12 +64,6 @@ export async function storeUnlessKnown(message: Message): Promise<void> {
   })
 }
 
-/**
- * What the server says about a message is handled while other news about the
- * same one may be on the way. Reading, deciding and writing happen in one
- * transaction, so no answer is based on something that has changed since.
- * A message never takes an id that another one has
- */
 export async function updateStoredMessage(
   id: string,
   change: (stored: Message) => Message | null
@@ -89,16 +97,6 @@ export async function updateStoredMessage(
   return updated
 }
 
-/**
- * Reading a message destroys the key that opened it. Saving the plaintext
- * separately from the new ratchet state would lose the message for good if
- * the tab closed in between, so both go in one transaction.
- *
- * A handshake is answered once, and an id belongs to one message. Adding
- * either of them again fails and undoes the rest, so a first message that is
- * delivered a second time stays closed, even when the server names someone
- * else as its sender, and nothing that was stored is written over
- */
 export async function storeReceivedMessage(
   message: Message,
   peer: PeerRecord,

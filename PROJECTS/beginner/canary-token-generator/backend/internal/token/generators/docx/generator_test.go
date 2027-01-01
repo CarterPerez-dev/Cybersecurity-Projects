@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the Word document and for the event of a hit
+
+No trusted proxies are set here, so the leftmost address of X-Forwarded-For
+counts. The backend sets some and takes the last address that is not a proxy.
+
+Tests:
+  The trigger URL is in the footer and is the target of its external image
+  The archive can be read, and only the placeholder differs from the template
+  Every entry is deflated, or LibreOffice refuses the document
+  The filename is trimmed, and Document.docx if there is none
+  A hit gets the GIF, and its event has the address, User-Agent and Referer
+
+Connects to:
+  generator.go - the code under test
+  template.docx - what the result is compared with
+*/
 
 package docx_test
 

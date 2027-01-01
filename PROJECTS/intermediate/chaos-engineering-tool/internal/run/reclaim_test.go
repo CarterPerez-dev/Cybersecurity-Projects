@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// reclaim_test.go
+/*
+©AngelaMos | 2026
+reclaim_test.go
+
+Tests for telling Docker daemons apart, and for the lock around the journal
+
+holdSettle() gives up after 30 seconds, but no test waits for that.
+
+Tests:
+  A fault of another daemon is refused, and the error names both daemons
+  It is not refused if one of the two is unknown
+  holdSettle() waits for a lock that somebody else has, and then takes it
+
+Connects to:
+  reclaim.go - has daemonMismatch() and holdSettle(), the code under test
+  lock_unix.go - takes the lock that the last test waits for
+*/
 
 package run
 
@@ -15,12 +30,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/lock"
 )
 
-// A fault on another daemon is left alone AND left outstanding.
-//
-// From the second daemon it looks like a target that is gone and took its fault
-// along. Settling the record as REVERTED on that would leave the container on
-// the first one paused, and no later sweep would look at it again — an
-// irreversible loss of the only record that the fault exists.
 func TestASweepWillNotSettleAFaultFromAnotherDaemon(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -59,8 +68,6 @@ func TestASweepWillNotSettleAFaultFromAnotherDaemon(t *testing.T) {
 				t.Fatalf("the refusal is not ErrOtherDaemon: %v", err)
 			}
 
-			// It has to name BOTH daemons, or the operator cannot tell where to
-			// go and reclaim.
 			for _, want := range []string{each.recorded, each.here} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("the refusal does not name %q: %v", want, err)
@@ -69,8 +76,6 @@ func TestASweepWillNotSettleAFaultFromAnotherDaemon(t *testing.T) {
 		})
 	}
 
-	// The ambiguous cases deliberately do NOT refuse, so without this the whole
-	// table could pass with a function that never refuses anything.
 	if refusals == 0 {
 		t.Fatal(
 			"no case refused, so this table cannot detect a check that always allows",
@@ -78,8 +83,6 @@ func TestASweepWillNotSettleAFaultFromAnotherDaemon(t *testing.T) {
 	}
 }
 
-// The settle lock serialises read-then-append between a run and the reaper,
-// so ordinary contention has to be waited out rather than walked past.
 func TestTheSettleLockIsWaitedForRatherThanWalkedPast(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.jsonl")
 
@@ -99,7 +102,6 @@ func TestTheSettleLockIsWaitedForRatherThanWalkedPast(t *testing.T) {
 		release()
 	}()
 
-	// It must NOT have sailed straight through while the lock was held.
 	select {
 	case at := <-entered:
 		t.Fatalf(

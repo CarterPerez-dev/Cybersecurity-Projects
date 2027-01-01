@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_correlation.py
+
+Tests for evaluating one rule against a series of events
+
+Replay hands events to evaluate_rule at chosen moments. A rule goes by
+the time an event carries, so a test covers a whole cooldown without
+waiting for it. test_engine.py covers the stream and the engine loop.
+
+Tests:
+  Thresholds - windows, groups, late and repeated events, cooldown
+  Sequences - the order events happened in, however they arrive
+  Aggregations - different values count, repeated ones do not
+  Filters - numbers and flags by value, an empty value matches nothing
+  Windows - what they keep, when they are dropped, how much a rule reads
+
+Connects to:
+  correlation.py - evaluate_rule and CorrelationState under test
+  conftest.py - rule stores the rule of each test
 """
 
 from collections.abc import Callable

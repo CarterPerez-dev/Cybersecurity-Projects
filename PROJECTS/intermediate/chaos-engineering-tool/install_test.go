@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// install_test.go
+/*
+©AngelaMos | 2026
+install_test.go
+
+Tests for install.sh, which run the whole script on a made-up machine
+
+Every fixture is a temporary folder with a home, a cache and a PATH of its own.
+curl, docker, id and others are small scripts there, so nothing is downloaded
+and no package is installed. BASH_ENV makes HOME read-only, so the installer
+stops if it turns to the real home of whoever runs the tests. Only
+runInsteadOfInstalling() lifts that, and it leaves out the call of main. Under
+nohup, letProgramsReceiveSignals() keeps the installer from ignoring signals.
+
+Tests:
+  A release is checked and started once before it replaces an older khaos
+  What is missing gets fetched: a clone and a Go to build with, Docker, Compose
+  Every shell finds khaos afterwards, or the output says what to add
+  After sudo or doas nothing goes into the folders of somebody else
+  A failed step or a Ctrl-C leaves nothing half done
+
+Connects to:
+  install.sh - the script under test
+*/
 
 package khaos
 
@@ -358,9 +379,6 @@ khaos version
 	}
 }
 
-// A terminal starts a bash that reads .bashrc. A login reads only the first of
-// .bash_profile, .bash_login and .profile that exists, so creating one of them
-// can switch off another.
 func TestInstallerAddsToTheFilesThatBashReads(t *testing.T) {
 	candidates := []string{
 		".bashrc", ".bash_profile", ".bash_login", ".profile",
@@ -475,8 +493,6 @@ func TestInstallerKnowsADirectoryHoweverItIsSpelled(t *testing.T) {
 	}
 }
 
-// What a package manager prints on stdout is not what the installer says, and
-// `installer | something` must not read it as that.
 func TestInstallerKeepsAPackageManagerOffItsOutput(t *testing.T) {
 	for _, becomesRoot := range []string{"sudo", "doas"} {
 		t.Run(becomesRoot, func(t *testing.T) {
@@ -496,7 +512,6 @@ func installsWithAPackageManager(t *testing.T, becomesRoot string) {
 	if err := os.Remove(tar); err != nil {
 		t.Fatal(err)
 	}
-	// openSUSE has a rule in sudoers that makes -v ask for a password
 	fixture.command(t, becomesRoot, `[ "$1" != -v ] || exit 1
 BY_ROOT=yes "$@"
 `)
@@ -689,8 +704,6 @@ func readFile(t *testing.T, path string) string {
 	return string(text)
 }
 
-// git takes the rest of an interrupted clone for one that is up to date, without
-// a file in it.
 func TestInstallerReplacesACloneThatWasInterrupted(t *testing.T) {
 	fixture, clone := newFixtureThatClones(t)
 	for _, left := range []string{clone, clone + ".part"} {
@@ -2086,7 +2099,6 @@ func TestInstallerFinishesWithoutADirectoryItMayWriteTo(t *testing.T) {
 		t.Context(), "/bin/bash", "-ic", "khaos version",
 	)
 	terminal.Env = fixture.env
-	// Without a session of its own it takes the terminal of whoever runs this
 	terminal.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if found, err := terminal.Output(); err != nil ||
 		string(found) != "khaos fixture\n" {
@@ -2134,7 +2146,6 @@ fi' DEBUG
 				fixture.env,
 				"KHAOS_TEST_SIGNAL="+signal, "BASH_ENV="+inTheCleanUp,
 			)
-			// Not in bash, which would read BASH_ENV as well
 			curl := filepath.Join(fixture.bin, "curl")
 			if err := os.WriteFile(
 				curl,

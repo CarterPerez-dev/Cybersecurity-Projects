@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 enums.py
+
+Fixed sets of values, and the column type that stores them
+
+SafeEnum stores the value of a member, where SQLAlchemy would store its
+name, so a member can be renamed without touching the data. A column
+with an unknown_value reads anything it does not know as that member.
+Without one, such a row cannot be loaded. The docstring of an enum that a
+schema uses is shown in the API documentation.
+
+Key exports:
+  SafeEnum - column type for these enums
+  UserRole, ReportStatus, Severity and the others - allowed values
+
+Connects to:
+  config.py - passes SafeEnum and all enums on to other modules
+  env.py - writes SafeEnum into new migrations as a plain Enum
 """
 
 from enum import Enum, StrEnum
@@ -48,7 +64,7 @@ class SafeEnum(sa.Enum):
 
 class Environment(StrEnum):
     """
-    Application environment.
+    Application environment
     """
     DEVELOPMENT = "development"
     STAGING = "staging"
@@ -57,7 +73,7 @@ class Environment(StrEnum):
 
 class UserRole(StrEnum):
     """
-    User roles for authorization.
+    User roles for authorization
     """
     UNKNOWN = "unknown"
     USER = "user"
@@ -67,7 +83,7 @@ class UserRole(StrEnum):
 
 class TokenType(StrEnum):
     """
-    JWT token types.
+    JWT token types
     """
     ACCESS = "access"
     REFRESH = "refresh"
@@ -75,7 +91,7 @@ class TokenType(StrEnum):
 
 class HealthStatus(StrEnum):
     """
-    Health check status values.
+    Health check status values
     """
     HEALTHY = "healthy"
     UNHEALTHY = "unhealthy"
@@ -84,7 +100,7 @@ class HealthStatus(StrEnum):
 
 class ProgramStatus(StrEnum):
     """
-    Bug bounty program lifecycle status.
+    Bug bounty program lifecycle status
     """
     DRAFT = "draft"
     ACTIVE = "active"
@@ -94,7 +110,7 @@ class ProgramStatus(StrEnum):
 
 class ProgramVisibility(StrEnum):
     """
-    Bug bounty program visibility level.
+    Bug bounty program visibility level
     """
     PUBLIC = "public"
     PRIVATE = "private"
@@ -103,7 +119,7 @@ class ProgramVisibility(StrEnum):
 
 class AssetType(StrEnum):
     """
-    Type of asset in a bug bounty program scope.
+    Type of asset in a bug bounty program scope
     """
     DOMAIN = "domain"
     API = "api"
@@ -122,7 +138,7 @@ class Currency(StrEnum):
 
 class Severity(StrEnum):
     """
-    Vulnerability severity levels aligned with CVSS.
+    Vulnerability severity levels aligned with CVSS
     """
     CRITICAL = "critical"
     HIGH = "high"
@@ -133,7 +149,7 @@ class Severity(StrEnum):
 
 class ReportStatus(StrEnum):
     """
-    Vulnerability report lifecycle status.
+    Vulnerability report lifecycle status
     """
     NEW = "new"
     TRIAGING = "triaging"

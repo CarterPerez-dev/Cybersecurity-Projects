@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// answered_test.go
+/*
+©AngelaMos | 2026
+answered_test.go
+
+Tests for what an HTTP probe makes of an answer, of half an answer, and of none
+
+deadAddress() returns the port of a connection that is still open. Nobody
+listens there, and no other program can do so before the test is over.
+
+Tests:
+  A 503 is Unavailable, and an address where nobody listens is Unreachable
+  Both count as samples, but not as a decision about the credential
+  Only a probe that got no connection was never seen by the target
+  The status counts even if the body breaks off, unless it serves the valid
+    credential
+
+Connects to:
+  http.go, probe.go - the code under test
+  disclosure_test.go - uses deadAddress() too
+*/
 
 package probe
 
@@ -15,9 +33,6 @@ import (
 	"time"
 )
 
-// A target ANSWERING that it cannot serve and a target not answering at all are
-// different observations. Some experiments declare the first as their fail-closed
-// outcome, and a crashed target must not read as one that correctly refused.
 func TestA503AndADeadTargetAreDifferentDispositions(t *testing.T) {
 	serving := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -70,9 +85,6 @@ func TestA503AndADeadTargetAreDifferentDispositions(t *testing.T) {
 	}
 }
 
-// Both are real evidence about the target and neither is a decision about the
-// credential, so they agree on the two properties every rate is built from.
-// Changing either would move the crash check for every experiment.
 func TestNeitherCountsAsAnAnswerAndBothAreCountable(t *testing.T) {
 	for _, disposition := range []Disposition{Unavailable, Unreachable} {
 		if disposition.Answered() {

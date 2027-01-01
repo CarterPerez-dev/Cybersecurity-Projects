@@ -1,7 +1,24 @@
-// ©AngelaMos | 2026
-// repository_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+repository_test.go
+
+Tests for the queries, each on a Postgres container of its own
+
+Tests:
+  Insert reads the ID and the time back, and stores long names
+  Events are listed newest first and in pages, and deleted with their token
+  A fingerprint is merged into a recent hit, but changes no recorded key
+  Only an object counts as a fingerprint, and an event stops growing
+  The outcome of an alert is stored with its time
+  Pruning keeps the newest events, and the first ones if the limit allows it
+
+Connects to:
+  repository.go - the code under test
+  repository.go (token) - stores the tokens that the events belong to
+  postgres.go - NewTestDB() starts the container
+*/
 
 package event_test
 

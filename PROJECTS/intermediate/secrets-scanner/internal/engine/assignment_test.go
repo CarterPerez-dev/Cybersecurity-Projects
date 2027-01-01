@@ -11,14 +11,12 @@ call a known password clean.
 Tests:
   A password is found in connection strings, query strings, XML, SQL, shell
     commands, Docker files, YAML, JSON, Markdown, and code
-  So is one that a command takes without a name for it, in an option that is
-    among the 20 arguments behind the command. A separator only ends the command
-    outside of quotes. Where only a password can stand, it can be any text in
-    quotes
+  So is one that a command takes without a name for it. A separator only ends the
+    command outside of quotes. Where only a password can stand, it can be any
+    text in quotes
   A password in a URL stands before the host, so the query and the fragment are
     not a part of it. It can have a question mark or a hash sign in it itself,
-    but what follows a port is a query or a list, also if a variable stands in
-    the place of the port. The tag of a pinned image is no password
+    but what follows a port is a query or a list
   A connection string or a query string needs no digit in the password
   Every password in a list of parameters is found, not only the first one
   A value that is itself a list of parameters is reported as a whole
@@ -31,11 +29,9 @@ Tests:
     password, and neither is the address behind proxy_pass or a prompt
   Variables, commands, and template expressions are not passwords
   Neither are the other options of a command that takes a password, the options of
-    the next command, what is only called a bundle, and a description such as
-    api_token in a command or a URL
+    the next command, and a description such as api_token in a command or a URL
   Labels of a form are not passwords, also if XML writes them with an entity or
-    if their language has no blanks between words. A letter that is written as an
-    escape is a letter, although it has digits in it
+    if their language has no blanks between words
   The name of a secret at AWS and the public key token of a .NET assembly are
     not secrets
 */

@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # log_notifier.cr
+#
+# Writes rotations, violations and alerts to the structured log
+#
+# Of a rotation it logs only how it ended, with the ids as fields. A policy can
+# keep its events out of here with notify_via. If this cannot keep up, the bus
+# drops events, so only the audit log is a complete record.
+#
+# Connects to:
+#   event_bus.cr - hands over the events
+#   credential_events.cr, system_events.cr - define the events
+#   daemon.cr - starts it for 'cre run' and 'cre watch'
 # ===================
 
 require "log"
@@ -9,9 +20,6 @@ require "../events/credential_events"
 require "../events/system_events"
 
 module CRE::Notifiers
-  # LogNotifier subscribes to all events and emits structured stdlib Log lines.
-  # Suitable for shipping to journald, vector, or fluentd; downstream tooling
-  # can ingest the structured fields directly.
   class LogNotifier
     Log = ::Log.for("cre.notifier")
 

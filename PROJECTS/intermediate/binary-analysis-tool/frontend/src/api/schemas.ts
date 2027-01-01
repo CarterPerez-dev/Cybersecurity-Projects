@@ -2,45 +2,35 @@
 // © AngelaMos | 2026
 // schemas.ts
 //
-// Zod runtime validation schemas mirroring every Rust
-// engine result type
+// Zod runtime validation schemas mirroring every Rust engine result type
 //
-// Defines ~40 Zod schemas that map one-to-one with the
-// backend serde output: enum schemas for BinaryFormat,
-// Architecture, Endianness, RiskLevel, RiskLabel (the
-// same levels as the database spells them), Severity,
-// StringEncoding, StringCategory (14 variants),
-// EntropyClassification (5 bands), EntropyFlag,
-// FlowControlType, and CfgEdgeType; object schemas for
-// SectionInfo, SegmentInfo, PeInfo, ElfInfo, MachOInfo
-// (format pass), ImportEntry, ExportEntry, Suspicious
-// Combination, ImportMitreMapping, ImportStatistics
-// (import pass), ExtractedString, StringStatistics
-// (string pass), SectionEntropy, PackingIndicator
-// (entropy pass), InstructionInfo, BasicBlockInfo,
-// CfgNode, CfgEdge, FunctionCfg, FunctionInfo
-// (disassembly pass), ScoringDetail, ScoringCategory,
-// ThreatMitreMapping, YaraMetadata, YaraStringMatch,
-// YaraMatch (threat pass); and top-level composite
-// schemas FormatResult, ImportResult, StringResult,
-// EntropyResult, DisassemblyResult, ThreatResult,
-// AnalysisPasses (all six optional), FailedPass (one for
-// each pass that is missing), AnalysisResponse,
-// UploadResponse, and ApiErrorBody. Every API response
-// is parsed through these schemas before reaching
-// components. An outdated analysis keeps the shape that an
-// earlier engine gave it, so a field added to a pass result
-// needs a default. An address is hexadecimal text, because
-// a number above 2^53 loses its last digits. AddressSchema
-// also accepts the numbers in outdated analyses and turns
-// them into text
+// Defines ~50 Zod schemas that map one-to-one with the backend serde output:
+// enum schemas for BinaryFormat, Architecture, Endianness, RiskLevel, RiskLabel
+// (the levels as the database spells them, without Unknown), Severity,
+// StringEncoding, StringCategory (14 variants), EntropyClassification (5 bands),
+// EntropyFlag, FlowControlType, and CfgEdgeType; object schemas for SectionInfo,
+// SegmentInfo, PeInfo, ElfInfo, MachOInfo (format pass), ImportEntry,
+// ExportEntry, SuspiciousCombination, ImportMitreMapping, ImportStatistics
+// (import pass), ExtractedString, StringStatistics (string pass),
+// SectionEntropy, PackingIndicator (entropy pass), InstructionInfo,
+// BasicBlockInfo, CfgNode, CfgEdge, FunctionCfg, FunctionInfo (disassembly
+// pass), ScoringDetail, ScoringCategory, ThreatMitreMapping, YaraMetadata,
+// YaraStringMatch, YaraMatch (threat pass); and top-level composite schemas
+// FormatResult, ImportResult, StringResult, EntropyResult, DisassemblyResult,
+// ThreatResult, AnalysisPasses (all six optional), FailedPass (one for each pass
+// that is missing), AnalysisResponse, UploadResponse, and ApiErrorBody. Every
+// API response is parsed through these schemas before reaching components. An
+// outdated analysis keeps the shape that an earlier engine gave it, so a field
+// added to a pass result needs a default. An address is hexadecimal text,
+// because a number above 2^53 loses its last digits. AddressSchema also accepts
+// the numbers in outdated analyses and turns them into text
 //
 // Connects to:
-//   api/types       - z.infer exports for each schema
-//   api/hooks       - AnalysisResponseSchema and Upload
-//                     ResponseSchema check the answers
+//   api/types       - z.infer exports for these schemas
+//   api/hooks       - AnalysisResponseSchema and UploadResponseSchema check the
+//                     answers
 //   core/api/errors - ApiErrorBodySchema
-//   Rust types      - mirrors types.rs serde output exactly
+//   types.rs        - the enums mirror its serde output exactly
 // ===================
 
 import { z } from 'zod'

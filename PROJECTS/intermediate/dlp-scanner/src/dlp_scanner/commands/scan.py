@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 scan.py
+
+Scan commands of the CLI: file, db, and network
+
+All three hand over to _run_scan(). It loads the config, puts the options
+of the command line on top, sets up logging, runs the scan, and prints or
+writes the report. The exit code is 1 if the result has errors, and 0 if
+it only has findings.
+
+Key exports:
+  register() - adds scan_file(), scan_db(), and scan_network() to an app
+  fail() - prints a message to stderr and exits with 1
+
+Connects to:
+  cli.py - calls register() and fills the context
+  report.py - imports fail()
+  config.py, log.py - load the settings and set up logging
+  engine.py - ScanEngine runs the scan and writes the report
 """
 
 from pathlib import Path

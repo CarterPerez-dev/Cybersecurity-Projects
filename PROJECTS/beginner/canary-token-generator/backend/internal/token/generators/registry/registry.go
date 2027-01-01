@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// registry.go
+/*
+©AngelaMos | 2026
+registry.go
+
+Map from each token type to its generator
+
+Build creates all seven. Only the one for mysql takes settings: the host and the
+port that go into its connection strings. If one of them is missing, both are
+replaced by localhost:3306.
+
+Key exports:
+  Build, Registry - Creates the map, and its type
+  Config - Has the host and the port for mysql
+
+Connects to:
+  main.go (canary) - calls Build() and passes the map to the token service
+  generator.go - every generator is in a file of this name
+*/
 
 package registry
 

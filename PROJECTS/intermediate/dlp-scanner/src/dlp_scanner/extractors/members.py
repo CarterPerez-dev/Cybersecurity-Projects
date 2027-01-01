@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 members.py
+
+Reads files that are stored inside another file
+
+Archives and mails only list their members, each with a name and a
+function that reads it. MemberExtractor passes a member to the extractor
+for its name, which can be the one for archives again, up to three levels
+deep. Members that cannot be read do not stop the others, and one error
+at the end names the first five of them. A binary file of an unknown type
+is skipped without an error.
+
+Key exports:
+  MemberExtractor - extracts the text of all members
+  Member - name of a member and the function that reads it
+
+Connects to:
+  archive.py, email.py - pass their members to extract()
+  file_scanner.py - creates it with a lookup for the extractors
+  plaintext.py - reads members of an unknown type
+  base.py, errors.py - Source.member() and ExtractionError
 """
 
 from collections.abc import Callable, Iterable, Iterator
@@ -25,7 +44,7 @@ class MemberExtractor:
     """
     Extracts the text of files that are stored inside another file
 
-    A member of an unknown type is read as plain text, unless it is binary.
+    A member of an unknown type is read as plain text, unless it is binary
     """
     def __init__(self, find_extractor: Callable[[str], Extractor | None]) -> None:
         self._find_extractor = find_extractor
@@ -36,7 +55,7 @@ class MemberExtractor:
         members: Iterable[Member],
     ) -> Iterator[TextChunk]:
         """
-        Read the members of a file and raise if any of them were not read
+        Read the members of a file and raise if any of them could not be read
         """
         unread: list[str] = []
 

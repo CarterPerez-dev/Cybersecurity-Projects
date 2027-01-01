@@ -1,17 +1,25 @@
 // ©AngelaMos | 2026
 // registry.rs
+//
+// Named constants for the slices of the TLS and DTLS registries used here
+//
+// Wire values are kept as raw integers everywhere in this crate rather than
+// being decoded into a closed enum. A fingerprinting engine must preserve
+// cipher and extension values it has never seen, because a future RFC value or
+// a vendor specific extension is exactly the kind of detail that makes one
+// client distinguishable from another. Decoding into a closed enum would
+// collapse all unknown values into a single bucket and corrupt the fingerprint.
+//
+// Key exports:
+//   content_type, handshake_type - the first byte of a record and of a message
+//   extension, version - extension numbers and protocol version words
+//   ja4_version_code - the two characters JA4 has for a version, 00 if unknown
+//
+// Connects to:
+//   ja4.rs - ja4_version_code and extension
+//   hello.rs, record.rs - extension numbers, record types, and versions
+//   tls.rs, conversation.rs - tell records and messages apart by their types
 
-//! Named constants for the slices of the TLS and DTLS registries that the
-//! fingerprint algorithms reference by number.
-//!
-//! Wire values are kept as raw `u16` everywhere in this crate rather than being
-//! decoded into a closed enum. A fingerprinting engine must preserve cipher and
-//! extension values it has never seen, because a future RFC value or a vendor
-//! specific extension is exactly the kind of detail that makes one client
-//! distinguishable from another. Decoding into a closed enum would collapse all
-//! unknown values into a single bucket and corrupt the fingerprint.
-
-/// TLS and DTLS record content types (the first byte of a record).
 pub mod content_type {
     pub const CHANGE_CIPHER_SPEC: u8 = 20;
     pub const ALERT: u8 = 21;
@@ -19,14 +27,12 @@ pub mod content_type {
     pub const APPLICATION_DATA: u8 = 23;
 }
 
-/// Handshake message types (the first byte of a handshake message body).
 pub mod handshake_type {
     pub const CLIENT_HELLO: u8 = 1;
     pub const SERVER_HELLO: u8 = 2;
     pub const CERTIFICATE: u8 = 11;
 }
 
-/// Extension type numbers that the fingerprint algorithms treat specially.
 pub mod extension {
     pub const SERVER_NAME: u16 = 0x0000;
     pub const SUPPORTED_GROUPS: u16 = 0x000a;
@@ -36,7 +42,6 @@ pub mod extension {
     pub const SUPPORTED_VERSIONS: u16 = 0x002b;
 }
 
-/// Legacy and negotiated protocol version words.
 pub mod version {
     pub const SSL_2_0: u16 = 0x0002;
     pub const SSL_3_0: u16 = 0x0300;
@@ -49,12 +54,6 @@ pub mod version {
     pub const DTLS_1_3: u16 = 0xfefc;
 }
 
-/// Maps a protocol version word to the two character JA4 version code.
-///
-/// The mapping is taken verbatim from the FoxIO JA4 specification. Unknown
-/// words collapse to `00`, which is the specified fallback. DTLS words are
-/// included even though the Python reference omits them, because the published
-/// specification lists them and the Wireshark and Rust references honor them.
 #[must_use]
 pub fn ja4_version_code(word: u16) -> &'static str {
     match word {

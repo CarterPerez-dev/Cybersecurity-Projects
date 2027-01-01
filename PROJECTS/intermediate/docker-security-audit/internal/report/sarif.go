@@ -16,8 +16,9 @@ GitHub code scanning sets some limits of its own:
     score of its worst finding
   - a score is critical above 9.0, not at 9.0
   - it rejects a file with a URI scheme other than the one of the
-    checkout, so every location is a relative path. Containers, images,
-    and the daemon get one under docker/
+    checkout, so no location has a scheme. A file below the working
+    directory gets a path relative to it. Containers, images, and the
+    daemon get one under docker/
 
 Key exports:
   SARIFReporter - implements Reporter for SARIF output

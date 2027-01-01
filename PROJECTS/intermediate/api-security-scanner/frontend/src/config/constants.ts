@@ -1,11 +1,27 @@
-/**
- * ©AngelaMos | 2025
- * All hardcoded values, API endpoints, and configuration constants
- */
+// ===========================
+// ©AngelaMos | 2025
+// constants.ts
+//
+// Hardcoded values, API endpoints, and configuration constants
+//
+// Paths, limits, test types, statuses and severities are repeated from the
+// backend, and no test compares the two. guards.ts refuses an answer with a
+// type, status or severity that is not listed here. One such result is enough,
+// and the user gets an error in place of the whole list of scans.
+//
+// Key exports:
+//   API_BASE_URL, AUTH_ENDPOINTS, SCAN_ENDPOINTS - address and paths of the API
+//   SCAN_TEST_TYPES, SCAN_STATUS, SEVERITY - all values that an answer may have
+//   TEST_TYPE_LABELS, STATUS_COLORS, SEVERITY_COLORS - how the pages show them
+//   PASSWORD_MAX_BYTES - the most that bcrypt can hash
+//   AUTH_TOKEN_MAX_LENGTH - longest token for a target that the backend takes
+//
+// Connects to:
+//   enums.py, config.py, auth.py, scans.py - have what is repeated here
+//   guards.ts, validation.ts - check answers and forms against the lists
+//   api.ts - calls API_BASE_URL, and has the paths of AUTH_ENDPOINTS once more
+// ===========================
 
-/**
- * API Configuration
- */
 export const API_BASE_URL =
   import.meta.env.VITE_API_URL !== undefined &&
   import.meta.env.VITE_API_URL !== null &&
@@ -13,9 +29,6 @@ export const API_BASE_URL =
     ? import.meta.env.VITE_API_URL
     : '/api'
 
-/**
- * Auth API Endpoints
- */
 export const AUTH_ENDPOINTS = {
   REGISTER: '/auth/register',
   LOGIN: '/auth/login',
@@ -23,9 +36,6 @@ export const AUTH_ENDPOINTS = {
 
 export type AuthEndpoint = (typeof AUTH_ENDPOINTS)[keyof typeof AUTH_ENDPOINTS]
 
-/**
- * Auth Error Messages
- */
 export const AUTH_ERROR_MESSAGES = {
   INVALID_LOGIN_RESPONSE: 'Invalid login response from server',
   INVALID_REGISTER_RESPONSE: 'Invalid register response from server',
@@ -46,33 +56,18 @@ export const AUTH_ERROR_CONTEXTS = {
 export type AuthErrorContext =
   (typeof AUTH_ERROR_CONTEXTS)[keyof typeof AUTH_ERROR_CONTEXTS]
 
-/**
- * LocalStorage Keys
- */
 export const STORAGE_KEYS = {
   AUTH_TOKEN: 'auth_token',
   USER: 'user',
 } as const
 
-/**
- * Application Constants
- */
 export const APP_NAME = 'API Security Scanner'
 export const APP_VERSION = '1.0.0'
 
-/**
- * Longest password bcrypt can hash, the API refuses anything beyond it
- */
 export const PASSWORD_MAX_BYTES = 72
 
-/**
- * Longest token the API passes on to a scanned target
- */
 export const AUTH_TOKEN_MAX_LENGTH = 8192
 
-/**
- * Scan Test Types
- */
 export const SCAN_TEST_TYPES = {
   RATE_LIMIT: 'rate_limit',
   AUTH: 'auth',
@@ -89,9 +84,6 @@ export const TEST_TYPE_LABELS: Record<ScanTestType, string> = {
   [SCAN_TEST_TYPES.IDOR]: 'IDOR/BOLA',
 }
 
-/**
- * Test Result Status
- */
 export const SCAN_STATUS = {
   VULNERABLE: 'vulnerable',
   SAFE: 'safe',
@@ -106,9 +98,6 @@ export const STATUS_COLORS: Record<ScanStatus, string> = {
   [SCAN_STATUS.ERROR]: '#6b7280',
 }
 
-/**
- * Severity Levels
- */
 export const SEVERITY = {
   CRITICAL: 'critical',
   HIGH: 'high',
@@ -127,9 +116,6 @@ export const SEVERITY_COLORS: Record<Severity, string> = {
   [SEVERITY.INFO]: '#6b7280',
 }
 
-/**
- * Scan API Endpoints
- */
 export const SCAN_ENDPOINTS = {
   CREATE: '/scans/',
   LIST: '/scans/',
@@ -137,9 +123,6 @@ export const SCAN_ENDPOINTS = {
   DELETE: (id: number) => `/scans/${id.toString()}`,
 } as const
 
-/**
- * Scan Error Messages
- */
 export const SCAN_ERROR_MESSAGES = {
   INVALID_CREATE_SCAN_RESPONSE: 'Invalid create scan response from server',
   INVALID_GET_SCANS_RESPONSE: 'Invalid get scans response from server',

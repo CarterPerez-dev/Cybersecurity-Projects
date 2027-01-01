@@ -3,6 +3,19 @@
 review_test.go
 
 Tests that the review step answers to keys while it measures, and that hostile covers end in a printable reason
+
+One PDF points to an object that it does not have, which crashes pdfcpu. The
+other has a name with an escape sequence that would write to the clipboard.
+
+Tests:
+  ctrl+c and esc work before the cover is measured
+  enter during the measurement takes effect as soon as it is done
+  The measurement of an earlier cover is ignored
+  Both PDFs lead to a reason that a terminal can print
+
+Connects to:
+  update.go, commands.go, view.go, model.go - the code under test
+  inputs_test.go, tui_test.go - have the helpers
 */
 
 package tui

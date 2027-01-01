@@ -1,9 +1,22 @@
 """
 ©AngelaMos | 2025
+scans.py
+
 Scan routes - create, retrieve, and manage security scans
 
 The handlers block, so they are plain functions: FastAPI runs those in its
 thread pool, an async handler would stop every other request
+
+Key exports:
+  router - the four routes under /scans, all of them need a login
+  limiter - counts per client and path, so each scan ID has its own limit
+
+Connects to:
+  scan_service.py - ScanService runs scans and checks who owns one
+  dependencies.py - get_current_user() turns away whoever is not logged in
+  scan_schemas.py - bodies of requests and answers
+  config.py - rate limits, page sizes, and the largest ID
+  routes/__init__.py - hands the router to factory.py as scans_router
 """
 
 from fastapi import (

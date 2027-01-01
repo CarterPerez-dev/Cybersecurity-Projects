@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // AnswerRunner.tsx
+//
+// Form for an answer, with the verdict and the revealed source below it
+//
+// The source is only there until somebody submits a wrong answer or leaves the
+// page. After that, the right answer has to be submitted again to see it. If a
+// submission fails, the form says nothing, and query.config.ts shows a toast.
+//
+// Key components:
+//   AnswerRunner - takes cid, category for the hint, and solved
+//
+// Connects to:
+//   Workspace.tsx - shows it below the mission
+//   index.ts (hooks) - useSubmit() sends the answer
+//   config.ts - CATEGORY_HINT has a hint for each category
+//   SourceReveal.tsx - shows the source
 // ===================
 
 import { type FormEvent, useState } from 'react'

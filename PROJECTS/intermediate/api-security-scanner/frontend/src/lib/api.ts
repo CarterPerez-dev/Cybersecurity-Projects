@@ -1,14 +1,28 @@
-/**
- * ©AngelaMos | 2025
- * Axios instance with request/response interceptors
- */
+// ===========================
+// ©AngelaMos | 2025
+// api.ts
+//
+// Axios instance with request/response interceptors
+//
+// Every request takes the token from localStorage. After a 401 the stored login
+// is removed and the browser loads /login. Login and sign-up are exempt, as a
+// wrong password is a 401 too. Their paths are written out here and have to
+// follow AUTH_ENDPOINTS. A request may take three minutes, since a scan only
+// answers when its last test is done.
+//
+// Key exports:
+//   api - get(), post(), put() and delete(), each returns the body alone
+//
+// Connects to:
+//   authService.ts, scanService.ts - send all requests through it
+//   authStore.ts - stores the login that is read and removed here
+//   constants.ts - API_BASE_URL and STORAGE_KEYS
+//   test_deployment.py - compares the timeout with the time limits of all tests
+// ===========================
 
 import axios, { type AxiosError, type AxiosResponse } from 'axios'
 import { API_BASE_URL, STORAGE_KEYS } from '@/config/constants'
 
-/**
- * Axios Base Config
- */
 const axiosInstance = axios.create({
   baseURL: API_BASE_URL,
   timeout: 180000,
@@ -17,9 +31,6 @@ const axiosInstance = axios.create({
   },
 })
 
-/**
- * Request interceptor
- */
 axiosInstance.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN)
@@ -33,9 +44,6 @@ axiosInstance.interceptors.request.use(
   }
 )
 
-/**
- * Response interceptor
- */
 axiosInstance.interceptors.response.use(
   (response: AxiosResponse) => {
     return response
@@ -57,9 +65,6 @@ axiosInstance.interceptors.response.use(
   }
 )
 
-/**
- * API wrapper
- */
 export const api = {
   get: async <T>(url: string): Promise<T> => {
     const response = await axiosInstance.get<T>(url)

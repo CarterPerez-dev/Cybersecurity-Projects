@@ -74,6 +74,9 @@ def _recording(
     Wrap a training step so that its keyword arguments are kept
     """
     def call(*args: object, **kwargs: object) -> object:
+        """
+        Note the keyword arguments, and run the step with them
+        """
         options.update(kwargs)
         return function(*args, **kwargs)
 

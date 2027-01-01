@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// service.go
+/*
+©AngelaMos | 2026
+service.go
+
+Looks up where an IP address is and who owns its network
+
+One database has the country, region and city, the other the number and the
+owner of the network, and either works without the other. With a MaxMind account
+there are two sources. A lookup asks the one with more databases, or MaxMind if
+both have as many, and never mixes them.
+
+Key exports:
+  Service, Open, Config - The databases in use, and what opens them
+  Lookup, Lookuper - What is known about an address, and who finds it out
+
+Connects to:
+  main.go (canary) - opens the service, and closes it at the end
+  service.go (event) - looks up the address of every hit
+  source.go - has the two sources
+  update.go - finds the files in the directory and downloads newer ones
+*/
 
 package geoip
 
@@ -55,7 +74,6 @@ type Service struct {
 	logger  *slog.Logger
 	retryAt map[string]time.Time
 
-	// Closing a reader unmaps the memory that its lookups read from
 	mu      sync.RWMutex
 	sources []*source
 }

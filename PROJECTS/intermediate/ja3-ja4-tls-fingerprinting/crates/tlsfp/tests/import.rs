@@ -1,10 +1,21 @@
 // ©AngelaMos | 2026
 // import.rs
-
-//! Importing a list from the command line.
-//!
-//! The rows are in the form of FoxIO's ja4plus-mapping.csv. What becomes of each
-//! kind of row is tested in `tlsfp-intel`. Here it is about what the user reads.
+//
+// Importing a list from the command line
+//
+// The rows are in the form of FoxIO's ja4plus-mapping.csv, and the dump in that of
+// ja4db. What becomes of each kind of row is tested in tlsfp-intel. Here it is about
+// what the user reads.
+//
+// Tests:
+//   the report of an import, with the columns it does not know and the entries that are gone
+//   the largest list the installer lets through - imported within 1 GiB of memory
+//   a page that asks to sign in - refused
+//   the name and the license of the list, and the command that downloads it
+//
+// Connects to:
+//   common/mod.rs - runs tlsfp and finds the documents
+//   tlsfp-intel/src/import.rs - LIST_URL, which README.md and install.sh have to name too
 
 mod common;
 
@@ -33,7 +44,6 @@ const DUMP: &str = r#"[
 
 const SIGN_IN: &str = "<!doctype html>\n<title>ja4db</title>\n<body>Sign in, please</body>\n";
 
-/// Runs the import with a text on its standard input.
 fn import_from_stdin(input: &str, db: &str) -> Output {
     let mut import = Command::new(env!("CARGO_BIN_EXE_tlsfp"))
         .args(["intel", "import", "-", "--db", db])
@@ -75,8 +85,6 @@ imported 3 fingerprints from the 6 records of FoxIO ja4plus-mapping
     );
 }
 
-/// The names of the columns are somebody else's text, like the labels in the list, and
-/// there can be any number of them.
 #[test]
 fn an_import_names_a_few_of_the_columns_it_does_not_know() {
     let dir = TempDir::new().unwrap();
@@ -150,9 +158,6 @@ fn a_list_the_installer_lets_through_is_imported_in_little_memory() {
     }
 }
 
-/// The first rows of a list are a list as well, and so is one part of a dump. Nothing
-/// but the number tells the user that a download broke off, or that another part said
-/// something else about the same fingerprint.
 #[test]
 fn an_import_says_how_much_of_what_was_on_record_is_gone() {
     const AFTER_THE_FIRST_ROWS: &str = "\
@@ -181,8 +186,6 @@ imported 1 fingerprints from the 1 records of ja4db.com
     }
 }
 
-/// The terms of a list are the ones of whoever publishes it, so they are shown
-/// with everything that is shown about it.
 #[test]
 fn the_database_names_the_list_and_its_license() {
     let dir = TempDir::new().unwrap();
@@ -228,8 +231,6 @@ fn a_page_that_asks_to_sign_in_is_not_taken_for_a_list() {
     }
 }
 
-/// Whoever follows any of these ends up with the list the database will name. An
-/// import replaces the copy on record, so it must not follow a download that failed.
 #[test]
 fn everything_that_tells_how_to_get_the_list_gives_the_same_command() {
     let command = format!(

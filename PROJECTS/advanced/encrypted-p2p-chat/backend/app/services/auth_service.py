@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 auth_service.py
+
+Registration, sign-in and the search for users
+
+Each flow has a begin and a complete half. The first creates a WebAuthn
+challenge and remembers it in Redis. The second takes it out again, has the
+answer checked and saves the result. A new user and the passkey are saved in one
+transaction, because nobody could sign in to an account without one. Starting a
+session is left to the routes.
+
+Connects to:
+  passkey_manager.py - creates the options and checks the answers
+  redis_manager.py - keeps a challenge between the two halves
+  User.py, Credential.py - the tables it works on
+  auth.py (api) - calls it and starts the session
+  dependencies.py - loads the user of a session with it
 """
 
 import json

@@ -1,6 +1,16 @@
 """
 ⒸAngelaMos | 2025
+main.py
+
 Application entry point with uvicorn server command
+
+Serves the app on port 8000 of every interface. In development it reloads when
+a file changes, and DEBUG turns on debug logging. The containers do without
+this file and start uvicorn with app.factory:create_app themselves.
+
+Connects to:
+  factory.py - create_app() builds the app
+  config.py - host, port, ENV and DEBUG
 """
 
 import uvicorn

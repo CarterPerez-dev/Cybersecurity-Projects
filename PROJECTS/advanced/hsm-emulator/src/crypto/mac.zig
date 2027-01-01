@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // mac.zig
+//
+// HMAC with SHA-256, SHA-384 or SHA-512 behind one type
+//
+// A Mac takes a key of any length and the message in parts. Comparing the result with
+// a tag from the host is left to ctEql() in crypto_ops.zig, which takes the same time
+// wherever the two differ.
+//
+// Key exports:
+//   Mac - init(), update() and finalInto()
+//   macLenOf - length of the tag, or null for a mechanism that is no HMAC
+//
+// Connects to:
+//   crypto_ops.zig - signs and verifies with it
+//   session.zig (core) - keeps the Mac of a running operation
 
 const std = @import("std");
 const ck = @import("../ck.zig");

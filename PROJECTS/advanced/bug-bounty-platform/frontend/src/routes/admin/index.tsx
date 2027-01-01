@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2025
+// index.tsx
+//
+// Admin page that lists all accounts and creates, edits and deletes them
+//
+// It is at /admin/users, because /admin shows the statistics. A zod schema
+// checks both forms, and a toast names the first mistake. An edit sends every
+// field of the form, and an empty name clears the old one.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAdmin.ts - loads the list page by page and sends the changes
+//   user.types.ts - the schemas that check the forms
+//   auth.types.ts - ASSIGNABLE_ROLE_LABELS, the roles that an admin can give
+//   routers.tsx - loads the page for admins
+// ===================
 
 import { useState } from 'react'
 import { LuPencil, LuTrash2, LuX } from 'react-icons/lu'

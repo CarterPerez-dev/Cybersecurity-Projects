@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 repository.py
+
+Queries for refresh tokens
+
+The queries take hashes and never see a token itself. Storing a new
+token deletes the expired ones of the same user, which stands in for a
+cleanup job.
+
+Key exports:
+  RefreshTokenRepository - finds, creates and revokes tokens, locks their owner
+
+Connects to:
+  RefreshToken.py - the model
+  base_repository.py - inherits the common queries
+  user/repository.py - locks the owner of a token
+  service.py, user/service.py - login, refresh, logout and password changes
 """
 
 from uuid import UUID

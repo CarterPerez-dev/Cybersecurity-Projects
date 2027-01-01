@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 class WebSocketAlert(BaseModel):
     """
-    Real-time threat alert broadcast over WebSocket.
+    Real-time threat alert broadcast over WebSocket
     """
 
     event: Literal["threat"] = "threat"

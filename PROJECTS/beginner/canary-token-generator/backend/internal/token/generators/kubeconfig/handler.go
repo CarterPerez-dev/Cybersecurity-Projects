@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+What kubectl gets for an answer when somebody uses the file
+
+Trigger refuses every request with a 403 and a Kubernetes Status object. The
+message takes the last part of the path for the resource, and the verb depends
+on the method. The answer is the same without a token, only without an event, so
+it does not tell whether an ID is real. The event has the method, path, query
+string and User-Agent of the request.
+
+Connects to:
+  generator.go - has the Generator type and makes the file
+  handler.go (token) - passes on every request under /k/
+  realip.go - finds the visitor's address and makes the texts storable
+*/
 
 package kubeconfig
 

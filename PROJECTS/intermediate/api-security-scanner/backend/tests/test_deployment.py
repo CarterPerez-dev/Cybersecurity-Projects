@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_deployment.py
+
+Tests that the files around the backend agree with its settings
+
+Compose files, nginx configs, .env.example, justfile, and api.ts are only
+read, no container is started. TestClientsBehindNginx logs in through
+uvicorn's proxy middleware with the addresses that the compose files trust.
+
+Tests:
+  compose files, .env.example, justfile - defaults, keys, and recipes
+  nginx configs, api.ts - outlast the time limit of all tests together
+  login limit - counts clients behind nginx one by one
+
+Connects to:
+  config.py, enums.py - the settings, and the number of tests in a scan
+  factory.py, main.py - create_app() and the app
+  conftest.py - client
 """
 
 import json

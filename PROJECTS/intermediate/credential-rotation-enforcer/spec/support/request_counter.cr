@@ -1,13 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # request_counter.cr
+#
+# Program that counts the requests that CRE::Http.request really sends
+#
+# It has to stay a program of its own, because WebMock replaces the part of
+# HTTP::Client that repeats a request by itself. A local server fails in three
+# ways (no answer, a closed connection, a 502), each with 1 and 3 attempts.
+#
+# Connects to:
+#   retry.cr - has the request method
+#   request_spec.cr - runs the program and checks what it prints
 # ===================
 
 require "socket"
 require "../../src/cre/http/retry"
-
-# Has to stay a program of its own, because WebMock replaces the part of HTTP::Client that repeats a
-# request by itself.
 
 private BAD_GATEWAY = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
 private ANSWERS     = {"nothing" => nil, "a closed connection" => "", "a 502" => BAD_GATEWAY}

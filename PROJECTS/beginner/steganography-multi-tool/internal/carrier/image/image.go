@@ -3,6 +3,20 @@
 image.go
 
 LSB image carrier for PNG and 24-bit BMP covers, all converted to the NRGBA pixel layout first
+
+The low bits of red, green and blue hold a length of 32 bits and then the
+payload, row by row from the top left. The layout is NRGBA because png.Encode
+writes its bytes unchanged. Go's RGBA is multiplied by alpha, and turning that
+back would change low bits of translucent pixels. A 32-bit BMP is accepted too.
+The stego is always a PNG, without the metadata or color profile of its cover.
+
+Key exports:
+  Format - Name of the carrier in the registry
+  ErrPaletted, Err16Bit, ErrTooManyPixels and others - Why a file is refused
+
+Connects to:
+  carrier.go - has the interface, and the registry that init adds it to
+  bitio.go - splits the payload into bits and joins them again
 */
 
 package image

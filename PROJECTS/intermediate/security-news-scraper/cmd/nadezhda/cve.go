@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// cve.go
+/*
+©AngelaMos | 2026
+cve.go
+
+The cve command: one CVE with its scores and the stored articles that name it
+
+It reads the store and asks no service, so it only knows CVEs that a scraped
+article names. The record, the KEV status, and the EPSS score come from separate
+lookups, which is why KEV and EPSS can be shown while the record is missing.
+
+Connects to:
+  root.go - loadConfig has the path of the database
+  store.go - GetCVE and ArticlesForCVE read the CVE and its articles
+*/
 
 package main
 

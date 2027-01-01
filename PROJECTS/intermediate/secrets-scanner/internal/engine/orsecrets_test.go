@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 orsecrets_test.go
+
+Tests for orSecrets, by way of the detector and the built-in rules
+
+Tests:
+  With a bracket, a quote, or a sign next to it, a password can be longer
+  With a user, a second parameter, or the next command in it, it can be shorter
+  Texts in quotes that touch are one word to a shell
+  A line that leaves nothing open gives no other text
+  Forty brackets behind a password make four texts and not forty
+  The rest of a word is left out if it has 100 characters
+
+Connects to:
+  orsecrets.go - Detector.Detect calls orSecrets for each password
+  builtin_rules_test.go - has builtinDetector
 */
 
 package engine

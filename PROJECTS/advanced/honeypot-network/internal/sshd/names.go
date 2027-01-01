@@ -3,6 +3,16 @@
 names.go
 
 Names, modes, and time formats the emulated shell and filesystem share
+
+hostname is a command, a file in /etc, and a field of the command events, so
+there are three constants with that value. The time formats are the ones of
+date, of ls -l, and of the last login in the greeting.
+
+Connects to:
+  commands.go - runs the commands and prints the date
+  filesystem.go - gives the files their modes and times
+  shell.go - prints the greeting
+  server.go - names the host in each command event
 */
 
 package sshd

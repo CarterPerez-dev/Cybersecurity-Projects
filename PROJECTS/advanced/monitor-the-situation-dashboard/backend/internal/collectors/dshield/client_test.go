@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the DShield client, against a local server with recorded lists
+
+The recorded lists are those of December 26, 2026. moveTo moves their dates to
+the day that the client asks for, so they always look current.
+
+Tests:
+  The sources are translated, the ports and the totals arrive as they are
+  Sources that were not seen since the day before are left out
+  A list without a current entry, or without a field of the panel, is an error
+  The client asks for the lists of the day before
+  After a refusal with a 429 it sends no further request
+
+Connects to:
+  client.go - the code under test
+  testdata - the recorded lists
+*/
 
 package dshield_test
 

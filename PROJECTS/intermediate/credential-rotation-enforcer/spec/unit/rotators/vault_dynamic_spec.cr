@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # vault_dynamic_spec.cr
+#
+# Tests for the rotator that replaces Vault database logins
+#
+# The last test has no expectation. It relies on WebMock, which raises for a
+# request that has no stub, so it fails if commit asks Vault for anything.
+#
+# Tests:
+#   The four steps get a login, renew its lease and revoke the old one
+#   A lease that Vault does not renew does not pass verify
+#   A rollback revokes the new lease
+#   Without an old lease, commit revokes nothing
+#
+# Connects to:
+#   vault_dynamic.cr - the code under test
+#   client.cr (vault) - sends the requests
 # ===================
 
 require "../../spec_helper"
@@ -41,7 +56,7 @@ describe CRE::Rotators::VaultDynamicRotator do
     new_secret.metadata["lease_id"].should eq "database/creds/myrole/new"
     new_secret.metadata["old_lease_id"].should eq "database/creds/myrole/old"
 
-    rotator.apply(cred, new_secret) # no-op
+    rotator.apply(cred, new_secret)
 
     WebMock.stub(:put, "http://vault.test/v1/sys/leases/renew")
       .to_return(body: %({"lease_id":"database/creds/myrole/new","lease_duration":3600}))
@@ -83,13 +98,11 @@ describe CRE::Rotators::VaultDynamicRotator do
   end
 
   it "skips lease revocation when no current_lease_id" do
-    cred = vault_credential # no current_lease_id
+    cred = vault_credential
     WebMock.stub(:get, "http://vault.test/v1/database/creds/myrole")
       .to_return(body: %({"lease_id":"new","lease_duration":3600,"data":{"username":"u","password":"p"}}))
     rotator = CRE::Rotators::VaultDynamicRotator.new(vault_client)
     s = rotator.generate(cred)
-    # commit should be a no-op (no old lease to revoke)
     rotator.commit(cred, s)
-    # If a stub was missing webmock would have raised; absence proves no PUT happened.
   end
 end

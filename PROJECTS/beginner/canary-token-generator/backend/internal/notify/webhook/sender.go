@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// sender.go
+/*
+©AngelaMos | 2026
+sender.go
+
+Sends alerts as JSON to a webhook, signed if WEBHOOK_HMAC_SECRET is set
+
+Whoever creates a token picks the URL, so it must not lead into the private
+network unless WEBHOOK_ALLOW_PRIVATE_HOSTS allows it. Validate checks it before
+a token is stored and before every attempt. The dialer checks the address again,
+because a name can point elsewhere by then and a redirect never goes through
+Validate. No test covers that second check. Only a 307 or a 308 is followed,
+since the others turn the POST into a GET without the alert.
+
+Key exports:
+  Sender, NewSender, Config - Implements notify.Sender for the webhook channel
+  ErrInvalidWebhookURL, ErrBlockedHost - Why a URL is refused
+
+Connects to:
+  main.go (canary) - registers it, and gives Validate() to the token service
+  service.go (token) - calls Validate() before it stores a token
+  retry.go, secrets.go - read a reply, and take the URL out of an error
+*/
 
 package webhook
 

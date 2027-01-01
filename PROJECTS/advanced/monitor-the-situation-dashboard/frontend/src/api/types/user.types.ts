@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2025
 // user.types.ts
+//
+// Schemas, types and texts for the list of accounts and for changes to them
+//
+// An account itself is described in auth.types.ts. Here are the list that admins
+// see, and the requests with which users and admins create or change an account.
+//
+// Key exports:
+//   UserListResponse, isValidUserListResponse - One page of the list
+//   UserCreateRequest, UserUpdateRequest - What a user sends
+//   AdminUserCreateRequest, AdminUserUpdateRequest - What an admin sends
+//   UserResponseError - Error for an answer in another format
+//   USER_ERROR_MESSAGES, USER_SUCCESS_MESSAGES - Texts for both
+//
+// Connects to:
+//   auth.types.ts - UserRole and userResponseSchema, also exported here
+//   useUsers.ts, useAdmin.ts - send the requests and show the texts
+//   index.tsx - the register page checks its form with userCreateRequestSchema
 // ===================
 
 import { z } from 'zod'

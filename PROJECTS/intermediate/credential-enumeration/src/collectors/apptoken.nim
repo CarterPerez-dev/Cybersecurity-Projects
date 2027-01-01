@@ -3,23 +3,22 @@
 #
 # Application token and database credential collector
 #
-# Scans for credential exposure across desktop apps, databases,
-# package registries, and infrastructure tools. AppTargets lists the
-# data directories of desktop applications (Slack, Discord, VS Code)
-# with the files in them that hold a session or secrets, which are
-# findings of their own once other users can read them. ConfigTargets
-# lists the configuration files that hold a credential only sometimes
-# (MySQL, npm, PyPI, GitHub CLI, Terraform, Helm, Rclone, VS Code
-# settings) with the keys that carry it, and scanConfigFile reads each
-# one: a key with a real value is a finding, an empty value or a ${...}
-# reference is not. scanDbCredFiles inspects .pgpass (PostgreSQL entry
+# Scans for credential exposure across desktop apps, databases, package
+# registries, and infrastructure tools. AppTargets lists the data directories of
+# desktop applications (Slack, Discord, VS Code) with the files in them that
+# hold a session or secrets, which are findings of their own once other users
+# can read them. ConfigTargets lists the configuration files that hold a
+# credential only sometimes (MySQL, npm, PyPI, GitHub CLI, Terraform, Helm,
+# Rclone, VS Code settings) with the keys that carry it, and scanConfigFile
+# reads each one: a key with a real value is a credential, an empty value or a
+# ${...} reference is not. scanDbCredFiles inspects .pgpass (PostgreSQL entry
 # count) and .mongorc.js (MongoDB logins). scanDockerConfig checks
-# .docker/config.json for registry authentication tokens. scanNetrc
-# parses .netrc for machine entries with passwords. scanVaultToken
-# reports a Vault token file. A file that holds a credential is HIGH and
-# escalates when other users can read it, a file that does not is INFO.
-# An encrypted Rclone configuration starts at INFO and escalates as well,
-# because whoever can read it can guess the password offline.
+# .docker/config.json for registry authentication tokens. scanNetrc parses
+# .netrc for machine entries with passwords. scanVaultToken reports a Vault
+# token file. A file that holds a credential is HIGH and escalates when other
+# users can read it, a file that does not is INFO, or for npm, Helm and Vault no
+# finding at all. An encrypted Rclone configuration starts at INFO and escalates
+# as well, because whoever can read it can guess the password offline.
 #
 # Connects to:
 #   collectors/base.nim     - expandHome, safeFileExists, readFileContent,

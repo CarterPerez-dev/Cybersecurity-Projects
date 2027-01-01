@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # uninstall.sh
+#
+# Mirror of install.sh: removes zingela, the clones, and the lines for the PATH
+#
+# It has to read every file that wire_path in install.sh writes to. It stops
+# before anything is deleted when zingela is somewhere else, because this script
+# may lie in the clone itself and could not be run again.
 
 set -euo pipefail
 
@@ -38,7 +44,7 @@ done
 case "$INSTALL_DIR" in
     "")      die "--prefix needs a directory" ;;
     /*)      ;;
-    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
     *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
 [ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
@@ -66,7 +72,6 @@ folder_of_zshrc() {
     printf '%s\n' "${answer##*$'\n'}"
 }
 
-# Has to read every file that wire_path in install.sh writes to
 lines_for_path() {
     local folder forms=()
     for folder in "$INSTALL_DIR" "$INSTALL_DIR/"; do
@@ -108,7 +113,6 @@ say_how_it_ended() {
     fi
 }
 
-# This script may lie in the cache, so it could not be run again after the cache is gone
 stop_where_it_is_somewhere_else() {
     local found
     found="$(command -v "$BINARY" || true)"

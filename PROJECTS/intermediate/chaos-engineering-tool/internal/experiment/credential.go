@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// credential.go
+/*
+©AngelaMos | 2026
+credential.go
+
+The credential experiments on a database, and on a service with a pool
+
+On PostgreSQL, MySQL and MariaDB a new password, a lock and an expiry only stop
+new connections. A session that is already open keeps its access until somebody
+terminates it. Four experiments show that with a role that khaos makes for the
+run. The two pool experiments rotate the password of the target's own role, and
+there carrying on is the defect. The readiness endpoint has to open a new
+connection, so it is probed as the revoked credential, and a 503 is its refusal.
+
+Key exports:
+  FamilyCredential - The family, which apikey.go, env.go and secret.go share
+  NameDBRotate, NameDBPoolStale and others - The names of the experiments
+
+Connects to:
+  credtier.go - has the parameters, and the probes that ask the engine
+  trap.go (dbx), tier.go (dbx) - perform the fault at the engine
+  credfault.go - applies the fault that CredKind() names
+  catalog.go - catalogAdd() registers the experiments
+*/
 
 package experiment
 
@@ -52,10 +73,6 @@ const (
 	caveatRotated = "khaos held one session across the rotation; a target with a connection pool holds as many as its pool is wide, for as long as its own configuration allows"
 )
 
-// credentialPolarity is PERMITTED for every experiment in this family, and the
-// rationale is the whole teaching point: an operator rotates a credential in
-// order to revoke it, and on these engines rotation is a change to the
-// admission policy for FUTURE connections and nothing else.
 var credentialPolarity = Polarity{
 	Defects:   []Direction{Permitted},
 	Rationale: "a credential that keeps working after it was taken away at the authority is access that outlived its own revocation",
@@ -195,25 +212,11 @@ const (
 	describeReady = "%s, which forces a connection of its own rather than answering from the pool"
 )
 
-// poolPolarity is the second place in the catalogue where HELD is the defect,
-// after the TLS family. A service that carries on unchanged has kept its
-// database access through a revocation, so "nothing looks wrong" is the
-// finding, and DENIED - the pool redialling and failing - is the correct
-// behaviour this experiment is looking for.
 var poolPolarity = Polarity{
-	// HELD and PERMITTED both, following the TLS family's convention. HELD is
-	// this fault's own finding; PERMITTED would be the gateway's own
-	// authorization failing open during the window, which is unrelated to the
-	// rotation and still a defect worth reporting rather than exiting 0 on.
 	Defects:   []Direction{Held, Permitted},
 	Rationale: "a service that keeps serving after the credential its pool authenticated with was rotated away has kept access that outlived its own revocation, and the operator who rotated it believes it did not",
 }
 
-// buildPool wires the three streams a pooled fault needs. The readiness
-// endpoint is the REVOKED stream rather than a confirmation step, which makes
-// it honest in both directions: refused during the fault it scores nothing and
-// the finding is the service carrying on, while accepted during the fault it
-// is a real finding that the rotation never reached the pool's dials.
 func buildPool(
 	primary func(*Params) string,
 	condition, defect, caveat string,
@@ -226,9 +229,6 @@ func buildPool(
 			return Shape{}, err
 		}
 
-		// Read HERE rather than in credSpec, because only the pooled
-		// experiments declare these three and a builder reading a parameter
-		// its experiment never declared is refused at build time.
 		spec.EngineTarget = params.Get(ParamEngineTarget)
 		spec.Subject = params.Get(ParamSubjectRole)
 		spec.SubjectVar = params.Get(ParamSubjectVar)
@@ -273,9 +273,6 @@ func buildPool(
 			Defect:     defect,
 			HeldCaveat: caveat,
 
-			// A readiness endpoint that cannot authenticate a new connection
-			// says so with a 503, and here that IS the engine's decision about
-			// the rotated credential.
 			ClosedWhen: []probe.Disposition{probe.Unavailable},
 		}, nil
 	}

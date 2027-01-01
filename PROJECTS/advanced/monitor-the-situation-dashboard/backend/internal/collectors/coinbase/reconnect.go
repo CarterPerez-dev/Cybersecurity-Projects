@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// reconnect.go
+/*
+©AngelaMos | 2026
+reconnect.go
+
+Dials again whenever the connection to Coinbase fails
+
+The wait between two attempts grows from about a second to about a minute. It
+starts over after a connection that lasted for a minute or more. The loop ends
+with the context, when the handler returns nil, or with an error that was
+wrapped by PermanentReconnectError.
+
+Key exports:
+  Reconnect - Dials, runs the handler and waits, again and again
+  ReconnectConfig - The first and the longest wait
+  ConnHandler - Function that uses a connection until it fails
+
+Connects to:
+  collector.go - runs it with handleConn
+  client.go - the Dialer opens the connections, Reconnect closes them
+*/
 
 package coinbase
 

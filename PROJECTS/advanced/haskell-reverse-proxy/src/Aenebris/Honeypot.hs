@@ -1,6 +1,24 @@
 {-
 ©AngelaMos | 2026
 Honeypot.hs
+
+Answers requests for paths that scanners ask for
+
+A hit on a trap such as /.env never reaches a backend. The visitor gets a 404, or with
+action: labyrinth a page of links to /_labyrinth/, a built-in trap with more such pages.
+The hit is logged, and the address goes to jail unless it is allowed or the action is
+log. Some built-in traps, such as /wp-login.php, are real paths on some sites, and such
+a site needs use_default_traps: false. By default /robots.txt lists all the traps, so
+that polite crawlers stay away.
+
+Key exports:
+  honeypotMiddleware - answers the traps and /robots.txt
+  HoneypotConfigYaml, buildHoneypotConfig - the YAML section, and what it stands for
+
+Connects to:
+  Config.hs - lists the keys of HoneypotConfigYaml a second time, in honeypotSection
+  IPJail.hs - the jail, which only exists if ddos.jail_cooldown_seconds is set
+  Proxy.hs - installs the middleware if the file has a honeypot section
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}

@@ -5,8 +5,9 @@
 // Zod schemas and types for all dashboard API responses
 //
 // Covers the overview stats block, timeline buckets, and top source IP
-// entries. Each schema has a companion type alias, runtime type guard,
-// and where applicable a request param interface for the hook layer.
+// entries. Each schema has a companion type alias, and all but
+// severityCountSchema a runtime type guard. The query params of the
+// timeline and top sources endpoints have an interface each.
 //
 // Key exports:
 //   dashboardOverviewSchema, DashboardOverview - combined stats block
@@ -15,7 +16,7 @@
 //   TimelineParams, TopSourcesParams - query param interfaces
 //
 // Connects to:
-//   useDashboard.ts - consumes all these types
+//   useDashboard.ts - consumes the response types
 //   event-timeline.tsx, severity-chart.tsx, stat-cards.tsx, top-sources.tsx - render data
 // ===================
 

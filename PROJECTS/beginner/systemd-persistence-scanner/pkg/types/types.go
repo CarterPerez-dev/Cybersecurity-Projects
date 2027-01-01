@@ -2,12 +2,12 @@
 ©AngelaMos | 2026
 types.go
 
-Shared domain types used across all packages in sentinel
+Shared domain types used across most packages in sentinel
 
 Defines the core data structures that flow through the scan pipeline:
 scanner results, individual findings with severity and MITRE mappings,
-and the aggregated scan report. All packages import from here; nothing
-in this package imports from internal packages.
+and the aggregated scan report. All packages but ui and main import from
+here; nothing in this package imports from internal packages.
 
 Paths are the ones the scanned system uses itself, and Root says where
 that system is mounted. A baseline or an ignore rule therefore fits it

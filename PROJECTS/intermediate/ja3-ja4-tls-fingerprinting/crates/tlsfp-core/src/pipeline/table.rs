@@ -1,37 +1,43 @@
 // ©AngelaMos | 2026
 // table.rs
+//
+// The flow table, limited in number, silence, and memory
+//
+// sweep gives up flows that were silent for too long. The ones that can pause
+// hold no buffers and stay until their place is needed. A full table gives up a
+// sixteenth of its flows at once, first those at rest or idle and then those
+// silent the longest, because choosing means looking at every flow. shed frees
+// the largest buffers first, since what fills a budget is data parked behind a
+// gap that never closes. Whatever goes is returned, so that the caller can
+// count what it leaves unread.
+//
+// Key exports:
+//   FlowTable - the flows of one transport, by their FlowKey
+//   Flow - what the table asks a flow before it gives it up
+//   Eviction - Pressure for a flow that was still in use, Idle for any other
+//
+// Connects to:
+//   pipeline/mod.rs - has one table for TCP and one for QUIC
+//   conversation.rs - TcpFlow and QuicFlow implement Flow
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use crate::pipeline::flow::FlowKey;
 
-/// The fraction of a full table given up at once, as a divisor.
-///
-/// Picking victims means looking at every flow. Clearing a sixteenth of the
-/// table per look spreads that cost over thousands of new flows, so a sender
-/// who keeps the table full cannot make each new flow pay for a scan.
 const EVICTION_DIVISOR: usize = 16;
 
-/// What the table asks of a flow before giving it up.
 pub trait Flow: Default {
-    /// True when giving this flow up now loses nothing.
     fn at_rest(&self) -> bool;
 
-    /// True when this flow can go on after any length of silence, and holds no
-    /// buffers until then.
     fn can_pause(&self) -> bool;
 
-    /// The heap memory this flow's reassembly buffers occupy.
     fn buffered_bytes(&self) -> usize;
 }
 
-/// Why a flow left the table before the capture ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Eviction {
-    /// Over, or idle or at rest and in the way of a new flow.
     Idle,
-    /// Still in use when the table or the buffers hit their limit.
     Pressure,
 }
 
@@ -51,11 +57,6 @@ impl<F: Flow> Entry<F> {
     }
 }
 
-/// The flows of one transport, limited in number and in how long a silent one
-/// is waited for, with a running total of the memory their buffers hold.
-///
-/// Every method that gives flows up returns them, so the caller can settle
-/// what they leave unread.
 pub struct FlowTable<F> {
     entries: HashMap<FlowKey, Entry<F>>,
     max_flows: usize,
@@ -81,15 +82,6 @@ impl<F: Flow> FlowTable<F> {
         self.buffered_bytes
     }
 
-    /// Gives up every flow that is over, once each time capture time has moved on
-    /// by the idle timeout.
-    ///
-    /// A flow is over when it has been silent for longer than that, unless it can
-    /// pause. Then it costs an entry and no buffers, so it stays until its place is
-    /// needed.
-    ///
-    /// A frame stamped before the last sweep never triggers one, so a capture
-    /// whose clock jumps back waits for it to catch up.
     #[must_use]
     pub fn sweep(&mut self, now_nanos: u64) -> Vec<(Eviction, F)> {
         let timeout = self.idle_timeout_nanos;
@@ -106,11 +98,6 @@ impl<F: Flow> FlowTable<F> {
         self.remove_all(over)
     }
 
-    /// Runs `visit` on the flow for `key`, telling it whether that flow has
-    /// only just started, and returns what had to go to make that possible.
-    ///
-    /// A flow starts when its key is unknown, or when the flow with that key is
-    /// over, whether or not a sweep has got to it.
     #[must_use]
     pub fn visit(
         &mut self,
@@ -154,11 +141,6 @@ impl<F: Flow> FlowTable<F> {
         evicted
     }
 
-    /// Gives up the flows with the largest buffers until `bytes` are free.
-    ///
-    /// A handshake waiting for one late segment holds a few kilobytes for a
-    /// moment. What fills a budget is a stream that parks data behind a gap
-    /// nothing will ever close, and that is the one to lose.
     #[must_use]
     pub fn shed(&mut self, bytes: usize) -> Vec<(Eviction, F)> {
         let mut holders: Vec<(usize, FlowKey)> = self
@@ -181,15 +163,11 @@ impl<F: Flow> FlowTable<F> {
         self.remove_all(heaviest)
     }
 
-    /// Empties the table.
     pub fn drain(&mut self) -> impl Iterator<Item = F> + '_ {
         self.buffered_bytes = 0;
         self.entries.drain().map(|(_, entry)| entry.flow)
     }
 
-    /// Gives up a batch of flows, first the ones that are idle or at rest and
-    /// then the ones silent the longest, so a new conversation is never turned
-    /// away in favor of a dead one.
     fn make_room(&mut self, now_nanos: u64) -> Vec<(Eviction, F)> {
         let timeout = self.idle_timeout_nanos;
         let mut ranked: Vec<(bool, u64, FlowKey)> = self
@@ -262,7 +240,6 @@ mod tests {
         FlowTable::new(max_flows, TIMEOUT)
     }
 
-    /// Visits flow `n` and sets its weight, returning the weights that went.
     fn put(table: &mut FlowTable<Load>, n: u16, at: u64, bytes: usize) -> Vec<usize> {
         let client = std::net::SocketAddr::from(([10, 0, 0, 1], n));
         let server = std::net::SocketAddr::from(([10, 0, 0, 2], 443));

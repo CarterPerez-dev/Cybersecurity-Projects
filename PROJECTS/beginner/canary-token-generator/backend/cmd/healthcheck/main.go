@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// main.go
+/*
+©AngelaMos | 2026
+main.go
+
+Health check for the production image, which has no shell and no curl
+
+Exits with 0 if /healthz answers with a 2xx status within two seconds, and with
+1 if not. It always asks port 8080, whatever PORT says, so a backend on another
+port would count as unhealthy.
+
+Connects to:
+  handler.go (health) - answers /healthz
+  canary.prod.dockerfile - builds it into the image
+  compose.yml - runs it every ten seconds
+*/
 
 package main
 

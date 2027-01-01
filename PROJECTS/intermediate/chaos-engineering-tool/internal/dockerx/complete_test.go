@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// complete_test.go
+/*
+©AngelaMos | 2026
+complete_test.go
+
+Tests for changes that go on at Docker after khaos was told to stop
+
+Tests:
+  A change is not even started if the context is cancelled already
+  A daemon that never answers holds khaos for changePatience and no longer
+  A container that Docker made after the cancellation is still named
+  The time that a stop may take is the one of the container, or Docker's default
+
+Connects to:
+  actions.go - has complete(), the code under test
+  recreate.go - has create() and stopGrace(), which are tested here too
+  daemon.go - stands in for Docker
+  refuse_test.go - has acceptableID
+*/
 
 package dockerx
 

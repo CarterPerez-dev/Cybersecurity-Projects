@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// entity.go
+/*
+©AngelaMos | 2026
+entity.go
+
+A hit as the database stores it, and what became of its alert
+
+AttachGeoIP copies what is known about the address and leaves the rest NULL. A
+new status also has to go into the constraint of the events table, which
+0004_muted_status.sql has set, and into notifyStatusSchema (event.ts).
+
+Key exports:
+  Event - One row of the events table
+  NotifyStatus - deduped is a repeat, and muted a hit on a disabled token
+
+Connects to:
+  repository.go - reads and writes events
+  service.go - sets the status and attaches the location
+  service.go (geoip) - Lookup is what AttachGeoIP copies
+*/
 
 package event
 

@@ -17,6 +17,8 @@ Tests:
   A complete list decides whether the password was breached, in every format
   The password is looked up without the connection string or URL around it, and
     without the Base64 of a Kubernetes Secret
+  If the file leaves open what the password is, every text that it can be is
+    looked up, and a short one behind a user name proves nothing
   Only a breach counts if the file has the password with an escape in it, or if
     the file may not be text in a single encoding
 */

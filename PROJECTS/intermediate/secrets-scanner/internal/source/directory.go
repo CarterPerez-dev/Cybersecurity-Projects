@@ -10,9 +10,9 @@ are cut into 50-line chunks and sent on an output channel for concurrent
 processing.
 
 Files larger than MaxSize are skipped entirely. The size that a file reports is
-not enough to go by: a log can grow while it is read, and everything in /proc
-has the size 0. So readFile looks for one more byte after MaxSize, and returns
-either the whole file or an error, never the part that fits.
+not enough to go by: a log can grow while it is read, and nearly everything in
+/proc has the size 0. So readFile looks for one more byte after MaxSize, and
+returns either the whole file or an error, never the part that fits.
 
 Only regular files are opened. Symbolic links are not followed, so the tree
 being scanned cannot pull in files from outside it, and a named pipe or device

@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 test_views.py
+
+Tests for readings() at the size limit
+
+A text over the limit is only read as it is written, and a reading that outgrows
+the limit is left out. Either way complete has to be False, or a search over the
+readings would look like a full one. The views themselves are tested through the
+layers that use them, in test_ingress.py and test_egress.py.
+
+Connects to:
+  views.py - readings(), the function under test
+  config.py - MAX_NORMALIZE_BYTES, the limit
 """
 
 from not_sandboxed import config

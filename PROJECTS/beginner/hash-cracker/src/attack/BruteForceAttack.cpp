@@ -10,7 +10,7 @@ divides this space evenly among threads using index-based partitioning
 with remainder distribution. index_to_candidate converts a flat index
 into a string by first determining the target length (walking cumulative
 powers) then extracting each character position via modular arithmetic,
-similar to converting a number to a variable-base representation.
+similar to converting a number to base charset_size.
 
 Key exports:
   BruteForceAttack::BruteForceAttack - Constructor with charset, max_length, thread partitioning

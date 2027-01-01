@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // packet_io.zig
+//
+// Opens a way to send raw frames and hides which one it is
+//
+// select() tries AF_XDP first if the build has it and then AF_PACKET, unless
+// --backend names one. A driver that accepts an AF_XDP socket but does not send
+// gets a second try in copy mode. The test for that needs the loopback interface to
+// be down at first, because then it behaves like such a driver, and brings it up
+// when the note about copy mode is written. With an interface that is up from the
+// start, the test would pass even without the second try.
+//
+// Key exports:
+//   select - opens a Backend for an interface
+//   Backend - submit(), kick(), pending(), lost() and close(), whatever is behind it
+//   Choice, Kind, Reason - what was asked for, what was opened, and why it failed
+//
+// Connects to:
+//   afpacket.zig, afxdp.zig - the two backends
+//   scancmd.zig, txcmd.zig - call select() and pass the backend to tx.zig
 
 const std = @import("std");
 const build_config = @import("build_config");
@@ -161,8 +179,6 @@ fn bringLoopbackUp(_: *std.Io.Writer, data: []const []const u8, splat: usize) st
     return std.Io.Writer.countSplat(data, splat);
 }
 
-// An interface that is down takes an AF_XDP socket and refuses every send, like a driver that has
-// no XDP program. Here the note about it brings the interface up, so only a second try can succeed.
 fn openInNewNamespace() !void {
     if (linux.errno(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNET)) != .SUCCESS) return error.NeedCapNetRaw;
     var diag = std.Io.Writer{ .vtable = &.{ .drain = bringLoopbackUp }, .buffer = &.{} };

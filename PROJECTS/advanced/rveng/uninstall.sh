@@ -4,9 +4,11 @@
 #
 # Mirror of install.sh: stop rveng, remove its containers, images, and volumes,
 # and delete the cached clone the installer made. Leaves Docker itself alone.
+#
+# down -v deletes the volumes of whatever project the name in compose.yml says,
+# so it only runs where that name is rveng.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 [ -n "${HOME:-}" ] || { unset HOME; export HOME=~; }
@@ -14,7 +16,6 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 case "$CACHE_DIR" in /*) ;; *) CACHE_DIR="$PWD/$CACHE_DIR" ;; esac
 SUBDIR="PROJECTS/advanced/rveng"
 
-# Any of these, set in the user's shell, can point compose at another project
 unset COMPOSE_ENV_FILES COMPOSE_FILE COMPOSE_PROJECT_NAME
 
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -57,7 +58,6 @@ if [ "$(id -u)" -ne 0 ]; then
     elif have doas; then SUDO="doas"; fi
 fi
 
-# down -v deletes the volumes of whatever project the name in compose.yml says
 is_project() { grep -qsx "name: rveng"$'\r*' "$1/compose.yml"; }
 
 CACHES=("$CACHE_DIR")

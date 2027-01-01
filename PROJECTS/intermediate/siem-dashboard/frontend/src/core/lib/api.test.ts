@@ -1,6 +1,21 @@
 // ===================
 // ©AngelaMos | 2026
 // api.test.ts
+//
+// Tests for requests the server refuses, and for the cache keys of lists
+//
+// answer() replaces the adapter of apiClient, so each request gets the status
+// and body that the test chose, without a network. Every test starts signed in.
+//
+// Tests:
+//   Sessions - ended by a 401 with a token, not by a failed login or a 403
+//   Messages - what the server wrote, with the name of every wrong field
+//   Cache keys - a filtered list of logs or alerts has a key of its own
+//
+// Connects to:
+//   api.ts, errors.ts - apiClient and the errors it rejects with, under test
+//   auth.store.ts - signs in, and shows whether the session is over
+//   config.ts - QUERY_KEYS under test
 // ===================
 
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'

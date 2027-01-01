@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// palette.go
+/*
+©AngelaMos | 2026
+palette.go
+
+The colors of khaos, named after what they stand for
+
+Four outcomes of a run share the color of a kind of message: held is violet like
+OK, denied is orange like a warning, and permitted and crashed are red like an
+error.
+
+Connects to:
+  gradient.go - blends the brand colors, and puts one color on a text
+  experiment.go (cli) - directionColor() picks the color of a verdict
+  doctor.go (cli), targets.go, print.go, banner.go - use the others
+*/
 
 package theme
 

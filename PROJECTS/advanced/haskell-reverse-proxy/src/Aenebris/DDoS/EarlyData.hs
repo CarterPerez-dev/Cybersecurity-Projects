@@ -1,6 +1,20 @@
 {-
 ©AngelaMos | 2026
 EarlyData.hs
+
+Refuses requests in TLS 1.3 early data that must not run twice
+
+Whoever records early data can send it again. So a request that carries Early-Data: 1
+passes only if it is a GET or a HEAD, and any other gets a 425 (RFC 8470). The proxy's
+own TLS listeners accept no early data. The header comes from a TLS terminator that
+stands in front of it.
+
+Key exports:
+  earlyDataGuard - the middleware
+  isIdempotent - true for GET and HEAD only
+
+Connects to:
+  Proxy.hs - installs it unless ddos.early_data_reject is false
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

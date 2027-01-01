@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # secrets_client_spec.cr
+#
+# Tests for the client of AWS Secrets Manager, with WebMock in the place of AWS
+#
+# Tests:
+#   Storing and reading a value give the id of its version
+#   Moving a label names the version that gets it and the one that loses it
+#   A status of 400 raises AwsApiError
+#   A configured endpoint takes the place of the address of the region
+#
+# Connects to:
+#   secrets_client.cr - the code under test
 # ===================
 
 require "../../spec_helper"

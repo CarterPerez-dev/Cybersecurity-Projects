@@ -3,6 +3,19 @@
 reveal.go
 
 The reveal command: extract the envelope from a stego file and unpack the payload
+
+A passphrase from -k or CRYPHA_PASSPHRASE is tried first. After that a user on a
+terminal is asked up to three times. A payload that is not encrypted could come
+from anybody. With -k that is an error. With the variable it is only a warning,
+because an exported passphrase stays set for files that need none. The payload
+goes to stdout and the status line to stderr, so a pipe gets the payload alone.
+
+Connects to:
+  root.go - adds the command
+  engine.go - Reveal() finds the envelope and opens it
+  passphrase.go - has the passphrase and the prompt
+  io.go - writes the payload
+  report.go - prints the status line, or the JSON
 */
 
 package cli

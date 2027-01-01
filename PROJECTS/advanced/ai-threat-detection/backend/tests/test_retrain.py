@@ -92,6 +92,9 @@ async def _watch(
     results: list[ScoredRequest] = []
 
     async def dispatch(scored: ScoredRequest) -> None:
+        """
+        Keep a result, and pass it on to the dispatcher
+        """
         results.append(scored)
         await dispatcher.dispatch(scored)
 
@@ -118,7 +121,8 @@ def _severities(results: list[ScoredRequest]) -> set[str]:
 @pytest.fixture(autouse = True)
 def fixed_seed() -> None:
     """
-    Make the generated requests and the trained models the same in every run
+    Make the random choices of the generators and of the training the same in
+    every run. The times of the generated requests still count back from now
     """
     random.seed(7)
     np.random.seed(7)
@@ -188,6 +192,9 @@ async def test_one_retrain_at_a_time(
     finish = threading.Event()
 
     def wait(*_args: object) -> None:
+        """
+        Stand in for a training that goes on until the test ends it
+        """
         training.set()
         finish.wait(timeout = 30)
         raise RuntimeError("stopped by the test")

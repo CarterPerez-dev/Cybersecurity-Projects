@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // client.ts
+//
+// Axios client for the API, which checks with Zod what comes back
+//
+// A failed request becomes an ApiError, with the code and the message of the
+// backend or with a code for the status. An answer that does not fit its schema
+// becomes one too. The timeout of 15 seconds covers the longest waits for a new
+// token in the backend, 10 for Cloudflare and 5 to look up the webhook's host.
+//
+// Key exports:
+//   apiGet, apiPost, apiDelete - Requests, of which the last returns nothing
+//   apiClient - The Axios instance, which gets an adapter in the tests
+//   setTurnstileTokenProvider - Says where to get the token for the header
+//
+// Connects to:
+//   error.ts, errors.ts - have the schemas of the envelope, and ApiError
+//   index.tsx (turnstile) - provides the token for CF-Turnstile-Response
+//   useCreateToken.ts and the other three hooks - send their requests with it
 // ===================
 
 import axios, {

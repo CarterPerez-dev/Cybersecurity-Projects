@@ -3,6 +3,20 @@
 carrier.go
 
 The Carrier interface and self-registering registry that every format plugs into
+
+Each format registers itself in an init function, and a second one with the same
+name replaces the first. Detect takes the first carrier whose Sniff says yes.
+For a QR stego that is the image carrier, because both work with PNG files. The
+engine therefore has a search of its own, which also checks the envelope.
+
+Key exports:
+  Carrier - Stores bytes and gives them back, without knowing what they mean
+  Register, Get, All, Formats - The registry, with both lists sorted by name
+  Detect - Called by the tests of this package only
+
+Connects to:
+  engine.go - uses Get(), All() and Formats()
+  audio.go, image.go, pdf.go, qr.go, text.go - implement Carrier
 */
 
 package carrier

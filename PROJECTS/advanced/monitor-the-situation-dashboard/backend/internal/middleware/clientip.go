@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// clientip.go
+/*
+©AngelaMos | 2026
+clientip.go
+
+Finds out from which address a request comes
+
+Behind a proxy the connection comes from the proxy, so ClientIP takes the
+address from X-Forwarded-For, or from X-Real-IP if that is missing. trustedHops
+says how many proxies there are. With 0 it ignores both headers. ClientKey is
+for counting. It turns an IPv6 address into its /64 network, because a customer
+has at least that many addresses and can change them with every request.
+
+Key exports:
+  ClientIP - Address of the client
+  ClientKey - The same, but one key for a whole IPv6 network
+
+Connects to:
+  ratelimit.go, handler.go (ws) - count requests and connections per ClientKey
+  handler.go (auth) - stores the address with a session
+  prod.nginx, dev.nginx - send both headers
+*/
 
 package middleware
 
@@ -10,18 +29,8 @@ import (
 	"strings"
 )
 
-// An IPv6 customer has a network of this size or larger, and can send every
-// request from another address in it.
 const clientNetworkBits = 64
 
-// ClientIP returns the request's source IP. If trustedHops > 0, it walks back
-// that many hops from the right side of X-Forwarded-For (the closest hops are
-// the most trusted, since each proxy appends to the right). With trustedHops
-// == 0, X-Forwarded-For is ignored entirely and only RemoteAddr is honored —
-// the safe default when the binary is reachable directly without a known
-// proxy chain. Set trusted_proxy_hops in config to match your deployment. It
-// is 1 behind the nginx of this project, also with Cloudflare in front of it:
-// nginx sends the one address that Cloudflare names.
 func ClientIP(r *http.Request, trustedHops int) string {
 	if trustedHops > 0 {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {

@@ -2,7 +2,18 @@
 ©AngelaMos | 2026
 session.hpp
 
+Terminal session for a program under test
+
 Starts the analyzer in a terminal of its own, presses keys, and reads what it writes to the screen.
+Every session has 30 seconds. After that, shows() gives up and finish() kills
+the program.
+
+Key exports:
+  Session - One run of a program, screen holds all that it has written
+  LARGE_TERMINAL - Size for tests that look at the screen without scrolling
+
+Connects to:
+  test_analyzer.cpp - runs the analyzer in it, and cat as the reader of a pipe
 */
 
 #ifndef SESSION_HPP
@@ -28,7 +39,6 @@ struct TerminalSize {
 	uint16_t rows;
 };
 
-/* most tests look for their values without scrolling, a smaller terminal would hide some of them */
 constexpr TerminalSize LARGE_TERMINAL{.columns = 230, .rows = 70};
 
 class Session {
@@ -142,4 +152,4 @@ class Session {
 	bool finished = false;
 };
 
-#endif // SESSION_HPP
+#endif

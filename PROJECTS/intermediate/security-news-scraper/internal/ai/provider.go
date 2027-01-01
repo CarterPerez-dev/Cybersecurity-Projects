@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// provider.go
+/*
+©AngelaMos | 2026
+provider.go
+
+The AI providers that suggest content for a story, and what they are asked
+
+Factory reads the API key from the environment, where credentials.go puts one
+that was saved. Its client follows no redirects, because Go would send the
+x-api-key header along to the new host. A new provider also needs its name in
+config.go and wizard.go, and the name of its key variable in wizard.go.
+
+Key exports:
+  Provider, Factory - The interface, and the provider that the settings name
+  RequestFromCluster - Describes a story, with each headline and outlet once
+  IdeationResult, ErrRefused - An answer, and the error if a provider declines
+
+Connects to:
+  openai.go, anthropic.go - the clients that Factory creates
+  ideate.go, tui.go - ask a provider about a story
+  config.go - has the address and the model of each provider
+*/
 
 package ai
 

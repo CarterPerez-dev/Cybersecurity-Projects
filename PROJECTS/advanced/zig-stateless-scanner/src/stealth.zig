@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // stealth.zig
+//
+// The evasion options, which are refused without --authorized-scan
+//
+// parse() reads OS template, scan type, jitter, source port rotation, decoys and RST
+// suppression into a Config. Without --authorized-scan it refuses them, and also a
+// source address that the kernel does not route to this machine. The message about
+// the options goes on to say which techniques zingela leaves out, and why.
+//
+// Key exports:
+//   parse, Config - the options of a scan, checked
+//   explain - the message for each error of parse()
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - call parse() before anything is sent
+//   route.zig - lookup() tells whether an address belongs to this machine
+//   targets.zig - isReserved(), so that random decoys are public addresses
 
 const std = @import("std");
 const packet = @import("packet");

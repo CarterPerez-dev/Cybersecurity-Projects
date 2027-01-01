@@ -13,7 +13,7 @@
 // ApiError via transformAxiosError.
 //
 // Key exports:
-//   apiClient - pre-configured Axios instance used by all hooks
+//   apiClient - pre-configured Axios instance for all requests except the live streams
 //   getBaseURL - reads VITE_API_URL for use in SSE connection URLs
 //
 // Connects to:

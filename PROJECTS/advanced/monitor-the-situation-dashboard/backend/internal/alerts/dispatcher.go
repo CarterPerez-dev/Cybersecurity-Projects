@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// dispatcher.go
+/*
+©AngelaMos | 2026
+dispatcher.go
+
+Loop that hands the events of the bus to the alert engine
+
+Dispatcher passes on one event after the other. It ends when its context is
+cancelled or the bus closes the channel, and then waits for the rules and
+deliveries that are still running.
+
+Connects to:
+  bus.go - Subscribe() returns the channel it reads
+  engine.go - calls Evaluate() for each event and Wait() at the end
+  main.go - creates the dispatcher and runs it beside the collectors
+*/
 
 package alerts
 
@@ -10,9 +23,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 )
 
-// Dispatcher reads from a bus subscriber channel and pushes each event
-// into the engine. Separate from the engine itself so the bus->engine
-// wiring is testable in isolation.
 type Dispatcher struct {
 	in     <-chan events.Event
 	engine *Engine

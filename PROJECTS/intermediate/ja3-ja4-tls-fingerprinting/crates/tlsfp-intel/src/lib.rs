@@ -1,18 +1,32 @@
 // ©AngelaMos | 2026
 // lib.rs
-
-//! The local threat intelligence store.
-//!
-//! This is the half of the tool that turns a fingerprint into a judgement. It
-//! owns a bundled SQLite database, seeds it from three vendored feeds, can import
-//! a list that was downloaded, and answers the one question the rest of the tool
-//! cares about: is this fingerprint known, and is it known to be bad.
-//!
-//! The store is deliberately synchronous. The capture pipeline that feeds it is
-//! a plain loop, and a lookup is a single indexed query, so wrapping it in an
-//! async runtime would buy nothing here. The web server, when it arrives, is
-//! the place that needs concurrent access, and that is where an async wrapper
-//! belongs.
+//
+// The local threat intelligence store
+//
+// This is the half of the tool that turns a fingerprint into a judgement. It
+// owns a bundled SQLite database, seeds it from three vendored feeds, can import
+// a list that was downloaded, and answers whether a fingerprint is known, and
+// whether it is known to be bad. It also runs the detection rules, whose history
+// and alerts are in the same database.
+//
+// The store is deliberately synchronous. The capture pipeline that feeds it is
+// a plain loop, and a lookup is a few indexed queries, so wrapping it in an
+// async runtime would buy nothing here. The web server is the place that needs
+// concurrent access, and there serve.rs answers every request that needs the
+// store inside spawn_blocking.
+//
+// Key exports:
+//   IntelStore - one open database, with match_event(), detect(), import_list(), and more
+//   IntelReader - the same answers from a database that may be write-protected
+//   default_db_path - where the database is if nobody names another one
+//   is_read_only - whether an error means that the database is write-protected
+//   write_fingerprint, Listing - how seed.rs and import.rs store what a feed says
+//
+// Connects to:
+//   checks.rs - opens the store or a reader for every command
+//   cli.rs, serve.rs - seed, import, and show what is on record
+//   matcher.rs, detect.rs, import.rs, seed.rs, schema.rs - do the work behind IntelStore
+//   event.rs - FingerprintEvent, which match_event and detect take
 
 mod accusation;
 mod detect;
@@ -42,28 +56,21 @@ pub use model::{CatalogEntry, Category, FpKind, IntelHit, MatchReport, MatchStre
 pub use reader::IntelReader;
 pub use seed::{FeedLoad, SeedSummary};
 
-/// How long a connection waits for another one to release a lock. A sensor and
-/// the dashboard share one file, and so can two sensors.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
-/// How many compiled statements a connection keeps for the next event. Matching
-/// and detection use about twenty different ones.
 const STATEMENT_CACHE: usize = 32;
 
 const WRITE_PROTECTED: &str =
     "the file, the -wal or -shm next to it, its folder, or the file system is write-protected";
 const ONLY_READABLE: &str = "the file itself can only be read";
 
-/// A handle to the open intelligence database.
 pub struct IntelStore {
     conn: Connection,
 }
 
 impl IntelStore {
-    /// Opens or creates the database at `path`, creating any missing parent
-    /// directories and bringing the schema and the bundled feeds up to date.
     pub fn open(path: &Path) -> Result<Self> {
         let store = writable(connect(path)?)
             .and_then(Self::prepare)
@@ -72,15 +79,10 @@ impl IntelStore {
                 Ok(store)
             });
         let store = store.map_err(name_write_protection)?;
-        // One fsync per commit would cap a sensor at tens of events a second.
-        // In WAL mode NORMAL still cannot corrupt the file. A power cut can cost
-        // the last few commits, which a sensor losing power misses anyway.
         store.conn.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(store)
     }
 
-    /// Opens a private in memory database, used by tests and by commands that
-    /// only need a scratch store.
     pub fn open_in_memory() -> Result<Self> {
         Self::prepare(Connection::open_in_memory()?)
     }
@@ -126,31 +128,18 @@ impl IntelStore {
         question(self)
     }
 
-    /// Loads the three vendored feeds, in place of any bundled feed on record, so a
-    /// second call changes nothing. Once is enough: from then on, opening the database
-    /// brings them up to date.
     pub fn seed_bundled(&mut self) -> Result<SeedSummary> {
         seed::load_bundled(&mut self.conn)
     }
 
-    /// Imports FoxIO's list or a dump of ja4db, checking each fingerprint and
-    /// reporting what became of it.
-    ///
-    /// FoxIO's list replaces the copy of it that was imported before. A dump can be a
-    /// part of the database, so it only replaces what is on record from ja4db about
-    /// the fingerprints in it. The parts of one have to be joined before the import:
-    /// if two of them list the same fingerprint, the second one has the last word.
     pub fn import_list(&mut self, text: &str) -> Result<ImportSummary> {
         import::import_list(&mut self.conn, text)
     }
 
-    /// Looks up one fingerprint and scores the hits into a verdict.
     pub fn match_fingerprint(&self, kind: FpKind, value: &str) -> Result<MatchReport> {
         matcher::match_one(&self.conn, kind, value)
     }
 
-    /// Looks up every fingerprint carried by one capture event, returning a
-    /// report for each kind that found intelligence.
     pub fn match_event(&self, event: &FingerprintEvent) -> Result<Vec<MatchReport>> {
         let mut reports = Vec::new();
         for (kind, value) in matcher::event_fingerprints(event) {
@@ -162,14 +151,10 @@ impl IntelStore {
         Ok(reports)
     }
 
-    /// Records one capture event and returns every alert its detection rules
-    /// raised, using the default thresholds.
     pub fn detect(&mut self, event: &FingerprintEvent) -> Result<Vec<Alert>> {
         self.detect_with(event, &DetectConfig::default())
     }
 
-    /// Records one capture event under explicit thresholds. The observation and
-    /// any alerts it raises commit together inside one transaction.
     pub fn detect_with(
         &mut self,
         event: &FingerprintEvent,
@@ -181,26 +166,18 @@ impl IntelStore {
         Ok(alerts)
     }
 
-    /// The most recent alerts, newest first, for the CLI feed and the dashboard.
-    /// Naming rules leaves out the others, so a rare alert can be found behind
-    /// any number of common ones.
     pub fn recent_alerts(&self, rules: &[Rule], limit: i64) -> Result<Vec<Alert>> {
         detect::recent(&self.conn, rules, limit)
     }
 
-    /// A count of recorded alerts per rule, for the stats summary.
     pub fn alert_counts(&self) -> Result<Vec<(Rule, i64)>> {
         detect::counts_by_rule(&self.conn)
     }
 
-    /// How many recorded alerts are about traffic between two points in time,
-    /// both included.
     pub fn alerts_between(&self, from_nanos: u64, to_nanos: u64) -> Result<u64> {
         detect::count_between(&self.conn, from_nanos, to_nanos)
     }
 
-    /// Searches the stored catalogue by a free text substring, optionally
-    /// narrowed to one fingerprint kind, for the dashboard search box.
     pub fn search(
         &self,
         query: &str,
@@ -210,19 +187,14 @@ impl IntelStore {
         matcher::search_catalog(&self.conn, query, kind, limit)
     }
 
-    /// The alerts recorded after `after_id`, oldest first, for a reader tailing
-    /// the store as new detections land.
     pub fn alerts_since(&self, after_id: i64, limit: i64) -> Result<Vec<(i64, Alert)>> {
         detect::since(&self.conn, after_id, limit)
     }
 
-    /// The highest alert id currently stored, the starting point for a tailing
-    /// reader that wants only alerts raised after it connected.
     pub fn latest_alert_id(&self) -> Result<i64> {
         detect::max_id(&self.conn)
     }
 
-    /// Summarises what the store holds, by feed and by category.
     pub fn stats(&self) -> Result<Stats> {
         let sources = self
             .conn
@@ -264,7 +236,6 @@ impl IntelStore {
     }
 }
 
-/// A per feed row of the stats summary.
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceStat {
     pub name: String,
@@ -273,14 +244,12 @@ pub struct SourceStat {
     pub records: i64,
 }
 
-/// A per category row of the stats summary.
 #[derive(Debug, Clone, Serialize)]
 pub struct CategoryStat {
     pub category: String,
     pub records: i64,
 }
 
-/// What the store currently holds.
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
     pub sources: Vec<SourceStat>,
@@ -295,12 +264,6 @@ impl Stats {
     }
 }
 
-/// Switches a database file to write-ahead logging, which lets readers work
-/// while another connection writes.
-///
-/// The file keeps the mode, so this changes something only once. SQLite does not
-/// apply the busy timeout to the change, and of two processes that create the
-/// file together one would get an error, so the waiting is done here.
 fn enter_wal(conn: &Connection) -> rusqlite::Result<()> {
     let deadline = Instant::now() + BUSY_TIMEOUT;
     loop {
@@ -351,8 +314,6 @@ fn name_write_protection(error: Error) -> Error {
     }
 }
 
-/// The default on disk location of the database, under the XDG data directory
-/// when one is set and the home directory otherwise.
 pub fn default_db_path() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -364,9 +325,6 @@ pub fn default_db_path() -> PathBuf {
     base.join("tlsfp").join("intel.db")
 }
 
-/// Splits a JA4 client fingerprint into its capability prefix and cipher hash,
-/// the two parts the partial matcher indexes on. Returns `None` for a value
-/// that is not the expected three underscore separated fields.
 pub(crate) fn ja4_parts(value: &str) -> Option<(String, String)> {
     let mut fields = value.split('_');
     let prefix = fields.next()?;
@@ -378,9 +336,6 @@ pub(crate) fn ja4_parts(value: &str) -> Option<(String, String)> {
     Some((prefix.to_string(), cipher.to_string()))
 }
 
-/// Inserts a feed by name or updates it if already present, returning its row
-/// id. The id is kept stable across re imports so the fingerprints that point
-/// at it are never orphaned.
 pub(crate) fn get_or_create_source(
     conn: &Connection,
     name: &str,
@@ -405,9 +360,6 @@ pub(crate) fn get_or_create_source(
     )
 }
 
-/// What a feed says about a fingerprint in one category. Malware and the
-/// harmless programs that share its TLS library can have the same fingerprint,
-/// and then a feed says more than one thing.
 pub(crate) struct Listing<'a> {
     pub label: Cow<'a, str>,
     pub category: Category,
@@ -415,13 +367,6 @@ pub(crate) struct Listing<'a> {
     pub first_seen: Option<&'a str>,
 }
 
-/// Writes everything a feed says about one fingerprint, lowercasing the value and
-/// filling the JA4 partial match columns where they apply. The seed loader and
-/// the importer share it, so both compute those columns identically.
-///
-/// What the same feed said about the fingerprint before is replaced, so that a
-/// correction reaches a database. Returns in how many categories the feed listed it
-/// before and does not any more.
 pub(crate) fn write_fingerprint(
     conn: &Connection,
     source_id: i64,
@@ -470,7 +415,6 @@ pub(crate) fn write_fingerprint(
         .count())
 }
 
-/// Recomputes and stores a feed's record count after its rows are inserted.
 pub(crate) fn refresh_source_count(conn: &Connection, source_id: i64) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE intel_source
@@ -481,8 +425,6 @@ pub(crate) fn refresh_source_count(conn: &Connection, source_id: i64) -> rusqlit
     Ok(())
 }
 
-/// The current wall clock time in whole seconds since the Unix epoch, clamped to
-/// zero if the clock is set before 1970.
 pub(crate) fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -502,11 +444,8 @@ mod tests {
 
     use super::{IntelStore, ja4_parts};
 
-    /// SQLite's number for NORMAL. FULL is two, and syncs on every commit.
     const SYNCHRONOUS_NORMAL: i64 = 1;
 
-    /// The JA4T of two machines behind one gateway, and the JA4 of the tool that
-    /// runs on each of them.
     const BUSY: [&str; 2] = [
         "64240_2-1-3-1-1-4_1460_8",
         "t13d1234h1_aaaaaaaaaaaa_bbbbbbbbbbbb",
@@ -516,9 +455,6 @@ mod tests {
         "t12d0505h1_cccccccccccc_dddddddddddd",
     ];
 
-    /// A browser on one of the machines opens a site, and its tool talks to
-    /// another server. None of that is a contradiction, so every rule looks for
-    /// one.
     fn connections(port: u16, [system, tool]: [&str; 2]) -> [FingerprintEvent; 3] {
         let site = [203, 0, 113, 9];
         let ja4h = "ge11nn030000_fe444ad14866_000000000000_000000000000";
@@ -548,8 +484,6 @@ mod tests {
         })
     }
 
-    /// How many steps SQLite takes to check the second connections of the quiet
-    /// machine, after this many of the busy one.
     fn steps_after(busy: u16) -> u64 {
         let mut store = IntelStore::open_in_memory().unwrap();
         let feed =

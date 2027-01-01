@@ -1,6 +1,18 @@
 """
 ⒸAngelaMos | 2025
+Credential.py
+
 WebAuthn credential model for passkey storage
+
+A row holds the public key of a passkey, the signature counter from its last use
+and whether it can be synced to other devices. For somebody who signs in by
+username, to_descriptor() tells the browser which passkey to ask for and how it
+can be reached.
+
+Connects to:
+  User.py - the account that a passkey belongs to
+  auth_service.py - creates, finds and updates the rows
+  Base.py - timestamps
 """
 
 from datetime import datetime
@@ -46,7 +58,6 @@ class Credential(BaseDBModel, table = True):
     sign_count: int = Field(default = 0, nullable = False)
     aaguid: str | None = Field(default = None, max_length = AAGUID_MAX_LENGTH)
 
-    # WebAuthn Level 3 fields
     backup_eligible: bool = Field(default = False, nullable = False)
     backup_state: bool = Field(default = False, nullable = False)
     attestation_type: str | None = Field(
@@ -55,11 +66,9 @@ class Credential(BaseDBModel, table = True):
     )
     transports: str | None = Field(default = None, max_length = TRANSPORT_MAX_LENGTH)
 
-    # User relationship
     user_id: UUID = Field(foreign_key = "users.id", nullable = False, index = True)
     user: "User" = Relationship(back_populates = "credentials")
 
-    # Device metadata
     device_name: str | None = Field(
         default = None,
         max_length = DISPLAY_NAME_MAX_LENGTH

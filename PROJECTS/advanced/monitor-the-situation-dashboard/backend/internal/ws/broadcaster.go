@@ -1,5 +1,14 @@
-// ©AngelaMos | 2026
-// broadcaster.go
+/*
+©AngelaMos | 2026
+broadcaster.go
+
+Adapter through which the event bus sends to the hub
+
+Connects to:
+  persister.go (bus) - has the interface Broadcaster, which the bus expects
+  hub.go - sends the event to the browsers
+  main.go - gives it to the bus
+*/
 
 package ws
 

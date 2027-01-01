@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the scan statistics of DShield
+
+Every hour it fetches the three lists, looks up each address in the list of
+sources, stores the lists and sends all of them in one scan_firehose event. If a
+lookup fails or a list cannot be stored, the event is sent anyway, but the poll
+counts as failed. If the lists cannot be fetched, nothing is sent.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls DShield
+  Enricher, DShieldEnrichment - Looks up an address, and what it finds
+  Name - Name of the feed
+
+Connects to:
+  client.go - fetches the lists
+  repo.go - stores each list under its kind
+  types.go - has the source before and after the lookup
+  main.go - creates and runs it, and has the Enricher, which asks DShield,
+    AbuseIPDB and GreyNoise
+*/
 
 package dshield
 
@@ -27,7 +48,6 @@ type DShieldEnrichment struct {
 	Actor          string
 }
 
-// Lookup returns what it has found, also together with an error.
 type Enricher interface {
 	Lookup(ctx context.Context, ip string) (DShieldEnrichment, error)
 }

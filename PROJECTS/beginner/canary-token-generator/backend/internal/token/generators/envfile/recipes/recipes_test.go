@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// recipes_test.go
+/*
+©AngelaMos | 2026
+recipes_test.go
+
+Tests for the registry of the recipes and for the random text
+
+Tests:
+  Get finds the four recipes by their names, and nothing else
+  AvailableKeys lists the names in alphabetical order
+  Each random text keeps to its alphabet
+  Of 100 random texts, nearly all are different
+  A length of 0 or less gives an empty text, and so does an empty list
+
+Connects to:
+  recipes.go - the code under test
+*/
 
 package recipes_test
 

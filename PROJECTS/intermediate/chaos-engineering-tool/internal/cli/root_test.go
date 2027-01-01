@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// root_test.go
+/*
+©AngelaMos | 2026
+root_test.go
+
+Tests for the command tree: no flag carries over, no stray argument passes
+
+Tests:
+  TestFreshTreeDoesNotInheritFlagState - a new tree forgets the last flags
+  TestSharedTreeLeaksFlagState - fails if cobra ever stops keeping them in a
+    tree, because NewRoot may then not have to build a new one each time
+  TestEveryCommandRejectsStrayArguments - each command checks its arguments
+
+Connects to:
+  root.go - the code under test
+  experiment_test.go - uses silence()
+*/
 
 package cli
 

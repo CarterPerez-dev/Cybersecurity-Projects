@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// baseline.go
+/*
+©AngelaMos | 2026
+baseline.go
+
+Tells how unusual the number of articles about a theme is
+
+ZScore compares a file with those of the 24 hours before, in standard
+deviations. It returns the lower of two scores, one for the number of articles
+and one for their share of all articles. With the number alone, almost every
+theme would spike on a Monday morning, and with the share alone a war would at
+the weekend. The score is 0 until the day before is almost complete, because
+next to a single night every morning looks unusual.
+
+Key exports:
+  Count - Articles in a file and about each theme, empty if it cannot be read
+  Counts - A Count for the time of each file, with ZScore() and HasLost()
+
+Connects to:
+  collector.go - scores each new file and asks which themes have disappeared
+  client.go - CountArticles() returns a Count
+  repo.go - stores the counts and loads them again
+*/
 
 package gdelt
 
@@ -13,32 +33,16 @@ const (
 	baselineFiles    = 24 * 4
 	minBaselineShare = 0.9
 
-	// A rare theme has hours without an article. Next to them, a single one
-	// must not look like a spike.
 	minStdDev = 1.0
 )
 
-// Count is the number of articles in a file, and of those about each theme. It
-// is empty for a file that is missing or broken.
 type Count struct {
 	Articles int
 	Themes   map[string]int
 }
 
-// Counts has the count of each file for the time in its name.
 type Counts map[time.Time]Count
 
-// ZScore tells how unusual the attention for a theme is next to the day before,
-// in standard deviations.
-//
-// It is the lower score of two, one for the number of articles and one for their
-// share of all articles. On a Monday morning more is published about almost every
-// theme than on Sunday, and at the weekend a war has a larger share of the news
-// only because there is less of the rest.
-//
-// News also follows the time of day, so next to a baseline of one night every
-// morning is a spike. The score stays 0 until the baseline covers almost the
-// whole day.
 func (c Counts) ZScore(file time.Time, theme string) float64 {
 	day := c.dayBefore(file, theme)
 	if len(day) == 0 {

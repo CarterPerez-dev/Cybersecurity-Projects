@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // keymgmt.zig
+//
+// The Cryptoki calls that generate, wrap, unwrap and derive keys
+//
+// A new secret or private key is sensitive and not extractable, unless its template
+// says otherwise. Only secret keys can be wrapped. If the private key of a new pair
+// cannot be stored, the public one is deleted again.
+//
+// Key exports:
+//   C_GenerateKey, C_GenerateKeyPair - AES, and RSA or EC
+//   C_WrapKey, C_UnwrapKey - AES key wrap and RSA-OAEP
+//   C_DeriveKey - ECDH, the X coordinate of the shared point without a KDF
+//
+// Connects to:
+//   main.zig - puts the five calls into the function list
+//   object.zig - insertNew() and materializeDefaults()
+//   ecdsa.zig, rsa.zig, cipher.zig - generate, derive and wrap the keys
 
 const std = @import("std");
 const ck = @import("../ck.zig");

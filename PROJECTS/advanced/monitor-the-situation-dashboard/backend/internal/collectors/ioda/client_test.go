@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the IODA client, against a local server in place of the API
+
+IODA reserves the rights to its data. So the answers in testdata have the form
+of real ones from December 26, 2026, but invented countries and numbers.
+
+Tests:
+  The list of drops and each of the three signals are asked for and read
+  Times without a number are left out, and two hours of pings after them
+  A country can lack a signal, and a month can be without a drop
+  An answer without data, or a drop without a country or a time, is an error
+
+Connects to:
+  client.go - the code under test
+*/
 
 package ioda_test
 
@@ -37,8 +53,6 @@ func answering(
 	return ioda.NewClient(ioda.ClientConfig{BaseURL: srv.URL}), asked
 }
 
-// IODA reserves the rights to its data. So the recorded answers have the form of
-// 2026-12-26, but the countries and numbers are invented.
 func recorded(t *testing.T, name string) []byte {
 	t.Helper()
 	answer, err := os.ReadFile("testdata/" + name)

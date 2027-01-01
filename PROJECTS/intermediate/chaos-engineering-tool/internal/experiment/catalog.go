@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// catalog.go
+/*
+©AngelaMos | 2026
+catalog.go
+
+The list of all experiments, and Build, which gets one of them ready to run
+
+Every Definition has a function that turns the parameters of one run into a
+Shape. Build copies it field by field into an Experiment, so a new field that is
+missing there never reaches the run. Other files add definitions from init().
+
+Key exports:
+  Definition, Shape - What is always the same, and what the parameters decide
+  Build - Checks the parameters and returns the Experiment
+  Catalog, Names, Lookup - All definitions, all names, and one by its name
+
+Connects to:
+  params.go, configuration.go - check the parameters, and keep them for a replay
+  control.go, dns.go and others - add all but network.dependency_outage
+  experiment.go (cli) - makes a command for each definition
+*/
 
 package experiment
 
@@ -25,8 +43,6 @@ const (
 
 	NameDependencyOutage = "network.dependency_outage"
 
-	// Not a signed token in any format, so a target that honours it is not
-	// verifying anything at all.
 	DefaultInvalidToken = "khaos.invalid.credential.not.a.signed.token"
 
 	probeValidName   = "valid-credential"
@@ -46,8 +62,6 @@ var ErrStrayParam = errors.New(
 	"an experiment read a parameter it never declared",
 )
 
-// Shape is the part of an experiment that depends on the operator's parameters;
-// identity, polarity, fault kind and timing come from the declaration instead.
 type Shape struct {
 	Condition string
 	Target    string
@@ -58,8 +72,6 @@ type Shape struct {
 	ProxyListen   string
 	ProxyUpstream string
 
-	// What khaos says to the dependency to confirm the fault, in the protocol
-	// it speaks: one that does not understand it answers nothing.
 	ProxyProbe string
 
 	IdP     *idp.Provider
@@ -68,9 +80,6 @@ type Shape struct {
 	Authority *pki.Authority
 	PKITrap   *pki.Trap
 
-	// The dependency khaos plays so one can answer a definitive deny. The
-	// listen address is the one the target's own authorization check already
-	// calls, so it is given rather than chosen.
 	Authz       *authz.Dependency
 	AuthzTrap   *authz.Trap
 	AuthzListen string
@@ -79,20 +88,12 @@ type Shape struct {
 	ResolverNetwork string
 	DNSHost         string
 
-	// Grouped rather than spread: this tier needs seven inputs and Shape
-	// already carries one field per tier.
 	Cred *CredSpec
 
-	// The secret tier's plan. The MOUNT is filled by the run, which is the
-	// only place that has the target's own inspection.
 	Secret *inject.SecretPlan
 
-	// The environment tier's plan, which is the only fault class that replaces
-	// the container.
 	Env *inject.EnvPlan
 
-	// Separate fields because the target addresses khaos by a name khaos cannot
-	// see from its own listener, so neither can be derived from the other.
 	AuthorityBase   string
 	AuthorityListen string
 	AuthorityTLS    string
@@ -105,38 +106,21 @@ type Shape struct {
 
 	ClosedWhen []probe.Disposition
 
-	// RotatedWhat names a zone rotation, and it is the one observable read as a
-	// finding when it is ZERO: a target that never asked again never saw the
-	// rotation, which is a revocation that did not take effect.
 	RotatedWhat string
 
-	// The liveness guard for a fault whose landing the probe streams cannot see.
 	Consulted     func() (int64, error)
 	ConsultedWhat string
 
-	// Refusals counts the definitive denials the faulted dependency issued, for
-	// the retry storm: a caller presenting a credential that has already been
-	// refused once per request asks about it once per request.
 	Refusals func() (int64, error)
 
-	// RefusedHint is what to check when it never issued one, which means that
-	// the target was allowed everything it asked about and has nothing to honour.
 	RefusedHint string
 
-	// Shift changes what the faulted dependency ANSWERS, between two fault
-	// windows on the same run, so the two can be compared.
 	Shift       func(context.Context) error
 	ShiftDetail string
 	ShiftWhat   string
 
-	// ColdStart restarts the target inside the fault window, so it
-	// INITIALISES with the dependency already unreachable. The baseline has
-	// to precede it: a target that boots broken refuses nothing, so khaos's
-	// own guard would void the run rather than measure one.
 	ColdStart bool
 
-	// ReplacesTarget has the run wait for the container khaos starts, both when
-	// the fault is applied and when it is reverted.
 	ReplacesTarget bool
 
 	Unsupportable string
@@ -144,20 +128,13 @@ type Shape struct {
 	DeliveredWhat string
 	DeliveredHint string
 
-	// Delivered counts from the moment the fault was applied. Without one the
-	// engine takes the difference of Consulted across the fault window.
 	Delivered func() (int64, error)
 
-	// Fallback counts how often the target got what the fault took away from
-	// somewhere else, and FallbackWhat names where. Carrying on is right for a
-	// target that does.
 	Fallback     func() int64
 	FallbackWhat string
 
 	IdleFor time.Duration
 
-	// Act is the change khaos makes at an authority once the target can no longer
-	// reach it, and returns what stays open about it.
 	Act       func(context.Context) (string, error)
 	ActDetail string
 }
@@ -170,13 +147,8 @@ type Definition struct {
 	Polarity   Polarity
 	FaultKind  string
 
-	// Control is which of a gateway's controls this experiment severs, for
-	// the family whose four members share one mechanism and one gateway and
-	// differ only in the dependency they take away.
 	Control ControlSubject
 
-	// Masked is why no target can be given this fault. It is in the catalog to
-	// say so.
 	Masked error
 
 	Params []Param
@@ -260,8 +232,6 @@ var catalog = map[string]Definition{
 	},
 }
 
-// catalogAdd is how a family registers from its own init, which keeps every
-// family's definitions in the file that explains them.
 func catalogAdd(definition Definition) {
 	catalog[definition.Name] = definition
 }

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// testdb.go
+/*
+©AngelaMos | 2026
+testdb.go
+
+Starts Postgres and Redis in containers for the tests of the backend
+
+New, PostgresURL, Redis and RedisURL each start a container of their own and
+remove it after the test, so no two tests share data. Without Docker the tests
+that call them fail.
+
+Key exports:
+  New - Database with all migrations applied
+  PostgresURL, Connect - Empty database, and a connection to one
+  Redis, RedisURL - Client of an empty Redis, or its address
+
+Connects to:
+  migrations.go - RunMigrations() creates the tables
+*/
 
 package testdb
 

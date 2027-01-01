@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // query.config.ts
+//
+// Query client of the dashboard, with its rules for retries, toasts and renewal
+//
+// A failed query is tried again after 1, 2 and 4 seconds, unless its code is in
+// NO_RETRY_ERROR_CODES. It shows a toast only if there is older data, because
+// otherwise the page itself says what is wrong. The rules for mutations and the
+// strategy named dashboard are unused so far.
+//
+// Key exports:
+//   queryClient - The client, with the defaults for every query
+//   QUERY_STRATEGIES, QueryStrategy - When data is old, and when it is renewed
+//
+// Connects to:
+//   config.ts - QUERY_CONFIG has the times
+//   errors.ts - ApiError has the code and the text for a toast
+//   App.tsx - gives the client to the app
+//   useAttackers.ts and the other hooks - choose a strategy
 // ===================
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'

@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Page that lists the reports of the signed-in user, with their numbers
+//
+// The API sends the newest report first. The severity in the table is the one
+// that the researcher chose, also after a triage has set another one. If the
+// numbers cannot be loaded, their card keeps saying that they are loading.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//   StatsCard, ReportRow - the numbers above the table, and one row of it
+//
+// Connects to:
+//   useReports.ts - useMyReports loads the list, useReportStats the numbers
+//   reports/[id]/index.tsx - opens when a row is clicked
+//   pagination.tsx - the buttons below the table
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'

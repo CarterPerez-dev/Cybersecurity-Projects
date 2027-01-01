@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 dependencies.py
+
+Sessions, and the dependencies that turn a cookie into a user
+
+A session is a random token that Redis keeps for 24 hours together with a user
+id, and that the browser holds in an HttpOnly cookie. Routes that need a user
+depend on current_user(), which answers 401 if the token is unknown or expired
+or the account was deactivated.
+
+Key exports:
+  current_user - Dependency for every route that needs a user
+  issue_session, revoke_session - Start and end a session with its cookie
+  user_for_session - The lookup itself, which the sockets call directly
+
+Connects to:
+  redis_manager.py, auth_service.py - store the tokens and load the user
+  auth.py, encryption.py, rooms.py (api) - use the dependencies
+  websocket.py (api), websocket_manager.py - check the session of a socket
 """
 
 import secrets

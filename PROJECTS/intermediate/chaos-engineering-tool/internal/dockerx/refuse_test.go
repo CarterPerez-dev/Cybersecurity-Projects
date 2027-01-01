@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// refuse_test.go
+/*
+©AngelaMos | 2026
+refuse_test.go
+
+Tests for the checks that every container has to pass
+
+controls() has one target for each check, broken in exactly one way. If two
+checks refused the same one, either could be taken out and no test would notice.
+
+Tests:
+  Every check has such a target, refuses it alone, and gives a reason and a fix
+  Only the exact value true is consent, and a capability counts in any spelling
+  The Docker socket is refused as a mount, and so is every directory above it
+  Of Docker's own directory, only the data of a single volume is allowed
+  A Target that nobody filled in is refused as one that was never inspected
+
+Connects to:
+  refuse.go - the code under test
+  discover_test.go, refuse_fault_test.go and others - use its targets and IDs
+*/
 
 package dockerx
 
@@ -300,14 +318,6 @@ func TestSocketIsRefusedThroughEveryReachablePath(t *testing.T) {
 	}
 }
 
-// TestDaemonStateContainmentIsDirectional is the control for the one narrow
-// allowance inside /var/lib/docker. A symmetric check would refuse every
-// container holding a Docker-managed volume, which is every database, cache and
-// queue khaos could ever target, and tell the operator to remove a bind mount
-// they never wrote.
-//
-// Every row in the refused list must stay refused: the allowance is one
-// volume's own data directory and nothing else.
 func TestDaemonStateContainmentIsDirectional(t *testing.T) {
 	refused := []string{
 		"/var/lib/docker",
@@ -361,9 +371,6 @@ func TestDaemonStateContainmentIsDirectional(t *testing.T) {
 	}
 }
 
-// TestTheVolumeAllowanceCannotSmuggleTheSocket pins the reason the allowance is
-// safe: it is applied to the RESOLVED path, so a volume whose local driver
-// points at a sensitive host directory is judged by where it actually lands.
 func TestTheVolumeAllowanceCannotSmuggleTheSocket(t *testing.T) {
 	smuggled := []string{
 		"/var/run",

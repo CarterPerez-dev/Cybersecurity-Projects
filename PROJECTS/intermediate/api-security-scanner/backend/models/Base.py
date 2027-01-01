@@ -1,7 +1,20 @@
 """
 ⒸAngelaMos | 2025
+Base.py
+
 Base model class
-Common fields and methods for all models
+
+Common fields and methods for all models: an integer id, created_at and
+updated_at in UTC, to_dict() and update(). update() skips names that the
+model does not have. A model without __tablename__ gets its class name in
+lower case, but all three set their own.
+
+Key exports:
+  BaseModel - parent of the models, the schemas use the one from Pydantic
+
+Connects to:
+  database.py - Base, which collects the tables for create_all()
+  User.py, Scan.py, TestResult.py - inherit from BaseModel
 """
 
 from typing import Any

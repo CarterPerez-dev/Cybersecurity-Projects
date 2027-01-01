@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Page that lists the attackers of the last 24 hours, the busiest first
+//
+// An attacker is one IP address. The 24 hours are the default of useAttackers,
+// so an address that has been quiet for longer is not in the list, although
+// its page still exists. The tool is the one that was recognized last.
+//
+// Key components:
+//   AttackersPage - the table, 50 rows at a time
+//
+// Connects to:
+//   router.tsx - shows it under /attackers
+//   detail.tsx (attackers) - the page behind each address
+//   useAttackers.ts - loads the rows and renews them every minute
+//   geo-credit.tsx - links to the sources of the locations
+//   locations.test.tsx - checks those links
+// ===================
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'

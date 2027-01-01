@@ -1,6 +1,15 @@
 # ===================
 # ©AngelaMos | 2026
 # aead_property_spec.cr
+#
+# Test that AES-256-GCM gives back 100 random plaintexts of 0 to 1024 bytes
+#
+# The plaintexts are the same in every run, because their generator has a fixed
+# seed. The keys, the AADs and the nonces are not.
+#
+# Connects to:
+#   aead.cr - the code under test
+#   random.cr - makes the keys and the AADs
 # ===================
 
 require "../../spec_helper"

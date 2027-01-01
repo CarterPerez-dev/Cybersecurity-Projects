@@ -1,5 +1,21 @@
-// AngelaMos | 2026
-// handler.go
+/*
+AngelaMos | 2026
+handler.go
+
+HTTP API that shows admins the state of the server and its two databases
+
+GET /admin/stats tells whether Postgres and Redis answer a ping, and returns
+the numbers of both connection pools and of the Go runtime. /admin/stats/db,
+/admin/stats/redis and /admin/stats/runtime only return one of the three.
+
+Key exports:
+  Handler - Serves the four routes
+  HandlerConfig - Functions that ping the databases and read their pools
+
+Connects to:
+  main.go - fills the config, mounts the routes under /v1, lets only admins in
+  response.go - core.OK() writes the answers
+*/
 
 package admin
 

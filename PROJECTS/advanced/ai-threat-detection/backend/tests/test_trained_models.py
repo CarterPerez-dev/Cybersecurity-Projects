@@ -7,11 +7,12 @@ did not write
 
 Trains all three models once on generated data, then sends log
 lines through the real pipeline on fakeredis: the bundled
-sample log, and a day of ordinary clients that differ from
-each other as much as real ones do (a visitor, a health check,
-an API client, a busy proxy, a download). Ordinary requests
-must neither look anomalous to the autoencoder nor raise an
-alert, and attacks must stand out for each model
+sample log, and sixty requests from each of five ordinary
+clients that differ from each other as much as real ones do (a
+visitor, a health check, an API client, a busy proxy, a
+download). Ordinary requests must neither look anomalous to
+the autoencoder nor raise an alert, and attacks must stand out
+for the autoencoder and for the random forest
 
 Connects to:
   ml/orchestrator         - TrainingOrchestrator
@@ -208,7 +209,8 @@ async def test_sample_log_alerts_on_the_attacks_only(engine: InferenceEngine) ->
 @pytest.mark.parametrize("model", ["ae", "rf"])
 async def test_attacks_stand_out(engine: InferenceEngine, model: str) -> None:
     """
-    The models rate every attack above every ordinary request
+    The autoencoder and the random forest rate every attack above every
+    ordinary request
     """
     noon = datetime(2026, 12, 21, 12, tzinfo = UTC)
     attacks = await _score(

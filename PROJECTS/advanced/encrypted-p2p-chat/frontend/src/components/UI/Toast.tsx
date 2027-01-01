@@ -1,6 +1,23 @@
-/**
- * 8-bit styled toast notification component
- */
+// ===================
+// © AngelaMos | 2025
+// Toast.tsx
+//
+// 8-bit styled toast notification component
+//
+// ToastContainer stacks the toasts of the store in the lower right corner. The
+// store decides how long each one stays, and the cross removes it earlier. The
+// button for an action never appears, because showToast() has no way to set one.
+//
+// Key components:
+//   ToastContainer - Shows everything that is in $toasts
+//   Toast - A single one, with the icon and the color of its variant
+//
+// Connects to:
+//   ui.store.ts - $toasts and dismissToast()
+//   index.tsx - renders ToastContainer for the whole app
+//   components.ts - ToastProps
+//   IconButton.tsx - the cross
+// ===================
 
 import type { JSX } from 'solid-js'
 import { For, Show } from 'solid-js'

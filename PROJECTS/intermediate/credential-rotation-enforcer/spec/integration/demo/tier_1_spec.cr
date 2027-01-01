@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # tier_1_spec.cr
+#
+# Test for the demo that 'cre demo' runs, judged by what it prints
+#
+# Tests:
+#   The overdue credential is found and rotated, and the audit log verifies
+#   API_KEY gets another value, and the other line of the file stays the same
+#
+# Connects to:
+#   tier_1.cr - the demo under test
+#   ansi.cr - takes the colors out of its output
 # ===================
 
 require "../../spec_helper"

@@ -897,7 +897,6 @@ func TestInstallerWritesToTheFileThatTheShellReads(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The Go it brings for the build gets a config folder of its own
 			m := newMachine(t, "GO_VERSION=", "SHELL=/bin/"+tc.shell)
 			if tc.variable != "" {
 				elsewhere := filepath.Join(m.root, "elsewhere")
@@ -930,7 +929,6 @@ func TestInstallerAsksZshForAFolderThatItDoesNotExport(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The Go it brings for the build gets a config folder of its own
 			m := newMachine(t,
 				"GO_VERSION=", "SHELL=/bin/zsh", "ZSHENV="+tc.zshenv,
 			)
@@ -997,7 +995,6 @@ func TestInstallerSaysWhatIsLeftToDoWhenAFileCannotBeWritten(t *testing.T) {
 		t.Run(shell, func(t *testing.T) {
 			t.Parallel()
 			m := newMachine(t, "LATEST=v1.2.3", "SHELL=/bin/"+shell)
-			// A folder in its place stops even root from writing the file
 			file := filepath.Join(m.home, tc.file)
 			require.NoError(t, os.MkdirAll(file, 0o755))
 

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+Endpoint for the WebSocket connections of the browsers
+
+A client gets 25 connections by default, and all addresses of an IPv6 /64
+network count as one client. Everybody behind one address shares them, and a tab
+can take three: StrictMode opens two in development, and a lost one counts until
+a ping fails. The address of the request says which topics it wants, as in
+?topics=cve_new,kev_added. Unknown ones are ignored, and without a known one it
+gets all topics. Pages of another origin are refused.
+
+Key exports:
+  Handler, NewHandler, NewHandlerWithConfig - The endpoint
+  HandlerConfig - The hub, the limit, and the number of proxies in front
+
+Connects to:
+  hub.go - Serve() runs the connection until it ends
+  clientip.go - ClientKey() tells one client from another
+  topic.go - knows all topics
+  main.go - creates it and serves it at /v1/ws
+*/
 
 package ws
 
@@ -14,11 +35,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/middleware"
 )
 
-// defaultMaxConnsPerIP is permissive — a single user with React
-// StrictMode in dev (effect runs twice), two tabs, and a brief reconnect
-// race already burns ~6 simultaneous connections from one IP. The hub-
-// level MaxSubscribers (default 5000) is the real DoS guard; this just
-// blocks a single host from running thousands of sockets.
 const defaultMaxConnsPerIP = 25
 
 type HandlerConfig struct {

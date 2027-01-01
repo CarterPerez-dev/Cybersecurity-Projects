@@ -5,12 +5,13 @@ replay.py
 Prepared frames in place of live traffic, so capture tests need no privileges
 
 Scapy reads an interface through the socket classes in conf.L2listen and
-conf.L2socket, which open a raw socket and need root. FrameSocket takes their
-place and delivers prepared frames over a socket pair. The CLI, the capture
-engine, and Scapy's own sniffing loop run unchanged on top of it.
+conf.L2socket, which open a raw socket and need root or CAP_NET_RAW. FrameSocket
+takes their place and delivers prepared frames over a socket pair. The capture
+engine and Scapy's own sniffing loop run unchanged on top of it, and so does the
+CLI except for its permission check, which install() replaces.
 
 Run as a module, it starts the netanal CLI on an endless stream of frames for
-the tests that send signals to a separate process.
+the tests that need a capture in a process of its own.
 
 Key exports:
   FrameSocket - Capture socket that delivers prepared frames

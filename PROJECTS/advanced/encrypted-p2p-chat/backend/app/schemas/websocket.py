@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 websocket.py
+
+Messages that go over the WebSocket, in both directions
+
+The first four models check what a client sends. The others are what the server
+sends, each with a type that the browser switches on. SendMessageWS names the
+X25519 identity keys that a message was encrypted with and for, so the server
+can refuse one that uses a replaced key.
+
+Key exports:
+  SendMessageWS, SetTypingWS, SetPresenceWS, MarkReadWS - From a client
+  EncryptedMessageWS, MessageSentWS, ErrorMessageWS - The main ones to a client
+
+Connects to:
+  websocket_service.py - checks what clients send, and sends TypingIndicatorWS
+  rooms.py (api) - sends RoomCreatedWS
+  message_service.py, presence_service.py, websocket_manager.py - send the others
+  surreal_manager.py - stores a SendMessageWS without its two identities
+  websocket.ts - the same messages as TypeScript types
 """
 
 from datetime import datetime

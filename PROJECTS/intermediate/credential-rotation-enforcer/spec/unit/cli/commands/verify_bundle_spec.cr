@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # verify_bundle_spec.cr
+#
+# Tests for 'cre verify-bundle', most of them with bundles that must not pass
+#
+# Real bundles come from 'cre export'. forge_bundle makes one up whose hashes
+# are all right, as somebody without access to the log could.
+#
+# Tests:
+#   A real bundle passes, also one from before or after a change of the key
+#   A bundle without a signature or with the wrong key does not
+#   A changed column, a missing row or batch and an added file are found
+#   With --integrity-only the origin is not checked, and the result says so
+#
+# Connects to:
+#   verify_bundle.cr - the code under test
+#   export.cr - writes the real bundles
+#   cli.cr (support) - writes the log, tampers with it and publishes keys
 # ===================
 
 require "base64"

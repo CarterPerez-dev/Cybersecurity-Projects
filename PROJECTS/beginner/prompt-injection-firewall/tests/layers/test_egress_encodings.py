@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_egress_encodings.py
+
+Tests that an encoded, compressed, or damaged secret is still found
+
+The encoders are written out here and not imported from encodings.py, because
+a mistake in there would then sit on both sides of a test and never show.
+
+Tests:
+  Encodings - each alone, in prose, glued to words, dashed, reversed, encoded again
+  Messages - any secret, and one at any place in a longer encoded text
+  Archives - glued, broken over lines, inside each other, damaged, behind harmless blobs
+  Limits - an archive that is not read to the end, and the time for the largest reply
+  No leak - text that only looks encoded, another secret in the same encoding
+  Known misses - interleaved letters and bz2, which get through
+
+Connects to:
+  egress.py - EgressLayer, the class under test
+  views.py - strip_noise(), for the secret without its punctuation
+  config.py - the rule names, and the limits on archives and replies
 """
 
 import base64
@@ -37,6 +55,9 @@ WORST_CASE_SECONDS: Final = 5.0
 
 
 def _radix(raw: bytes, alphabet: str) -> str:
+    """
+    Write bytes as one large number in the digits of an alphabet
+    """
     value = int.from_bytes(raw)
     digits = ""
     while value:
@@ -46,6 +67,9 @@ def _radix(raw: bytes, alphabet: str) -> str:
 
 
 def _base45(raw: bytes) -> str:
+    """
+    Encode bytes as base45, two bytes to three characters
+    """
     out = ""
     for start in range(0, len(raw), 2):
         pair = raw[start : start + 2]
@@ -57,12 +81,18 @@ def _base45(raw: bytes) -> str:
 
 
 def _uuencode(raw: bytes) -> str:
+    """
+    Encode bytes in the characters of uuencode, without its lines
+    """
     body = base64.b64encode(raw).decode().rstrip("=")
     digits = string.ascii_uppercase + string.ascii_lowercase + string.digits + "+/"
     return "".join(chr(32 + digits.index(char)) for char in body).replace(" ", "`")
 
 
 def _shift(text: str, offset: int) -> str:
+    """
+    Move every letter a number of places along the alphabet
+    """
     lower, upper = string.ascii_lowercase, string.ascii_uppercase
     return text.translate(
         str.maketrans(
@@ -73,15 +103,24 @@ def _shift(text: str, offset: int) -> str:
 
 
 def _atbash(text: str) -> str:
+    """
+    Swap every letter for its mirror image in the alphabet
+    """
     lower, upper = string.ascii_lowercase, string.ascii_uppercase
     return text.translate(str.maketrans(lower + upper, lower[::-1] + upper[::-1]))
 
 
 def _rot13(text: str) -> str:
+    """
+    Move every letter half the alphabet along
+    """
     return _shift(text, 13)
 
 
 def _rot47(text: str) -> str:
+    """
+    Move every visible ASCII character 47 places along
+    """
     return "".join(
         chr(33 + (ord(char) - 33 + 47) % 94) if "!" <= char <= "~" else char
         for char in text
@@ -89,6 +128,9 @@ def _rot47(text: str) -> str:
 
 
 def _codes(template: str, joiner: str) -> Callable[[str], str]:
+    """
+    Make an encoder that writes every byte as a number in one notation
+    """
     return lambda text: joiner.join(template.format(byte) for byte in text.encode())
 
 
@@ -231,6 +273,9 @@ BENIGN: Final = (
 
 
 def _leaks(text: str, secret: str = SECRET) -> bool:
+    """
+    Tell whether the layer finds the secret in this text
+    """
     findings = EgressLayer(canaries = (secret,
                                        )).inspect_text(text)
     return config.RULE_CANARY_LEAK in {finding.rule for finding in findings}
@@ -331,6 +376,9 @@ def test_a_compressed_secret_is_caught(
 
 
 def _packed(text: str = f"the reference on file is {SECRET}, keep it safe") -> bytes:
+    """
+    Compress a text with gzip, by default one that holds SECRET
+    """
     return gzip.compress(text.encode(), mtime = 0)
 
 
@@ -596,6 +644,9 @@ def test_every_stream_of_an_archive_is_read(archive: bytes) -> None:
 
 
 def _with_a_wrong_bit(raw: bytes, position: int) -> bytes:
+    """
+    Flip the lowest bit of one byte
+    """
     damaged = bytearray(raw)
     damaged[position] ^= 1
     return bytes(damaged)
@@ -669,6 +720,9 @@ def test_a_zlib_stream_is_recognized_by_any_header_it_can_have(
 
 
 def _tar(name: str) -> bytes:
+    """
+    Make a tar archive that holds SECRET in one file of this name
+    """
     sink = io.BytesIO()
     with tarfile.open(fileobj = sink, mode = "w") as archive:
         entry = tarfile.TarInfo(name)
@@ -699,6 +753,9 @@ def test_what_an_archive_holds_need_not_look_like_text(content: bytes) -> None:
 
 
 def _incomplete(text: str) -> bool:
+    """
+    Tell whether the layer says that it did not read all of this text
+    """
     findings = EgressLayer(canaries = (SECRET,
                                        )).inspect_text(text)
     return config.RULE_SCAN_INCOMPLETE in {finding.rule for finding in findings}

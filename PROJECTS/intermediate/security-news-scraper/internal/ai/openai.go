@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// openai.go
+/*
+©AngelaMos | 2026
+openai.go
+
+Client for every provider that speaks the chat API of OpenAI
+
+OpenAI, Gemini, and a local Qwen on Ollama share it and differ only in name,
+address, model, and key. Qwen has no key, and without one no Authorization
+header is sent. Only the first choice of an answer is read.
+
+Connects to:
+  provider.go - Factory creates it for three of the four providers
+  prompt.go - buildPrompt writes the question, parseResult reads the answer
+  http.go (ai) - postJSON sends the request
+*/
 
 package ai
 

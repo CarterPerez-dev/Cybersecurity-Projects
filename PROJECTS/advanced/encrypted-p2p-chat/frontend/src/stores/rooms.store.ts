@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // rooms.store.ts
+//
+// Conversations of the user, the one that is open, and the unread counts
+//
+// Rooms are sorted by the time they were last active. An update puts a new object
+// into the store and leaves the old one as it was. A room has two people, and
+// getOtherParticipant() returns the one who is not the user.
+//
+// Key exports:
+//   $rooms, $roomList, $totalUnreadCount - Rooms by id, sorted, and unread total
+//   $activeRoomId, $activeRoom, setActiveRoom - The open one
+//   getOtherParticipant - The person at the other end
+//
+// Connects to:
+//   auth.store.ts - $userId
+//   room.service.ts - loads the rooms and checks them first
+//   message.service.ts - moves rooms up and counts unread messages
+//   Sidebar.tsx, ChatHeader.tsx, Chat.tsx - show them
+//   session.service.ts - empties it when a session ends
 // ===================
 
 import { atom, computed, map } from 'nanostores'

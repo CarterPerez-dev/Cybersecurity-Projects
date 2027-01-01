@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// justfile_test.go
+/*
+©AngelaMos | 2026
+justfile_test.go
+
+Tests for how the recipes of the justfile pass on their arguments
+
+The real just runs the recipes, but go and rsync are stubs that only write down
+what they were called with, so nothing is built or copied. Some arguments
+contain shell commands that would create a file, and that file must not appear.
+Without just the tests are skipped.
+
+Tests:
+  run and watch pass on every argument unchanged
+  publish takes its target as one directory, and quotes it in what it prints
+
+Connects to:
+  justfile - has the recipes
+*/
 
 package nadezhda
 

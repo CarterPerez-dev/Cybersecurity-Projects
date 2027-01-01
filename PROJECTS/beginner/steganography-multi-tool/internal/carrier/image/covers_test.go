@@ -3,6 +3,19 @@
 covers_test.go
 
 Tests that Hide, Reveal, and Capacity agree on which images they accept, and that every output is a PNG
+
+pngClaiming and bmpClaiming make the huge covers. They write any width and
+height into a header, and no pixels behind it.
+
+Tests:
+  A kind of image that is refused gets the same error from all three
+  268 megapixels still have a capacity, and one row more is refused
+  The stego of a PNG and of a BMP is in the format that the catalog names
+
+Connects to:
+  image.go - the code under test
+  image_test.go - draws and encodes the small covers
+  cli.go - FormatDetails is the catalog
 */
 
 package image

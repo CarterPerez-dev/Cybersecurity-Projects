@@ -7,7 +7,9 @@ Redis Streams client for real-time event streaming
 Publishes honeypot events to a capped Redis stream, from which other
 programs can read them. The dashboard does not depend on it, because
 the WebSocket API reads the in-process feed. Also provides a reader
-for the stream and expiring counters.
+for the stream and expiring counters, which nothing calls. The reader
+skips every event, because types.Event writes its service and its type
+as names and cannot decode them again.
 */
 
 package store

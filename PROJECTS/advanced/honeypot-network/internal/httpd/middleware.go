@@ -4,12 +4,13 @@ middleware.go
 
 Request capture for the HTTP honeypot
 
-Answers every incoming HTTP request and captures its full method, host,
-path, headers, and body. Publishes request events to the event bus,
-reports submitted credentials as logins and attacks as exploits, and
-runs user-agent scanner detection. Each request gets its own session for
-tracking in the event pipeline, including those that never became valid
-and are recorded as raw text.
+Answers every incoming HTTP request and captures its method, host, path,
+headers, and the first 64 KiB of its body. Publishes request events to
+the event bus, reports submitted credentials as logins and attacks as
+exploits, and runs user-agent scanner detection. Each request gets its
+own session for tracking in the event pipeline, including those that
+never became valid and are recorded as raw text. A request over the rate
+limit of its address leaves no record, and a valid one gets a 429.
 */
 
 package httpd

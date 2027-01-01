@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// fingerprint_handler.go
+/*
+©AngelaMos | 2026
+fingerprint_handler.go
+
+Handler that adds a posted fingerprint to the event of the visit
+
+The backend does not use it. Its route is answered by HandleFingerprint in
+handler.go of the token package, which only takes JSON objects of up to 8 KB.
+This one takes any JSON of up to 64 KB, hands it on with a window of 30 seconds,
+and always answers 204.
+
+Key exports:
+  FingerprintHandler, NewFingerprintHandler - The handler
+  FingerprintAttacher - What finds the event and writes to it
+
+Connects to:
+  repository.go (event) - implements FingerprintAttacher
+  fingerprint_handler_test.go - creates the handler, and nobody else does
+*/
 
 package slowredirect
 

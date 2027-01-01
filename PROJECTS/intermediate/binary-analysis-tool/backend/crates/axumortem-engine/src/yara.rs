@@ -3,32 +3,23 @@
 //
 // YARA rule scanner with builtin detection rules
 //
-// Embeds 14 YARA rules as a compile-time constant covering
-// UPX packing, anti-debugging (Windows and Linux), process
-// injection, keylogger APIs, crypto mining, Windows and
-// Linux persistence mechanisms, network backdoors,
-// ransomware indicators, shellcode patterns (NOP sleds, egg
-// hunters), obfuscation (XOR loops, base64 alphabet), C2
-// endpoint paths, and credential file access. Text that a
-// person wrote is matched in any case and in UTF-16, while
-// API names are matched as they are spelled in a symbol
-// table. The word decrypt alone is in many programs, so the
-// $ransom patterns ask for what a note says around it. The
-// space behind "send)" keeps "pay" from matching "decrypted
-// payload". The byte patterns are long enough not to occur
-// by chance: a NOP sled is longer than the padding in front
-// of a 64-byte boundary, and $xor_loop is an XOR of a byte
-// in memory with a constant, a step of one, up to four bytes
-// for a comparison, and a short jump back. YaraScanner wraps
-// a compiled yara_x::Rules instance. new() compiles only the
-// builtin ruleset; with_custom_rules() also loads .yar/.yara
-// files from a directory. scan() executes against binary
-// data and returns YaraMatch structs containing rule name,
-// tags, metadata (description/category/severity), and
-// matched string identifiers with counts. Unit tests verify
-// for each kind of rule what it matches, down to the exact
-// list of rules, and that ordinary files, words, and code
-// match nothing.
+// Embeds 14 YARA rules as a compile-time constant covering UPX packing, anti-debugging (Windows and
+// Linux), process injection, keylogger APIs, crypto mining, Windows and Linux persistence
+// mechanisms, network backdoors, ransomware indicators, shellcode patterns (NOP sleds, egg
+// hunters), obfuscation (XOR loops, base64 alphabet), C2 endpoint paths, and credential file
+// access. Text that a person wrote is matched in UTF-16 too, and in any case except for C2 paths
+// and wallets. API names are matched as they are spelled in a symbol table, and Linux paths as they
+// are on disk. The word decrypt alone is in many programs, so the $ransom patterns ask for what a
+// note says around it. The space behind "send)" keeps "pay" from matching "decrypted payload". The
+// byte patterns are long enough not to occur by chance: a NOP sled is longer than the padding in
+// front of a 64-byte boundary, and $xor_loop is an XOR of a byte in memory with a constant, a step
+// of one, up to four bytes for a comparison, and a short jump back. YaraScanner wraps a compiled
+// yara_x::Rules instance. new() compiles only the builtin ruleset; with_custom_rules() also loads
+// .yar/.yara files from a directory. scan() executes against binary data and returns YaraMatch
+// structs containing rule name, tags, metadata (description/category/severity), and matched string
+// identifiers with counts. Unit tests verify what the rules match, down to the exact list of rules,
+// and that ordinary files, words, and code match nothing. Only the keylogger, credential access,
+// and both Linux rules have no test.
 //
 // Connects to:
 //   error.rs - EngineError::Yara for compilation/scan failures

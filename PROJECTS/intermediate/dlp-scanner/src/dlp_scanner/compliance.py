@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 compliance.py
+
+Compliance frameworks, remediation advice, and severity levels
+
+Two tables map a rule ID to the frameworks that its data falls under and
+to advice on what to do about a finding. Most rules list their frameworks
+as well, and scoring.py joins both lists, so one has to be taken off in
+both places. Of the NET_ entries only the advice for NET_HIGH_ENTROPY is
+used. For a rule that is missing here the lookups return no framework and
+DEFAULT_REMEDIATION, so a forgotten entry is not an error.
+
+Key exports:
+  RULE_FRAMEWORK_MAP, RULE_REMEDIATION_MAP - the two tables
+  get_frameworks_for_rule(), get_remediation_for_rule() - look a rule up
+  score_to_severity() - severity level that a confidence score reaches
+
+Connects to:
+  constants.py - SEVERITY_SCORE_THRESHOLDS
+  scoring.py - adds all three to a finding
+  network_scanner.py - severity and advice for high-entropy streams
 """
 
 from dlp_scanner.constants import (

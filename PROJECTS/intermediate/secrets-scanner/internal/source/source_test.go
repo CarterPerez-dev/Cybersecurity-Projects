@@ -12,41 +12,28 @@ Tests:
   Directory exclude patterns suppress matching files
   Directory skips .git directory automatically
   Max file size limit skips oversized files and names them
-  A file that is exactly as long as the limit is read, also with the largest
-    limit there is
+  A file that is exactly as long as the limit is read
   Files longer than 50 lines split into multiple chunks with correct LineStart
   Line numbers stay right after blank lines, CRLF endings, and very long lines
   A named file keeps its name and still honors the exclude patterns
-  A named archive is searched and named like one below a directory
   A path that cannot be scanned is an error, never an empty result
-  The skip list and the lock file list apply below the named path, not to it
+  The skip list applies below a named directory, not to the directory itself
   Links inside the tree are not followed, a link named as the path is
   Context cancellation propagates from Chunks() as context.Canceled
   Directory String() returns "directory:<path>"
   A blank exclude entry excludes nothing, in a directory and in a repository
   splitIntoChunks produces 50-line windows with correct LineStart offsets, and
     with the last lines above each of them
-  splitIntoChunks turns CRLF line endings into LF
   A blank file sends one chunk, so that it counts as read
-  UTF-16 is read like any other text, in both byte orders
-  So is every part of a file that has UTF-16 and plain text in it, or both byte
-    orders, with the line numbers of the whole file. Without a byte order mark
-    at its start, the file is named as binary as well
+  UTF-16 is read like any other text, in both byte orders, and so is every part
+    of a file that mixes it with plain text or with the other byte order
   Two texts in one line of a binary file do not run into each other
   Chunks are inexact if the file is not text in a single encoding
-  Four letters in a row, each with a zero byte behind it, are UTF-16
   A text file is read whatever its name says
-  A file with a zero byte in it is searched and named as binary, and so is one
-    without a zero byte that is not text in any encoding
-  Something that is not UTF-8 is only text if it has a space or a line feed and
-    no control character that text does not use
-  Text that has nothing in common with ASCII, as in EBCDIC, is named as well
-  Text in another encoding than UTF-8 is searched and not named, and neither
-    are the control characters that text files use
-  Compressed files are searched for what is stored in them as it is, and named,
-    also when the archive is broken. The names after the fifth are only counted
-  Git LFS pointers are named and not searched. A file that has more in it than a
-    pointer is searched and not named
+  Text in Latin-1 or Shift JIS is searched and not named, EBCDIC is named
+  Compressed and binary files are searched for what is stored in them as it is,
+    and named
+  Git LFS pointers are named and not searched, unless there is more in the file
 */
 
 package source

@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// predicate.go
+/*
+©AngelaMos | 2026
+predicate.go
+
+Compiles and runs the CEL predicates of the alert rules
+
+Everybody with an account can write predicates, so each one gets a small
+budget. Loops can be nested two deep, regular expressions are left out, and an
+evaluation is stopped at a cost limit or after 50 milliseconds. The result has
+to be a bool, and an empty predicate is always true.
+
+Connects to:
+  engine.go - compiles the rules it loads and evaluates them for each event
+  handler.go - refuses a rule whose predicate does not compile
+*/
 
 package alerts
 
@@ -25,8 +38,6 @@ const (
 	regexFunction           = "matches"
 )
 
-// matches() compiles and runs a pattern inside one call. Neither the cost
-// limit nor the timeout can stop that call, so predicates cannot use it.
 var predicateEnv = sync.OnceValues(func() (*cel.Env, error) {
 	return cel.NewCustomEnv(
 		cel.StdLib(cel.StdLibSubset(

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the spikes, and for the counts that they are measured against
+
+Insert returns false for a spike that is stored already, which is why each is
+announced once. SaveCount keeps the first count of a file. CountsSince loads
+the counts for every poll, so a restart does not cost a day of downloads.
+
+Key exports:
+  Repo, NewRepo - Writes world_events, reads and writes gdelt_counts
+  SpikeRow - A theme that spiked, with its time, a headline and the payload
+
+Connects to:
+  collector.go - stores spikes and counts, loads the counts of the last day
+  baseline.go - Count and Counts are the types of the counts
+  retention.go - deletes the counts after 90 days
+*/
 
 package gdelt
 

@@ -7,7 +7,8 @@
 // useRules and useRuleDetail fetch rule data without a polling strategy since
 // rules change infrequently. useCreateRule, useUpdateRule, and useDeleteRule
 // all invalidate the full rules cache on success. useTestRule runs a dry-run
-// against the last 24 hours of logs without persisting any alerts.
+// against stored logs without persisting any alerts. It goes back 24 hours,
+// or as many as the caller names, up to the backend's limit of 72.
 //
 // Key exports:
 //   useRules - full rule list

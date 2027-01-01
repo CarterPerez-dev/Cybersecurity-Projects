@@ -1,6 +1,19 @@
 // ===================
 // ©AngelaMos | 2026
 // sse.test.ts
+//
+// Tests for reading a live stream and for keeping it open
+//
+// The readEvents tests build a response body from chunks, down to one byte
+// at a time. The followStream tests replace fetch and the timers, so each
+// one decides what the server answers and when the clock moves.
+//
+// Tests:
+//   readEvents - keepalives, an event in pieces, an event that was cut off
+//   followStream - token header, Last-Event-ID, retry delay, ended session
+//
+// Connects to:
+//   sse.ts - readEvents and followStream under test
 // ===================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

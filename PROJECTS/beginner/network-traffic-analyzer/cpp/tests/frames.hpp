@@ -2,8 +2,19 @@
 ©AngelaMos | 2026
 frames.hpp
 
+Builders for the captures that the tests analyze
+
 Builds frames byte by byte, from 10.0.0.1 to 10.0.0.2 or from 2001:db8::1 to 2001:db8::2, and writes
 them to pcap files.
+
+Key exports:
+  ethernet(), sll(), sll2(), vlan() - Put a link-layer header or a VLAN tag in front
+  ipv4(), ipv6(), between() - IP packets, between() changes the IPv4 hosts
+  tcp(), udp() - Segments from port 50000 to a port of choice
+  write_pcap() - Writes Frames with their time and their length on the wire
+
+Connects to:
+  test_analyzer.cpp - builds its captures with them
 */
 
 #ifndef FRAMES_HPP
@@ -97,4 +108,4 @@ inline void write_pcap(const std::filesystem::path &path, const std::vector<Fram
 	}
 }
 
-#endif // FRAMES_HPP
+#endif

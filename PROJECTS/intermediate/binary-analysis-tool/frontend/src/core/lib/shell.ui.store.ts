@@ -12,12 +12,12 @@
  * serializes theme and sidebarCollapsed to localStorage
  * under the "ui-storage" key. Exports three selector
  * hooks (useTheme, useSidebarOpen, useSidebarCollapsed)
- * for granular subscriptions without re-renders
+ * for granular subscriptions without extra re-renders. No
+ * component uses the store or its hooks yet
  *
  * Connects to:
  *   config.ts   - STORAGE_KEYS.UI matches persist key
- *   shell.tsx   - consumes sidebar/theme state
- *   pages/      - theme-aware rendering
+ *   index.ts    - exports it as part of core/lib
  */
 
 import { create } from 'zustand'

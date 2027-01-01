@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # delivery_spec.cr
+#
+# Tests for handing a new secret to its consumer in a file
+#
+# Tests:
+#   The content is replaced, while mode and group stay
+#   Without a deliver_to tag nothing happens
+#   A missing file, a link, a full disk or a closed folder is an error
+#   After an error the old secret is still there, and no copy of the new one
+#   What an interrupted delivery left behind is removed once it is old enough
+#
+# Connects to:
+#   delivery.cr - the code under test
+#   full_disk.cr - makes every write fail
 # ===================
 
 require "file_utils"

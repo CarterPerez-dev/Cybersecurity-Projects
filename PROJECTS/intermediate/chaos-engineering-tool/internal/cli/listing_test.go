@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// listing_test.go
+/*
+©AngelaMos | 2026
+listing_test.go
+
+Test that catalog, targets and range status never cut a name off
+
+People copy a name from a list into the next command, and half a name is
+useless there.
+
+Tests:
+  TestEveryNameInAListIsPrintedWhole - names longer than the columns
+
+Connects to:
+  experiment.go, targets.go, rangecmd.go - print the three lists
+  daemon.go - stands in for Docker, with three containers in two projects
+  recovery_test.go - has onDaemon() and khaos()
+*/
 
 package cli
 
@@ -16,7 +31,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/rangelab"
 )
 
-// Somebody reads a name off a list to type it into the next command.
 func TestEveryNameInAListIsPrintedWhole(t *testing.T) {
 	const (
 		project = "chaos-engineering-tool-staging"

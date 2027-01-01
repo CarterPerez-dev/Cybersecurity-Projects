@@ -5,42 +5,35 @@
 // Analysis results page with threat score card, tab
 // navigation, and six analysis tab panels
 //
-// Fetches the full analysis via useAnalysis(slug) from
-// the URL params and renders three main sections: a
-// header with file name (or the start of the hash, when
-// the page was opened from a link), format/architecture/
-// size badges, SHA-256 copy-to-clipboard button, and entry
-// point hex display; a threat score card with numeric
-// score colored by RISK_LEVEL_COLORS, risk label, and
-// per-category ScoreBar components showing score/max
-// fill percentages, which are left out when the threat
-// result is missing; and a six-tab navigation bar
-// (overview, headers, imports, strings, entropy,
-// disassembly) that switches between TabOverview,
-// TabHeaders, TabImports, TabStrings, TabEntropy, and
-// TabDisassembly via renderTab dispatch. Shows a loading
-// state, a 404 state for an unknown slug, and the reason
-// for any other failure, the last two with a back link
-// to ROUTES.HOME. Lazy-loaded via react-router with
-// displayName "Analysis"
+// Fetches the full analysis via useAnalysis(slug) from the URL params and
+// renders three main sections: a header with file name (or the start of the
+// hash, when the page was opened from a link), format/architecture/size badges,
+// SHA-256 copy-to-clipboard button, and entry point hex display; a threat score
+// card with numeric score colored by RISK_LEVEL_COLORS, risk label, and
+// per-category ScoreBar components showing score/max fill percentages, which are
+// left out when the threat result is missing; and a six-tab navigation bar
+// (overview, headers, imports, strings, entropy, disassembly) that switches
+// between TabOverview, TabHeaders, TabImports, TabStrings, TabEntropy, and
+// TabDisassembly via renderTab dispatch. Shows a loading state, a 404 state for
+// an unknown slug, and the reason for any other failure, the last two with a
+// back link to ROUTES.HOME. Lazy-loaded via react-router with displayName
+// "Analysis"
 //
 // Connects to:
-//   api/hooks           - useAnalysis query
-//   api/types           - AnalysisResponse
-//   config.ts           - AnalysisRouteState, HTTP_STATUS,
-//                          RISK_LEVEL_COLORS, ROUTES
-//   core/api            - ApiErrorCode
-//   core/lib            - copyToClipboard, formatBytes,
-//                          formatHex, truncateHash
-//   tab-overview.tsx    - TabOverview component
-//   tab-headers.tsx     - TabHeaders component
-//   tab-imports.tsx     - TabImports component
-//   tab-strings.tsx     - TabStrings component
-//   tab-entropy.tsx     - TabEntropy component
-//   tab-disassembly.tsx - TabDisassembly component
-//   analysis.module
-//     .scss             - all layout styles
-//   routers.tsx         - lazy-loaded at ROUTES.ANALYSIS
+//   api/hooks            - useAnalysis query
+//   api/types            - AnalysisResponse
+//   config.ts            - AnalysisRouteState, HTTP_STATUS, RISK_LEVEL_COLORS,
+//                          ROUTES
+//   core/api             - ApiErrorCode
+//   core/lib             - copyToClipboard, formatBytes, formatHex, truncateHash
+//   tab-overview.tsx     - TabOverview component
+//   tab-headers.tsx      - TabHeaders component
+//   tab-imports.tsx      - TabImports component
+//   tab-strings.tsx      - TabStrings component
+//   tab-entropy.tsx      - TabEntropy component
+//   tab-disassembly.tsx  - TabDisassembly component
+//   analysis.module.scss - all layout styles
+//   routers.tsx          - lazy-loaded at ROUTES.ANALYSIS
 // ===================
 
 import { useState } from 'react'

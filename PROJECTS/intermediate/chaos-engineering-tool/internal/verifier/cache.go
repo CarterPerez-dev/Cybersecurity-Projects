@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// cache.go
+/*
+©AngelaMos | 2026
+cache.go
+
+A cache for what is known about a credential or a key ID
+
+Its keys come out of requests, so strangers can write into it. It keeps the
+SHA-256 of a key and never the key itself. Put() first drops all that has run
+out, and a full cache takes nothing new. The cache has no lock of its own, so
+whoever uses it has to hold one.
+
+Key exports:
+  Cache - With Get() and Put()
+  CacheLimit - The highest number of entries
+
+Connects to:
+  verifier.go - keeps decisions, and key IDs that the issuer does not have
+  gateway.go - keeps the decisions of the range's gateway
+*/
 
 package verifier
 
@@ -9,14 +26,8 @@ import (
 	"time"
 )
 
-// CacheLimit is far more than khaos's probes can add before their entries
-// lapse, and few enough to look through on every insert.
 const CacheLimit = 4096
 
-// Cache is a memory that strangers write to, because its keys are credentials
-// and key names out of their requests. It holds the digest of a key and never
-// the key, drops what has lapsed, and when it is full takes nothing new. A
-// caller guards it with a mutex of its own.
 type Cache[V any] map[[sha256.Size]byte]cached[V]
 
 type cached[V any] struct {
@@ -41,7 +52,6 @@ func (c Cache[V]) Put(key string, value V, now, expires time.Time) {
 	}
 }
 
-// lapsed is true of the zero entry, which is what a missing key reads as.
 func (c cached[V]) lapsed(now time.Time) bool {
 	return now.After(c.expires)
 }

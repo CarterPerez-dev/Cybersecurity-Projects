@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # check_spec.cr
+#
+# Tests for 'cre check'
+#
+# Each test registers its own policies, as the spec binary has none compiled in.
+#
+# Tests:
+#   An overdue credential is found, in whatever way the database is named
+#   A missing or foreign database ends with 78 and stays as it is
+#   A binary without policies ends with 78 as well
+#   Two policies, or a match block that raises, fail at any age
+#   A row that cannot be read fails and is named
+#   Log lines go to stderr, because stdout carries the JSON
+#
+# Connects to:
+#   check.cr - the code under test
+#   cli.cr (support) - runs cre in an empty folder
 # ===================
 
 require "../../../spec_helper"

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// aggregator.go
+/*
+©AngelaMos | 2026
+aggregator.go
+
+Turns the prices of each symbol into one bar per minute
+
+Push adds a price to the open bar of its symbol. The first price of a later
+minute closes that bar, and Push returns it next to the new one. The volume is
+that of the last 24 hours, because a ticker message does not say how much was
+traded since the one before.
+
+Key exports:
+  Aggregator, NewAggregator - Holds the open bar of each symbol
+  Tick - A price with its symbol, its time and the 24-hour volume
+
+Connects to:
+  collector.go - pushes every price and stores the closed bars
+  repo.go - MinuteBar is the type of a bar
+*/
 
 package coinbase
 
@@ -24,10 +41,6 @@ func NewAggregator() *Aggregator {
 	return &Aggregator{open: make(map[string]MinuteBar)}
 }
 
-// Push folds a tick into the open minute bar for its symbol. Volume24h
-// from the latest tick within the minute wins — the column on
-// MinuteBar is documented as "24h volume sampled at close of minute",
-// not as per-minute volume. Per-trade size isn't on the ticker channel.
 func (a *Aggregator) Push(t Tick) (*MinuteBar, MinuteBar) {
 	minute := t.TS.UTC().Truncate(time.Minute)
 	cur, exists := a.open[t.Symbol]

@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // auth.ts
+//
+// Types for accounts and for the requests that register and sign in
+//
+// User is an account as the server describes it. PublicKeyCredentialJSON is the
+// answer of a passkey with its binary parts as base64url text. The length limits
+// at the end are not used, since validators.ts takes its own from config.ts.
+//
+// Key exports:
+//   User - The signed-in account or one that the search found
+//   RegistrationBeginRequest, RegistrationCompleteRequest - Bodies to register
+//   AuthenticationBeginRequest, AuthenticationCompleteRequest - Bodies to sign in
+//
+// Connects to:
+//   api-client.ts - sends the bodies and returns a User
+//   auth.service.ts - turns the answer of the browser into the JSON
+//   auth.py (schemas) - the same models on the server
 // ===================
 export interface User {
   id: string

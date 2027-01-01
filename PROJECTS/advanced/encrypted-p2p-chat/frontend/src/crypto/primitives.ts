@@ -1,6 +1,26 @@
 // ===================
 // © AngelaMos | 2026
 // primitives.ts
+//
+// The WebCrypto calls that the encryption is built from
+//
+// X25519 for shared secrets, Ed25519 for signatures, HKDF and HMAC-SHA256 for
+// deriving keys, AES-GCM for messages, and SHA-512 for safety numbers. The
+// browser does all of it, and no library takes part. Public keys are exported
+// as SPKI and private ones as PKCS#8, which is why key pairs are extractable.
+// WebCrypto always gets a view and never the buffer behind it, because a view
+// can cover only a part of it.
+//
+// Key exports:
+//   generateX25519KeyPair, x25519DeriveSharedSecret - Key agreement
+//   ed25519Sign, ed25519Verify - Signatures
+//   hkdfDerive, hmacSha256 - Keys made from other keys
+//   aesGcmEncrypt, aesGcmDecrypt - Encrypt with a fresh nonce, and open again
+//
+// Connects to:
+//   x3dh.ts, double-ratchet.ts - the two protocols on top
+//   identity.ts, safety-number.ts, crypto-service.ts - use single functions
+//   base64.ts - behind bytesToBase64() and base64ToBytes()
 // ===================
 import { base64UrlDecode, base64UrlEncode } from '../lib/base64'
 import { AES_GCM_NONCE_SIZE, HKDF_OUTPUT_SIZE, X25519_KEY_SIZE } from '../types'
@@ -13,10 +33,6 @@ const HMAC_SHA256 = { name: 'HMAC', hash: 'SHA-256' }
 const AES_GCM = 'AES-GCM'
 const BITS_PER_BYTE = 8
 
-/**
- * A view can cover part of its buffer, so WebCrypto gets the view and never
- * the buffer behind it. The cast only rules out shared memory
- */
 function source(bytes: Uint8Array): BufferSource {
   return bytes as Uint8Array<ArrayBuffer>
 }

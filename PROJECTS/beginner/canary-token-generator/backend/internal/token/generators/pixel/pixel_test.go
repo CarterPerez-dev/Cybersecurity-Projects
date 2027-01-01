@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// pixel_test.go
+/*
+©AngelaMos | 2026
+pixel_test.go
+
+Tests for the 1x1 GIF
+
+Tests:
+  It has 43 bytes and can be decoded as an image of one pixel
+  A change to one copy leaves the others as they are
+
+Connects to:
+  pixel.go - the code under test
+*/
 
 package pixel_test
 

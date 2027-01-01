@@ -21,13 +21,15 @@ Variables in .env that belong to other containers are
 ignored. Exports a module-level singleton settings instance
 
 Connects to:
-  factory.py        - consumed in lifespan and create_app
-  cli/main.py       - server host/port
-  core/ingestion/   - queue sizes, batch size, log path
-  core/detection/   - model_dir, ensemble weights
-  core/enrichment/  - geoip_db_path, geoip_download_dir
-  ml/orchestrator   - threshold percentile, ensemble
-                       weights, MLflow tracking URI
+  factory.py         - consumed in lifespan and create_app,
+                        which hand queue sizes, batch size, log
+                        path, model_dir, ensemble weights, and
+                        the GeoIP paths on to core/
+  cli/main.py        - server host/port
+  api/deps.py        - api_key
+  core/redis_manager - redis_url
+  ml/orchestrator    - threshold percentile, ensemble
+                        weights, MLflow tracking URI
 """
 
 from typing import Self
@@ -38,7 +40,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     """
-    Application configuration loaded from environment variables.
+    Application configuration loaded from environment variables
     """
 
     model_config = SettingsConfigDict(

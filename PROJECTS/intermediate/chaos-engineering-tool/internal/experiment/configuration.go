@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// configuration.go
+/*
+©AngelaMos | 2026
+configuration.go
+
+The settings of a run in the form that is saved, so that khaos can repeat it
+
+A credential is saved as the name of its environment variable, and so is a URL
+that may contain one. What the range answered is marked with FromRange. Resolve
+leaves it out, so that the running range has to answer it again.
+
+Key exports:
+  Configuration - All settings, and Resolve() turns them back into parameters
+  ParameterValue - Where a parameter comes from: a value, a variable, the range
+  Identity, Schedule - The target that a replay compares, and the timing as text
+
+Connects to:
+  catalog.go - Build() calls configuration()
+  configuration.go (cli) - reads it from a file, and adds target and versions
+  record.go - puts it into run.json
+*/
 
 package experiment
 
@@ -10,9 +28,6 @@ import (
 	"time"
 )
 
-// ParameterValue is where a replay takes one parameter from: the value itself,
-// the environment variable that holds it, or the running range, which is asked
-// again. For the range, Value only says what it answered this time.
 type ParameterValue struct {
 	Value string `json:"value,omitempty" yaml:"value,omitempty"`
 	Env   string `json:"env,omitempty"   yaml:"env,omitempty"`
@@ -60,8 +75,6 @@ func configuration(
 	}
 	for _, param := range definition.Params {
 		source := ParameterValue{Value: p.values[param.Name]}
-		// A declared default is printed in the command's help, so there is
-		// nothing in it to keep out of a record.
 		if source.Value != param.Default &&
 			sensitiveParameter(param.Name, source.Value) {
 			source = ParameterValue{Env: "KHAOS_" + strings.ToUpper(
@@ -73,8 +86,6 @@ func configuration(
 	return config
 }
 
-// FromRange records that khaos's range answered a parameter, not the operator.
-// Its credentials last for one run, so a record has no use for them.
 func (c Configuration) FromRange(name string) {
 	c.Parameters[name] = ParameterValue{
 		Value: c.Parameters[name].Value, Range: true,

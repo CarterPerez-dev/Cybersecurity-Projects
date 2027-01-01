@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 levels.py
+
+The levels of the arena, one for each YAML file in policies/
+
+A level is a firewall configuration, and each one switches on one layer more
+than the level before it. Its number comes from the name of the file. _load()
+reads a fixed set of keys and ignores any other without a word, so a threshold
+or forbidden effects written into a file change nothing.
+
+Key exports:
+  LEVELS - each Level under its number, read once on import
+  active_layers() - the names of the layers that a level has on
+
+Connects to:
+  app.py - looks up the level of an attempt and names its layers
+  policy.py - Policy, which a file is turned into
+  config.py - ARENA_ALLOWED_HOSTS, the same hosts at every level
 """
 
 from pathlib import Path
@@ -31,6 +47,9 @@ class Level(BaseModel):
 
 
 def _load(path: Path) -> Level:
+    """
+    Read one level from its file
+    """
     document = YAML(typ = "safe").load(path.read_text())
     number = int(path.stem.rsplit("-", 1)[1])
 

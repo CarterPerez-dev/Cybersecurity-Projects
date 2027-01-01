@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # hmac_ratchet_spec.cr
+#
+# Tests for the HMAC ratchet on its own
+#
+# The ratchet over a stored log is tested in audit_log_spec.cr.
+#
+# Tests:
+#   An HMAC has 32 bytes and depends on the key
+#   After the set number of signatures, the next one uses a new key
+#   A key that does not have 32 bytes is refused
+#   verify accepts the HMAC of the same key and payload
+#
+# Connects to:
+#   hmac_ratchet.cr - the code under test
 # ===================
 
 require "../../spec_helper"
@@ -17,9 +30,9 @@ describe CRE::Audit::HmacRatchet do
   it "rotates after N entries" do
     r = CRE::Audit::HmacRatchet.new(Bytes.new(32, 0_u8), version: 1, ratchet_every: 3)
     3.times { r.sign("x".to_slice) }
-    r.version.should eq 1 # not yet rotated
+    r.version.should eq 1
     r.sign("x".to_slice)
-    r.version.should eq 2 # rotated on the 4th call
+    r.version.should eq 2
   end
 
   it "different keys produce different HMACs" do

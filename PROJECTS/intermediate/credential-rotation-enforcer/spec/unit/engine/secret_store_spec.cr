@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # secret_store_spec.cr
+#
+# Tests for storing a secret encrypted and opening it again
+#
+# Tests:
+#   What was stored opens again
+#   The ciphertext of one version does not open as another version
+#   One that names the credential but no version does not open at all
+#
+# Connects to:
+#   secret_store.cr - the code under test
+#   envelope.cr, kek.cr - seal the text that names no version
+#   sqlite_persistence.cr - keeps the versions in memory
 # ===================
 
 require "../../spec_helper"

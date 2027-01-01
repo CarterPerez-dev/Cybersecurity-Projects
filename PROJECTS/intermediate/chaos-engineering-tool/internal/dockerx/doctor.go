@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// doctor.go
+/*
+©AngelaMos | 2026
+doctor.go
+
+The checks behind `khaos doctor`, each with a way to fix what is wrong
+
+They go from the endpoint over the socket and the daemon to the targets, and a
+failure skips what depends on it. The last one looks at khaos's own binary. It
+has to be static, because khaos runs it in containers that have nothing else.
+
+Key exports:
+  Diagnose, DiagnoseWith - Run all checks, with this or another environment
+  Check, Status - One result, which is passed, failed or skipped
+  FixNoTargets - How a container consents, which `khaos targets` prints too
+
+Connects to:
+  doctor.go (cli) - prints the results
+  endpoint.go, client.go - have the errors that the fixes are for
+  resolver.go - SelfStatic() looks at the binary
+*/
 
 package dockerx
 
@@ -37,11 +55,6 @@ const (
 	checkDaemon   = "daemon"
 	checkTargets  = "consenting targets"
 
-	// checkDNSTier is the one check whose subject is khaos's OWN binary rather
-	// than the operator's Docker: `khaos resolver up` imports that binary as a
-	// one-layer image with no base, so a dynamically linked build cannot CREATE
-	// a resolver. It does not lose the family, because arming a resolver that
-	// already exists is independent of importing one.
 	checkDNSTier = "helper binary"
 
 	fixNoEndpoint   = "install Docker, or set DOCKER_HOST to a reachable daemon"
@@ -152,14 +165,7 @@ func DiagnoseWith(
 	return append(checks, targetsCheck(targets), dnsTierCheck(ctx, cli))
 }
 
-// dnsTierCheck reports whether khaos can stand its chaos resolver up at all,
-// and how many it already has. The linkage half is checked here because
-// otherwise the container only dies at run time, looking for a loader path the
-// operator never typed.
 func dnsTierCheck(ctx context.Context, cli *Client) Check {
-	// Counted first, because a failure to LIST is not a failure of the tier:
-	// khaos can still stand a resolver up, and calling that a broken tier would
-	// send an operator to rebuild a binary that is fine.
 	running := -1
 	if resolvers, err := cli.Resolvers(ctx); err == nil {
 		running = len(resolvers)

@@ -6,7 +6,9 @@ Tests: Dockerfile structure as BuildKit resolves it
 
 Expected bases, parents, and users were checked against dockerfile2llb,
 the converter docker build uses, without build arguments. Where that build
-stops because a value is missing, an empty one was passed.
+stops because a value is missing, an empty one was passed. A user whose
+variable stays in place and an empty base are docksec's own answers, not
+BuildKit's.
 
 Tests:
   TestDockerfileAST_Stages - names, resolved bases, and parent stages
@@ -21,7 +23,7 @@ its start
   TestCommand_Heredocs - bodies are kept with their instruction
 
 Connects to:
-  dockerfile.go - under test
+  dockerfile.go, buildargs.go - under test
 */
 
 package parser

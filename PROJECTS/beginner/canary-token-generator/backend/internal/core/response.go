@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// response.go
+/*
+©AngelaMos | 2026
+response.go
+
+Helpers that write JSON answers in one envelope
+
+The envelope has success, data, error and meta. Nothing calls these helpers yet,
+because the handlers of the token and admin packages build an envelope with the
+same names themselves.
+
+Key exports:
+  JSON, JSONWithMeta, JSONError - Write any answer
+  OK, Created, NoContent, BadRequest, NotFound - Shortcuts for one status each
+  Paginated - Writes one page of a list, with the number of pages
+
+Connects to:
+  errors.go - gives JSONError() the status, the code and the message
+*/
 
 package core
 

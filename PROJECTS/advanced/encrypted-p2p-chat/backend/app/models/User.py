@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 User.py
+
+User accounts, which have passkeys instead of passwords
+
+A passkey knows its account by webauthn_user_handle, a random value that says
+nothing about the person. Usernames are unique, and always in lower case because
+the models for the requests convert them.
+
+Connects to:
+  Credential.py - the passkeys of a user
+  auth_service.py - creates and finds the accounts
+  prekey_service.py - locks the row while keys are uploaded
+  dependencies.py - current_user() returns one
 """
 
 from typing import TYPE_CHECKING

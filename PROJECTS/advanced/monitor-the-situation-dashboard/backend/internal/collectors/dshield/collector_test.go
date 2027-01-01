@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, with fakes for DShield, the database and the bus
+
+Tests:
+  Every poll stores the three lists and sends them in one event
+  If the lists cannot be fetched, nothing is sent and the poll has failed
+  A source gets what is known about it, also if a part of the lookup failed
+  If a list cannot be stored, the event is sent, but the poll has failed
+
+Connects to:
+  collector.go - the code under test
+*/
 
 package dshield_test
 

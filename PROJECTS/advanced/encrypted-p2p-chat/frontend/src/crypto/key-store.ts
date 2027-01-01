@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // key-store.ts
+//
+// Reads and writes the keys of the account and the sessions with its contacts
+//
+// Keys are saved as base64url text, the private ones included. Prekeys are
+// looked up by their public key, because that is how a handshake names them.
+// message-store.ts writes to two of these stores as well, when it saves a
+// received message.
+//
+// Key exports:
+//   getIdentityKey, saveIdentityKey - The two key pairs of the account
+//   getSignedPreKey, getOneTimePreKey - The prekeys that a handshake names
+//   getPeer, savePeer - A contact with all sessions
+//
+// Connects to:
+//   crypto-service.ts - uses all of them
+//   database.ts - transact() and STORES
+//   encryption.ts - types of the records
 // ===================
 import type {
   IdentityKeyPair,

@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // main.zig
+//
+// The one exported function, and the list of all 68 that a host gets from it
+//
+// A host looks up C_GetFunctionList and calls everything else through the list. Hosts
+// do not check an entry before they call it, so none may be null. What the module does
+// not support has a function too, which returns an error code. The comptime block stops
+// the build if the list or CK_ATTRIBUTE has the wrong size.
+//
+// Connects to:
+//   ck.zig - CK_FUNCTION_LIST
+//   general.zig, slot_token.zig, session.zig (api), object.zig - functions in the list
+//   crypto_ops.zig, keymgmt.zig, random.zig - the rest of them
+//   build.zig - compiles this file as the root of libhsm.so
 
 const std = @import("std");
 const ck = @import("ck.zig");

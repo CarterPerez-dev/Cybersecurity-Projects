@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // probe.zig
+//
+// What the banner phase sends to a port, and what the answer says about the service
+//
+// probeFor() gives an HTTP request for web ports, a ClientHello for TLS ports and
+// nothing for the rest, because services such as SSH speak first. followUpFor() is
+// for a port that stays silent: an HTTP request, except on 9100 to 9107, where a
+// network printer would print it. classify() names the service by its first bytes,
+// and turns what a stranger wrote into printable ASCII before anybody sees it.
+//
+// Key exports:
+//   probeFor, followUpFor - the payload for a port
+//   classify, ServiceInfo - the service, its version text, and whether it is TLS
+//
+// Connects to:
+//   service.zig - asks what to send, and has each answer named
+//   regex.zig - finds the version in a banner
 
 const std = @import("std");
 const regex = @import("regex");

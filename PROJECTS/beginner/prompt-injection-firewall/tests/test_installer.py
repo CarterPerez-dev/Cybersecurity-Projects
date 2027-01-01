@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 test_installer.py
+
+Tests for install.sh, with stand-ins for the programs it calls
+
+The script gets a home below tmp_path and stand-ins for uv, git, curl, and
+sudo, so nothing is downloaded or installed for real. HOME is readonly when
+it installs, because it can look up the real home of whoever runs the tests.
+Stand-ins for id, stat, and [ pretend folders of another user.
+
+Tests:
+  Result - checked before it is called ready, every failure named, nothing left behind
+  PATH - the startup files of each shell, --prefix, sudo and doas, older copies
+  Owners - folders of somebody else, and the one command that gives them back
+  Programs - git, uv, and a clone of the source, missing, too old, or cut off
+
+Connects to:
+  install.sh - the script under test
+  app.py, config.py - the arena and the ports that the script names at its end
+  pyproject.toml - the Python version that uv has to be asked for
+  conftest.py - keeps tmp_path where stand-ins may run
 """
 
 import os
@@ -336,6 +355,9 @@ def _install(
     typed: str = "",
     first: str = KEEP_HOME,
 ) -> subprocess.CompletedProcess[str]:
+    """
+    Run the installer in a home of its own, with stand-ins for what it calls
+    """
     tools, home = tmp_path / "bin", tmp_path / "home"
     shutil.rmtree(tools, ignore_errors = True)
     tools.mkdir()
@@ -473,6 +495,9 @@ def _uname(system: str, machine: str) -> str:
 
 
 def _complaints(finished: subprocess.CompletedProcess[str]) -> list[str]:
+    """
+    Find the errors that the installer printed
+    """
     return re.findall(r"^\s*x (.+)$", finished.stderr, re.M)
 
 

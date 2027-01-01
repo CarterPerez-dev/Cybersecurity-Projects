@@ -1,5 +1,21 @@
-// AngelaMos | 2026
-// handler.go
+/*
+AngelaMos | 2026
+handler.go
+
+HTTP API for the own account, and for admins who manage all accounts
+
+Serves /users/me and /admin/users. Users can change their name and their email
+address and delete their account. A new address needs the current password, and
+a wrong one is answered with 403. Admins can create, change and delete
+accounts, but not delete another admin.
+
+Connects to:
+  service.go - does the work behind every route
+  dto.go - has the bodies of the requests and responses
+  auth.go (middleware) - GetUserID() says who is signed in
+  main.go - mounts the routes under /v1, those for admins with RequireAdmin
+  useUsers.ts, useAdmin.ts - call them from the frontend
+*/
 
 package user
 
@@ -85,8 +101,6 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	core.OK(w, ToUserResponse(user))
 }
 
-// UpdateMyEmail changes the authenticated user's email after re-verifying
-// their password.
 func (h *Handler) UpdateMyEmail(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())
 
@@ -145,7 +159,6 @@ func (h *Handler) DeleteMe(w http.ResponseWriter, r *http.Request) {
 	core.NoContent(w)
 }
 
-// RegisterAdminRoutes registers admin-only user management endpoints.
 func (h *Handler) RegisterAdminRoutes(
 	r chi.Router,
 	authenticator, adminOnly func(http.Handler) http.Handler,
@@ -162,7 +175,6 @@ func (h *Handler) RegisterAdminRoutes(
 	})
 }
 
-// ListUsers returns a paginated list of users with optional filtering.
 func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	params := ListUsersParams{
 		Page:     parseIntQuery(r, "page", 1),
@@ -188,7 +200,6 @@ func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-// GetUser returns a specific user by ID (admin only).
 func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
 	userID := chi.URLParam(r, "userID")
 
@@ -205,7 +216,6 @@ func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
 	core.OK(w, ToUserResponse(user))
 }
 
-// AdminUpdateUser updates a specific user — name, role, tier (admin only).
 func (h *Handler) AdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	userID := chi.URLParam(r, "userID")
 
@@ -237,7 +247,6 @@ func (h *Handler) AdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	core.OK(w, ToUserResponse(user))
 }
 
-// AdminCreateUser creates a new user (admin only).
 func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	var req AdminCreateUserRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -267,7 +276,6 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	core.Created(w, ToUserResponse(user))
 }
 
-// DeleteUser deletes a user account (admin only).
 func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	requesterID := middleware.GetUserID(r.Context())
 	targetID := chi.URLParam(r, "userID")

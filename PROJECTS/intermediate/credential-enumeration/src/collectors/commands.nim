@@ -3,51 +3,35 @@
 #
 # Credential detection in recorded command lines
 #
-# splitCommands splits a line into simple commands and their words the
-# way a shell does, honouring quotes, backslashes and separators, and
-# replaces every expansion by a marker. Command substitutions and quoted
-# text are split again as lines of their own, so the client in
-# ssh host 'mysql -psecret' and in alias db='mysql -psecret' is found.
-# Each word remembers how many of its characters came before the first
-# quote. What follows is judged where the quoted text is split, so every
-# equals sign is judged once and with the quotes around it resolved.
+# splitCommands splits a line into simple commands and their words the way a shell does, honouring
+# quotes, backslashes and separators, and puts a marker where the shell would expand something.
+# Command substitutions and quoted text are split again as lines of their own, up to
+# MaxCommandNesting levels deep, so the client in ssh host 'mysql -psecret' is found. Each word
+# remembers how many of its characters came before the first quote. What follows is judged where
+# the quoted text is split, with the quotes around it resolved, so no equals sign is judged twice.
 #
-# findAssignment returns the first secret variable that is given a
-# literal value. Names like password and api_key count in any case, other
-# names ending in KEY only in capitals or on a line with export, because
-# lower-case ones are ordinary options (nokey=1). Not a secret are an
-# empty value, an on/off value (REQUIRE_PASSWORD=true), one the shell
-# fills in later ($VAR, $(command), also behind a scheme as in
-# "Bearer $VAR"), the path of a key file, and a search pattern. A secret
-# in base64 may start with a slash like a path, but has a capital letter
-# before the next one. A quote that stays open to the end of the line
-# holds a secret, because it starts a pasted key. fish sets variables
-# without an equals sign, and a literal in Python always has quotes, so
-# both are read separately.
+# findAssignment returns the first secret variable that is given a literal value. Names like
+# password and api_key count in any case, other names ending in KEY only in capitals or on a line
+# with export, because lower-case ones are ordinary options (nokey=1). Not a secret are an empty
+# value, an on/off value, one the shell fills in later ($VAR, $(command), also behind a scheme as
+# in "Bearer $VAR"), the path of a key file, and a search pattern. A secret in base64 may start
+# with a slash like a path, but mostly has a capital before the next one. A quote that stays open
+# to the end of the line holds a secret, because it starts a pasted key. fish sets variables
+# without an equals sign, and a literal in Python always has quotes, so both are read separately.
 #
-# credentialCommand looks for a client that is given a credential. The
-# CommandRules in config.nim say which of its flags carry one. A client
-# counts wherever its name stands, except for the ServerNames, which are
-# also common names of hosts, containers and images. For those,
-# ProgramSearch follows the words to a place where a program can stand:
-# the first word, or a later one behind sudo, find -exec, the fields of a
-# crontab line, docker exec and similar wrappers. The host or container
-# that some of them take first is skipped. An Authorization header counts
-# for any program. The result names the program and the flag from those
-# rules and never repeats text from the line. hasUrlPassword finds
-# user:password@host in any URL.
+# credentialCommand looks for a client that is given a credential. The CommandRules in config.nim
+# say which of its flags carry one. A client counts wherever its name stands, except behind a flag
+# like --name. The ServerNames are also common names of hosts, containers and images. For those,
+# ProgramSearch follows the words to a place where a program can stand: the first word, or a later
+# one behind sudo, find -exec, the fields of a crontab line, docker exec and similar wrappers. The
+# host or container that some of them take first is skipped. An Authorization header counts for
+# any program. The result names the program and the flag from those rules and never repeats text
+# from the line. hasUrlPassword finds a literal user:password@host in any URL.
 #
 # Connects to:
-#   types.nim               - HistoryFormat, CommandRule, FlagKind
-#   config.nim              - SecretNameEndings, SecretVariableEndings,
-#                              SwitchValues, AuthSchemes, PathStarts,
-#                              PatternStarts, AuthorizationHeader,
-#                              CommandRules, ServerNames, CommandStarts,
-#                              CommandWrappers, TargetWrappers,
-#                              ContainerExec, WrapperValueFlags,
-#                              MaxCommandNesting
+#   types.nim, config.nim   - HistoryFormat, CommandRule, FlagKind, all word lists and rules
 #   collectors/base.nim     - closingQuote, Blanks, Quotes
-#   collectors/history.nim  - calls both searches for every history line
+#   collectors/history.nim  - calls findAssignment, and credentialCommand where it finds nothing
 #   collectors/apptoken.nim - hasUrlPassword for MongoDB connection strings
 
 {.push raises: [].}
@@ -239,8 +223,6 @@ proc assignmentIn(word: Word, exported: bool): Option[Assignment] =
   while eq in 0 ..< word.bare:
     let name = nameBefore(word.text, eq)
     if isSecretName(name, exported) and not isReference(word.text, eq + 1):
-      # The value is the rest of the word. Copying it for more than one
-      # equals sign would take quadratic time on a hostile line.
       return secretAssignment(name, word.text[eq + 1 .. ^1], exported)
     eq = word.text.find('=', eq + 1)
 

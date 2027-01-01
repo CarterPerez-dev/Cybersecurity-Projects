@@ -3,6 +3,17 @@
 chrome.go
 
 Header wordmark, wizard stepper, footer keybinds, and shared panel primitives
+
+The wordmark is crypha in six glyphs of three rows each. In the stepper, steps
+that are done are blue, the current one has a red bar, and the rest is faint. kv
+puts a label into a column in front of its value. labelWidth fits the longest
+label, key strength, and a longer one would break into two lines.
+
+Connects to:
+  view.go - puts every screen together from these parts
+  steps.go - has the labels of the steps and the hints for the footer
+  theme.go - has the styles and the gradients
+  meter.go, secure.go - line up their labels with kv() and labelWidth
 */
 
 package tui

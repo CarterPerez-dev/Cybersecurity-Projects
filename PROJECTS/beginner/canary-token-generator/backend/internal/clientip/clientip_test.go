@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// clientip_test.go
+/*
+©AngelaMos | 2026
+clientip_test.go
+
+Tests for parsing the address of a client and for its network
+
+Tests:
+  An address is read with blanks around it, with a port and with a zone
+  IPv4 in IPv6 form gives the plain IPv4 address
+  Text that is no address is refused
+  IPv4 counts as itself, IPv6 as its /64, and other text stays as it is
+
+Connects to:
+  clientip.go - the code under test
+*/
 
 package clientip_test
 

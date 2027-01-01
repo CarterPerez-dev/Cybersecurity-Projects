@@ -1,8 +1,16 @@
 // ©AngelaMos | 2026
 // live.rs
-
-//! A live capture as a service manager runs it, which ends with a signal and not
-//! with the last packet.
+//
+// A live capture as a service manager runs it, which ends with a signal and not with
+// the last packet
+//
+// Captures on the loopback interface, sends SIGINT or SIGTERM, and expects status 0
+// and the log line that says the capture stopped. The test is ignored unless it is
+// asked for, because capturing needs root or CAP_NET_RAW.
+//
+// Connects to:
+//   cli.rs - drains the capture after the first signal and logs what it counted
+//   shutdown.rs - listens for the two signals
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};

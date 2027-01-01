@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the .env file and for the event of a hit
+
+No trusted proxies are set here, so the leftmost address of X-Forwarded-For
+counts. The backend sets some and takes the last address that is not a proxy.
+
+Tests:
+  The file has the trigger URL once, and a random INTERNAL_METRICS_TOKEN
+  The recipes are those in include_keys, and unknown names are skipped
+  Metadata that cannot be used gives aws and db
+  The sections are shuffled, and nearly every file is different
+  A hit gets the GIF, and its event has the method, path and query string
+
+Connects to:
+  generator.go - the code under test
+*/
 
 package envfile_test
 

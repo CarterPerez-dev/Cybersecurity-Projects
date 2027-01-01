@@ -15,7 +15,7 @@ Tests:
   TestMultiLayer - base64+hex, base64url+hex, double-base64, double-URL, and double-hex
   TestBinaryPayload - long, padded, percent-encoded, and wrapped layers over binary data
   TestReadableText - words, dates, keys, and digests are final, unpeeled format is named
-  TestMaxDepth - layers at, above, and below the limit, limits that allow no layer
+  TestMaxDepth - layers at and above the limit, a lower limit, limits that allow no layer
   TestThreshold - lower and higher limits than the default, formats that are ruled out
   TestPeelEdgeCases - plain text input, empty string, layer metadata fields,
                       control characters and line breaks in previews

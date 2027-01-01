@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // checks.rs
+//
+// Opens the intelligence database and puts every event of a run through it
+//
+// open_to_write refuses a database that is write-protected, open_to_read does not. Both
+// create one that is missing, so a command that must not do that looks for the file
+// first. Checks keeps the database for a run and gives each event to the lookup, to the
+// detection rules, or to both. A check that fails is logged and counted, and the run goes
+// on. conclude turns the count into the error that pcap and live end with. The dashboard
+// never calls it, so there a failure is only in the log.
+//
+// Key exports:
+//   open_to_write, open_to_read - an IntelStore or an IntelReader for a path
+//   Checks - run() matches and detects, ask() answers any other question
+//
+// Connects to:
+//   cli.rs, serve.rs - open the database here and give their events to Checks
+//   lib.rs, reader.rs - IntelStore and IntelReader, both in tlsfp-intel
 
 use std::path::Path;
 

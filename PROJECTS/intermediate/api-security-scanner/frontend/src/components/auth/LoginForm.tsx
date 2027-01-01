@@ -1,6 +1,20 @@
 // ===========================
-// LoginForm.tsx
 // ©AngelaMos | 2025
+// LoginForm.tsx
+//
+// Login form, with a check of both fields and the reason of a refusal
+//
+// uiStore.ts keeps the email, so it is still there after a reload. The password
+// is only in the state of this component. A field is checked when the user
+// leaves it, and while it has an error, with every change. If the API refuses
+// the login, the reason appears in the form and in a toast.
+//
+// Connects to:
+//   LoginPage.tsx - shows it
+//   useAuth.ts - useLogin() sends the login
+//   validation.ts - loginSchema has the rules
+//   uiStore.ts - keeps the email until a login has worked
+//   errors.ts - finds the reason in the answer
 // ===========================
 
 import { isAxiosError } from 'axios'

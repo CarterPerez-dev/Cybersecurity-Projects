@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// idpfault.go
+/*
+©AngelaMos | 2026
+idpfault.go
+
+The identity faults, which khaos arms at its own identity provider
+
+The provider stays up and issues bad tokens or gives bad answers, because a
+target that gets no answer at all runs other code. The experiment leaves open
+which credential to revoke, so Plan asks the provider. Disarm restores the keys
+and the revoked credential. If khaos was killed, nothing is left to revert.
+
+Key exports:
+  IdPKind, ErrNoIdP - The kind of such a fault, and this run has no provider
+  ErrTrapMismatch - This run armed another fault, an error of other tiers too
+
+Connects to:
+  provider.go, observe.go (idp) - arm, lift and confirm the fault
+  idptier.go - builds the experiments with these faults
+  experiment.go (cli) - starts the provider and puts it into Env
+*/
 
 package inject
 
@@ -31,15 +49,10 @@ var ErrTrapMismatch = errors.New(
 	"the armed trap does not match the mutation being applied",
 )
 
-// IdPKind is one-to-one with the trap kinds, so the catalogue names the actual
-// defect rather than a generic "identity provider" entry.
 func IdPKind(kind idp.Kind) string {
 	return KindIdPPrefix + string(kind)
 }
 
-// idpMutator leaves the provider REACHABLE and wrong, where pausing it or
-// severing the path would only make it unreachable, which is a different code
-// path in the verifier.
 type idpMutator struct {
 	kind idp.Kind
 }
@@ -60,9 +73,6 @@ func (m idpMutator) Describe(env Env, target dockerx.Target) string {
 	return fmt.Sprintf(describeIdP, trap.Describe(target.Name))
 }
 
-// Plan resolves the one piece not knowable at build time: the revocation's
-// credential is issued by a PROBE, so the trap picks it up here, after the
-// baseline, once the target has been honouring it.
 func (m idpMutator) Plan(
 	_ context.Context,
 	env Env,
@@ -116,9 +126,6 @@ func (m idpMutator) Apply(
 	return env.IdP.Arm(trap)
 }
 
-// Revert also restores any key material or grant the trap changed. A cold
-// start has nothing to disarm and is RESOLVED rather than failed: the provider
-// died with the process, so the fault went with it.
 func (m idpMutator) Revert(_ context.Context, env Env, _ journal.Record) error {
 	if env.IdP == nil {
 		return nil
@@ -129,9 +136,6 @@ func (m idpMutator) Revert(_ context.Context, env Env, _ journal.Record) error {
 	return nil
 }
 
-// Confirm measures through the provider's public surface against a control,
-// never the flag that was set: a provider whose minting broke would otherwise
-// confirm a trap it is not producing.
 func (m idpMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -144,5 +148,4 @@ func (m idpMutator) Confirm(
 	return env.IdP.Observe(ctx, m.kind)
 }
 
-// Prefix declares this tier's kinds to the registry.
 func (idpMutator) Prefix() string { return KindIdPPrefix }

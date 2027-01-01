@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// enrichment.go
+/*
+©AngelaMos | 2026
+enrichment.go
+
+Which CVEs are due for a lookup, and the writes that store the answers
+
+The CVE List, CISA KEV, and EPSS each write only their own columns, so a source
+that fails leaves what the others found. CVEs that were never looked up come
+first, and one whose lookup failed goes to the end, so a bad record does not
+hold up the others. The columns nvd_published and nvd_modified hold the dates of
+the CVE record, although they are named after NVD.
+
+Key exports:
+  CVEsNeedingEnrichment, CVEsNeedingEPSS - The two queues
+  DueCVE - An entry of a queue, with the time of its last failure
+  KEVStatuses, UpdateKEV - Read and write the KEV columns
+  UpdateCVERecord, UpdateEPSS - Store an answer
+  MarkCVENotFound, MarkLookupFailed, MarkEPSSFailed - Store why there is none
+
+Connects to:
+  enrich.go (enrich) - works through the queues and stores the results
+  store.go - has the CVE type and inTx
+*/
 
 package store
 

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// cvelist.go
+/*
+©AngelaMos | 2026
+cvelist.go
+
+Client for the CVE records that the CVE Program keeps on GitHub
+
+A score can be in the container of the vendor or, as for Log4Shell, in one that
+CISA added, so all containers are searched and the newest CVSS version wins. If
+the server asks for a break of up to a minute, Fetch keeps to it even after its
+last attempt, because the next record would be refused too.
+
+Key exports:
+  CVEListClient - Fetches one record at a time, at most 15 per second
+  CVESource, CoreResult - The interface that enrich uses, and what it returns
+
+Connects to:
+  enrich.go (cmd) - creates the client
+  enrich.go (enrich) - calls Fetch for every CVE that is due
+  http.go (cve) - getJSON sends a request, and retriable allows another
+*/
 
 package cve
 

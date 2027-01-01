@@ -1,7 +1,16 @@
-/**
- * ©AngelaMos | 2025
- * auth.form.store.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// auth.form.store.ts
+//
+// Store for the email address that is typed into login and sign-up
+//
+// Each form has its own address. It is kept in localStorage, so a reload does
+// not lose it, and cleared once the server has accepted the form. The passwords
+// stay in the two pages and are stored nowhere.
+//
+// Connects to:
+//   login/index.tsx, register/index.tsx - show, change and clear the address
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

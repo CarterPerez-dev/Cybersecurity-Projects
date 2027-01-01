@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_plaintext.py
+
+Tests for encodings, binary data, and batches of lines
+
+Hypothesis puts holes of NUL bytes in front of text in five encodings, like
+the hole in a log that was cut, and the encoding still has to be found out.
+Whole text files are scanned in test_file_coverage.py.
+
+Tests:
+  detect_encoding() - UTF-8, UTF-16, and UTF-32 without a byte-order mark
+  looks_binary() - text with control characters, and binary numbers
+  batch_lines() - size of a batch, and the lines before a failure
+
+Connects to:
+  plaintext.py - these functions and their limits
 """
 
 import io
@@ -109,6 +123,9 @@ class TestBatches:
     @pytest.mark.parametrize("count", [0, 1, CHUNK_MAX_LINES, CHUNK_MAX_LINES + 1])
     def test_lines_before_a_failure_are_passed_on(self, count: int) -> None:
         def lines() -> Iterator[str]:
+            """
+            Yield some lines and then fail
+            """
             yield from map(str, range(count))
             raise ValueError("damaged")
 

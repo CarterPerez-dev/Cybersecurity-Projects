@@ -1,5 +1,22 @@
+// ===================
 // ©AngelaMos | 2026
 // ws.test.ts
+//
+// Tests for the WebSocket client of the dashboard
+//
+// A fake driver takes the place of the browser's WebSocket, so each test decides
+// when the connection opens, delivers a message or closes.
+//
+// Tests:
+//   The init message waits for setReady() and is sent again after a reconnect
+//   Events are held back until setReady() is called, and again after hold()
+//   The first connection after a failure or a loss is reported
+//   The delay of a reconnect is random, between half and all of the backoff
+//   Nothing reconnects after disconnect(), and broken JSON is ignored
+//
+// Connects to:
+//   ws.ts - createDashboardWS() is under test
+// ===================
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDashboardWS, type WSDriver } from './ws'

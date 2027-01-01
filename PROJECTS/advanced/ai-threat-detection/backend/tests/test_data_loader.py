@@ -14,8 +14,8 @@ timestamp, status) and POST body query string merging.
 TestLoadCSICDataset confirms 35-column X shape, dual-label
 y arrays, correct per-file label counts, finite feature
 values, and that a request has the URL features nginx would
-have given it. The fixtures have full addresses in their
-request lines, like the dataset
+have given it. The normal and the attack fixture have full
+addresses in their request lines, like the dataset
 
 Connects to:
   ml/data_loader          - parse_csic_file,

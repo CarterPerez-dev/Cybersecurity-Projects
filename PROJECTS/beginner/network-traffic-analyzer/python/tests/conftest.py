@@ -30,6 +30,9 @@ def replay(monkeypatch):
     Feed the capture engine prepared frames instead of an interface
     """
     def feed(frames, interval = 0.0, source = FrameSocket):
+        """
+        Set frames and their pace, and make Scapy open the socket that delivers them
+        """
         monkeypatch.setattr(source, "frames", frames)
         monkeypatch.setattr(source, "interval", interval)
         monkeypatch.setattr(FrameSocket, "opened_with", None)
@@ -44,7 +47,9 @@ def netanal():
     Run a netanal command and return its exit code and output
     """
     def run(*arguments, columns = COLUMNS):
-        # Typer writes usage errors in color where it is forced, as in GitHub Actions
+        """
+        Invoke the app as in a terminal of the given width that shows no color
+        """
         terminal = {"COLUMNS": str(columns), "TERM": "dumb"}
         return CliRunner().invoke(app, [str(a) for a in arguments], env = terminal)
 

@@ -1,6 +1,21 @@
 // ===================
 // ©AngelaMos | 2026
 // manage.test.tsx
+//
+// Tests for the manage page, with an adapter for Axios in place of the server
+//
+// Tests:
+//   A hit counts if its event is missing, and also if the counter missed it
+//   When a request fails the events stay on the screen, except after a 404
+//   Another page shows up once it is loaded, and the last click counts
+//   Times are in UTC, and each source of locations is credited once
+//   Deleting is offered on the manage URL, but not on the link in an alert
+//
+// Connects to:
+//   index.tsx, event-row.tsx - the code under test
+//   copy.ts - has the texts that the tests look for
+//   client.ts - has the apiClient that gets the adapter
+//   query.config.ts - has the query client, which is the real one
 // ===================
 
 import { onlineManager, QueryClientProvider } from '@tanstack/react-query'

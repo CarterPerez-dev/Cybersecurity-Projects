@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_file_coverage.py
+
+Tests for files that are hard to read, and for what a folder scan skips
+
+The files here are in odd encodings, damaged, locked, too large, or of an
+unknown type. What they hold has to be found, or an error has to say why it
+was not. A folder scan also leaves files out without an error: types that are
+not in include_extensions, excluded names, links to folders, and entries that
+hold no data.
+
+Tests:
+  FileScanner - permissions, links, exclude patterns, and .env files
+  Extractors - encodings, damage, column names, and large tables
+
+Connects to:
+  file_scanner.py, constants.py - FileScanner and SCANNABLE_EXTENSIONS
+  documents.py, timing.py - zip_file() and growth()
+  cli.py - app
 """
 
 import io
@@ -115,6 +132,9 @@ def _xls(rows: list[list[str | int]]) -> bytes:
     Build an Excel 2 worksheet, the oldest and simplest XLS format
     """
     def record(kind: int, data: bytes) -> bytes:
+        """
+        Put the type and the length of a record in front of its data
+        """
         return struct.pack("<HH", kind, len(data)) + data
 
     sheet = record(0x09, struct.pack("<HH", 2, 0x10))

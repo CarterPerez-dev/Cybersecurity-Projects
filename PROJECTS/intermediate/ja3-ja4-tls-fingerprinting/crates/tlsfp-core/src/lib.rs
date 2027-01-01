@@ -1,13 +1,23 @@
 // ©AngelaMos | 2026
 // lib.rs
-
-//! TLS handshake parsing and JA3/JA4 family fingerprint computation.
-//!
-//! This crate is the engine. It parses TLS records and handshake messages, the
-//! TLS carried inside QUIC initial packets, and computes the JA3, JA3S, JA4,
-//! JA4S, JA4H, JA4X, and JA4T fingerprints. It depends on nothing that touches
-//! a network interface, a database, or an async runtime, so it can be embedded,
-//! fuzzed, and unit tested in isolation.
+//
+// TLS handshake parsing and JA3/JA4 family fingerprint computation
+//
+// This crate is the engine. It parses TLS records and handshake messages, the
+// TLS carried inside QUIC initial packets, and computes the JA3, JA3S, JA4,
+// JA4S, JA4H, JA4X, and JA4T fingerprints. It depends on nothing that touches
+// a network interface, a database, or an async runtime, so it can be embedded,
+// fuzzed, and unit tested in isolation.
+//
+// Key exports:
+//   Pipeline - takes captured frames and hands out fingerprint events
+//   PcapFileSource, PacketSource, RawFrame - where the frames come from
+//   FingerprintEvent, StreamEvent - what comes out
+//   ja3, ja4, ja4h, ja4t, ja4x - one fingerprint at a time, without a pipeline
+//
+// Connects to:
+//   tlsfp-intel - matches the events with feeds and runs the detection rules
+//   tlsfp - feeds captures and live traffic through Pipeline
 
 pub mod der;
 pub mod error;

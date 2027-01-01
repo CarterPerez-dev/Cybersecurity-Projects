@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// enrich.go
+/*
+©AngelaMos | 2026
+enrich.go
+
+Asks the CVE sources about the stored CVEs that are due, and stores the answers
+
+KEV comes first. Without it nobody can tell "not listed" from "unknown", so a
+failure there ends the run before anything is written. The other two may fail.
+02-ARCHITECTURE.md explains when a run gives up on a source, and what keeps a
+CVE that fails every time from holding up the others.
+
+Key exports:
+  Run, Clients - One pass over the three sources, and the sources
+  Stats, Progress - What was due, answered, and failed, with the last error
+
+Connects to:
+  enrich.go (cmd), scrape.go, watch.go (cmd) - call Run
+  enrichment.go - has the queues, and stores answers and failures
+  kev.go, epss.go, cvelist.go, http.go (cve) - the clients and their errors
+*/
 
 package enrich
 

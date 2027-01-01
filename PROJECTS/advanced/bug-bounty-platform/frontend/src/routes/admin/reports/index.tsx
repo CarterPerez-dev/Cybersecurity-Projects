@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Admin page that lists all reports and can overrule their triage
+//
+// An admin can set any status, also one that a triage could not reach from the
+// current one. Only what differs from the loaded report is sent. The table
+// shows the final severity, or the submitted one until there is a final one.
+// Bounties are typed in dollars and sent in cents.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAdmin.ts - loads the list page by page and sends the changes
+//   changed.fields.ts - finds the fields that were edited
+//   admin.types.ts - AdminReportResponse, one row with program and researcher
+//   routers.tsx - loads the page for admins
+// ===================
 
 import { useState } from 'react'
 import { LuPencil, LuX } from 'react-icons/lu'

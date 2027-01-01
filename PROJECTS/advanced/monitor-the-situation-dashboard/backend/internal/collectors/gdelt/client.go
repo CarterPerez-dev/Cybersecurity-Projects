@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the files in which GDELT lists the news of every quarter of an hour
+
+NewestFile returns the time in the name of the last file, which can be up to a
+quarter of an hour ahead. CountArticles downloads a file and counts its
+articles, in all and about each theme. The size is limited before and after
+unpacking, because an archive can be far larger inside. GDELT has published one
+with 51 MB (155 MB unpacked), which counts as broken. The files only have themes
+from https://data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT.
+
+Key exports:
+  Client, NewClient, ClientConfig - Downloads the files and counts
+  DefaultThemes - Themes that are counted if the collector gets no others
+  ErrMissing, ErrBroken - A file that is not there, or that cannot be counted
+
+Connects to:
+  collector.go - calls both methods through Fetcher
+  baseline.go - Count is the result
+  client.go (httpx) - limits and repeats the requests, and caps the downloads
+*/
 
 package gdelt
 
@@ -35,36 +56,25 @@ const (
 	defaultGDELTBreaker = 60 * time.Second
 	defaultGDELTTimeout = time.Minute
 
-	// An archive has about 3 MB, or 8 MB on a busy day, and three times as much
-	// when it is unpacked.
 	maxListBytes     = 4 << 10
 	maxArchiveBytes  = 32 << 20
 	maxUnpackedBytes = 128 << 20
 
-	// A few articles have megabytes of links in the last column. The reader
-	// returns a longer row in pieces, and only one of them can have all columns.
 	maxRowBytes = 1 << 20
 
-	// The rows of version 2.1 of the Global Knowledge Graph.
 	articleColumns = 27
 	themesColumn   = 7
 	themeSeparator = ";"
 
-	// GDELT publishes a file for every quarter of an hour.
 	quarterHour = 15 * time.Minute
 )
 
 var (
-	// ErrMissing is the answer for a file that GDELT has not published, or not
-	// yet.
 	ErrMissing = errors.New("gdelt: file is missing")
 
-	// ErrBroken is the answer for a file without articles that can be counted.
 	ErrBroken = errors.New("gdelt: broken file")
 )
 
-// GDELT counts nothing for a theme that is not in its list:
-// https://data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT
 var DefaultThemes = []string{
 	"NATURAL_DISASTER",
 	"ARMEDCONFLICT",
@@ -98,8 +108,6 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 }
 
-// NewestFile returns the time in the name of the last file. GDELT publishes a
-// file up to a quarter of an hour before that time.
 func (c *Client) NewestFile(ctx context.Context) (time.Time, error) {
 	list, err := c.hx.GetBytes(ctx, pathLastUpdate, nil, maxListBytes)
 	if err != nil {
@@ -119,7 +127,6 @@ func (c *Client) NewestFile(ctx context.Context) (time.Time, error) {
 	return time.Time{}, errors.New("gdelt file list: no file with articles")
 }
 
-// CountArticles returns how many articles a file has in all and about each theme.
 func (c *Client) CountArticles(
 	ctx context.Context,
 	file time.Time,
@@ -150,8 +157,6 @@ func (c *Client) CountArticles(
 	return count, nil
 }
 
-// unpack only has to check the size that the archive declares, because the
-// reader fails on a file that turns out to be larger.
 func unpack(archive []byte, name string) (io.ReadCloser, error) {
 	files, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {

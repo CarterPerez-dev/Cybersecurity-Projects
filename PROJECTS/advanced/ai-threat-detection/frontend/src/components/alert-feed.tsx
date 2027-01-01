@@ -11,10 +11,10 @@
 // source IP, HTTP method with color-coded SCSS class
 // (GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS), request path with
 // query string, SeverityBadge, and threat score. Auto-scrolls
-// to the top on new alerts via a useEffect keyed on alert
-// count. Shows an empty-state message when no alerts are
-// present. Connects to api/types/websocket.types,
-// components/severity-badge, api/hooks/useAlerts,
+// to the top when the number of alerts changes, via a
+// useEffect keyed on alert count. Shows an empty-state
+// message when no alerts are present. Connects to
+// api/types/websocket.types, components/severity-badge,
 // core/lib/request-target, pages/dashboard
 // ===================
 

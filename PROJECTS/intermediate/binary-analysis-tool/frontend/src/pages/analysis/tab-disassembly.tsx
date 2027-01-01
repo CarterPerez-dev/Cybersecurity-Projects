@@ -30,8 +30,6 @@
 //                        FunctionInfo
 //   config.ts         - DISASSEMBLED_ARCHITECTURES
 //   core/lib          - formatHex
-//   @dagrejs/dagre    - Graph, layout for CFG
-//                        positioning
 //   analysis/index    - mounted in renderTab switch
 //   analysis.module
 //     .scss           - disasmLayout, fnSidebar,

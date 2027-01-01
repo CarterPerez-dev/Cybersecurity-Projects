@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the answer to kubectl and for the event of a hit
+
+No trusted proxies are set here, so the leftmost address of X-Forwarded-For
+counts. The backend sets some and takes the last address that is not a proxy.
+
+Tests:
+  The answer is a 403 with a Status object, and it is not cached
+  Its message has the last part of the path and a verb for the method
+  The event has the method, path, query string and User-Agent, cut if too long
+  Without a token the answer has the same form, but there is no event
+
+Connects to:
+  handler.go - the code under test
+  generator_test.go - has newKubeconfigToken()
+*/
 
 package kubeconfig_test
 

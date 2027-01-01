@@ -38,7 +38,7 @@ router = APIRouter()
 @router.get("/health")
 async def health(request: Request) -> dict[str, object]:
     """
-    Liveness probe — returns 200 if the process is alive.
+    Liveness probe — returns 200 if the process is alive
     """
     uptime = time.monotonic() - request.app.state.startup_time
     pipeline = getattr(request.app.state, "pipeline", None)
@@ -54,7 +54,7 @@ async def health(request: Request) -> dict[str, object]:
 @router.get("/ready")
 async def ready(request: Request, response: Response) -> dict[str, object]:
     """
-    Readiness probe — checks all service dependencies.
+    Readiness probe — checks all service dependencies
     """
     redis_ok = await _check_redis()
     database_ok = await _check_database(request)
@@ -83,14 +83,14 @@ async def ready(request: Request, response: Response) -> dict[str, object]:
 
 async def _check_redis() -> bool:
     """
-    Ping Redis and return connectivity status.
+    Ping Redis and return connectivity status
     """
     return await redis_manager.ping()
 
 
 async def _check_database(request: Request) -> bool:
     """
-    Verify database engine is connected and responsive.
+    Verify database engine is connected and responsive
     """
     engine = getattr(request.app.state, "db_engine", None)
     if engine is None:

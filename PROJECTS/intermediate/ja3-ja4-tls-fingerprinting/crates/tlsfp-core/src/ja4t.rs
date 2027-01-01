@@ -1,23 +1,28 @@
 // ©AngelaMos | 2026
 // ja4t.rs
+//
+// JA4T and JA4TS, the fingerprint of a TCP stack
+//
+// Writes down what a SYN or a SYN-ACK says: window size, option kinds in their
+// order, maximum segment size, and window scale, joined with underscores and
+// not hashed. The operating system picks these values, so a tool that imitates
+// the TLS of a browser still shows what it runs on. A part the packet does not
+// have is 00, as in the list FoxIO publishes, and a window scale of zero is 0.
+//
+// Key exports:
+//   ja4t - the string, a JA4T for a SYN and a JA4TS for a SYN-ACK
+//   TcpFingerprintInput - the four values it is made of
+//
+// Connects to:
+//   decode.rs - fills TcpFingerprintInput from the options of a SYN
+//   pipeline/mod.rs - calls ja4t for every SYN that is not a repetition
 
 use std::fmt::Write as _;
 
 use smallvec::SmallVec;
 
-/// What stands for a part the packet does not have. A window scale that is there
-/// and is zero prints as a single `0`.
 const MISSING: &str = "00";
 
-/// The TCP layer inputs to a JA4T fingerprint, read from a SYN or SYN ACK.
-///
-/// JA4T fingerprints the TCP stack rather than the TLS stack. It is computed
-/// from fields that an operating system sets the same way on every connection
-/// but that differ between operating systems: the advertised window size, the
-/// kinds and order of TCP options, the maximum segment size, and the window
-/// scale factor. Pairing it with JA4 exposes a class of evasion that TLS only
-/// fingerprinting misses, where a tool wears a browser's TLS clothing while its
-/// host operating system speaks with a different TCP accent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpFingerprintInput {
     pub window_size: u16,
@@ -26,13 +31,6 @@ pub struct TcpFingerprintInput {
     pub window_scale: Option<u8>,
 }
 
-/// Computes the JA4T or JA4TS string.
-///
-/// The format is the window size, then the option kinds joined with hyphens,
-/// then the maximum segment size, then the window scale, with the four parts
-/// separated by underscores. A part that is missing is printed as `00`, which is
-/// how FoxIO publishes such values. The same function serves both the client
-/// SYN, which yields JA4T, and the server SYN ACK, which yields JA4TS.
 #[must_use]
 pub fn ja4t(input: &TcpFingerprintInput) -> String {
     let mut options = String::new();
@@ -87,9 +85,6 @@ mod tests {
         assert_eq!(ja4t(&i), "65535_2-1-3-1-1-8-4-0-0_1346_6");
     }
 
-    /// The first of these is the value FoxIO lists for LIFX light bulbs, and the
-    /// second is the start of the one it lists for Rachio's sprinkler controllers.
-    /// A port scanner can send the third.
     #[test]
     fn a_missing_part_is_two_zeros_and_a_scale_of_zero_is_one() {
         for (i, expected) in [

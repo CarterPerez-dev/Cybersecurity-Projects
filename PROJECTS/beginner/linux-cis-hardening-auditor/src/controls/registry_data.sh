@@ -5,28 +5,26 @@
 # CIS benchmark control definitions database
 #
 # Contains the register_control calls that populate the control
-# registry with every audited CIS benchmark item. Each entry
-# specifies the control ID, parent section name, human-readable
-# title, CIS level (1 or 2), scored flag, a rationale paragraph
-# explaining the security impact, and a remediation command. Covers
-# all six sections: Initial Setup (filesystem modules, /tmp hardening,
-# package repos, bootloader, kernel protections), Services (xinetd
-# through rsync), Network Configuration (sysctl parameters, firewall
-# policies, wireless, uncommon protocols), Logging and Auditing
-# (auditd, audit rules, rsyslog), Access/Authentication/Authorization
-# (cron, SSH hardening, password policy, account lockout), and System
-# Maintenance (file permissions, duplicate IDs, legacy entries).
+# registry. Each entry specifies the control ID, section name, title,
+# CIS level (1 or 2), scored flag, a rationale paragraph explaining the
+# security impact, and a remediation command. Covers all six sections:
+# Initial Setup, Services, Network Configuration, Logging and Auditing,
+# Access/Authentication/Authorization, and System Maintenance.
 #
 # The control IDs are this project's own. CTRL_CIS_ID maps each of them
 # to the recommendation in CIS_BENCHMARK that asks for the same thing,
 # or to "none". A mapped control has the level that the benchmark gives
-# that recommendation for servers.
+# that recommendation for servers. registry.sh declares the array,
+# because Bash 4.2 leaves it empty when a function sources a file that
+# declares it with declare -gA and fills it in the same command.
 #
 # A remediation command has to make its own control pass, and must not
-# lock the administrator out or keep the machine from booting. Where it
-# would, it stops before it changes anything. It also stops where only
-# the administrator can decide something, which CHANGE_ME stands for.
-# tests/test_remediation.sh applies the commands and checks this.
+# lock the administrator out or keep the machine from booting.
+# tests/test_remediation.sh applies most commands and checks this. A
+# command changes nothing if it notices the danger beforehand (README.md
+# names cases it does not notice) or still holds CHANGE_ME, a decision
+# for the administrator. Commands that edit sshd_config run sshd -t
+# afterwards: if it fails, sshd is not reloaded, but the new line stays.
 #
 # Kernel parameters go into zz-cisaudit.conf because the files in
 # /etc/sysctl.d are read in the order of their names and the last value
@@ -37,8 +35,6 @@
 #   lib/registry.sh  - register_control function stores each definition
 #   checks/*.sh      - check functions that implement each control ID
 
-# registry.sh declares the array: with declare -gA and a value in one
-# command, Bash 4.2 leaves it empty when a function sources this file.
 # shellcheck disable=SC2079 # the keys are strings, not numbers
 CTRL_CIS_ID=(
     [1.1.1]="1.1.1.1"

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the position and the orbit of the ISS
+
+FetchPosition asks wheretheiss.at where the station is. An answer that lacks one
+of the values is an error. FetchTLE downloads the two lines of orbital elements
+from CelesTrak, in a single attempt, and refuses an answer that does not look
+like the elements of the station.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests to both services
+  Position - Coordinates, altitude and speed, the payload of the events
+  TLE - The two lines, and when they were downloaded
+
+Connects to:
+  collector.go - calls both methods through Fetcher
+  tle_store.go - keeps the TLE
+  client.go (httpx) - limits the requests and repeats those for the position
+*/
 
 package iss
 

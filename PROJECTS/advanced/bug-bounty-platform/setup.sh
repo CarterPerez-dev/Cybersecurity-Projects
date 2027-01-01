@@ -3,8 +3,19 @@
 # ©AngelaMos | 2026
 # setup.sh
 # =============================================================================
+#
 # Writes .env from .env.example and fills in the secrets that are blank or missing
 # Safe to run again: a value that is already set is kept
+#
+# Compose also reads "export NAME=", "NAME =" and "NAME:" in .env, so the
+# patterns have to know all of them. A line that they miss gets a new secret
+# below it, which replaces the password in use. No test has a line with a colon.
+#
+# Connects to:
+#   justfile - just setup runs this script
+#   .env.example - is the start of a new .env
+#   compose.yml, dev.compose.yml - do not start while a secret is blank
+#   test_deployment.py - runs it on a copy
 # =============================================================================
 
 set -euo pipefail
@@ -15,8 +26,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 SECRETS=(SECRET_KEY POSTGRES_PASSWORD REDIS_PASSWORD)
 SECRET_BYTES=32
 
-# Compose also accepts "export NAME=", "NAME =" and "NAME:". A line that is not recognized
-# here gets a new secret below it, which replaces a password that is in use
 EXPORT="^[[:space:]]*(export[[:space:]]+)?"
 ASSIGN="[[:space:]]*[=:]"
 NOTHING="[[:space:]]*(\"\"|'')?([[:space:]]+#.*)?[[:space:]]*$"

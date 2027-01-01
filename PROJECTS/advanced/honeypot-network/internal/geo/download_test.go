@@ -7,6 +7,18 @@ Downloads from a website that exists only in the memory of the test
 What arrives is unpacked and written in blocks of 32 KB. The databases
 of testkit are smaller than that and would be written all at once, so a
 test that wants to see a file half written has to enlarge them.
+
+Tests:
+  Missing, old and unreadable files of DB-IP are downloaded, but none of MaxMind
+  The file of the month before will do while the new one is missing
+  A download that fails or hangs changes nothing, and is repeated after an hour
+  Two processes do not damage each other's files, and leftovers are removed
+  Lookups go on while a file is replaced
+
+Connects to:
+  download.go, database.go - the code under test
+  lookup_test.go - has openLookup(), assertLocated() and the files of MaxMind
+  geoip.go (testkit) - has the databases that the website offers
 */
 
 package geo

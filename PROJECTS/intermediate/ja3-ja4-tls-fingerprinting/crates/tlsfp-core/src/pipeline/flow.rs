@@ -1,26 +1,36 @@
 // ©AngelaMos | 2026
 // flow.rs
+//
+// Turns the TCP segments of one direction into bytes in order
+//
+// Sequence numbers start anywhere and wrap around, so StreamReassembler counts
+// from an anchor: the start that a SYN names, or the first segment if the SYN
+// is not in the capture. skip() moves the anchor over what has been dealt with,
+// so a stream can be followed for as long as it lives. The last gigabyte before
+// it still counts as passed, because the largest TCP window is that long and
+// nothing older is sent again. A FlowKey sorts its two addresses, so a packet
+// and its answer find the same flow. It does not say which is the client.
+//
+// Key exports:
+//   StreamReassembler - one direction of one connection
+//   FlowKey, Direction - a pair of addresses, and which of the two has sent
+//
+// Connects to:
+//   reassembly.rs - Reassembly puts the bytes behind the anchor in order
+//   conversation.rs - has a StreamReassembler in every Stream
+//   table.rs, pipeline/mod.rs - find a flow by its FlowKey
 
 use std::net::SocketAddr;
 
 use crate::reassembly::Reassembly;
 pub use crate::reassembly::{PushOutcome, ReassemblyLimits};
 
-/// A bidirectional flow identity.
-///
-/// The two endpoints are stored in sorted order so that a packet and its reply
-/// hash to the same key. Which endpoint is the client is a separate question,
-/// answered by who sent the SYN or, failing that, who spoke a ClientHello, and
-/// it is deliberately not baked into the key: captures routinely start in the
-/// middle of connections, and a key that guessed wrong would split one
-/// conversation into two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FlowKey {
     pub lo: SocketAddr,
     pub hi: SocketAddr,
 }
 
-/// Which endpoint of a [`FlowKey`] sent a given segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     FromLo,
@@ -44,7 +54,6 @@ impl Direction {
         }
     }
 
-    /// The source and destination addresses of traffic flowing this way.
     #[must_use]
     pub const fn addresses(self, key: &FlowKey) -> (SocketAddr, SocketAddr) {
         match self {
@@ -55,8 +64,6 @@ impl Direction {
 }
 
 impl FlowKey {
-    /// Normalizes a directional (source, destination) pair into a key plus the
-    /// direction the packet travelled.
     #[must_use]
     pub fn from_pair(src: SocketAddr, dst: SocketAddr) -> (Self, Direction) {
         if src <= dst {
@@ -67,54 +74,23 @@ impl FlowKey {
     }
 }
 
-/// The midpoint of the sequence space. In TCP serial arithmetic an offset at
-/// or beyond this point is read as the segment sitting behind the anchor, not
-/// absurdly far ahead of it.
 const HALF_SERIAL_SPACE: u32 = 0x8000_0000;
 
-/// The largest window TCP allows, from RFC 7323 Section 2.3. No sender has more on
-/// its way than that, so nothing from further back is ever sent again.
 const MAX_WINDOW: u32 = 1 << 30;
 
 impl ReassemblyLimits {
-    /// How far past its start a stream still accepts data.
     const fn window(&self) -> usize {
         self.max_assembled_bytes
             .saturating_add(self.max_pending_bytes)
     }
 }
 
-/// Reassembles one direction of a TCP stream into contiguous bytes.
-///
-/// This is the piece most toy fingerprinting tools skip, and skipping it is
-/// why they miss handshakes: a ClientHello, and even more so a certificate
-/// chain, regularly spans several segments, and those segments arrive
-/// reordered on any path with packet loss. The reassembler anchors at the
-/// sequence number the SYN names or, on a flow whose start the capture
-/// missed, at the first segment it sees. Everything else is a relative
-/// offset from that anchor in wrapping serial arithmetic. With that offset a
-/// segment goes to [`Reassembly`], which puts it in order and decides what
-/// happens when two of them overlap.
-///
-/// Data from before the anchor on a SYN-less flow is gone; a streaming
-/// engine cannot retroactively prepend, and accepting that loss explicitly
-/// is what Suricata does for midstream pickup too. A segment that straddles
-/// the anchor is trimmed to its useful part rather than discarded.
-///
-/// A stream that carries one message after another can be followed for as long
-/// as it lives: [`StreamReassembler::skip`] moves the anchor past what has been
-/// dealt with, so the buffers only ever hold the message at hand.
 #[derive(Debug)]
 pub struct StreamReassembler {
-    /// Where the stream began. The anchor starts out here and moves on.
     origin: Option<u32>,
-    /// The sequence number of the first byte of `stream`.
     anchor: Option<u32>,
-    /// How many bytes right before the anchor have been dealt with and can still be
-    /// sent again.
     passed: u32,
     stream: Reassembly,
-    /// Segments too far ahead to be parked since the stream last grew.
     unplaced: usize,
     released: bool,
     stuck: bool,
@@ -139,28 +115,21 @@ impl StreamReassembler {
         self.stream.limits()
     }
 
-    /// The contiguous bytes assembled so far, from the anchor onward.
     #[must_use]
     pub fn data(&self) -> &[u8] {
         self.stream.data()
     }
 
-    /// Pins the stream start, used when a SYN reveals the true initial
-    /// sequence number before any data arrives. Later anchors are ignored.
-    /// Returns where the anchor is.
     pub fn anchor(&mut self, seq: u32) -> u32 {
         self.origin.get_or_insert(seq);
         *self.anchor.get_or_insert(seq)
     }
 
-    /// True when the stream began at exactly this sequence number.
     #[must_use]
     pub fn began_at(&self, seq: u32) -> bool {
         self.origin == Some(seq)
     }
 
-    /// True when any part of a segment falls where this stream can still place
-    /// data, counting data it already holds.
     #[must_use]
     pub fn covers(&self, seq: u32, len: usize) -> bool {
         let ahead = self.ahead(seq);
@@ -170,45 +139,33 @@ impl StreamReassembler {
         ahead as usize <= self.limits().window()
     }
 
-    /// True when a segment starts among the bytes this stream has dealt with, so
-    /// that it can only repeat them.
     #[must_use]
     pub fn has_passed(&self, seq: u32) -> bool {
         let behind = self.anchor.unwrap_or(seq).wrapping_sub(seq);
         behind > 0 && behind <= self.passed
     }
 
-    /// How far past the next byte to deal with a segment starts. One that starts
-    /// before that byte is more than half the sequence space ahead, and while the
-    /// stream has no place yet every segment starts right at it.
     #[must_use]
     pub fn ahead(&self, seq: u32) -> u32 {
         seq.wrapping_sub(self.anchor.unwrap_or(seq))
     }
 
-    /// True when a segment starts at or before the first byte that is missing.
     #[must_use]
     pub fn continues_at(&self, seq: u32) -> bool {
         let ahead = self.ahead(seq);
         ahead >= HALF_SERIAL_SPACE || ahead as usize <= self.data().len()
     }
 
-    /// True while segments are parked behind bytes that have not arrived.
     #[must_use]
     pub fn has_gap(&self) -> bool {
         self.stream.has_gap()
     }
 
-    /// True when so much has come after the first missing byte that the stream
-    /// had to turn data away. The byte is not coming any more, because an
-    /// endpoint that missed it as well would have had it sent again by now.
     #[must_use]
     pub fn stuck(&self) -> bool {
         self.stuck || self.capped()
     }
 
-    /// True when data has come after a missing byte that lies before this
-    /// sequence number.
     #[must_use]
     pub fn lacks_before(&self, seq: u32) -> bool {
         let ahead = self.ahead(seq);
@@ -217,33 +174,22 @@ impl StreamReassembler {
             && ahead as usize > self.data().len()
     }
 
-    /// The heap memory the buffers occupy, spare capacity included.
     #[must_use]
     pub fn buffered_bytes(&self) -> usize {
         self.stream.buffered_bytes()
     }
 
-    /// Drops every buffer and refuses all future data.
-    ///
-    /// Called once the protocol layer has what it needs, or knows it never
-    /// will. This is what keeps memory flat when a capture contains long
-    /// lived flows: the flow entry stays, the payload buffers do not.
     pub fn release(&mut self) {
         self.stream.clear();
         self.released = true;
     }
 
-    /// Moves the anchor forward by `count` bytes that have been read, or that
-    /// nobody has to read. The latter may still be on their way. When they
-    /// arrive they are stale data like any other from before the anchor.
     pub fn skip(&mut self, count: u32) {
         self.passed = self.passed.saturating_add(count).min(MAX_WINDOW);
         self.anchor = self.anchor.map(|anchor| anchor.wrapping_add(count));
         self.stream.skip(u64::from(count));
     }
 
-    /// Forgets everything but where the stream began, and goes on at this
-    /// sequence number.
     pub fn restart(&mut self, seq: u32) {
         *self = Self {
             origin: self.origin,
@@ -252,8 +198,6 @@ impl StreamReassembler {
         };
     }
 
-    /// Hands over the parked segments in order, each with the sequence number it
-    /// starts at.
     pub fn take_parked(&mut self) -> Vec<(u32, Vec<u8>)> {
         let anchor = self.anchor.unwrap_or_default();
         let start = self.stream.start();
@@ -272,13 +216,11 @@ impl StreamReassembler {
         self.released
     }
 
-    /// True when the assembled cap was hit and the tail of the stream is gone.
     #[must_use]
     pub fn capped(&self) -> bool {
         self.stream.capped()
     }
 
-    /// Offers one segment to the stream.
     pub fn push(&mut self, seq: u32, payload: &[u8]) -> PushOutcome {
         if self.released || payload.is_empty() {
             return PushOutcome::Unchanged;
@@ -482,8 +424,6 @@ mod tests {
         assert!(r.began_at(1000), "a late SYN still belongs to this stream");
     }
 
-    /// What was read once comes again when an answer gets lost, and that must not
-    /// look like something new.
     #[test]
     fn a_stream_knows_every_byte_it_has_dealt_with() {
         let mut r = reasm();

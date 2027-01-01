@@ -4,82 +4,36 @@ config.v
 
 Application-wide constants for ports, limits, display, and exit codes
 
-Centralizes every magic number and string the tool uses. Well-known
-ports and service_ports drive the hardened ruleset generator so adding a
-new service is a one-line map entry. service_names is a different map: it
-holds the names a rule file can use in place of a port number. Rate-limit
-defaults (ssh_rate_limit, icmp_rate_limit) match common CIS and NIST
-hardening baselines. private_ranges lists RFC 1918 CIDR blocks used for
-anti-spoofing rules, and icmpv6_accepted the messages without which IPv6
-stops working. builtin_chains and the priority maps say where the kernel
-runs each iptables chain, which nftables needs spelled out. The name maps
-hold the words that iptables and nftables write differently for the same
-thing. Column widths and Unicode symbols control the terminal table
-layout in the display module.
+Centralizes nearly every magic number and string the tool uses. service_ports drives the hardened
+ruleset generator, so adding a new TCP service is a one-line map entry. One that uses UDP also
+needs a branch in generator.v. service_names is a different map: it holds the names a rule file can
+use in place of a port number. private_ranges lists RFC 1918 CIDR blocks used for anti-spoofing
+rules, and icmpv6_accepted the messages without which IPv6 stops working. builtin_chains and the
+priority maps say where the kernel runs each iptables chain, which nftables needs spelled out. The
+name maps hold the words that iptables and nftables write differently for the same thing.
 
 Key exports:
-  version, app_name         - Binary identity
-  exit_success .. exit_usage_error - Process exit codes
-  stdin_path, read_chunk_size - Name of standard input as a file argument, bytes per read
-  port_ssh .. port_dhcpv6_client - Well-known port constants
-  sensitive_ports, brute_force_ports, high_traffic_ports - Ports the optimizer looks for
-  leading_rules             - How many rules count as the top of a chain, where the conntrack rule
-                              belongs and no rule is told to move
-  private_ranges            - RFC 1918 CIDR blocks for spoofing checks
-  loopback_iface            - Interface that only carries traffic of the host itself
+  version, app_name, exit_success .. exit_usage_error - Binary identity, process exit codes
+  port_ssh .. high_traffic_ports - Well-known ports, and lists of those the optimizer looks for
+  leading_rules - How many rules count as the top of a chain, where the conntrack rule belongs
   ssh_rate_limit, icmp_rate_limit - Default rate-limit strings
-  ssh_limit_expiry          - Seconds a source address stays in the SSH limiter
-  icmpv6_accepted           - ICMPv6 messages every IPv6 host needs
-  service_ports             - Service name to port number map
-  service_names             - IANA service name to port number map
-  builtin_chains            - Built-in chains of each iptables table
-  table_priorities, nat_priorities - Netfilter priority of each built-in chain
-  nft_priorities, nft_bridge_priorities - Number behind each priority name of nftables, which is
-                              another one in a bridge table
-  iptables_modules          - Match modules whose options the parser can store
-  nft_families, ipv4_families - Address families a table can have, and those that carry IPv4
-  ipv4_statements, ipv6_statements - Start of each nftables statement that applies to one IP
-                              version only
-  nft_resets                - Words that start a statement which clears old rules
-  nft_unfollowed            - Words that start a statement whose effect the parser does not follow
-  nft_transports            - Protocols whose fields nftables can match
-  nft_separators            - Tokens that end an nftables statement
-  nft_statements            - Words that start an nftables statement
-  nft_order_sensitive       - Statements whose position in a rule changes what they count
-  nft_comment_max, iptables_name_max - Longest comment and longest chain name each tool loads
-  icmp_type_names, icmpv6_type_names - ICMP type number to name maps
-  source_conditions, limit_conditions, excess_conditions - Text that tells what an unsupported
-                              condition is about
-  reject_reasons            - nftables reject reason to iptables name map
-  icmpx_answers             - What "reject with icmpx" sends to a packet of each address family
-  log_levels                - nftables log levels, indexed by syslog number
-  default_limit_rate .. default_queue - What both tools assume when a rule does not say
-  limit_units               - Time units a rate limit can use
-  col_num .. col_action     - Terminal table column widths
-  sym_check .. sym_bullet   - Unicode glyphs for display
-  no_color_variable         - Environment variable that turns colors off
+  ssh_limit_expiry - Seconds the SSH limiter keeps a source, must exceed the refill time of a burst
+  default_limit_rate .. default_queue - What iptables or nftables assumes when a rule does not say
+  log_levels - nftables log levels, indexed by syslog number
+  nft_priorities, nft_bridge_priorities - Number behind each priority name of nftables
+  iptables_modules - Match modules whose options the parser can store
+  nft_families .. nft_order_sensitive - Families, protocols, statements and separators of nftables
+  source_conditions .. excess_conditions - Text that tells what an unsupported condition is about
+  col_num .. col_action, sym_check .. sym_bullet - Terminal table column widths, Unicode glyphs
 
 Connects to:
-  models/models.v        - reads prefix lengths, builtin_chains, priority maps, multiport_max,
-                            icmpx_answers, default_limit_burst
-  parser/common.v        - reads port_max, service_names, limit_units, ICMP type names, defaults
-  parser/iptables.v      - reads iptables_modules, reject_reasons, log_levels, limit defaults,
-                            default_queue
-  parser/nftables.v      - reads nft_families, ipv4_statements, ipv6_statements, nft_resets,
-                            nft_unfollowed, nft_transports, nft_separators, nft_statements,
-                            nft_order_sensitive, default_limit_burst, default_queue
-  analyzer/conflict.v    - reads port_max
-  analyzer/optimizer.v   - reads port lists, leading_rules, rate-limit defaults, multiport_max,
-                            loopback_iface, builtin_chains, source_conditions, limit_conditions,
-                            excess_conditions
-  generator/generator.v  - reads service_ports, private_ranges, rate-limit strings, ssh_limit_expiry,
-                            ipv6_subnet_mask, icmpv6_accepted, link_local_v6, log prefixes
-  generator/export.v     - reads builtin_chains, reject_reasons, log_levels, ipv4_families,
-                            nft_statements, nft_transports, nft_comment_max, iptables_name_max
-  display/display.v      - reads column widths, Unicode symbols, version, no_color_variable,
-                            nft_unfollowed
-  main.v                 - reads app_name, version, exit codes, stdin_path, read_chunk_size,
-                            service_ports and the defaults of harden
+  models/models.v - reads prefix lengths, builtin_chains, priority maps, multiport_max
+  parser/common.v, parser/iptables.v, parser/nftables.v - read name maps, defaults, nftables words
+  analyzer/conflict.v, analyzer/optimizer.v - read port_max, port lists, leading_rules, conditions
+  generator/generator.v - reads service_ports, private_ranges, rate-limit strings, ssh_limit_expiry
+  generator/export.v - reads builtin_chains, reject_reasons, log_levels, ipv4_families
+  display/display.v - reads column widths, Unicode symbols, version, no_color_variable
+  main.v - reads app_name, version, exit codes, stdin_path, service_ports and the defaults of harden
 */
 
 module config
@@ -160,9 +114,6 @@ pub const ssh_rate_limit = '3/minute'
 
 pub const ssh_rate_burst = 5
 
-// Seconds a source address is remembered. This has to be longer than an empty
-// bucket needs to fill up again (5 packets at 3 per minute take 100 seconds),
-// or a source that waits for it to expire gets a full burst early.
 pub const ssh_limit_expiry = 120
 
 pub const ipv6_subnet_mask = 'ffff:ffff:ffff:ffff::'

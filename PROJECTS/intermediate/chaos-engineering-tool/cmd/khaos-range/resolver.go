@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// resolver.go
+/*
+©AngelaMos | 2026
+resolver.go
+
+Runs khaos's DNS resolver as a service of the range, for the role resolver
+
+Outside the range khaos starts the same resolver from its own binary. Each
+--zone gives it a name with an address, and --control says which of these names
+no fault ever changes. The nonce that has to come with every fault is read from
+the environment and has no flag, because every user of the host can read the
+command line of a process in a container.
+
+Connects to:
+  main.go - calls serveResolver() instead of starting an HTTP server
+  resolver.go, control.go (dnsrv) - answer the queries, and take the faults
+  resolver.go (dockerx) - has the name of the variable for the nonce
+  compose.yml - sets the zone, the control name and the nonce
+  resolvercmd.go - does the same in khaos itself
+*/
 
 package main
 
@@ -34,9 +51,6 @@ var errZoneMissing = errors.New(
 	"a chaos resolver needs at least one zone entry",
 )
 
-// serveResolver runs the same internal/dnsrv package khaos runs outside the
-// range, behind a different entry point. It skips roleHandler because it is the
-// one role that is not an HTTP service.
 func serveResolver(args []string) error {
 	flags := flag.NewFlagSet(roleResolver, flag.ContinueOnError)
 
@@ -54,7 +68,6 @@ func serveResolver(args []string) error {
 		return err
 	}
 
-	// Never from the command line, which is world-readable in the process table.
 	resolver, err := dnsrv.New(dnsrv.Config{
 		Nonce:   os.Getenv(dockerx.EnvResolverNonce),
 		Control: *control,
@@ -85,8 +98,6 @@ func serveResolver(args []string) error {
 	return resolver.Shutdown()
 }
 
-// zoneEntries collects a repeated flag, as a flag.Value because this binary
-// has no cobra.
 type zoneEntries []string
 
 func (z *zoneEntries) String() string {

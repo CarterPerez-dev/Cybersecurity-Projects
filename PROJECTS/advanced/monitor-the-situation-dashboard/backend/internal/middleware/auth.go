@@ -1,5 +1,27 @@
-// AngelaMos | 2026
-// auth.go
+/*
+AngelaMos | 2026
+auth.go
+
+Middleware that checks the access token and the role of a request
+
+Authenticator answers 401 if the token is missing, expired, revoked or invalid.
+Otherwise it puts the user into the context of the request. An error that says
+nothing about the token, such as a Redis that is down, gives a 500. OptionalAuth
+lets guests pass as well, but nothing uses it yet.
+
+Key exports:
+  Authenticator, OptionalAuth - Check the token
+  RequireRole, RequireAdmin - Answer 403 to a user with another role
+  TokenVerifier, AccessTokenClaims - What checks a token, and what it returns
+  GetUserID, GetUserRole, GetUserTier, GetClaims - Read the context
+
+Connects to:
+  verifier.go - is the TokenVerifier
+  errors.go, response.go - have the answers
+  main.go - puts Authenticator and RequireAdmin in front of routes
+  handler.go - asks for the user, in alerts, auth, notifications and user
+  ratelimit.go - asks for the user and the tier
+*/
 
 package middleware
 

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the routes of sessions and accounts, from the request to the database
+
+The requests go through the real handlers, services and token checks of auth
+and user, to a Postgres and a Redis in containers.
+
+Tests:
+  The refresh token is in an HttpOnly cookie and never in a body
+  A logout ends the session, for the access token as well as for the cookie
+  A Redis that fails is answered with 500, not taken for an invalid token
+  A new role applies to a token that is already in use
+  A wrong current password is answered with 403
+  Deleting an account removes what it owns and frees its email address
+  The list of accounts corrects page numbers that are out of range
+
+Connects to:
+  handler.go, service.go, verifier.go - the code under test, in auth and user
+  service_test.go - has newJWT()
+  testdb.go - starts Postgres and Redis
+*/
 
 package auth_test
 

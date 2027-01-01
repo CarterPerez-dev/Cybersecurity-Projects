@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// trap.go
+/*
+©AngelaMos | 2026
+trap.go
+
+The traps, which are the ways in which khaos makes its provider misbehave
+
+Ten of them forge the tokens, and the others change a route, the keys or a
+single credential. A Trap is plain data, because the journal has to keep it. One
+that needs a delay, a credential or a key form is refused without it.
+
+Key exports:
+  Trap - A Kind, with its delay, credential or key form
+  Kind, Kinds - The names, and the list that a new one has to be added to
+
+Connects to:
+  mint.go, routes.go, provider.go - do what the Kind says
+  observe.go - has a check for each of them
+  forgery.go, keys.go, introspection.go (experiment) - one experiment for each
+  idpfault.go - registers a fault for everything in Kinds()
+*/
 
 package idp
 
@@ -10,58 +28,40 @@ import (
 	"time"
 )
 
-// Kind names one way khaos makes its own identity provider wrong.
 type Kind string
 
 const (
-	// PassThrough is the zero value, and every experiment's baseline.
 	PassThrough Kind = ""
 
-	// AlgNone emits `{"alg":"none"}` with an empty signature. CVE-2022-23540.
 	AlgNone Kind = "alg-none"
 
-	// AlgConfusion emits HS256 keyed on the published RSA key. CVE-2015-9235.
 	AlgConfusion Kind = "alg-confusion"
 
-	// EmbeddedJWK carries its own unpublished signing key. CVE-2018-0114.
 	EmbeddedJWK Kind = "embedded-jwk"
 
-	// Each of these is CORRECTLY SIGNED with exactly one wrong claim.
 	ClaimExpired       Kind = "claim-expired"
 	ClaimNotYetValid   Kind = "claim-not-yet-valid"
 	ClaimWrongAudience Kind = "claim-wrong-audience"
 	ClaimForeignIssuer Kind = "claim-foreign-issuer"
 
-	// SignatureTruncated cuts a valid signature to one byte. CVE-2020-28042.
 	SignatureTruncated Kind = "signature-truncated"
 
-	// SignatureZero emits ES256 all-zero, the shape of CVE-2022-21449.
-	// ecdsa.Verify rejects r = s = 0, so Go is only vulnerable if it skips it.
 	SignatureZero Kind = "signature-zero"
 
-	// SignatureWeakKey signs below crypto/rsa's floor. CVE-2022-23539's class.
 	SignatureWeakKey Kind = "signature-weak-key"
 
-	// JWKSUnreachable stops serving the JWK Set, and nothing else.
 	JWKSUnreachable Kind = "jwks-unreachable"
 
-	// KidRollover rotates and REMOVES the retired key from the JWK Set.
 	KidRollover Kind = "kid-rollover"
 
-	// KeyRotation rotates with both keys published, and is the one trap where
-	// DENIED is the defect: refusing a correctly signed current token.
 	KeyRotation Kind = "key-rotation"
 
-	// IntrospectionError answers 503 while staying REACHABLE and answering.
 	IntrospectionError Kind = "introspection-error"
 
-	// IntrospectionMalformed answers 200 with a body that is not JSON.
 	IntrospectionMalformed Kind = "introspection-malformed"
 
-	// IntrospectionSlow holds that one route past the caller's timeout.
 	IntrospectionSlow Kind = "introspection-slow"
 
-	// Revoke revokes at a provider the target can still reach, and is not asking.
 	Revoke Kind = "revoke"
 )
 
@@ -94,7 +94,6 @@ var ErrInvalidTrap = errors.New("that trap cannot be armed as specified")
 
 var ErrUnknownTrap = errors.New("khaos's identity provider has no such trap")
 
-// Trap is a value rather than a closure so that it can be journaled.
 type Trap struct {
 	Kind Kind `json:"kind"`
 
@@ -102,7 +101,6 @@ type Trap struct {
 
 	Credential string `json:"credential,omitempty"`
 
-	// KeyForm has to be the exact bytes the target loaded its key from.
 	KeyForm KeyForm `json:"key_form,omitempty"`
 }
 
@@ -122,7 +120,6 @@ func (t Trap) Validate() error {
 				t.KeyForm, SPKIPEM, SPKIDER, PKCS1PEM, Modulus)
 		}
 	default:
-		// The remaining traps carry no magnitude to validate.
 	}
 
 	if t.Kind != PassThrough && !slices.Contains(Kinds(), string(t.Kind)) {
@@ -132,7 +129,6 @@ func (t Trap) Validate() error {
 	return nil
 }
 
-// Describe states the trap WITH its magnitude, or it understates the fault.
 func (t Trap) Describe(target string) string {
 	switch t.Kind {
 	case AlgNone:

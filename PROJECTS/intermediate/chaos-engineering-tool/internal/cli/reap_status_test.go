@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// reap_status_test.go
+/*
+©AngelaMos | 2026
+reap_status_test.go
+
+Test for how `khaos reap` ends when somebody stops it
+
+A fault that reap could not revert counts as a failure until it is settled,
+even if its lease was renewed in the meantime. So does a fault whose lease is
+over. A fault that another khaos still holds does not.
+
+Tests:
+  TestReaperExitRetainsSkippedFailuresUntilActuallySettled - all of these
+
+Connects to:
+  reclaim.go - has reapExit()
+  journal.go - has the records that reapExit() reads
+*/
 
 package cli
 

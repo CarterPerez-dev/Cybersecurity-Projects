@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// observe_test.go
+/*
+©AngelaMos | 2026
+observe_test.go
+
+Tests for the traps, for undoing them, and for counting who asked
+
+testDelay is 2 seconds, because khaos accepts a delay that is a tenth short, and
+that tenth has to cover whatever holds up a slow machine.
+
+Tests:
+  Every trap is confirmed if it works, and never if it is armed but inert
+  Disarm() brings back the signing key and a revoked credential
+  Without a trap every token is correct, and an honest one always is
+  The attacker's key is never published, and /health works while others fail
+  An issuer that was set before Listen() stays as it is
+  khaos's own requests for the key set are left out of the count, and no others
+  Introspection and revocation take a token from a form, as the RFCs say
+
+Connects to:
+  observe.go, provider.go, routes.go - the code under test
+  helpers_test.go - has listening(), httpClient() and active()
+*/
 
 package idp
 
@@ -13,15 +33,10 @@ import (
 )
 
 const (
-	// A tenth of the delay may go missing before khaos stops believing it, and
-	// that tenth has to outlast whatever holds up a slow machine meanwhile.
 	testDelay  = 2 * time.Second
 	testIssuer = "http://khaos.test:1234"
 )
 
-// armable is one trap plus whatever has to be true before it can be armed. The
-// two traps that need a subject supply it here, because a trap armed without one
-// is refused by Validate and would never reach the oracle.
 type armable struct {
 	kind    Kind
 	prepare func(*Provider) Trap
@@ -66,9 +81,6 @@ func (a armable) trap(p *Provider) Trap {
 	return Trap{Kind: a.kind}
 }
 
-// The census: every trap khaos advertises has to be armable and confirmable.
-// A trap that cannot be confirmed is a fault khaos would apply and then measure
-// without knowing it landed, which is the one thing the engine refuses to do.
 func TestEveryTrapIsConfirmedByItsOwnObservable(t *testing.T) {
 	cases := everyTrap()
 
@@ -117,9 +129,6 @@ func TestEveryTrapIsConfirmedByItsOwnObservable(t *testing.T) {
 	}
 }
 
-// The negative control, and the reason Inert exists at all. Without a way to arm
-// a trap that does NOT happen, every assertion above is satisfied by an oracle
-// that always says yes.
 func TestEveryTrapRefusesConfirmationWhenItDidNotHappen(t *testing.T) {
 	for _, each := range everyTrap() {
 		t.Run(string(each.kind), func(t *testing.T) {
@@ -127,8 +136,6 @@ func TestEveryTrapRefusesConfirmationWhenItDidNotHappen(t *testing.T) {
 
 			p := listening(t)
 
-			// Inert BEFORE arming, so the state-changing traps never perform
-			// their change and the oracle has a real nothing to look at.
 			p.Inert(true)
 
 			trap := each.trap(p)
@@ -185,9 +192,6 @@ func TestObserveRefusesADifferentTrapThanTheOneArmed(t *testing.T) {
 	}
 }
 
-// Disarm has to put the key material back, or the recovery phase measures a
-// provider the fault permanently changed and no rotation experiment can ever
-// report that the target came back.
 func TestDisarmRestoresTheSigningKeyARotationReplaced(t *testing.T) {
 	p := listening(t)
 
@@ -243,9 +247,6 @@ func TestDisarmRestoresARevokedGrant(t *testing.T) {
 	}
 }
 
-// A rotation with overlap must keep the old key published. Without this the
-// availability-preserving rotation is indistinguishable from the withdrawing
-// one, and the two experiments built on them would measure the same thing.
 func TestRotationWithOverlapKeepsBothKeysPublished(t *testing.T) {
 	p := listening(t)
 
@@ -270,9 +271,6 @@ func TestRotationWithOverlapKeepsBothKeysPublished(t *testing.T) {
 	}
 }
 
-// Revoking something the provider never issued has to fail. A revocation that
-// quietly succeeded would make every later acceptance correct behaviour while
-// khaos reported it as a finding.
 func TestArmRefusesToRevokeACredentialItNeverIssued(t *testing.T) {
 	p := listening(t)
 
@@ -283,8 +281,6 @@ func TestArmRefusesToRevokeACredentialItNeverIssued(t *testing.T) {
 	}
 }
 
-// The provider has to be indistinguishable from a correct one when nothing is
-// armed, because every experiment's baseline is measured against it.
 func TestAnUnarmedProviderMintsOnlyCorrectTokens(t *testing.T) {
 	p := listening(t)
 	p.SetIssuer(testIssuer)
@@ -333,9 +329,6 @@ func TestAnUnarmedProviderMintsOnlyCorrectTokens(t *testing.T) {
 	}
 }
 
-// The valid stream carries HonestToken and must keep carrying a usable
-// credential whatever is armed. A stream that drifted into forged tokens would
-// make every verdict read as the target having crashed.
 func TestHonestTokenIgnoresEveryArmedForgery(t *testing.T) {
 	p := listening(t)
 	p.SetIssuer(testIssuer)
@@ -378,9 +371,6 @@ func TestHonestTokenIgnoresEveryArmedForgery(t *testing.T) {
 	}
 }
 
-// The attacker key is the one key the provider must never advertise. If it were
-// published, a verifier resolving it would be doing the correct thing and the
-// trap would report a finding that is not one.
 func TestTheAttackerKeyIsNeverPublished(t *testing.T) {
 	p := listening(t)
 
@@ -440,9 +430,6 @@ func TestJWKSFetchesAreCounted(t *testing.T) {
 	}
 }
 
-// The health route is the control for every endpoint trap, so it must never
-// participate in one. If it did, khaos could not tell its own provider being
-// gone from its own provider lying.
 func TestHealthIsNeverFaulted(t *testing.T) {
 	for _, kind := range []Kind{JWKSUnreachable, IntrospectionError, IntrospectionMalformed} {
 		p := listening(t)
@@ -469,16 +456,6 @@ func TestHealthIsNeverFaulted(t *testing.T) {
 	}
 }
 
-// The production ordering: pin the issuer, THEN bind. khaos always does it that
-// way round, because it learns the issuer from the target's own environment
-// before it knows where it will be listening.
-//
-// With the listener's address in place of the pinned issuer, the target refuses
-// every token khaos mints on the issuer check, and the run blames the target for
-// khaos sending the wrong thing.
-//
-// A test that reads Issuer() after Listen() agrees with itself whatever Listen
-// did, so this one states the expected string up front.
 func TestListenDoesNotOverwriteAPinnedIssuer(t *testing.T) {
 	p, err := New(Config{})
 	if err != nil {
@@ -526,8 +503,6 @@ func TestListenDoesNotOverwriteAPinnedIssuer(t *testing.T) {
 	}
 }
 
-// The other half: a provider nobody pinned still names itself, so it is usable
-// without the range and `khaos plan` can describe it.
 func TestAnUnpinnedProviderNamesItselfAfterBinding(t *testing.T) {
 	p, err := New(Config{})
 	if err != nil {
@@ -588,7 +563,6 @@ func TestKhaosOwnConfirmationDoesNotInflateTheFetchCount(t *testing.T) {
 	}
 }
 
-// And the correction must not hide a real fetch.
 func TestATargetsFetchIsStillCounted(t *testing.T) {
 	p := listening(t)
 
@@ -629,14 +603,6 @@ func TestATargetsFetchIsStillCounted(t *testing.T) {
 	}
 }
 
-// A conforming RFC 7662 client has to work, and it sends the token in the form
-// body. A provider that reads only the query string agrees with a client that
-// sends it there and with nothing else: everybody else gets `active: false` for
-// a perfectly valid credential.
-//
-// This is a REQUEST-level contract test on purpose. Going through khaos's own
-// helper would exercise the same private convention on both sides and prove
-// nothing about interoperability.
 func TestIntrospectionAnswersTheWireFormatTheRFCSpecifies(t *testing.T) {
 	p := listening(t)
 
@@ -685,7 +651,6 @@ func TestIntrospectionAnswersTheWireFormatTheRFCSpecifies(t *testing.T) {
 	}
 }
 
-// Revocation takes the same wire format, per RFC 7009 section 2.1.
 func TestRevocationAcceptsTheFormEncodedPost(t *testing.T) {
 	p := listening(t)
 

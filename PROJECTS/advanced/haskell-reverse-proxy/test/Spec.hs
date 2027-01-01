@@ -1,6 +1,25 @@
 {-
 ©AngelaMos | 2026
 Spec.hs
+
+Entry point of the test suite, and the tests for the modules on their own
+
+What the proxy writes to stderr during the run is held back and shown only if a test
+fails. Recipes in the justfile, such as test-waf, find a group by the text of its
+describe, so the group and the recipe have to be renamed together.
+
+Tests:
+  Config.hs - every key reaches its field, and a mistake is named with its place
+  LoadBalancer.hs, Backend.hs, RateLimit.hs - turns, health states, token buckets
+  DDoS/, WAF/, Honeypot.hs, Geo.hs - whom they refuse, and what they log about it
+  JA4H.hs, Security.hs, Redirect.hs, IP.hs - fingerprints, headers, addresses
+  ML/ - features, model files, scores that match those of LightGBM, and the decision
+
+Connects to:
+  ProxySpec.hs, TunnelSpec.hs, CommandSpec.hs - the other specs, which main runs too
+  Harness.hs - capturingStderr, yamlConfig and others
+  README.md, examples/ - their configs have to pass validateConfig
+  regen_lgbm_fixture.py - writes two of the models, with the scores to compare
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

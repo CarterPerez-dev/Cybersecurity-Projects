@@ -2,8 +2,7 @@
 ©AngelaMos | 2026
 threat_service.py
 
-Threat event CRUD service for database persistence and
-retrieval
+Threat event service for database persistence and retrieval
 
 get_threats builds a filtered, paginated query with
 optional severity, source_ip, since/until datetime
@@ -63,7 +62,7 @@ from app.schemas.threats import (
 
 def _to_response(event: ThreatEvent) -> ThreatEventResponse:
     """
-    Convert a ThreatEvent DB model to an API response schema.
+    Convert a ThreatEvent DB model to an API response schema
     """
     return ThreatEventResponse(
         id = event.id,
@@ -107,7 +106,7 @@ async def get_threats(
     until: datetime | None = None,
 ) -> ThreatListResponse:
     """
-    Query threat events with optional filters, returning a paginated response.
+    Query threat events with optional filters, returning a paginated response
     """
     query = select(ThreatEvent)
     count_query = select(func.count()).select_from(ThreatEvent)
@@ -155,7 +154,7 @@ async def get_threat_by_id(
     threat_id: uuid.UUID,
 ) -> ThreatEventResponse | None:
     """
-    Fetch a single threat event by its UUID.
+    Fetch a single threat event by its UUID
     """
     result = await session.get(ThreatEvent, threat_id)
     if result is None:

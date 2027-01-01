@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_cli.py
+
+Tests for the not-sandboxed command: verdicts, exit statuses, and servers
+
+A shell pipeline depends on the exit status: 0 allows, 1 blocks, 2 means that
+nothing was inspected. uvicorn.run is replaced, so no test opens a port.
+
+Tests:
+  inspect - trust levels, --lenient, the rule that fired, the caveat on stderr
+  egress - secrets, unlisted hosts, and allowed subdomains
+  proxy, arena - the app answers, and the printed address is the one a client needs
+  Usage errors - no input, text that is not UTF-8, a secret too short to match
+  Locale - options and text are read as UTF-8, whatever the locale says
+
+Connects to:
+  cli.py - main() and build_parser(), the code under test
+  config.py - messages, ports, and the default host
 """
 
 import io
@@ -29,9 +45,15 @@ def _served(
     arguments: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> uvicorn.Config:
+    """
+    Run a serving command and return what it would have served
+    """
     served: list[uvicorn.Config] = []
 
     def serve(app: Any, **options: Any) -> None:
+        """
+        Keep the app and its options, and start nothing
+        """
         served.append(uvicorn.Config(app, **options))
 
     monkeypatch.setattr(uvicorn, "run", serve)

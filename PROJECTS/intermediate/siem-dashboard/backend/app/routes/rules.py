@@ -4,9 +4,9 @@ rules.py
 
 Route handlers for the correlation rules API (/v1/rules)
 
-Mounts full CRUD (GET /, POST, GET /<id>, PATCH /<id>, DELETE /<id>)
-plus POST /<id>/test for dry-run rule evaluation against historical
-events.
+Mounts full CRUD (GET and POST on the prefix itself, GET /<id>,
+PATCH /<id>, DELETE /<id>) plus POST /<id>/test for dry-run rule
+evaluation against historical events.
 
 Connects to:
   controllers/rule_ctrl.py - business logic

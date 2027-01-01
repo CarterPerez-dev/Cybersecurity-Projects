@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 IForest.hs
+
+Scores how unusual a request is with an Isolation Forest (Liu et al. 2008)
+
+The trees of such a forest cut the samples apart at random, and what is unusual ends up
+alone after few cuts. So a short path gives a score near 1, and a path of average length
+0.5. An empty forest gives 0. Nothing in the project grows a forest yet, this code only
+reads one.
+
+Key exports:
+  IForest, ITree - the trees, and how many samples each of them has seen
+  scoreIForest - the mean path length of a request, turned into its score
+  normalizationConstant - the path length to expect for a number of samples
+
+Connects to:
+  Engine.hs - uses the score where the model is not sure
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}

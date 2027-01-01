@@ -1,20 +1,31 @@
 # ===================
 # ©AngelaMos | 2026
 # staged_file.cr
+#
+# Writes the next version of a file beside the live one, ready for a rename
+#
+# The caller renames it into place, so nobody ever reads half a file. The
+# application may be able to write to that directory. So the new file gets a
+# random name that must not exist yet, and owner and mode are set through the
+# open file. By a name that somebody can guess or swap, both could reach a file
+# of cre itself. What a rotation left behind when it was cut off is deleted, but
+# only after TIME_LIMIT: a younger file may belong to another process.
+#
+# Key exports:
+#   StagedFile.write - returns the path, mode 0600 if there is no live file
+#
+# Connects to:
+#   env_file.cr, delivery.cr - rename the result into place
+#   rotator.cr - has TIME_LIMIT
 # ===================
 
 require "log"
 require "./rotator"
 
 module CRE::Rotators
-  # The next version of a file has to be written next to the live one, so that a rename can put it in
-  # place and nobody ever reads half a file.
   module StagedFile
     Log = ::Log.for("cre.staged_file")
 
-    # The application may be able to write to the directory. So the name is random and has to be new,
-    # and owner and mode are set through the open file: under a name that somebody can guess or
-    # swap, both would be a way to reach files of cre's own.
     def self.write(path : String, content : Bytes, live : File::Info?) : String
       directory, prefix = File.dirname(path), "#{File.basename(path)}.pending."
       discard_abandoned(directory, prefix)
@@ -35,9 +46,6 @@ module CRE::Rotators
       staged.path
     end
 
-    # A rotation that was cut off leaves its staged file behind, with the new secret in it. A younger
-    # one may belong to another process that is rotating right now. The next rotation has to go on
-    # even when it cannot clean up.
     private def self.discard_abandoned(directory : String, prefix : String) : Nil
       Dir.children(directory).select(&.starts_with?(prefix)).each do |name|
         file = File.join(directory, name)

@@ -10,12 +10,12 @@ Detects whether stdout is a TTY or a pipe and switches between
 Rich-formatted panels and raw output. All Rich output goes to stderr
 so piped stdout stays machine-readable.
 
-Decoded data is untrusted. It reaches the terminal only as a preview
-from utils.py, wrapped in Text so that Rich does not read brackets in it
-as markup. In the layer list of peel, which has no borders, a preview is
-cut at the edge of the terminal and never wrapped. A second line could be
-made to look like another layer. A pipe gets the exact bytes, without a
-preview.
+Decoded data is untrusted. It reaches the terminal only as a preview from utils.py,
+wrapped in Text so that Rich does not read brackets in it as markup. In the layer list
+of peel, which has no borders, a second line could be made to look like another layer,
+so Rich cuts a preview there instead of wrapping it. But terminals draw some characters,
+like U+302E, wider than Rich counts them. A payload full of those still wraps, and can
+fake a layer or write outside a panel. A pipe gets the exact bytes, without a preview.
 
 Key exports:
   print_encoded() - Displays an encoded string in a Rich panel or raw to stdout
@@ -32,7 +32,7 @@ Connects to:
   detector.py - imports DetectionResult
   peeler.py - imports PeelResult
   utils.py - imports safe_bytes_preview, truncate
-  cli.py - imports all print_* functions
+  cli.py - imports every print_* function except print_score_breakdown
 """
 
 import sys
@@ -56,19 +56,31 @@ console = Console(stderr = True)
 
 
 def is_piped() -> bool:
+    """
+    Checks whether stdout is a pipe or a file and not a terminal
+    """
     return not sys.stdout.isatty()
 
 
 def write_raw(data: bytes) -> None:
+    """
+    Writes bytes to stdout exactly as they are
+    """
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
 
 
 def print_error(error: Exception) -> None:
+    """
+    Prints an error message to stderr
+    """
     console.print(Text.assemble(("Error:", "red"), f" {error}"))
 
 
 def print_encoded(result: str, fmt: EncodingFormat) -> None:
+    """
+    Shows encoded text in a panel, or writes only the text to a pipe
+    """
     if is_piped():
         write_raw(result.encode("utf-8"))
         return
@@ -82,6 +94,9 @@ def print_encoded(result: str, fmt: EncodingFormat) -> None:
 
 
 def print_decoded(result: bytes) -> None:
+    """
+    Shows a preview of decoded data in a panel, or writes its exact bytes to a pipe
+    """
     if is_piped():
         write_raw(result)
         return
@@ -99,6 +114,9 @@ def print_score_breakdown(
     scores: dict[EncodingFormat,
                  float],
 ) -> None:
+    """
+    Shows the score of every format in a table, highest first
+    """
     table = Table(
         title = "Score Breakdown",
         show_header = True,
@@ -140,6 +158,9 @@ def print_detection(
     verbose_scores: dict[EncodingFormat,
                          float] | None = None,
 ) -> None:
+    """
+    Shows the detected formats in a table, or writes one line for each to a pipe
+    """
     if verbose_scores is not None:
         print_score_breakdown(verbose_scores)
         console.print()
@@ -186,6 +207,9 @@ def print_peel_result(
     *,
     verbose: bool = False,
 ) -> None:
+    """
+    Lists the layers that came off, then shows the final output or writes it to a pipe
+    """
     if not result.success:
         console.print("[yellow]No encoding layers detected.[/yellow]")
         if is_piped():
@@ -254,6 +278,9 @@ def print_chain_result(
                       str]],
     final: str,
 ) -> None:
+    """
+    Shows every step of a chain and its result, or writes only the result to a pipe
+    """
     if is_piped():
         write_raw(final.encode("utf-8"))
         return
@@ -280,6 +307,9 @@ def print_chain_result(
 
 
 def _confidence_color(confidence: float) -> str:
+    """
+    Picks the color that a confidence is shown in
+    """
     if confidence >= 0.9:
         return "green"
     if confidence >= 0.7:

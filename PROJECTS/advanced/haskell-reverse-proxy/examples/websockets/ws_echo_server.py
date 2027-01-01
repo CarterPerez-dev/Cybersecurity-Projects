@@ -1,6 +1,18 @@
 #!/usr/bin/env -S uv run --script
 """
+©AngelaMos | 2026
+ws_echo_server.py
+
 WebSocket Echo Server for Aenebris testing
+
+Listens on port 48204. It answers ping with pong, time with the current time and info
+with a few facts about the connection. Any other message comes back in a JSON object
+together with its length. uv run installs what the script block below asks for.
+
+Connects to:
+  config_ws_sse.yaml - has port 48204 as ws-backend
+  test_client.py - sends it ping, a text and time through the proxy
+  justfile - `just ws-sse` starts it beside the proxy, `just ws-server` alone
 """
 
 # /// script
@@ -18,6 +30,9 @@ import websockets
 
 
 async def echo_handler(websocket):
+    """
+    Answer the messages of one client until it disconnects
+    """
     client_addr = websocket.remote_address
     print(f"[WS] Client connected: {client_addr}")
 
@@ -50,6 +65,9 @@ async def echo_handler(websocket):
 
 
 async def main():
+    """
+    Serve WebSockets on port 48204 until the program is stopped
+    """
     port = 48204
     async with websockets.serve(echo_handler, "localhost", port):
         print(f"WebSocket echo server running on ws://localhost:{port}")

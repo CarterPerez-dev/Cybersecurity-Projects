@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// ai_notes_test.go
+/*
+©AngelaMos | 2026
+ai_notes_test.go
+
+Tests for which story an AI note belongs to when the clusters change
+
+Tests:
+  A note stays with its article, however the stories are grouped again
+  A second note of the same provider on the same article replaces the first
+  A digest lists the notes of a story from the oldest to the newest
+  A note about an article that does not exist is refused
+  An upgrade from notes per cluster keeps every note with its story
+
+Connects to:
+  ai_notes.go, 0004_ai_notes_by_article.sql - the code under test
+  store_test.go - has openTemp and upgradeFrom
+  digest_test.go, watch_test.go (store) - use the helpers of this file as well
+*/
 
 package store
 

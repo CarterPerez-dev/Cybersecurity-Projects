@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// lifetime_test.go
+/*
+©AngelaMos | 2026
+lifetime_test.go
+
+Tests for how long an answer may be kept, and for how lookups are counted
+
+Before a fault in the lifetime, khaos serves the address for only 2 seconds. With
+the usual 10 minutes, a target that keeps answers would not ask again in time.
+
+Tests:
+  A name has the short lifetime, then the one of the fault, then the usual one
+  Before any other fault it has the usual one
+  A resolver that cannot shorten it is refused with ErrOldResolver
+  A lookup for IPv4 and IPv6 together counts once
+
+Connects to:
+  client.go, resolver.go - have Prepare() and the counter
+  trap.go - has the lifetimes
+  helpers_test.go - starts the resolver
+*/
 
 package dnsrv
 

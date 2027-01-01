@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// main.go
+/*
+©AngelaMos | 2026
+main.go
+
+Command that writes template.pdf, the document behind every pdf token
+
+The PDF has one empty page that requests a URL when it is opened. A placeholder
+of 76 bytes stands for that URL, and generator.go (pdf) looks for the same one.
+pdfcpu validates the PDF before it is written. No test compares template.pdf
+with this code, so run the command again after every change here.
+
+Connects to:
+  generator.go (pdf) - embeds the document and writes over the placeholder
+*/
 
 package main
 

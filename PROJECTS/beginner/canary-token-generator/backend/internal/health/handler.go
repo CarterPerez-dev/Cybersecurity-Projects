@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+Answers whether the backend runs and whether it can work
+
+/healthz and /livez only show that the process answers. /readyz also pings
+Postgres and Redis, and answers 503 if one of them fails. Once a shutdown has
+begun, all three answer 503.
+
+Key exports:
+  Handler, NewHandler - The three routes, and the flags for a shutdown
+  IsProbe - Whether a request goes to one of the three
+  Checker - What /readyz can ping
+
+Connects to:
+  server.go - Shutdown() sets the flags before it stops the HTTP server
+  main.go (canary) - mounts the routes and leaves them out of the traces
+  main.go (healthcheck) - asks /healthz inside the container
+  database.go, redis.go - implement Checker
+*/
 
 package health
 

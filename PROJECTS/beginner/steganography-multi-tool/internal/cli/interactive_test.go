@@ -3,6 +3,20 @@
 interactive_test.go
 
 Tests for passphrase prompting, reprompt loops, and output branches
+
+stubTerminal stands in for the terminal and answers every prompt with the next
+one of its secrets.
+
+Tests:
+  hide asks twice and compares, and fails if there is no key and no terminal
+  reveal asks again after a wrong passphrase, and gives up after three prompts
+  reveal -o writes the file and leaves stdout empty
+  An unknown strength, an unknown format and a missing file are errors
+
+Connects to:
+  passphrase.go, reveal.go, hide.go - the code under test
+  cli_test.go - has run() and the covers
+  passphrase_test.go - uses stubTerminal() as well
 */
 
 package cli

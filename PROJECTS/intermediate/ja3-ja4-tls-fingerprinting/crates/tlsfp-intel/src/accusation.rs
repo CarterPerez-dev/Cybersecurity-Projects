@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // accusation.rs
+//
+// Tells whether a text in an imported list accuses, leaves a doubt, or does neither
+//
+// A text accuses only if it holds nothing but names of malware, words for malware, and a
+// few words, marks, and version numbers that go with them. Any other text that mentions
+// malware leaves a doubt, which is Category::Unknown, so that a person looks at it.
+// Nothing here tries to tell "not malware" from "malware, 45/61". There are too many ways
+// to say yes and no, and a wrong guess either calls a trojan harmless or accuses a
+// harmless program. Malwarebytes and words like anti-malware are no mention of malware.
+//
+// Key exports:
+//   accusation_in - the category a text accuses of, Unknown for a doubt, None for neither
+//   malware_in - every name of malware and every word for it that a text mentions
+//
+// Connects to:
+//   import.rs - asks about the names and remarks of a record, and has MALICIOUS_PROGRAMS
 
 use std::collections::HashMap;
 

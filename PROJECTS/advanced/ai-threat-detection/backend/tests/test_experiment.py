@@ -36,23 +36,26 @@ def _mlflow_tmp(isolated_mlflow: str) -> None:
 
 
 class TestVigilExperiment:
+    """
+    Test what a run leaves in the MLflow store
+    """
     def test_creates_run_with_id(self) -> None:
         """
-        Entering the context manager creates an MLflow run with a non-None run ID.
+        Entering the context manager creates an MLflow run with a non-None run ID
         """
         with VigilExperiment("test-exp") as exp:
             assert exp.run_id is not None
 
     def test_run_id_is_none_before_enter(self) -> None:
         """
-        run_id is None until the context manager is entered.
+        run_id is None until the context manager is entered
         """
         exp = VigilExperiment("test-exp")
         assert exp.run_id is None
 
     def test_log_params(self) -> None:
         """
-        log_params writes key-value pairs to the MLflow run as strings.
+        log_params writes key-value pairs to the MLflow run as strings
         """
         with VigilExperiment("test-exp") as exp:
             exp.log_params({"lr": 0.001, "epochs": 10})
@@ -62,7 +65,7 @@ class TestVigilExperiment:
 
     def test_log_metrics(self) -> None:
         """
-        log_metrics stores numeric values on the MLflow run.
+        log_metrics stores numeric values on the MLflow run
         """
         with VigilExperiment("test-exp") as exp:
             exp.log_metrics({"f1": 0.95, "loss": 0.02})
@@ -71,7 +74,7 @@ class TestVigilExperiment:
 
     def test_log_artifact(self, tmp_path: Path) -> None:
         """
-        log_artifact uploads a file so it appears in the run's artifact list.
+        log_artifact uploads a file so it appears in the run's artifact list
         """
         artifact = tmp_path / "dummy.txt"
         artifact.write_text("test content")
@@ -85,7 +88,7 @@ class TestVigilExperiment:
 
     def test_system_metadata_logged(self) -> None:
         """
-        python_version and platform tags are added automatically on run start.
+        python_version and platform tags are added automatically on run start
         """
         with VigilExperiment("test-exp") as exp:
             run = mlflow.get_run(exp.run_id)
@@ -94,7 +97,7 @@ class TestVigilExperiment:
 
     def test_completed_status_on_success(self) -> None:
         """
-        Run tagged with status='completed' when the context exits cleanly.
+        Run tagged with status='completed' when the context exits cleanly
         """
         with VigilExperiment("test-exp") as exp:
             run_id = exp.run_id
@@ -103,7 +106,7 @@ class TestVigilExperiment:
 
     def test_failed_status_on_exception(self) -> None:
         """
-        Run tagged with status='failed' and error message when an exception is raised.
+        Run tagged with status='failed' and error message when an exception is raised
         """
         run_id = None
         with pytest.raises(ValueError), VigilExperiment("test-exp") as exp:

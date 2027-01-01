@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_health.py
+
+Tests for the two health checks
+
+Redis is played by a small server inside the test. It greets the client
+like Redis and then gives one reply to every command, or none at all. The
+check has to answer within a few seconds all the same.
+
+Tests:
+  /health needs no database, and no test gives it a Redis that is away
+  The detailed check answers with 200 even if the database is missing
+  A Redis that refuses the password or stays silent makes it degraded
+
+Connects to:
+  health_routes.py - the routes under test
+  database.py, config.py - get an engine and a REDIS_URL for the test
+  conftest.py - client
 """
 
 import asyncio
@@ -59,6 +75,9 @@ async def redis_url(
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        """
+        Greet the client, and give every other command the reply of the test
+        """
         while commands := await reader.read(1024):
             for command in commands.split(b"*")[1 :]:
                 writer.write(REDIS_GREETING if b"HELLO" in command else request.param)

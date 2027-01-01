@@ -1,18 +1,25 @@
 // ©AngelaMos | 2026
 // printable.rs
+//
+// Makes text from strangers safe to print on one line
+//
+// Server names, User-Agents, and labels of an imported list can hold any
+// character. Printed as they are, a line feed forges a line of output and an
+// escape sequence erases the lines above it. Every character that would not
+// show up as itself is printed as its code instead, such as \n or \u{1b}. This
+// belongs where text is printed and nowhere else: JSON has an escaping of its
+// own, and the database keeps what was sent.
+//
+// Key exports:
+//   Printable - wraps anything that has a Display
+//   Escaping - wraps a formatter that is already at work, inside this crate
+//
+// Connects to:
+//   event.rs - prints the line of an event through Escaping
+//   cli.rs, report.rs - print names, labels, and alerts through Printable
 
 use std::fmt::{self, Display, Write};
 
-/// Shows text on one line of a terminal or a log, whoever wrote it.
-///
-/// Server names, User-Agents, and the labels of an imported feed are chosen by
-/// other people and can hold any character. Printed as they are, a line feed
-/// forges a line of output, an escape sequence erases the lines above it, and a
-/// direction mark shows a name backwards. Every character that would not show
-/// up as itself is printed as its code instead, such as `\n` or `\u{1b}`.
-///
-/// This belongs where text is printed and nowhere else. JSON has an escaping of
-/// its own, and the database keeps what was sent.
 pub struct Printable<T>(pub T);
 
 impl<T: Display> Display for Printable<T> {
@@ -21,7 +28,6 @@ impl<T: Display> Display for Printable<T> {
     }
 }
 
-/// Writes through to a formatter, escaping on the way.
 pub(crate) struct Escaping<'a, 'f>(pub &'a mut fmt::Formatter<'f>);
 
 impl Write for Escaping<'_, '_> {
@@ -36,9 +42,6 @@ impl Write for Escaping<'_, '_> {
     }
 }
 
-/// True for a character that shows up as itself. Outside ASCII this is the
-/// notion of Rust's own debug output, which knows the characters that are
-/// invisible or change the direction of text.
 fn is_visible(c: char) -> bool {
     matches!(c, ' '..='~') || c.escape_debug().len() == 1
 }

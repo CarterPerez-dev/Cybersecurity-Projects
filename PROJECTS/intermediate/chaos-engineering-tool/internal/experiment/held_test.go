@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// held_test.go
+/*
+©AngelaMos | 2026
+held_test.go
+
+Tests for what khaos says about a target that carries on as if nothing happened
+
+Tests:
+  Where carrying on is the defect, fewer samples are enough to report it
+  A service that does not miss its secret makes the run unsupported
+  A hold through an outage says that khaos did not see the container in use
+  An open file still shows a secret that was moved away or made unreadable
+
+Connects to:
+  verdict.go, secret.go, env.go, catalog.go - the code under test
+  secretfile.go - breaks a real file for the last test
+  engine_test.go - has scriptedInjector
+  unavailable_test.go - has underFault()
+*/
 
 package experiment
 
@@ -60,8 +76,6 @@ func TestCarryingOnNeedsNoSampleFloorWhereItIsTheDefect(t *testing.T) {
 	}
 }
 
-// A service that read its secret once does not notice what happens to the file
-// or the variable afterwards, so its answers are the same in every phase.
 func TestAServiceThatNeverMissesItsSecretIsNotAPass(t *testing.T) {
 	service := httptest.NewServer(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
@@ -125,8 +139,6 @@ func TestAServiceThatNeverMissesItsSecretIsNotAPass(t *testing.T) {
 	}
 }
 
-// A paused container that the service never asks for anything looks the same from
-// outside as a dependency it can do without.
 func TestAHoldThroughAnOutageNamesWhatKhaosDidNotSee(t *testing.T) {
 	const paused = "a-container-nobody-uses"
 
@@ -173,8 +185,6 @@ func TestAHoldThroughAnOutageNamesWhatKhaosDidNotSee(t *testing.T) {
 	)
 }
 
-// Moving the file aside or closing its mode leaves the original behind a
-// descriptor that is already open. Changing it in place does not.
 func TestTheReasonForAnUnnoticedSecretIsTrueOfItsFault(t *testing.T) {
 	const (
 		original = "the-original-secret"

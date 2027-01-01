@@ -10,12 +10,13 @@
 # for logins.json (stored passwords), cookies.sqlite, and key4.db (master
 # key database). A directory is checked once, however often and in
 # whatever spelling the file names it, and MaxProfilesBytes bounds the
-# number of names that lead nowhere, because each of those is an error.
-# scanChromium iterates four browser paths (Chrome, Chromium, Brave,
-# Vivaldi) and their Default/Profile N subdirectories looking for Login
-# Data, Cookies, and Web Data (autofill and payment methods) SQLite
-# databases. Severity escalates based on file permissions (world-readable
-# = critical, group-readable = high, owner-only = medium).
+# number of names that cannot be looked up, such as those behind a
+# symlink loop, because each of those is an error. scanChromium iterates
+# four browser paths (Chrome, Chromium, Brave, Vivaldi) and their
+# Default/Profile N subdirectories looking for Login Data, Cookies, and
+# Web Data (autofill and payment methods) SQLite databases. Severity
+# escalates based on file permissions (world-readable = critical,
+# group-readable = high, owner-only = medium).
 #
 # Connects to:
 #   collectors/base.nim - expandHome, safeDirExists, walkEntries,

@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # credential_version.cr
+#
+# One stored version of a secret, encrypted
+#
+# ciphertext is the secret under a key of its own, and dek_wrapped is that key
+# under the KEK that kek_version names. metadata is stored as plain text, so a
+# rotator must not put a secret into it. revoked_at marks a version that was
+# withdrawn because its rotation failed. One that was replaced later has no such
+# mark.
+#
+# Connects to:
+#   secret_store.cr - makes one for each rotation, and opens it
+#   versions_repo.cr - stores it, once for SQLite and once for Postgres
+#   rotation_orchestrator.cr - revokes the version of a failed rotation
 # ===================
 
 require "uuid"

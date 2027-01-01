@@ -1,6 +1,16 @@
 // ===========================
-// DashboardPage.tsx
 // ©AngelaMos | 2025
+// DashboardPage.tsx
+//
+// Page at /, with the form for a new scan above the list of scans
+//
+// The header has the email of the user and a button that logs out.
+//
+// Connects to:
+//   router.tsx - shows it to a user who is logged in
+//   NewScanForm.tsx, ScansList.tsx - the two parts of the page
+//   authStore.ts - has the user
+//   useAuth.ts - useLogout()
 // ===========================
 
 import { Button } from '@/components/common/Button'

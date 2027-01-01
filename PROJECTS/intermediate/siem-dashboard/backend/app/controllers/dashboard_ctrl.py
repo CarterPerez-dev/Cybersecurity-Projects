@@ -7,7 +7,7 @@ Business logic for dashboard aggregations
 Provides the overview summary (event and alert counts, open and
 critical alerts, severity breakdown), time-bucketed event timeline, per-severity
 event counts, and top source IPs. All calls are read-only MongoDB
-aggregation queries with no side effects.
+queries with no side effects.
 
 Key exports:
   overview, timeline, severity_breakdown, top_sources

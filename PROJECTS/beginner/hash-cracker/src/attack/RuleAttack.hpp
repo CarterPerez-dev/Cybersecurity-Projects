@@ -12,7 +12,7 @@ Connects to:
   attack/RuleAttack.cpp       - implementation of create(), next(), load_next_word()
   attack/DictionaryAttack.hpp - DictionaryAttack used internally for word iteration
   core/Concepts.hpp           - satisfies AttackStrategy concept
-  core/Engine.hpp             - instantiated when cfg.use_rules is true
+  core/Engine.hpp             - instantiated when cfg.use_rules is true and cfg.bruteforce is not
 */
 
 #pragma once

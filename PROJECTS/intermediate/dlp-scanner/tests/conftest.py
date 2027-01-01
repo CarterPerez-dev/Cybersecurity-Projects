@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Fixtures that the tests share
+
+isolated_environment runs around every test. It sets an empty working
+directory and home directory, so a config file of your own has no effect,
+and a terminal width of 120. Afterwards it puts the loggers back, because
+every scan command sets them up anew.
+
+Key exports:
+  temp_dir, temp_dir_with_pii - an empty folder, and one with known PII
+  default_config, sample_finding - not used by any test so far
+
+Connects to:
+  test_file_scanner.py, test_db_scanner.py - take their folders from here
+  config.py, models.py - ScanConfig, Location, and Finding
 """
 
 import logging

@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// pkifault_test.go
+/*
+©AngelaMos | 2026
+pkifault_test.go
+
+Tests for the certificate faults, with the real authority on loopback
+
+Tests:
+  Every registered fault can be applied, confirmed and reverted
+  Without the authority Plan fails, but a revert succeeds
+  A fault that this run did not arm is refused
+
+Connects to:
+  pkifault.go, registry.go - the code under test
+  authority.go (pki), observe.go (pki) - the authority that authority() starts
+*/
 
 package inject
 
@@ -25,8 +38,6 @@ func authority(t *testing.T) *pki.Authority {
 
 	t.Cleanup(func() { _ = a.Close() })
 
-	// Both listeners, because the revocation traps are confirmed by reading
-	// khaos's own endpoints over HTTP exactly as a target would.
 	if err := a.Listen("127.0.0.1:0"); err != nil {
 		t.Fatalf("bind revocation: %v", err)
 	}
@@ -58,14 +69,6 @@ func pkiTraps() []pki.Trap {
 	return all
 }
 
-// The whole mutation, end to end, for every registered certificate trap:
-// journal it, arm it, confirm it by read-back against an honest chain from the
-// same authority, revert it, and prove the authority is correct again
-// afterwards.
-//
-// The census counts the PKI prefix specifically. Counting "not direct" would
-// let the identity and proxy tiers' registrations satisfy it, and this test
-// would then pass with no certificate traps registered at all.
 func TestEveryCertificateTrapAppliesConfirmsAndReverts(t *testing.T) {
 	a := authority(t)
 	all := pkiTraps()
@@ -141,10 +144,6 @@ func TestEveryCertificateTrapAppliesConfirmsAndReverts(t *testing.T) {
 	}
 }
 
-// A mutation that needs khaos's authority has to refuse when no authority is
-// running, and refuse at PLAN time. Discovering it at Apply would mean the
-// journal already carried a record for a fault that was never applied, which
-// `khaos reclaim` would then try to revert forever.
 func TestACertificateTrapRefusesWithoutAnAuthority(t *testing.T) {
 	ctx := context.Background()
 	target := dockerx.Target{ID: "abc", Name: "a-tls-client"}
@@ -161,11 +160,6 @@ func TestACertificateTrapRefusesWithoutAnAuthority(t *testing.T) {
 	}
 }
 
-// Reverting with no authority is RESOLVED, not failed. The authority died with
-// the process that held it, so the fault provably went with it, and reporting a
-// failure would wedge the journal record forever. `khaos reap` stops on a sweep
-// error, so one wedged record disables the dead man's switch for every other
-// fault on the machine.
 func TestRevertingACertificateTrapAfterAColdStartSucceeds(t *testing.T) {
 	mutator, err := Lookup(PKIKind(pki.RevokedViaCRL))
 	if err != nil {
@@ -184,9 +178,6 @@ func TestRevertingACertificateTrapAfterAColdStartSucceeds(t *testing.T) {
 	}
 }
 
-// A mutator whose trap does not match the one the run armed must refuse. An
-// experiment whose build and whose mutator disagree would otherwise arm one
-// fault and report a finding about another.
 func TestACertificateMutatorRefusesAMismatchedTrap(t *testing.T) {
 	a := authority(t)
 

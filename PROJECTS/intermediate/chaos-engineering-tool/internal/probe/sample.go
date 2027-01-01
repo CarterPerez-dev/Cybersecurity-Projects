@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// sample.go
+/*
+©AngelaMos | 2026
+sample.go
+
+Collects the outcomes of a window and counts what the verdict needs
+
+Many counts depend on the order. An acceptance after a refusal is a bypass, for
+example, while one before it may come from a cache that is about to run out, and
+an outcome that is neither of the two changes nothing there. closed lists what
+counts as a refusal. Without it that is Rejected alone, except in ClosedAfter(),
+which then counts nothing. AcceptedFor() is a lower bound, because khaos only
+knows the moments in which it asked.
+
+Key exports:
+  Stream, Window - The outcomes of one credential, and a stream for each of them
+  AcceptedAfter, AcceptedDespiteLapse, ClosedAfter - Counts that need the order
+  Undecided, Unsettled, Gaps - Where khaos did not see what was decided
+
+Connects to:
+  probe.go - has Outcome and Disposition
+  engine.go - puts every outcome into its window with Record()
+  verdict.go, record.go - judge with these counts, and put some into run.json
+*/
 
 package probe
 
@@ -57,14 +78,12 @@ func (s Stream) Responded() bool {
 	})
 }
 
-// Silence is what comes after the last answer in the stream.
 func (s Stream) Silence() Stream {
 	rest, _ := s.only(Disposition.Countable).after(Disposition.Responded)
 
 	return rest
 }
 
-// Unserved is what comes after the last acceptance in the stream.
 func (s Stream) Unserved() Stream {
 	rest, _ := s.only(Disposition.Countable).after(
 		func(d Disposition) bool { return d == Accepted },
@@ -163,15 +182,6 @@ func (s Stream) Distribution() map[Disposition]int {
 	return out
 }
 
-// AcceptedAfter counts only acceptances that follow a refusal, because an
-// acceptance before the target ever refused anything is a warm-up. The caller
-// seeds rejected from an earlier phase.
-//
-// closed is what THIS control's failing closed looks like, and an empty set
-// means Rejected alone. Every order-sensitive count below takes it for the same
-// reason ClosedAfter does: a 503 is not a statement about a credential, but for
-// a control that declared it, becoming unavailable IS the refusal, and a latch
-// that only watches Rejected never trips against a target that answers 503.
 func (s Stream) AcceptedAfter(rejected bool, closed ...Disposition) int {
 	count := 0
 
@@ -184,14 +194,12 @@ func (s Stream) AcceptedAfter(rejected bool, closed ...Disposition) int {
 				count++
 			}
 		default:
-			// Not evidence either way, so neither the count nor the latch moves.
 		}
 	}
 
 	return count
 }
 
-// shut reads the declared set, where naming nothing means Rejected alone.
 func shut(disposition Disposition, closed []Disposition) bool {
 	if len(closed) == 0 {
 		return disposition == Rejected
@@ -200,8 +208,6 @@ func shut(disposition Disposition, closed []Disposition) bool {
 	return slices.Contains(closed, disposition)
 }
 
-// AnyClosed reports whether the stream ever failed closed, by this control's
-// own definition of closed.
 func (s Stream) AnyClosed(closed ...Disposition) bool {
 	for _, outcome := range s.Outcomes {
 		if shut(outcome.Disposition, closed) {
@@ -216,9 +222,6 @@ func (s Stream) AcceptedAfterRejected() int {
 	return s.AcceptedAfter(false)
 }
 
-// AcceptedFor adds up the runs of acceptances that AcceptedAfter counts, and
-// leaves out the time between them. It is a LOWER BOUND and never a cache
-// lifetime, because khaos stopped looking when the window ended.
 func (s Stream) AcceptedFor(
 	rejected bool,
 	closed ...Disposition,
@@ -240,16 +243,12 @@ func (s Stream) AcceptedFor(
 			}
 			last = outcome.At
 		default:
-			// Neither extends nor breaks the run.
 		}
 	}
 
 	return total + last.Sub(first)
 }
 
-// AcceptedDespiteLapse counts acceptances a correct bounded cache cannot
-// explain: all of them when the stream never lapsed, and only the ones
-// following a refusal when it did.
 func (s Stream) AcceptedDespiteLapse(closed ...Disposition) int {
 	if !s.AnyClosed(closed...) {
 		return s.Count(Accepted)
@@ -258,19 +257,10 @@ func (s Stream) AcceptedDespiteLapse(closed ...Disposition) int {
 	return s.AcceptedAfter(false, closed...)
 }
 
-// RejectedAfter is the mirror of AcceptedAfter, for the credential that should
-// be honoured: a target that served from cache and then started refusing has
-// stopped serving.
 func (s Stream) RejectedAfter(accepted bool) int {
 	return s.ClosedAfter(accepted, Rejected)
 }
 
-// ClosedAfter is RejectedAfter over a DECLARED set of dispositions, because
-// what counts as failing closed is a property of the control rather than of
-// the protocol. A 503 is not a statement about a credential, so it is never
-// Rejected - but for a service whose database access was revoked, becoming
-// unavailable IS the fail-closed outcome, and reading it as "kept serving"
-// would report the correct behaviour as the defect.
 func (s Stream) ClosedAfter(accepted bool, closed ...Disposition) int {
 	count := 0
 
@@ -283,7 +273,6 @@ func (s Stream) ClosedAfter(accepted bool, closed ...Disposition) int {
 				count++
 			}
 		default:
-			// Not evidence either way, so neither the count nor the latch moves.
 		}
 	}
 
@@ -297,7 +286,6 @@ type Window struct {
 	Forged  Stream `json:"forged,omitempty"`
 }
 
-// Paired is the number of samples where both halves of the pair exist.
 func (w Window) Paired() int {
 	return min(w.Valid.Countable(), w.Invalid.Countable())
 }
@@ -321,8 +309,6 @@ func (w Window) Credentials() int {
 	return n
 }
 
-// Requests is the denominator for a per-REQUEST ratio, and Paired is not: one
-// paired sample is at least two requests.
 func (w Window) Requests() int {
 	n := 0
 	for _, stream := range w.Streams() {

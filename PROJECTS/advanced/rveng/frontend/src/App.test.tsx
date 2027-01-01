@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // App.test.tsx
+//
+// Tests for the whole app, with an adapter in place of the network
+//
+// replies has the answers that a test needs, by path, and every other path gets
+// a 404. The router, the hooks, and the query client are the real ones, only
+// without the pause before a retry.
+//
+// Tests:
+//   The answer form has a hint for a value, and no source of another challenge
+//   A browser without a network still loads a challenge and sends an answer
+//   "Challenge not found" is shown after a 404, and never for an outage
+//   Disassembly, Graph, and Sections say why they have nothing to show
+//
+// Connects to:
+//   App.tsx, routers.tsx - the app under test, and the way to open a page
+//   api.config.ts, query.config.ts - get the adapter, and a retry without pause
 // ===================
 
 import { focusManager, onlineManager } from '@tanstack/react-query'

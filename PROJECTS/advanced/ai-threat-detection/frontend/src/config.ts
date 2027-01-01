@@ -5,13 +5,13 @@
 // Application-wide constants and configuration values
 //
 // Centralizes all API endpoint paths (health, ready,
-// threats CRUD, stats, model status/retrain), WebSocket
-// endpoint (/ws/alerts), TanStack Query cache keys with
-// hierarchical namespacing, client-side route paths
-// (dashboard, threats, models), localStorage key for UI
-// persistence, query timing config (stale, GC, retry, poll),
-// pagination defaults (50/100 limit), and alert feed
-// settings (max 50 items, exponential reconnect 1s-30s).
+// threats list/detail, stats, model status/retrain),
+// WebSocket endpoint (/ws/alerts), TanStack Query cache keys
+// with hierarchical namespacing, client-side route paths
+// (dashboard, threats, models), query timing config (stale,
+// GC, retry, poll), pagination defaults (50/100 limit), and
+// alert feed settings (max 50 items, exponential reconnect
+// 1s-30s).
 // DASHBOARD_HEADERS marks requests the dashboard sends. The
 // proxy in front of the API adds the API key only to marked
 // requests, and a page on another site cannot set the header.

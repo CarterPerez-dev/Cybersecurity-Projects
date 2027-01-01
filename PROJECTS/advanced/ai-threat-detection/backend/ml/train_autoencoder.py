@@ -7,7 +7,7 @@ anomaly threshold calibration
 
 train_autoencoder takes normal-only traffic vectors, splits
 off a 15% validation set, fits a FeatureScaler on training
-data, builds DataLoaders, and trains a ThreatAutoencoder
+data, builds a DataLoader, and trains a ThreatAutoencoder
 (35->24->12->6->12->24->35) using MSE loss with AdamW
 optimizer (weight decay 1e-5), ReduceLROnPlateau scheduler
 (factor 0.5, patience 5), gradient clipping at max_norm
@@ -46,7 +46,7 @@ def train_autoencoder(
           Any]:
     """
     Train the autoencoder on normal-only traffic and calibrate the
-    anomaly detection threshold.
+    anomaly detection threshold
     """
     input_dim = X_normal.shape[1]
 

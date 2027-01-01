@@ -1,6 +1,19 @@
 // ===================
 // ©AngelaMos | 2026
 // landing.test.tsx
+//
+// Tests for the landing page, for the result and for the checks of the form
+//
+// Tests:
+//   The result has a field for the trigger URL, but not for a mysql token
+//   The note beside the button says what the server stores and who can read it
+//   The Telegram fields refuse blanks
+//   The webhook URL has to be http or https, and can be a private address
+//
+// Connects to:
+//   index.tsx, result.tsx, form-state.ts - the code under test
+//   copy.ts - has the texts of the page
+//   client.ts - apiClient gets an adapter that answers without a server
 // ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'

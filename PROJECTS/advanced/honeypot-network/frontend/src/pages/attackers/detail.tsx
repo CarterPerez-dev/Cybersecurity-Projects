@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // detail.tsx
+//
+// Page about one attacker: its location, network, tool and numbers
+//
+// The id in the address is that of the database row, not the IP address. The
+// row for tags does not appear so far, because the backend stores no tags for
+// an attacker.
+//
+// Key components:
+//   AttackerDetailPage - takes the id from the URL and lists the fields
+//
+// Connects to:
+//   router.tsx - shows it under /attackers/:id
+//   index.tsx (attackers) - links to it
+//   useAttackers.ts - useAttacker() loads the attacker
+//   geo-credit.tsx - links to the sources of the location
+//   locations.test.tsx - checks those links
+// ===================
 
 import { Link, useParams } from 'react-router-dom'
 import { useAttacker } from '@/api/hooks'

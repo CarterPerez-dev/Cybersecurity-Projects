@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_api_docs.py
+
+Tests for the addresses in the API documentation
+
+The docs are at /api/docs behind nginx and at /docs on the port of the
+backend itself. Logging in there has to work from both, so TOKEN_URL in
+core/dependencies.py is relative.
+
+Tests:
+  The Authorize dialog finds the login route from both addresses
+  The root route links to the docs
+
+Connects to:
+  factory.py - the root route, and the API document at /openapi.json
+  conftest.py - client, with the root path that uvicorn gets
 """
 
 from urllib.parse import urljoin, urlsplit

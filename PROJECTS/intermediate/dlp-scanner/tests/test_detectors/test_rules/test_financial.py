@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_financial.py
+
+Tests for card numbers, IBANs, and NHS numbers
+
+Hypothesis builds random numbers. At most one check digit, or one pair of
+them for an IBAN, may fit each number, and changing a digit has to break it.
+An IBAN in a text has to be found whole, printed or compact, and must not
+run on into the next word. One run tries only some of IBAN_COUNTRIES.
+
+Tests:
+  luhn_check(), iban_check(), nhs_check() - examples and random numbers
+  Patterns - four card brands, and IBANs alone and in a text
+
+Connects to:
+  financial.py - the checks, the patterns, and IBAN_COUNTRIES
+  registry.py - DetectorRegistry, to find IBANs in a text
 """
 
 import re

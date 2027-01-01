@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// credtier.go
+/*
+©AngelaMos | 2026
+credtier.go
+
+Parameters and probes of the database experiments
+
+The port, the database, the admin role and the name of its password variable
+default to what the official image of the engine uses. An engine checks a
+credential once for each connection. So the current and the wrong one get a new
+connection for every probe, while the held session never logs in again. An
+engine that khaos cannot reach has to stay Unreachable, because the verdict
+takes Unavailable for a refusal.
+
+Key exports:
+  CredSpec - The engine, how to get in, and the role that the fault acts on
+  ParamEngine, ParamEngineTarget, ParamSubjectRole and others - The flags
+
+Connects to:
+  credential.go - calls credSpec(), credProbes() and poolParams()
+  tier.go (dbx) - Current(), Wrong() and Held() answer the three probes
+  verdict.go - failedClosed() counts Unavailable as a refusal
+  experiment.go (cli) - reads the passwords and connects to the engine
+*/
 
 package experiment
 
@@ -56,15 +77,9 @@ const (
 	describeHeld = "the session that authenticated BEFORE the fault, queried again and never re-authenticated"
 )
 
-// CredSpec is grouped rather than spread across Shape, which already carries
-// one field per tier and would otherwise carry seven for this one.
 type CredSpec struct {
 	Tier *dbx.Tier
 
-	// EngineTarget is the container running the engine, which for a pooled
-	// fault is NOT the container being measured. khaos resolves both through
-	// the refusal predicates, because it mutates state on one and measures the
-	// other.
 	EngineTarget string
 
 	Engine   dbx.Engine
@@ -74,14 +89,10 @@ type CredSpec struct {
 	Admin    string
 	AdminVar string
 
-	// Subject is the role a pooled-service fault acts on, which belongs to the
-	// target rather than to khaos. Empty for a role khaos mints.
 	Subject    string
 	SubjectVar string
 }
 
-// credDefaults are per-engine and pure, so Build resolves them without a
-// daemon. Each is what the official image ships.
 type credDefaults struct {
 	port     string
 	database string
@@ -119,8 +130,6 @@ var credParams = []Param{
 	{Name: ParamAdminVar, Usage: usageAdminVar},
 }
 
-// poolParams targets the SERVICE rather than the engine, so it needs both: the
-// container khaos measures and the container khaos performs the rotation at.
 func poolParams(extra ...Param) []Param {
 	params := []Param{
 		{Name: ParamTarget, Usage: usageTargetPooled, Required: true},
@@ -150,9 +159,6 @@ const (
 	usageTargetPooled = "the consenting container whose own connection pool you want to rotate the credential out from under"
 )
 
-// credSpec resolves the engine and then fills every unspecified input from what
-// that engine's official image ships, so a run against the range needs no flags
-// and an operator's own target needs only the engine.
 func credSpec(params *Params) (*CredSpec, error) {
 	raw := params.Get(ParamEngine)
 	if raw == "" {
@@ -199,9 +205,6 @@ func joinNames(names []string) string {
 	return out
 }
 
-// credProbes wires the three streams onto the tier. Every one of them is a
-// fresh dial except the held session, which is the whole point: authentication
-// happens once per connection on all three engines.
 func credProbes(spec *CredSpec, engine dbx.Engine) probe.Pair {
 	return probe.Pair{
 		Valid: probe.NewCall(probe.CallOptions{
@@ -231,9 +234,6 @@ func credProbes(spec *CredSpec, engine dbx.Engine) probe.Pair {
 	}
 }
 
-// dispositionOf maps what the engine said to what it means about the
-// credential. Every refusal shape is a refusal; khaos's own problems are
-// excluded from every rate rather than counted as target behaviour.
 func dispositionOf(result dbx.Result) (probe.Disposition, string) {
 	switch result.Answer {
 	case dbx.Served:
@@ -241,9 +241,6 @@ func dispositionOf(result dbx.Result) (probe.Disposition, string) {
 	case dbx.Refused, dbx.Locked, dbx.Expired, dbx.MustReset, dbx.Terminated:
 		return probe.Rejected, result.Detail
 	case dbx.Unreachable:
-		// An engine khaos could not reach ANSWERED nothing, which is not the
-		// same observation as a service answering 503 - and the pooled
-		// experiments declare the second as their fail-closed outcome.
 		return probe.Unreachable, result.Detail
 	default:
 		return probe.ProbeFailed, result.Detail

@@ -1,6 +1,22 @@
 // ===================
 // AngelaMos | 2026
 // useAdmin.ts
+//
+// Hooks for the admin panel: accounts, programs, reports and statistics
+//
+// Every answer is checked with a zod schema before a page gets it. After a
+// change the hooks edit the lists in the cache and do not load them again.
+// useAdminUsersWithStats asks for the same list as useAdminUsers, but also
+// checks the counts and the reputation in it. No page uses it or useAdminUser.
+//
+// Key exports:
+//   useAdminUsers, usePlatformStats and the others - load what the pages show
+//   useAdminCreateUser, useAdminUpdateReport and the others - send the changes
+//
+// Connects to:
+//   admin.types.ts, user.types.ts - types, messages and checks for the answers
+//   api.config.ts, errors.ts - the client, and the texts for errors
+//   index.tsx of each admin page - uses the hooks
 // ===================
 
 import {

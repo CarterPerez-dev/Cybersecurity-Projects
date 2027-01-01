@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// paths.go
+/*
+©AngelaMos | 2026
+paths.go
+
+Where the saved credentials and the database are on this machine
+
+The credentials are in the config directory of the user: $XDG_CONFIG_HOME or
+~/.config on Linux, ~/Library/Application Support on macOS. The database is the
+nadezhda.db of the current directory if there is one. Otherwise it is in
+$XDG_DATA_HOME or ~/.local/share, in a folder that DatabasePath creates. A
+relative $XDG_DATA_HOME is ignored.
+
+Key exports:
+  ConfigDir, CredentialsPath - Folder and file of the saved credentials
+  DatabasePath - Used if neither --db nor the config file names a database
+
+Connects to:
+  root.go - loadConfig calls DatabasePath
+  credentials.go, wizard.go - call CredentialsPath
+*/
 
 package setup
 

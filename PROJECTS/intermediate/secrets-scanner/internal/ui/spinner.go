@@ -5,10 +5,11 @@ spinner.go
 Braille-frame terminal spinner with goroutine lifecycle management
 
 Animates a 10-frame Braille spinner at 80ms intervals using a background
-goroutine. Start() and Stop() are safe to call concurrently. The cursor is
-hidden during animation and restored on Stop(). Used to indicate scan progress
-when verbose mode is off. Draws on stderr, because stdout belongs to the
-report, and only when stderr is a terminal.
+goroutine. A second Start() or Stop() in a row does nothing, but the two are not
+safe to call at the same time. The cursor is hidden during animation and
+restored on Stop(). Used to indicate scan progress when verbose mode is off.
+Draws on stderr, because stdout belongs to the report, and only when stderr is a
+terminal.
 
 Key exports:
   Spinner - spinner with Start() and Stop() methods

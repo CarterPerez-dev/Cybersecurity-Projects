@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Proxy.hs
+
+Puts the proxy together: listeners, the order of the checks, and routing
+
+initProxyState turns the config into the state that all requests share, such as
+balancers, limiters and the jail. listenerApp wraps the stages around each other from
+the inside out, so the one at its end is the first that a request meets. A route that
+names the port goes before one that does not, and the longest path wins.
+
+Key exports:
+  initProxyState, startProxy - build the state, then open every listener
+  listenerApp, listenerSettings - the stages and the Warp settings of one listener
+
+Connects to:
+  Main.hs - builds the state and starts the proxy
+  LoadBalancer.hs, HealthCheck.hs, Upstream.hs - pick, probe and ask the backends
+  Framing.hs, RateLimit.hs, IPJail.hs, Honeypot.hs, Engine.hs (WAF) - some of the stages
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}

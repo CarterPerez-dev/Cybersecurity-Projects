@@ -5,7 +5,7 @@
 // React Query hooks for admin-only user management: list, role update, and lifecycle
 //
 // useAdminUsers fetches a paginated user list. useAdminUpdateRole patches a
-// user's role and shows a message that includes the new role label.
+// user's role and shows a message that includes the new role.
 // useAdminDeactivateUser and useAdminActivateUser toggle the is_active flag.
 // useAdminDeleteUser permanently removes a user. All mutations invalidate the
 // full admin cache.

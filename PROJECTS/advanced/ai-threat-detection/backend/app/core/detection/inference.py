@@ -20,8 +20,8 @@ files at load time, because a retrain can replace the files
 while the engine goes on with what it has loaded
 
 Connects to:
-  config.py          - settings.model_dir
-  factory.py         - _load_inference_engine at startup
+  factory.py         - _load_inference_engine at startup, with
+                        settings.model_dir
   core/ingestion/
     pipeline         - batch inference in scoring stage
   ml/export_onnx     - produces the ONNX model files
@@ -56,11 +56,11 @@ THRESHOLD_FILENAME = "threshold.json"
 
 class InferenceEngine:
     """
-    ONNX-based inference engine for the 3-model ML ensemble.
+    ONNX-based inference engine for the 3-model ML ensemble
 
     Loads autoencoder, random forest, and isolation forest ONNX sessions
     from a model directory. Returns None for predictions when models
-    are not available.
+    are not available
     """
     def __init__(self, model_dir: str) -> None:
         self._ae_session: ort.InferenceSession | None = None
@@ -134,10 +134,10 @@ class InferenceEngine:
 
     def predict(self, batch: np.ndarray) -> dict[str, list[float]] | None:
         """
-        Run all 3 models on a batch of feature vectors.
+        Run all 3 models on a batch of feature vectors
 
         Returns per-model raw scores for ensemble fusion, or None
-        if models are not loaded.
+        if models are not loaded
         """
         if not self._loaded:
             return None
@@ -163,10 +163,10 @@ class InferenceEngine:
     @staticmethod
     def _extract_rf_proba(ort_output: list[Any] | np.ndarray) -> np.ndarray:
         """
-        Extract attack probability from skl2onnx RF output format.
+        Extract attack probability from skl2onnx RF output format
 
         skl2onnx outputs a list of dicts [{0: p0, 1: p1}, ...] for
-        probability output.
+        probability output
         """
         if isinstance(ort_output, np.ndarray):
             if ort_output.ndim == 2 and ort_output.shape[1] >= 2:

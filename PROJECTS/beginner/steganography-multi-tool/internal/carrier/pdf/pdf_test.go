@@ -3,6 +3,20 @@
 pdf_test.go
 
 Per-technique round-trip, auto-detect, capacity, ordering, and sniff tests for the PDF carrier
+
+minimalPDF lets pdfcpu create the cover, which has one empty page.
+
+Tests:
+  Each technique gives back text, binary data and an encrypted envelope
+  Reveal finds a payload without knowing the technique
+  An attachment replaces a payload that was appended before
+  Damaged metadata counts as no payload, and an appended one is still found
+  Files that are no PDF and failing readers and writers lead to an error
+
+Connects to:
+  pdf.go - the code under test
+  covers_test.go, limits_test.go - use the helpers of this file as well
+  envelope.go - packs the encrypted envelope
 */
 
 package pdf

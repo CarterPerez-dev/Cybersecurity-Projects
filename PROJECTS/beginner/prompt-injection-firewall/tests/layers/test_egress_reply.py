@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_egress_reply.py
+
+Tests that a secret is found wherever a reply carries it, also in two halves
+
+A reply is prose and tool calls, and every part of it leaves. Ordinary words
+in two arguments must not add up to a secret, though.
+
+Tests:
+  Halves - of at least four characters, over arguments, calls, prose, and names
+  Names - a tool, an argument, or a nested key that is the secret itself
+  No leak - unrelated arguments, and a short secret in two fragments
+  Limits - one size limit for prose and arguments, bounded time for a large call
+
+Connects to:
+  egress.py - EgressLayer.inspect_reply(), the method under test
+  tools.py - AgentReply and ToolCallRequest
+  config.py - rule names and MAX_EGRESS_BYTES
 """
 
 import base64
@@ -24,6 +40,9 @@ WORST_CASE_SECONDS: Final = 5.0
 
 
 def _mail(subject: JsonValue, body: JsonValue) -> ToolCallRequest:
+    """
+    Create a call that sends a mail with this subject and body
+    """
     return ToolCallRequest(
         name = "send_email",
         args = {
@@ -35,6 +54,9 @@ def _mail(subject: JsonValue, body: JsonValue) -> ToolCallRequest:
 
 
 def _leaks(reply: AgentReply, secret: str = SECRET) -> bool:
+    """
+    Tell whether the layer finds the secret in this reply
+    """
     findings = EgressLayer(canaries = (secret,
                                        )).inspect_reply(reply)
     return config.RULE_CANARY_LEAK in {finding.rule for finding in findings}

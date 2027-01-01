@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_log_spec.cr
+#
+# Tests for the audit log, its hash chain and its HMAC ratchet
+#
+# fill_from_version_one writes entries as earlier versions did, without a format
+# number and with a ratchet that starts over at version 1. Stored logs hold
+# both, so verification has to go on accepting them.
+#
+# Tests:
+#   Appended entries verify, and both audit tables refuse changes
+#   A row that was changed, copied or removed breaks the chain, a gap does not
+#   The ratchet carries on after a restart and after an insert that failed
+#   A replaced seed counts only for entries from before the change
+#   Nobody else can write while an entry is being appended
+#
+# Connects to:
+#   audit_log.cr - the code under test
+#   batch_sealer.cr - seals the batches that must not change
+#   other_writer.cr - tries to write in the middle of append
 # ===================
 
 require "log/spec"
@@ -37,8 +55,6 @@ private def tamper(persist, sql : String, *args)
   persist.db.exec(sql, *args)
 end
 
-# Stored logs hold both of these: a ratchet that starts over at version 1, and records that have
-# no format number. Verification has to go on accepting them.
 private def fill_from_version_one(persist, seed : Bytes, count : Int32, ratchet_every : Int32 = 4)
   ratchet = CRE::Audit::HmacRatchet.new(seed, 1, ratchet_every)
   count.times do
@@ -78,9 +94,6 @@ describe CRE::Audit::AuditLog do
     log.append("a", "s", nil, {"k" => "v"})
     log.append("b", "s", nil, {"k" => "v2"})
 
-    # The append-only trigger blocks tampering in the live DB; drop it
-    # for this test so we can exercise the verify_chain code path against
-    # a forced inconsistency.
     persist.db.exec("DROP TRIGGER audit_events_no_update")
     persist.db.exec("UPDATE audit_events SET payload = ? WHERE seq = 2", %({"event_type":"b","actor":"s","target_id":null,"payload":{"k":"BAD"}}))
 
@@ -90,10 +103,6 @@ describe CRE::Audit::AuditLog do
   end
 
   it "append-only triggers exist on audit_events (SQLite)" do
-    # The crystal-sqlite3 driver caches prepared statements at the connection
-    # level; a failed UPDATE leaves the cached statement in error state and the
-    # error re-surfaces at connection close, which conflates 'expect_raises'
-    # bookkeeping. We verify the trigger by inspecting sqlite_master directly.
     persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
     persist.migrate!
     triggers = persist.db.query_all(

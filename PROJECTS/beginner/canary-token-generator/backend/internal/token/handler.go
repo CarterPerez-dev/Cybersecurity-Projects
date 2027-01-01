@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+HTTP handlers for new tokens, for the manage page and for hits
+
+Hits come in with any method, on /c/{id}, /k/{id} and the paths below them.
+HandleTrigger stores the event before it answers, also if the client has hung
+up. An unknown ID gets the 1x1 GIF, and under /k/ every ID gets the answer of
+the kubeconfig generator. Only tests use RegisterAPIRoutes: main.go mounts
+GetTypes and CreateToken itself, the second behind rate limits and Turnstile.
+
+Key exports:
+  Handler, NewHandler - All handlers of the token package
+  EventRecorder, EventQuery, FingerprintRecorder, DedupCounter - Access to hits
+
+Connects to:
+  main.go (canary) - creates the handler and mounts its routes
+  service.go - creates, finds and deletes tokens
+  repository.go (event), service.go (event) - read what the manage page shows
+  pixel.go - PixelResponse() is the answer when no generator has one
+  token.ts - artifactSchema has to change together with ArtifactJSON
+*/
 
 package token
 

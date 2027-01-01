@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// nvd_client_test.go
+/*
+©AngelaMos | 2026
+nvd_client_test.go
+
+Tests for the NVD client, against a local server in place of NVD
+
+Several of them use an answer with five CVEs that NVD has sent. One renames
+each field in it that the client needs, to see that the change is noticed.
+
+Tests:
+  The request has the API key, a start and an end
+  The rating is that of CVSS 3.1, or else that of 3.0 or 4.0
+  A rating can be missing or zero, but one without its score does not count
+  An answer of several pages is put together
+  An answer without its CVEs or without a field that is needed is an error
+
+Connects to:
+  nvd_client.go - the code under test
+*/
 
 package cve_test
 
@@ -175,7 +192,6 @@ func TestNVDClient_PrimarySeverityZeroWhenMissing(t *testing.T) {
 	require.Empty(t, sev)
 }
 
-// NVD returns at most 2000 CVEs at a time.
 func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 	const total = 4500
 	var hits atomic.Int32

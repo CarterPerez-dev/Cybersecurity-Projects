@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// service.go
+/*
+©AngelaMos | 2026
+service.go
+
+Stores hits and decides which of them send an alert
+
+Record detaches from the request, so a client that hangs up is still recorded.
+The first hit from a network opens a window for the token, and repeats inside it
+are stored as deduped. If Redis fails, every hit counts as the first. If an
+alert gets lost, DeliveryFailed cuts the window to 30 seconds.
+
+Key exports:
+  Service, NewService, ServiceConfig - The service, and what it needs
+  Service.RunRetentionLoop - Prunes the events of every token on a timer
+
+Connects to:
+  handler.go (token), handler.go (mysql) - report hits, through main.go (canary)
+  contract.go - has the interfaces for storage, hit counter and alerts
+  service.go (notify) - sends the alerts and calls DeliveryFailed()
+  clientip.go - Network() puts a whole IPv6 /64 into one window
+*/
 
 package event
 

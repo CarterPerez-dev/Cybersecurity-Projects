@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // WikiPanel.tsx
+//
+// Panel with the headlines from the In the news box of Wikipedia
+//
+// Lists the six newest, each with its age and a link to the article that it is
+// about.
+//
+// Connects to:
+//   useNewsData.ts - the headlines, newest first
+//   useCollectors.ts - age of the last successful poll
+//   intel.types.ts - articleUrl() makes the link
+//   Panel.tsx - frame around the list
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useCollectorStatus, useNewsData } from '@/api/hooks'
 import { articleUrl } from '@/api/types'

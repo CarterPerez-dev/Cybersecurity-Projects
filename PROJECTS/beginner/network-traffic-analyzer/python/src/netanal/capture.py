@@ -11,7 +11,9 @@ processed before the statistics are returned, and the packets that were lost on
 the way, in the kernel or on a full queue, are counted. GracefulCapture wraps
 CaptureEngine as a context manager that turns SIGINT and SIGTERM into requests to
 stop, so Ctrl+C ends the capture and keeps its results. The next Ctrl+C ends the
-work on the queue as well, and what is left in it counts as lost.
+work on the queue as well, and what is left in it counts as lost. Linux hands a
+loopback capture every packet twice. l2socket() skips the copy that leaves, and
+IGNORE_OUTGOING keeps it out of the drop count, which start() reads once to reset it.
 
 Whatever makes a capture impossible is raised as a CaptureError or
 InvalidFilterError when the engine is created or started, not from a thread later.
@@ -31,7 +33,7 @@ Connects to:
   exceptions.py - raises CaptureError, CapturePermissionError, InvalidFilterError, NpcapNotFoundError
   filters.py - calls validate_bpf_filter() for the interface of the capture
   statistics.py - creates StatisticsCollector and drives record_packet()
-  main.py - imports CaptureEngine, GracefulCapture, check_capture_permissions, get_available_interfaces
+  main.py - imports CaptureConfig, CaptureEngine, GracefulCapture, check_capture_permissions, get_available_interfaces
 """
 
 import contextlib
@@ -180,7 +182,6 @@ class CaptureEngine:
         self._running = True
 
         with self._count_lock:
-            # What the kernel dropped while the socket was set up is not a loss
             self._read_kernel_drops()
             self._dropped_packets = 0
 
@@ -206,9 +207,6 @@ class CaptureEngine:
         """
         Open the capture socket, or explain why there is no capture
         """
-        # Linux loopback delivers every packet twice, leaving and arriving. Scapy's
-        # class for sending ignores the leaving copies, and the option keeps those
-        # that the kernel has no room for out of its drop count
         on_linux = platform.system() == "Linux"
         loopback = on_linux and self._interface == conf.loopback_name
         try:
@@ -271,8 +269,6 @@ class CaptureEngine:
         Ask the running capture to end without waiting for it, and with skip_backlog
         to count the packets still queued as dropped instead of processing them
         """
-        # Signal handlers call this, and one can interrupt another at any point. Taking
-        # a lock here, as threading.Event does, would block the second one forever
         if skip_backlog:
             self._backlog_skipped = True
         self._stop_requested = True
@@ -331,7 +327,7 @@ class CaptureEngine:
     @property
     def statistics(self) -> CaptureStatistics:
         """
-        Get current statistics snapshot
+        Get the statistics so far, including the number of lost packets
         """
         return replace(
             self._stats.get_statistics(),
@@ -348,7 +344,8 @@ class CaptureEngine:
     @property
     def dropped_packets(self) -> int:
         """
-        Get count of packets lost in the Linux kernel or on a full queue
+        Get count of packets lost in the Linux kernel, on a full queue, or in a
+        backlog that was skipped
         """
         with self._count_lock:
             self._dropped_packets += self._read_kernel_drops()
@@ -380,7 +377,6 @@ class GracefulCapture:
         except BaseException:
             self._restore_handlers()
             raise
-        # start() forgets the requests that arrive before the capture is running
         if self._interrupted:
             self._engine.request_stop()
         return self._engine

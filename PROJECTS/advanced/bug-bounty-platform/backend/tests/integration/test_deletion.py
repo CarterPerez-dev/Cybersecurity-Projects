@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_deletion.py
+
+Tests that a deletion takes along everything that depends on the row
+
+The app deletes one row, and ON DELETE CASCADE in the database does the
+rest. SQLite ignores that until a connection turns foreign keys on, which
+conftest.py does.
+
+Tests:
+  The owner and an admin can delete a program with up to three reports
+  An admin can delete a researcher, or the owner of a program
+  No table below a deleted owner keeps a row
+
+Connects to:
+  program/routes.py, admin/routes.py - the routes that delete
+  Program.py, Report.py and five more models - counted afterwards
+  conftest.py - factories, bearer and the foreign keys
 """
 
 import pytest

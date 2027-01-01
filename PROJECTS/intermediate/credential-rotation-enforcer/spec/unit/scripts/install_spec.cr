@@ -1,6 +1,25 @@
 # ===================
 # ©AngelaMos | 2026
 # install_spec.cr
+#
+# Tests for install.sh on machines that are made up of stand-ins
+#
+# A Machine is a temporary folder with a home and a PATH of its own, on which
+# git, curl, apt-get, shards and others are small scripts, so nothing is
+# downloaded or compiled. BASH_ENV makes HOME read-only there, because after
+# sudo the installer can switch to the real home of whoever runs this. A test
+# that installs with a BASH_ENV of its own has to keep that line.
+#
+# Tests:
+#   Missing tools, libraries and a Crystal that works are brought along
+#   A folder of somebody else is named with the command that gives it back
+#   Ctrl-C and other signals end it, and nothing half done stays behind
+#   The clone is updated or replaced, and the policies in it are kept
+#   Each shell finds cre, or the missing line is named, also after sudo
+#
+# Connects to:
+#   install.sh - the script under test
+#   shell.cr - runs it in a temporary folder
 # ===================
 
 require "../../spec_helper"
@@ -48,7 +67,6 @@ private CRYSTAL = <<-SH
   echo "Crystal %s [stub]"
   SH
 
-# The tools for development do not have to work with every Crystal, so the installer may not ask for them.
 private SHARDS = <<-'SH'
   case " $* " in *" --production "*) ;; *) exit 1 ;; esac
   case "$CC$CRYSTAL_PATH$CRYSTAL_LIBRARY_PATH$CRYSTAL_OPTS$SHARDS_OPTS$SHARDS_OVERRIDE" in *broken*) exit 1 ;; esac
@@ -143,7 +161,6 @@ private NAMELESS = "belongs to somebody without a name on this system; choose an
 
 private CANNOT_INSTALL = "  x cannot write to %s; choose another directory with --prefix\nx install failed\n"
 
-# Has to talk on stdout and to read its stdin, because the real one does and the installer must cope.
 private APT_GET = <<-SH
   cat > /dev/null
   echo "Reading package lists..."
@@ -320,7 +337,6 @@ private class Machine
     "#{@directory}/keep-home"
   end
 
-  # TMPDIR names a directory that does not exist, so nothing can be put there.
   private def bash(arguments : Array(String), shell : String = "bash", input : String = "", settings = {} of String => String, without : String? = nil) : ShellSpec::Result
     environment = {"PATH" => @tools, "HOME" => @home, "TMPDIR" => "#{@directory}/missing", "SHELL" => "/bin/#{shell}", "BASH_ENV" => keep_home}
     environment = environment.merge(settings)

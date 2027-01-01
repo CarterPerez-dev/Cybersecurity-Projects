@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # export.cr
+#
+# 'cre export', which writes the audit log as a signed ZIP for auditors
+#
+# It needs CRE_SIGNING_KEY_HEX, because anybody could have written an unsigned
+# bundle; --allow-unsigned writes one anyway. An empty log gives exit code 1
+# and no file. If no batch was ever sealed, a signed bundle comes with a
+# warning, because 'cre verify-bundle' will reject it.
+#
+# Connects to:
+#   bundle.cr - puts the ZIP together and signs it
+#   bootstrap.cr - reads the signing key and opens the database
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"

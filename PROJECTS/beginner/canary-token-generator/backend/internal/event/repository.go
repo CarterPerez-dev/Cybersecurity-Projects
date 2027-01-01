@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// repository.go
+/*
+©AngelaMos | 2026
+repository.go
+
+Queries for the events table
+
+Postgres sets the ID and the time of a new event, and Insert reads both back. A
+fingerprint is merged into the last hit of the same token and address, and never
+replaces a recorded key. PruneToLimit keeps a tenth of the limit for the oldest
+events, so that a flood cannot push out the first visit.
+
+Key exports:
+  Repository, NewRepository - All queries, on one connection pool
+  ErrNotFound - There is no event to read or to change
+
+Connects to:
+  service.go - calls it through Store
+  service.go (notify) - stores the outcome of an alert
+  handler.go (token) - lists and counts the events of a token
+  main.go (canary) - creates it and attaches fingerprints with it
+*/
 
 package event
 

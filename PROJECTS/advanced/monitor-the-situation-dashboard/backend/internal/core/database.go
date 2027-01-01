@@ -1,5 +1,23 @@
-// AngelaMos | 2026
-// database.go
+/*
+AngelaMos | 2026
+database.go
+
+Connection pool for Postgres, and helpers for transactions
+
+NewDatabase opens the pool with the limits from the configuration and fails if
+the database does not answer. InTx and InTxWithOptions commit what a function
+has done, or roll it back after an error or a panic. Nothing uses them yet.
+
+Key exports:
+  Database, NewDatabase - The pool, with Ping(), Stats() and Close()
+  DBTX - What the repositories need, from the pool or from a transaction
+  InTx, InTxWithOptions - Run a function in a transaction
+
+Connects to:
+  config.go - DatabaseConfig has the URL and the limits
+  main.go, create_admin.go - open the pool
+  repository.go - takes a DBTX, in alerts, auth, notifications and user
+*/
 
 package core
 

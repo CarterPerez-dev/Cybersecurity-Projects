@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// operator_bearer_test.go
+/*
+©AngelaMos | 2026
+operator_bearer_test.go
+
+Tests for the check in front of the admin API
+
+Tests:
+  The right token gets through, and everything else is a 404
+  The header has to be Bearer, spelled like that, one blank and the token
+  If no token is configured, nobody gets through
+  The 404 has no WWW-Authenticate header, which would give the API away
+
+Connects to:
+  operator_bearer.go - the code under test
+*/
 
 package middleware_test
 

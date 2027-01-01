@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # rotator.cr
+#
+# The contract of every rotator: generate, apply, verify, commit
+#
+# The old secret has to keep working until commit. needs_delivery? is true for a
+# new secret that its consumer cannot find by itself, and next_tags names what
+# the next rotation has to revoke. After TIME_LIMIT another rotation may start,
+# so it has to be longer than the slowest one. With the default timeouts and
+# three attempts each, the five requests of the AWS rotator can take almost nine
+# minutes.
+#
+# Key exports:
+#   Rotator - the four steps, and rollback_apply to withdraw a new secret
+#   RotatorError - says why a step cannot be done
+#
+# Connects to:
+#   rotation_orchestrator.cr - runs the steps
+#   rotation_worker.cr - picks the rotator for a kind, and asks can_rotate?
+#   daemon.cr, staged_file.cr - use TIME_LIMIT as well
 # ===================
 
 require "../domain/credential"
@@ -10,9 +28,6 @@ module CRE::Rotators
   class RotatorError < Exception; end
 
   abstract class Rotator
-    # A rotation that began longer ago was cut off by a crash or a kill, and another one may start.
-    # The slowest rotator sends five requests, which take nine minutes when every one of them runs
-    # into its timeout and its retries (see http/retry.cr).
     TIME_LIMIT = 15.minutes
 
     abstract def kind : Symbol
@@ -23,18 +38,13 @@ module CRE::Rotators
     abstract def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
     abstract def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil
 
-    # Default no-op; rotators override when apply() creates reversible side effects.
     def rollback_apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
     end
 
-    # True when the new secret is in no place its consumer reads. Such a rotation has to store the
-    # secret and deliver it before commit revokes the old one, or the consumer is locked out.
     def needs_delivery? : Bool
       false
     end
 
-    # The tags that tell the next rotation what to revoke: the secret issued here and, unless commit
-    # succeeded, the old ones that are still valid.
     def next_tags(s : Domain::NewSecret, committed : Bool) : Hash(String, String)
       {} of String => String
     end

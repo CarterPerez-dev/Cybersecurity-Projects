@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # cli.cr
+#
+# Runs cre commands inside the spec process
+#
+# workspace gives a spec an empty folder and clears the variables that configure
+# cre first, so that a developer's own database or keys never reach a spec.
+# run_until sends a real signal to this process. It traps the signal before the
+# command starts, so a command that does not catch it gives nil instead of
+# ending the whole run.
+#
+# Key exports:
+#   CliSpec.workspace, run, run_until - a folder, and commands in it
+#   CliSpec.write_audit_log, tamper - seal a log, change it past its triggers
+#   CliSpec.with_worker - a worker with the rotators that are configured
+#   CliSpec::EVERY_INTEGRATION - the variables that turn every rotator on
+#
+# Connects to:
+#   cli.cr (src) - dispatch runs the command
+#   bootstrap.cr - register_rotators fills the worker
 # ===================
 
 require "file_utils"
@@ -24,7 +42,6 @@ module CliSpec
 
   record Result, code : Int32, output : String
 
-  # The variables are cleared because a developer's own database or keys must not reach a spec.
   def self.workspace(env = {} of String => String, & : String ->) : Nil
     saved = ENV.to_h
     ENV.keys.each { |name| ENV.delete(name) if name.matches?(/\A(DATABASE_URL|CRE_|AWS_|VAULT_|GITHUB_|TELEGRAM_)/) }
@@ -47,8 +64,6 @@ module CliSpec
     Result.new(code, io.to_s)
   end
 
-  # The signal really is sent to this process. A handler has to be set before the command starts, so
-  # that a command that does not catch it returns nil here instead of ending the whole run.
   def self.run_until(signal : Signal, *arguments, & : ->) : Result?
     signal.trap { }
     finished = Channel(Result).new(1)
@@ -64,7 +79,6 @@ module CliSpec
     signal.reset
   end
 
-  # A command that has ended by itself gets no signal, because nobody would be there to handle it.
   private def self.end_with(signal : Signal, finished : Channel(Result)) : Result?
     select
     when result = finished.receive

@@ -2,8 +2,7 @@
 ©AngelaMos | 2026
 dockerfile.go
 
-DockerfileAnalyzer scans Dockerfile instructions for CIS Section 4
-violations
+DockerfileAnalyzer scans Dockerfile instructions for CIS Section 4 violations
 
 Parses the Dockerfile into build stages and checks for: missing USER
 instruction, missing or disabled HEALTHCHECK, ADD vs COPY usage,
@@ -19,23 +18,8 @@ image. An empty ENV asks for nothing.
 
 ADD is right for the two things COPY cannot do: unpack a local archive,
 and download a file or a Git repository whose checksum it verifies. For a
-repository that is a commit, which its URL can name as well. A web address
-is a repository only if its path ends in .git. BuildKit downloads any
-other one as a file, and what follows the path verifies nothing. The short
-form for SSH, user@host:path, is always a repository.
-
-BuildKit verifies nothing if the checksum is empty, which a build argument
-without a default makes it. Any other text that is no checksum stops the
-build. The value of ${SUM:?} is not known here, but the build requires one,
-so there will be something to compare with. No other variable that the
-parser leaves in place guarantees that. The same rule applies to a checksum
-in a Git URL, although BuildKit refuses an empty one there.
-
-Of a commit BuildKit compares only the digits it gets, and whoever can
-change the repository can also make a commit that starts with a few given
-ones. So a commit has to be complete. In a URL, checksum and commit are the
-same option. BuildKit takes either if both are there, so the two together
-are no commit.
+repository that is a commit, which its URL can name as well. It has to be
+complete, because BuildKit compares only the digits it gets.
 
 Key exports:
   DockerfileAnalyzer - implements Analyzer for Dockerfiles

@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// helpers_test.go
+/*
+©AngelaMos | 2026
+helpers_test.go
+
+A real identity provider on loopback, and verifiers that ask it over HTTP
+
+Some faults only exist in the routes of the provider, so a verifier that called
+its methods directly would miss them. The clock of a bench stands still until
+pass() moves it, so nothing runs out because a machine is slow. serveSet()
+serves any key set, also one that khaos's provider would never publish.
+
+Connects to:
+  verifier.go - the code under test
+  provider.go (idp) - the provider that stand() starts
+  matrix_test.go, verifier_test.go - use these helpers
+*/
 
 package verifier_test
 
@@ -15,16 +29,11 @@ import (
 )
 
 const (
-	// Far longer than a provider on this machine takes to answer.
 	patience = time.Minute
 
-	// Longer than any lifetime a verifier here keeps.
 	lapse = verifier.DefaultKeyTTL + verifier.DefaultDecisionTTL
 )
 
-// bench is a real provider on a real listener, and what the verifiers pointed
-// at it share. Its clock stands still until a test moves it, so nothing lapses
-// because a machine was slow.
 type bench struct {
 	*idp.Provider
 
@@ -57,9 +66,6 @@ func (b *bench) pass(duration time.Duration) {
 	b.at = b.at.Add(duration)
 }
 
-// verifier reaches the provider over HTTP rather than in-process on purpose: the
-// JWKS and introspection traps live in the HTTP handlers, so a verifier wired
-// straight to the Go methods would never see them.
 func (b *bench) verifier(mode verifier.Mode) *verifier.Verifier {
 	return verifier.New(verifier.Config{
 		Issuer:        b.Issuer(),
@@ -107,10 +113,6 @@ func orErr(err error, observable string) any {
 	return observable
 }
 
-// serveSet publishes a key set khaos did not mint, which is the only way to
-// reach the checks that khaos's own provider can never trip. khaos hard-codes
-// `use: sig` and a 2048-bit modulus on everything it publishes, so a test
-// restricted to khaos's own output cannot exercise either refusal.
 func serveSet(t *testing.T, set idp.JWKSet) string {
 	t.Helper()
 

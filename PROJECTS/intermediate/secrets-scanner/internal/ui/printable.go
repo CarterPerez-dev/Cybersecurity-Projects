@@ -12,7 +12,7 @@ or a scan are escaped where the command returns them. Line breaks are escaped
 too, which is why cli.Execute cannot do it for every error: cobra uses them.
 
 Key exports:
-  Printable - writes every invisible character of a text as an escape, such as
+  Printable - writes every character that is not graphic as an escape, such as
     \x1b, and leaves tabs alone
 
 Connects to:

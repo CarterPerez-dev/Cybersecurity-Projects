@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // globeLayers.ts
+//
+// Hooks that compute the points and the rings on the globe
+//
+// The ISS and every earthquake have a point of their own. Victims, outages,
+// hijacks and scan sources have one per type and country. All points of a country
+// stand in the same place, and the flatter ones are wider, so each can be seen. A
+// point disappears when it is older than the lifetime of its type.
+//
+// Key exports:
+//   useGlobePoints, useGlobeRings - The points, and the rings of new earthquakes
+//
+// Connects to:
+//   earthquake.ts, ransomware.ts, outage.ts, bgpHijack.ts - stores of the lists
+//   useDShieldData.ts, useIssPosition.ts - the scan sources and the ISS
+//   globeEvents.ts, countryCentroids.ts - the rings, and the place of a country
+//   Globe.tsx - draws the points and the rings
+// ===================
 
 import { useMemo } from 'react'
 import { useDShieldData, useIssPosition } from '@/api/hooks'

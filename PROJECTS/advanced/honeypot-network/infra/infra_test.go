@@ -3,6 +3,23 @@
 infra_test.go
 
 Checks the deployment files against each other and against the code
+
+configured fills in each ${NAME:-default} of a Compose file, with the default
+or with the value that a test chooses. Nothing is built or started.
+
+Tests:
+  Every setting in .env.example reaches production, and none the dev stack
+  Only the honeypots can be opened to the network, and each can be switched off
+  Host keys, recordings and GeoIP files are kept in volumes
+  The backend has time to store its last events, and a limit for its memory
+  The documents name the ports and versions that are in use
+
+Connects to:
+  compose.yml, dev.compose.yml, cloudflared.compose.yml - the stacks
+  .env.example, hive.conf - the settings and the proxy of production
+  go.prod.dockerfile, go.dev.dockerfile - the images of the backend
+  config.go, constants.go - have the defaults and time limits to compare with
+  README.md, 00-OVERVIEW.md, 02-ARCHITECTURE.md - name the ports and versions
 */
 
 package infra

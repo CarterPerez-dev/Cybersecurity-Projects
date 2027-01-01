@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+Endpoint that tells how the collectors are doing
+
+GET /collectors lists every collector that is turned on, with its state, its
+interval and the time of its last success. A collector is pending until it has
+reported. From then on it is stale if its last success is more than two
+intervals ago, or if it never had one. Anybody can read the list.
+
+Key exports:
+  Handler, NewHandler - Takes the interval of every enabled collector
+  Status - What the list says about a collector
+
+Connects to:
+  repo.go - All() reads the stored states
+  main.go - has the intervals and mounts the route under /v1
+  useCollectors.ts - loads the list in the frontend
+*/
 
 package state
 
@@ -16,8 +34,6 @@ import (
 
 const staleAfterPolls = 2
 
-// Status is what anyone may know about a collector. The last error stays
-// out because it can quote an upstream response.
 type Status struct {
 	Name            string         `json:"name"`
 	State           CollectorState `json:"state"`

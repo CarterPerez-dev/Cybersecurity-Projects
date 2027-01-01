@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # scheduler.cr
+#
+# Publishes a SchedulerTick at a fixed interval, every minute by default
+#
+# The first tick comes at once, so that no policy waits a whole interval after a
+# start. stop only sets a flag, and the fiber ends when it wakes up.
+#
+# Connects to:
+#   event_bus.cr - carries the ticks
+#   evaluator.cr - evaluates all policies on each tick
+#   daemon.cr - starts it last, so that every subscriber gets the first tick
 # ===================
 
 require "log"
@@ -8,12 +18,6 @@ require "./event_bus"
 require "../events/system_events"
 
 module CRE::Engine
-  # Scheduler is a fiber that publishes SchedulerTick events at a fixed interval.
-  # The PolicyEvaluator subscriber listens for these and runs evaluate_all,
-  # which discovers overdue credentials and publishes RotationScheduled etc.
-  #
-  # The fiber owns its own lifecycle: start() spawns it; stop() flips a flag and
-  # the next tick's check exits cleanly.
   class Scheduler
     Log = ::Log.for("cre.scheduler")
 
@@ -26,8 +30,6 @@ module CRE::Engine
     def start : Nil
       @running = true
       spawn(name: "scheduler") do
-        # Fire one tick immediately so the first evaluation doesn't wait
-        # for the full interval on boot.
         @bus.publish Events::SchedulerTick.new
         while @running
           sleep @interval

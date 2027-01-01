@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 exfiltration.py
+
+Finds data that leaves in DNS names or in encoded payloads
+
+DnsExfilDetector checks a queried name for long labels, random looking
+parts, its length, and hex digits, and reports the first sign it finds. It
+also counts the TXT queries for each domain. A domain is always the last
+two labels of a name, so all names below co.uk count as one domain.
+detect_base64_payload() looks for base64 and hex in any payload.
+
+Key exports:
+  DnsExfilDetector - analyze_query() and check_txt_volume()
+  detect_base64_payload() - encoded runs in the bytes of a packet
+  ExfilIndicator - one sign of exfiltration, with redacted evidence
+
+Connects to:
+  network_scanner.py - runs the checks and reports the indicators
+  entropy.py - shannon_entropy_str() measures the parts of a name
+  protocols.py, redaction.py - DnsQuery and REDACTED_LABEL
 """
 
 import re
@@ -46,7 +64,7 @@ class ExfilIndicator:
     An indicator of potential data exfiltration
 
     The evidence can be the stolen data itself, and part of an encoded value
-    still decodes. The redacted evidence is what a report may show.
+    still decodes. The redacted evidence is what a report may show
     """
 
     indicator_type: str
@@ -107,7 +125,7 @@ class DnsExfilDetector:
         Check for suspicious TXT query volume ratios
 
         Mail servers and certificate checks look up single TXT records, so a
-        few of them say nothing.
+        few of them say nothing
         """
         indicators: list[ExfilIndicator] = []
 
@@ -183,7 +201,7 @@ class DnsExfilDetector:
 
         Only the parts are measured that mix letters and digits or are not even
         text. Encoded data nearly always is like that, while a long name made
-        of words is not.
+        of words is not
         """
         encoded = "".join(
             part for part in _split_subdomain(name)
@@ -240,9 +258,9 @@ class DnsExfilDetector:
         dst_ip: str,
     ) -> ExfilIndicator | None:
         """
-        Flag subdomains with more hex digits than a hash or a UUID has
+        Flag subdomains with more hex digits than an MD5 hash or a UUID has
 
-        Hex cannot exceed an entropy of 4.0, because it has 16 digits.
+        Hex cannot exceed an entropy of 4.0, because it has 16 digits
         """
         hex_parts = filter(HEX_PART.fullmatch, _split_subdomain(name))
         digit_count = sum(map(len, hex_parts))
@@ -271,9 +289,12 @@ def detect_base64_payload(
     Detect base64 or hex-encoded data in payloads
 
     Hex numbers and paths are written with characters of base64 too. A number
-    is reported if it is longer than most IDs, and a path is not.
+    is reported if it is longer than most IDs, and a path is not
     """
     def report(encoding: str, content: bytes, confidence: float) -> ExfilIndicator:
+        """
+        Describe one encoded run, with its first 80 characters as evidence
+        """
         return ExfilIndicator(
             indicator_type = f"{encoding.lower()}_payload",
             description = (
@@ -312,7 +333,7 @@ def _is_path(matched: bytes, parts: list[bytes]) -> bool:
 
     In base64, small letters, capitals and digits take turns all the time. The
     words of a path rarely change between them, and never repeat a letter as
-    often as base64 does for a run of equal bytes.
+    often as base64 does for a run of equal bytes
     """
     if b"/" not in matched or REPEATED_LETTER.search(matched):
         return False
@@ -322,7 +343,7 @@ def _is_path(matched: bytes, parts: list[bytes]) -> bool:
 
 def _extract_base_domain(name: str) -> str:
     """
-    Extract the registerable domain from a QNAME
+    Take the last two labels of a QNAME as its domain
     """
     parts = name.rstrip(".").split(".")
     if len(parts) >= 2:
@@ -332,14 +353,14 @@ def _extract_base_domain(name: str) -> str:
 
 def _split_subdomain(name: str) -> list[str]:
     """
-    Split what is below the registerable domain into its words and codes
+    Split what stands before the last two labels into its words and codes
     """
     return NAME_SEPARATOR.split(".".join(name.split(".")[:-2]))
 
 
 def _redact_name(name: str) -> str:
     """
-    Hide the labels that carry data and keep the domain they were sent to
+    Hide a name except for its last two labels, or all of it if it has no more
     """
     domain = _extract_base_domain(name)
     if domain == name.rstrip("."):

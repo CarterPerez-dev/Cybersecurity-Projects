@@ -1,7 +1,21 @@
-/**
- * ©AngelaMos | 2025
- * ui.store.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// shell.ui.store.ts
+//
+// Store for a theme and a sidebar, which nothing uses yet
+//
+// The page has one look and no sidebar. It loads this store all the same,
+// because index.ts exports it together with the census. In use, theme and
+// sidebarCollapsed would survive a reload, in localStorage under ui-storage.
+// STORAGE_KEYS in config.ts has that key too, but this file does not read it.
+//
+// Key exports:
+//   useUIStore - the store with all its actions
+//   useTheme, useSidebarOpen, useSidebarCollapsed - one value each
+//
+// Connects to:
+//   index.ts (lib) - exports it again
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

@@ -7,12 +7,14 @@ Tests of the installed b64tool command on a real pipe and a real terminal
 Runs the console script in its own process. For the terminal tests that
 process is attached to a pseudo-terminal, so Rich draws what a person
 would see and the raw bytes it sends to the terminal can be inspected.
+There is no screen behind it, so a line that a screen would wrap is
+still one line in those bytes.
 
 Tests:
   TestPipe - input and decoded bytes ignore the locale, a reader may stop early
   TestTerminal - results are drawn, long text is cut, missing input is an error, decoded
                  data is shown literally and cannot control the terminal, hide anything,
-                 or invent a layer
+                 or invent a layer with line breaks, tabs, or a long line
 
 Connects to:
   cli.py - the b64tool entry point
@@ -44,7 +46,7 @@ COLOR_CODES = re.compile(rb"\x1b\[[0-9;]*m")
 
 def run_in_terminal(*arguments: str, exit_code: int = ExitCode.SUCCESS) -> bytes:
     """
-    Runs b64tool on a pseudo-terminal and returns everything it sent there
+    Runs b64tool on a pseudo-terminal and returns what it sent there without color codes
     """
     terminal, process_end = pty.openpty()
     process = subprocess.Popen(
@@ -236,7 +238,7 @@ class TestTerminal:
     @pytest.mark.parametrize("filler", [b"\n  ", b"\t" * 20], ids = ["break", "tabs"])
     def test_payload_cannot_add_a_layer(self, filler: bytes) -> None:
         """
-        Checks that a preview is one line, so that nothing in it can pass for a layer
+        Checks that line breaks and tabs in a payload add no line to the layer list
         """
         payload = b"rm -rf ~" + filler + b"Layer 2  base64  95%\n    Hello World"
         screen = run_in_terminal("peel", encode_base64(payload))
@@ -248,7 +250,7 @@ class TestTerminal:
 
     def test_wide_preview_is_cut(self) -> None:
         """
-        Checks that a preview wider than the terminal ends in an ellipsis and never wraps
+        Checks that a preview too wide by Rich's count is cut and ends in an ellipsis
         """
         payload = ("\u202e" * 40 + " Layer 2  base64  95%").encode("utf-8")
         screen = run_in_terminal("peel", encode_base64(payload))

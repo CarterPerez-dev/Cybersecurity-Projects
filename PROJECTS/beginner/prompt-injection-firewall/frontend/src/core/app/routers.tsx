@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // routers.tsx
+//
+// Routes of the app, which show the arena under every path
+//
+// The code of the page is loaded separately, and React Router renders what it
+// exports as Component. Until then the screen is empty. If the code cannot be
+// loaded, React Router shows an error page of its own, without the shell.
+//
+// Connects to:
+//   App.tsx - renders the router
+//   shell.tsx - is the frame around the page
+//   index.tsx (arena) - is the only page
+//   config.ts - ROUTES has the path of the page
 // ===================
 
 import { createBrowserRouter, type RouteObject } from 'react-router-dom'

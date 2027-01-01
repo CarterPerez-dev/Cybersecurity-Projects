@@ -1,6 +1,22 @@
 // ===========================
-// useScan.ts
 // ©AngelaMos | 2025
+// useScan.ts
+//
+// Hooks that load, start and delete scans
+//
+// A scan can take minutes. useCreateScan remembers the token it was started
+// with. If the store has another one or none when the answer comes, it shows
+// neither a toast nor the results.
+//
+// Key exports:
+//   useGetScans, useGetScan - the list, and one scan
+//   useCreateScan - starts a scan, then opens its results
+//   useDeleteScan - deletes one, no page uses it yet
+//
+// Connects to:
+//   ScansList.tsx, ScanResultsPage.tsx, NewScanForm.tsx - use them
+//   scanService.ts, guards.ts - send the requests, and check the answers
+//   authStore.ts, scanSummary.ts - have the token, and the text of a warning
 // ===========================
 
 import {
@@ -64,10 +80,6 @@ export const useGetScan = (
 
 const readToken = (): string | null => useAuthStore.getState().token
 
-/**
- * Start a scan. It can take minutes, and whoever is signed in when it ends only
- * hears about it if the login is still the one that started it.
- */
 export const useCreateScan = (): UseMutationResult<
   CreateScanResponse,
   AxiosError,

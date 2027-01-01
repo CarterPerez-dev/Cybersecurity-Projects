@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// clock_test.go
+/*
+©AngelaMos | 2026
+clock_test.go
+
+A clock for the engine that skips every wait, so that test runs are short
+
+skipClock moves its time ahead instead of waiting. The time that a probe really
+takes counts as well, but it is far below the pause between two rounds, so a run
+gets all the samples that its timing asks for. A stand-in target that measures
+time, for a cache or for its start, has to read this clock too. By the real one,
+hardly any time passes during a run.
+
+Connects to:
+  engine.go - has Now and Wait, which engine() replaces
+  idleness_test.go, revocation_test.go - have targets with a cache
+  lifetime_test.go, replacement_test.go - have a DNS cache and a slow start
+*/
 
 package experiment
 
@@ -9,10 +24,6 @@ import (
 	"time"
 )
 
-// skipClock is the machine's clock with the waiting left out. The time a probe
-// takes still counts, and it is far below the period between two pairs, so a run
-// collects the samples its timing asks for on a slow machine as on a fast one.
-// Whatever a target under test measures time for has to read the same clock.
 type skipClock struct {
 	skipped atomic.Int64
 }

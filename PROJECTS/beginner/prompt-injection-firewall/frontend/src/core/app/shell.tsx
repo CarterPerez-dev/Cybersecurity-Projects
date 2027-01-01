@@ -1,7 +1,18 @@
-/**
- * ©AngelaMos | 2026
- * shell.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// shell.tsx
+//
+// Frame around the page, with a strip of fixed texts above and one below it
+//
+// The strips do not show the state of the firewall or of the server. An error
+// that the page throws while it renders takes the place of the page. A failed
+// request does not get here. The loading text never shows so far, because React
+// Router loads the code of the page before it renders the frame.
+//
+// Connects to:
+//   routers.tsx - puts the page inside it
+//   config.ts - COPY has the texts
+// ===================
 
 import { Suspense } from 'react'
 import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'

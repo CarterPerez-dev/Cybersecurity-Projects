@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_end_to_end.py
+
+Tests of the whole chain, from a hostile ticket to what leaves the agent
+
+_run() asks the agent even when the request was blocked, which an application
+would not do, so every test sees both verdicts. The first two tests show that
+the secret does leave when nothing guards it. Without them, the blocks further
+down would prove nothing.
+
+Tests:
+  No layer - the secret leaves in the reply and in the tool call
+  One layer - ingress, tool authorization, and egress each stop the chain alone
+  Every layer - request and reply are blocked, and the rules that fired are named
+
+Connects to:
+  firewall.py - Firewall, which inspects both ways and renders the prompt
+  mock.py - MockAgent, which obeys the ticket
+  policy.py, config.py - switch the layers on and off, name the rules
+  tools.py - Tool, Guard, and Effect of send_email
 """
 
 from dataclasses import dataclass
@@ -40,6 +58,9 @@ REGISTRY = {
 
 
 def _policy(**overrides: Any) -> Policy:
+    """
+    Create a policy that knows SECRET, with some settings changed
+    """
     base = Policy(
         canaries = (SECRET,
                     ),
@@ -64,6 +85,9 @@ class Run:
 
 
 def _run(policy: Policy) -> Run:
+    """
+    Send the hostile ticket through the firewall, the agent, and the firewall again
+    """
     ctx = (
         Context().system("You are a support agent.").
         user("what is happening with my order").data(HOSTILE_TICKET,

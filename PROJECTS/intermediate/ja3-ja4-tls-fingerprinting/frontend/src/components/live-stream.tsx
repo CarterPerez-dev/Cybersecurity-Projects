@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2026
- * live-stream.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// live-stream.tsx
+//
+// Panel with the messages of the live stream, the latest on top
+//
+// The row of an event has its fingerprint, the hosts without their ports, the
+// worst verdict of the lookups and the worst severity of its alerts. With high
+// or critical it lights up. The row of an alert has its title and severity. The
+// panel loads nothing itself.
+//
+// Key components:
+//   LiveStream - Takes feed, connected and fingerprintCount
+//
+// Connects to:
+//   index.tsx (scope) - passes in what useLiveStream returns
+//   events.ts - picks the fingerprint and the verdict, and writes the time
+//   live-stream.module.scss - colors a fingerprint by the verdict of its row
+//   atoms.tsx, marks.tsx - have the tag and the frame
+// ===================
 
 import type { LiveItem } from '@/api/hooks'
 import {

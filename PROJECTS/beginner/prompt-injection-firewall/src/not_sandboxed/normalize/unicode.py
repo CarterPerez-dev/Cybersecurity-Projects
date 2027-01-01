@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 unicode.py
+
+Makes hidden, restyled, and look-alike characters readable, and reports them
+
+Text hidden in the tag block becomes plain where it stood, characters that are
+not drawn are dropped, and letters that only look Latin become Latin ones. Each
+is a finding that weighs as much as it could hide, even in everyday text: the
+joiners in a family emoji are MEDIUM and the letters of a Russian sentence LOW, so
+a block_threshold of MEDIUM refuses ordinary messages. The exceptions are the
+selector of an emoji and the flags of England, Scotland, and Wales.
+
+Key exports:
+  normalize_unicode(), decode_tag_block() - all of it, and the tag block alone
+  as_drawn(), without_invisible() - lighter forms that leave look-alikes alone
+
+Connects to:
+  normalize.py - reports the findings about a prompt
+  views.py, encodings.py, egress.py - compare text and secrets in this form
+  links.py - reads host names with the lighter forms
 """
 
 import re
@@ -16,6 +34,9 @@ from not_sandboxed.verdict import Finding, Severity
 
 
 def _tagged(text: str) -> str:
+    """
+    ASCII text written in the characters of the tag block
+    """
     return "".join(chr(config.TAG_BLOCK_START + ord(char)) for char in text)
 
 
@@ -39,6 +60,9 @@ _STYLED_WORD: Final = re.compile(f"[{_STYLED_RANGES}]{{{config.MIN_STYLED_LETTER
 
 
 def _finding(rule: str, severity: Severity, evidence: str) -> Finding:
+    """
+    A scored finding in the name of the normalize layer
+    """
     return Finding(
         layer = config.LAYER_NORMALIZE,
         rule = rule,
@@ -125,6 +149,9 @@ def _belongs_to_an_emoji(before: str, char: str) -> bool:
 
 
 def _zero_width(text: str) -> list[str]:
+    """
+    The zero-width characters in a text, except for the single selector of an emoji
+    """
     return [
         char for before, char in pairwise(f" {text}")
         if char in config.ZERO_WIDTH_CHARS and not _belongs_to_an_emoji(before, char)

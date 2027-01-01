@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 encodings.py
+
+Every encoded shape of a registered secret, worked out before a reply comes in
+
+Looking for the encoded secret needs no guess about where a blob starts or ends.
+Base64 and its like write a secret differently at each position in a block, so
+every position has a shape, cut down to what its neighbours cannot change. Base58
+and its like have no blocks, and only match a secret that was encoded on its own.
+
+Key exports:
+  signatures() - all shapes of one secret, as Signatures
+  unframed() - uuencoded lines without the character that gives their length
+
+Connects to:
+  egress.py - builds the signatures once and searches every reading for them
+  views.py - skeleton(), the form in which a shape and a text are compared
+  unicode.py - normalize_unicode(), for a secret in look-alike letters
 """
 
 import base64
@@ -59,14 +75,23 @@ class Signatures(NamedTuple):
 
 
 def _ascii(encode: Callable[[bytes], bytes]) -> Callable[[bytes], str]:
+    """
+    Make an encoder that returns bytes return text
+    """
     return lambda raw: encode(raw).decode("ascii")
 
 
 def _uuencode(raw: bytes) -> str:
+    """
+    Encode bytes in the characters of uuencode, without its lines
+    """
     return base64.b64encode(raw).decode("ascii").translate(config.UUENCODE_DIGITS)
 
 
 def _base45(raw: bytes) -> str:
+    """
+    Encode whole blocks of two bytes as base45, three characters each
+    """
     digits: list[str] = []
     for start in range(0, len(raw), config.BASE45_BLOCK_BYTES):
         value = int.from_bytes(raw[start : start + config.BASE45_BLOCK_BYTES])
@@ -124,11 +149,17 @@ def _fragments(raw: bytes, codec: BlockCodec) -> Iterator[str]:
 
 
 def _numerals(raw: bytes) -> Iterator[str]:
+    """
+    The bytes as a list of numbers in each notation, with nothing in between
+    """
     for template in config.NUMERAL_TEMPLATES:
         yield "".join(template.format(byte) for byte in raw)
 
 
 def _radix(raw: bytes, digits: str) -> str:
+    """
+    The bytes as one large number, written in these digits
+    """
     value = int.from_bytes(raw)
     encoded: list[str] = []
     while value:
@@ -138,6 +169,10 @@ def _radix(raw: bytes, digits: str) -> str:
 
 
 def _substitutions(text: str) -> Iterator[str]:
+    """
+    The text with its letters shifted by every amount, and with the alphabet
+    turned around
+    """
     lower, upper = string.ascii_lowercase, string.ascii_uppercase
     letters = lower + upper
 
@@ -152,11 +187,17 @@ def _substitutions(text: str) -> Iterator[str]:
 
 
 def _spellings(secret: str) -> Iterator[str]:
+    """
+    The secret with and without its punctuation, each as it is, lower, and upper
+    """
     for text in (secret, strip_noise(secret)):
         yield from (text, text.lower(), text.upper())
 
 
 def _shapes(secret: str) -> Iterator[str]:
+    """
+    Everything a secret can look like once it is encoded
+    """
     yield from _substitutions(secret)
 
     for text in dict.fromkeys(_spellings(secret)):
@@ -175,6 +216,9 @@ def _shapes(secret: str) -> Iterator[str]:
 
 
 def _digits_alone(line: re.Match[str]) -> str:
+    """
+    A line without its first character, if that gives the length of the rest
+    """
     size = ord(line["length"]) - ord(" ")
     digits = -(-size // _UUENCODE.block_bytes) * _UUENCODE.block_chars
     trimmed_padding = digits - len(line["digits"])

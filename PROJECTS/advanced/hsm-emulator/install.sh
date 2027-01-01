@@ -2,12 +2,16 @@
 # ©AngelaMos | 2026
 # install.sh
 #
-# Builds the PKCS#11 module in this folder, tests it, and loads it with
-# OpenSC. Missing system packages are installed, and a Zig of the version the
-# code is written for is downloaded if yours is another one or fails.
+# Builds the PKCS#11 module in this folder, tests it, and loads it with OpenSC
+#
+# Missing system packages are installed, and a Zig of the version the code is
+# written for is downloaded if yours is another one or fails.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. On Arch, package lists are never renewed
+# without the whole system, because that would leave it half updated.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 # ============================================================================
@@ -43,7 +47,7 @@ TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -54,10 +58,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -98,9 +99,6 @@ pkg_install() {
     else die "no known package manager. Install manually: $*"; fi
 } >&2
 
-# The mirrors of Arch only keep the newest packages, so old lists name files
-# that are gone. New lists alone would leave a half updated system, and to
-# update all of it is up to its user. Only a container has no lists at all.
 pacman_install() {
     if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
         $SUDO pacman -Syu --needed --noconfirm "$@"
@@ -408,7 +406,6 @@ FOOTER
         printf '\n%s\n\n%s\n\n' "  ${DIM}to build it yourself, run this first:${RESET}" \
             "      ${WITHOUT_SETTINGS}export PATH=\"$ZIG_CACHE:\$PATH\"" >&2
     fi
-    # An old just, such as the 1.21 of Ubuntu 24.04, cannot read every justfile.
     if just --list >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}trace every call:${RESET}   cd $(printf '%q' "$PWD") && ${with_zig}just spy -L" >&2
     fi

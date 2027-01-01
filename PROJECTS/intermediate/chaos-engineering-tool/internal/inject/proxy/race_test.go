@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// race_test.go
+/*
+©AngelaMos | 2026
+race_test.go
+
+Tests for arming and disarming while a connection is just being accepted
+
+A hang that works costs an attempt the whole 150 ms, so 100 proxies share the
+2000 attempts of the first test and wait side by side.
+
+Tests:
+  A hang that is armed in that moment never arrives as a reset
+  No connection is held any longer once Disarm has run
+
+Connects to:
+  proxy.go - has swap(), track() and handle(), the code under test
+  observe.go (proxy) - has isTimeout()
+  proxy_test.go - has through(), upstreamServer() and probeWait
+*/
 
 package proxy
 
@@ -18,16 +34,10 @@ import (
 const (
 	raceAttempts = 2000
 
-	// A hang that holds costs its attempt the whole window, so the attempts are
-	// spread over proxies that wait side by side.
 	raceProxies = 100
 	raceWindow  = 150 * time.Millisecond
 )
 
-// An armed fault must arrive as ITSELF. A handler that reads the new fault with
-// the old generation is refused by track, and then it closes the client instead
-// of holding it: an armed hang comes out as a reset, and the two hit different
-// branches in almost every client.
 func TestAnArmedHangNeverArrivesAsAReset(t *testing.T) {
 	upstream := strings.TrimPrefix(upstreamServer(t).URL, "http://")
 
@@ -68,8 +78,6 @@ func TestAnArmedHangNeverArrivesAsAReset(t *testing.T) {
 	}
 }
 
-// resetByAHang arms a hang while the proxy is still accepting a connection. One
-// that was already being forwarded is dropped cleanly, which is no reset.
 func resetByAHang(p *Proxy) (bool, error) {
 	p.Disarm()
 
@@ -90,9 +98,6 @@ func resetByAHang(p *Proxy) (bool, error) {
 	return errors.Is(err, syscall.ECONNRESET), nil
 }
 
-// The mirror of the above, for the property the generation counter exists to
-// provide: a connection accepted just before a revert must not be left held by
-// nothing once the revert has run.
 func TestNoConnectionOutlivesTheRevertThatShouldHaveFreedIt(t *testing.T) {
 	p := through(t)
 

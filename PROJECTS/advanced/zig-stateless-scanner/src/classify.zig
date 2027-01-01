@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // classify.zig
+//
+// Decides what a received frame says about a port
+//
+// A classifier returns a Result for an answer to one of our probes and null for any
+// other frame. The cookie tells them apart: a SYN-ACK or a RST has to carry it, an
+// ICMP error has to quote it, and a UDP answer has to go to the port made from it.
+// What an answer means depends on the scan: a RST is closed for SYN and unfiltered
+// for ACK, and an ICMP port unreachable is filtered for TCP and closed for UDP.
+//
+// Key exports:
+//   TcpClassifier, TcpClassifier6, UdpClassifier - match() looks at one frame
+//   Result, State - address, port, and open, closed, filtered or unfiltered
+//
+// Connects to:
+//   rx.zig - calls match() for every frame
+//   cookie.zig - computes the cookie again from the addresses and ports
 
 const std = @import("std");
 const packet = @import("packet");

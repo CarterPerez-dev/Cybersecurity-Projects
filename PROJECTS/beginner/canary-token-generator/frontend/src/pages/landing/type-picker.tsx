@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // type-picker.tsx
+//
+// Cards to choose the token type from
+//
+// Each card is a radio button, and they are in the order in which the API lists
+// the types. A type that the server cannot make is disabled. Its card has the
+// reason from the API where the others have a text from copy.ts.
+//
+// Key components:
+//   TypePicker - Takes the types and the chosen one, and calls onChange
+//
+// Connects to:
+//   index.tsx - renders it in the first section of the form
+//   copy.ts - has a text for every type
+//   index.tsx (Glyph) - draws the picture on a card
 // ===================
 
 import type { TokenType, TypeDescriptor } from '@/api'

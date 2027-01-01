@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // udp.zig
+//
+// The UDP probe, completed for every target
+//
+// UdpTemplate.stamp() adds the target, the payload for its port, the lengths and the
+// checksums to headers that are built once. A UDP header has no field for the
+// cookie, so the cookie picks the source port, and an answer only counts if it comes
+// back to that port. There are no decoys here and no IPv6.
+//
+// Connects to:
+//   scancmd.zig - creates the template for --udp
+//   tx.zig - calls stampVariant() for every frame
+//   payloads.zig - lookup() gives the payload
+//   cookie.zig, packet.zig - udpSrcPort(), and the headers and checksums
 
 const std = @import("std");
 const packet = @import("packet");

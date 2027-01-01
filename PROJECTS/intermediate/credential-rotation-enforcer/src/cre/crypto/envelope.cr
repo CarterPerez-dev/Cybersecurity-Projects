@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # envelope.cr
+#
+# Envelope encryption: every secret has a key of its own, wrapped by the KEK
+#
+# open needs the AAD that seal was given, and the same KEK under the same
+# version. Every stored secret depends on the order in pack and on the text of
+# wrap_aad. If one of them changes, a new secret still opens, but none that is
+# already in the database.
+#
+# Key exports:
+#   Envelope - seal and open
+#   SealedSecret - what has to be stored to open the secret again
+#   ALGORITHM_AES_256_GCM - the number that is stored with each secret
+#
+# Connects to:
+#   aead.cr, kek.cr, random.cr - the cipher, the KEK and the random keys
+#   secret_store.cr - builds the AAD and stores the result
+#   bootstrap.cr - creates it with the KEK from CRE_KEK_HEX
 # ===================
 
 require "./aead"

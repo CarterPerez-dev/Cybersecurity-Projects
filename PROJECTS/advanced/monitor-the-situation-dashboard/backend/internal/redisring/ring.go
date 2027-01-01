@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// ring.go
+/*
+©AngelaMos | 2026
+ring.go
+
+Keeps the newest payloads of a series in Redis, by default those of 24 hours
+
+A series is a sorted set with the time in milliseconds as the score. Push adds a
+payload and deletes those that are too old compared with it. Recent returns the
+newest first, Range the oldest first. Nothing in the backend uses this package,
+only its tests.
+
+Key exports:
+  Client, New, Config - Push(), Recent() and Range(), and the retention
+*/
 
 package redisring
 

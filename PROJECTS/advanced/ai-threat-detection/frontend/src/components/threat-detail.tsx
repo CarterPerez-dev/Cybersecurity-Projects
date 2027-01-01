@@ -6,15 +6,15 @@
 //
 // Renders a click-to-dismiss overlay (also dismissable via
 // Escape key) with a detail panel
-// displaying four sections: Overview (severity badge,
+// displaying three sections: Overview (severity badge,
 // threat score to 4 decimals, when the request was sent and
 // when it was detected, review status), Request (source IP,
 // method, path, status code, response size, user agent, and
 // query string and referer if the request had them),
-// Component Scores (per-model score bars with percentage
-// fill widths), and conditionally Geolocation (country,
-// city, network, and the credit its publisher asks for) and
-// Matched Rules (tag list).
+// Component Scores (per-rule and per-model score bars with
+// percentage fill widths), and conditionally Geolocation
+// (country, city, network, and the credit its publisher asks
+// for) and Matched Rules (tag list).
 // Returns null when threat prop is null. Connects to
 // api/types/threats.types, components/severity-badge,
 // pages/threats, config

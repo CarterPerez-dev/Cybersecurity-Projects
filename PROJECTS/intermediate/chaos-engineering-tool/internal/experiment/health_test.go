@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// health_test.go
+/*
+©AngelaMos | 2026
+health_test.go
+
+Tests for stopping a run after several bad rounds in a row
+
+Tests:
+  A stop reverts the fault, skips the later windows and keeps the bypass
+  A good round in between starts the count again, and 0 never stops a run
+  A stop in the second window does not shorten the duration of the first
+
+Connects to:
+  health.go, engine.go - the code under test
+  engine_test.go - has scriptedProbe, scriptedInjector and spec()
+  clock_test.go - has the clock that skips the waiting
+*/
 
 package experiment
 

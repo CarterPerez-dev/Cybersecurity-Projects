@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // format.test.ts
+//
+// Tests for how addresses and anomalies are written on the analysis page
+//
+// The anomalies have the JSON form of the Rust enum: a name alone, or an object
+// with the evidence under the name. One address is as high as those of a kernel,
+// and a JavaScript number cannot hold it exactly.
+//
+// Tests:
+//   formatHex - addresses and offsets, padded to eight digits
+//   formatAnomaly - one line with the evidence, and addresses in hex
+//
+// Connects to:
+//   format.ts - has both functions
 // ===================
 
 import { describe, expect, it } from 'vitest'

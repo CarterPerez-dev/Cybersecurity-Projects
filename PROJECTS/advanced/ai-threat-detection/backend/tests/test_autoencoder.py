@@ -10,8 +10,8 @@ Validates output shape matches input (batch, 35), encoder
 bottleneck compresses to 6 dimensions, single-sample
 forward pass succeeds in eval mode, decoder output is
 unbounded (matching FeatureScaler range), reconstruction
-error returns one positive scalar per sample, trained model
-reconstructs normal data better than anomalies after 50
+error returns one non-negative scalar per sample, trained
+model reconstructs normal data better than anomalies after 50
 epochs, eval mode produces deterministic output (dropout
 off), and variable batch sizes (1, 8, 32, 128) are handled
 
@@ -26,9 +26,12 @@ from ml.autoencoder import ThreatAutoencoder
 
 
 class TestAutoencoderArchitecture:
+    """
+    Test the shapes, the output, and the reconstruction error of the autoencoder
+    """
     def test_output_shape_matches_input(self) -> None:
         """
-        Forward pass on a batch of 16 produces output matching input shape.
+        Forward pass on a batch of 16 produces output matching input shape
         """
         model = ThreatAutoencoder(input_dim = 35)
         x = torch.randn(16, 35)
@@ -37,7 +40,7 @@ class TestAutoencoderArchitecture:
 
     def test_bottleneck_dim_is_six(self) -> None:
         """
-        Encoder bottleneck compresses 35 features to a 6-dimensional latent vector.
+        Encoder bottleneck compresses 35 features to a 6-dimensional latent vector
         """
         model = ThreatAutoencoder(input_dim = 35)
         x = torch.randn(4, 35)
@@ -46,7 +49,7 @@ class TestAutoencoderArchitecture:
 
     def test_single_sample_forward(self) -> None:
         """
-        Single-sample forward pass completes without error in eval mode.
+        Single-sample forward pass completes without error in eval mode
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()
@@ -69,7 +72,7 @@ class TestAutoencoderArchitecture:
 
     def test_reconstruction_error_shape(self) -> None:
         """
-        compute_reconstruction_error returns one scalar per sample in the batch.
+        compute_reconstruction_error returns one scalar per sample in the batch
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()
@@ -81,7 +84,7 @@ class TestAutoencoderArchitecture:
 
     def test_reconstruction_error_positive(self) -> None:
         """
-        Reconstruction error is non-negative for all samples.
+        Reconstruction error is non-negative for all samples
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()
@@ -92,7 +95,7 @@ class TestAutoencoderArchitecture:
 
     def test_trained_model_reconstructs_normal_better_than_anomaly(self) -> None:
         """
-        After training on normal data, reconstruction error is lower for normals than anomalies.
+        After training on normal data, reconstruction error is lower for normals than anomalies
         """
         torch.manual_seed(42)
         model = ThreatAutoencoder(input_dim = 35)
@@ -119,7 +122,7 @@ class TestAutoencoderArchitecture:
 
     def test_eval_mode_disables_dropout(self) -> None:
         """
-        Identical inputs produce identical outputs in eval mode (dropout is off).
+        Identical inputs produce identical outputs in eval mode (dropout is off)
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()
@@ -132,7 +135,7 @@ class TestAutoencoderArchitecture:
     @pytest.mark.parametrize("batch_size", [1, 8, 32, 128])
     def test_variable_batch_sizes(self, batch_size: int) -> None:
         """
-        Output shape matches input for batch sizes 1, 8, 32, and 128.
+        Output shape matches input for batch sizes 1, 8, 32, and 128
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()

@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// bundle_test.go
+/*
+©AngelaMos | 2026
+bundle_test.go
+
+Tests for unpacking the source of the range into a cache
+
+Every test has a cache folder of its own, so the user's is never touched.
+
+Tests:
+  The files for the build are there, but not docs, learn, .git or scripts
+  A second call returns the same folder
+  A changed file, an extra file or a symlink makes khaos refuse the folder
+  Six calls at once get the same folder and leave nothing unfinished
+
+Connects to:
+  bundle.go - has cacheRange(), the code under test
+*/
 
 package khaos
 

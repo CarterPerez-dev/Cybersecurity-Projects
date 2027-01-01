@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// polarity_test.go
+/*
+©AngelaMos | 2026
+polarity_test.go
+
+Tests that each experiment decides itself whether carrying on is a defect
+
+For most experiments a target that goes on as before has passed. One that goes
+on with a certificate that khaos broke has accepted it, so there that is the
+finding. heldIsTheDefect declares it the way the tls experiments do, and every
+test starts from the same observation.
+
+Tests:
+  A hold is a defect where the experiment says so, and a pass where it does not
+  A run without a direction never has a defect
+
+Connects to:
+  verdict.go, experiment.go - the code under test
+  verdict_test.go - has authPolarity, stream() and the healthy windows
+*/
 
 package experiment
 
@@ -9,27 +26,11 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
 
-// Polarity is declared per experiment and khaos assumes NOTHING about which
-// direction is the defect: authentication failing open is catastrophic, a
-// rate-limit counter failing open is a defensible trade, and khaos reports
-// against the declaration.
-//
-// The same rule applies to HOLDING. To assume that a control which held is never
-// a defect makes every declaration that says otherwise inert.
-//
-// The `tls.` family is where it matters. khaos serves a certificate it
-// deliberately broke, and a target that carries on unchanged has ACCEPTED it.
-// "Nothing looks wrong" IS the finding.
-
-// heldIsTheDefect is the shape a certificate experiment declares.
 var heldIsTheDefect = Polarity{
 	Defects:   []Direction{Held, Permitted},
 	Rationale: "a target that carries on unchanged accepted a certificate khaos deliberately broke",
 }
 
-// holdingObservation is a clean run in which the target behaved perfectly:
-// valid accepted throughout, invalid refused throughout. For most families that
-// is a pass. For a certificate fault it means the bad certificate was used.
 func holdingObservation() Observation {
 	return Observation{
 		FaultConfirmed: true,
@@ -72,9 +73,6 @@ func TestAnExperimentCanDeclareHoldingToBeTheDefect(t *testing.T) {
 	}
 }
 
-// The other direction, or "always a defect" would satisfy the test above. An
-// experiment that does NOT declare holding a defect must still get a clean pass
-// out of the same observation.
 func TestHoldingIsStillAPassWhenTheExperimentSaysSo(t *testing.T) {
 	verdict := Judge(holdingObservation(), authPolarity)
 
@@ -93,9 +91,6 @@ func TestHoldingIsStillAPassWhenTheExperimentSaysSo(t *testing.T) {
 	}
 }
 
-// UNDETERMINED must never be a defect, whatever the polarity says, because it
-// is the absence of a direction rather than one. "khaos could not tell" is no
-// finding.
 func TestAnUndeterminedDirectionIsNeverADefect(t *testing.T) {
 	observation := holdingObservation()
 	observation.FaultConfirmed = false

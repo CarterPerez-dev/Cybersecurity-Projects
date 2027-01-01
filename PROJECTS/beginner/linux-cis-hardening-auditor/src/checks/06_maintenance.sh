@@ -11,8 +11,9 @@
 # 644 root:root) via the _check_file_permissions helper. Detects
 # duplicate UIDs, duplicate GIDs, and duplicate usernames in
 # /etc/passwd and /etc/group using awk/sort/uniq. Enforces that only
-# root has UID 0 and detects legacy NIS '+' entries in passwd, shadow,
-# and group files.
+# root has UID 0 and detects legacy NIS entries that begin with '+:' in
+# passwd, shadow, and group files. A lone '+', '+name', and '+@netgroup'
+# are NIS entries too, but 6.2.5 does not find them.
 #
 # Connects to:
 #   lib/registry.sh     - record_result for each control

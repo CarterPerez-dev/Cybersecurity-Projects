@@ -3,6 +3,16 @@
 blocks.go
 
 Version and error-correction block tables (level H) plus codeword interleaving from ISO/IEC 18004
+
+versionTable has versions 1 to 10, which are the symbols from 21 to 57 modules.
+Each group in it is a number of blocks, the codewords of one block, and how many
+of those are data. injectPerBlock is half of the errors that a block can
+correct. All blocks together have to hold the payload and 4 bytes with its
+length in that room.
+
+Connects to:
+  qr.go - picks a version and splits its codewords into blocks
+  matrix.go - takes the size of a symbol and the number of its codewords
 */
 
 package qr

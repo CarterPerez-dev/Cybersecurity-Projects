@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// server.go
+/*
+AngelaMos | 2026
+server.go
+
+HTTP server of the backend, which lets running requests finish before it stops
+
+Its router ignores double slashes and a slash at the end of a path. Shutdown
+first makes the health checks answer 503 and waits, so a load balancer can send
+new requests elsewhere. Then the server accepts no more, and the running ones
+have until the shutdown timeout to finish.
+
+Key exports:
+  Server, New, Config - Start(), Shutdown(), and Router() for the routes
+
+Connects to:
+  handler.go (health) - learns from Shutdown() that the server is going down
+  config.go - ServerConfig has the address and the timeouts
+  main.go - adds the routes, starts the server and stops it
+*/
 
 package server
 

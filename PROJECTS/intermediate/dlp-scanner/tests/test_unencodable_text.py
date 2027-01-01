@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_unencodable_text.py
+
+Tests for text that UTF-8 cannot carry
+
+A file name on Linux can hold any bytes, and a JSON string can hold half of
+a surrogate pair. Both have to be escaped before a report is printed or
+written, and no finding may be lost over them. Text in other languages has
+to stay as it is.
+
+Tests:
+  dlp-scan file, dlp-scan report - printed, written, and converted reports
+  ScanEngine - such text in names, snippets, and errors
+
+Connects to:
+  cli.py - app
+  engine.py, console.py - ScanEngine and ConsoleReporter
 """
 
 import json

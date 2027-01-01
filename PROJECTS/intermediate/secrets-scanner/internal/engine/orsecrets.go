@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 orsecrets.go
+
+What else a password can be, if the file leaves open where it starts or ends
+
+The } in {user: bob, password: s3cretw0rd} closes the list, or it is the last
+character of the password. In "bob:s3cretw0rd" a user stands in front of it, or
+the colon belongs to it. A finding has a single Secret, so orSecrets returns the
+other readings for its OrSecrets: longer ones with the rest of the word or a sign
+in front, and shorter ones without a user, a second parameter, the next command,
+or punctuation. A report hides all of them, and a breach lookup asks for each
+until one is listed.
+
+Connects to:
+  detector.go - calls orSecrets for the findings of rules that look for passwords
 */
 
 package engine

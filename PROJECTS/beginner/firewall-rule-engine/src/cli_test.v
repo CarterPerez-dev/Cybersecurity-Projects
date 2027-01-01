@@ -12,7 +12,7 @@ runs it, redirects its output, or feeds it from a pipe.
 Connects to:
   main.v            - tests every command that reads a ruleset, and harden
   display/display.v - tests what print_diff and print_rule_table show, and
-                       when they use color
+                       when paint adds color
   testdata/         - reads the basic, complex and conflicts fixtures
 */
 
@@ -27,7 +27,6 @@ const saved_rules = program + '.rules'
 const other_rules = program + '.other.rules'
 
 fn testsuite_begin() {
-	// On a terminal, v test sets VCOLORS and every program it starts prints colors.
 	os.unsetenv('VCOLORS')
 	os.unsetenv('NO_COLOR')
 	source := os.join_path(@VMODROOT, 'src')

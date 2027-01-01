@@ -1,6 +1,18 @@
 // ===========================
-// TestResultCard.tsx
 // ©AngelaMos | 2025
+// TestResultCard.tsx
+//
+// Card for the result of one test: verdict, details, advice and evidence
+//
+// The evidence is the JSON that the test has stored. It is closed at first, and
+// a card that was opened is still open after a reload. A result without advice
+// or evidence has no section for it.
+//
+// Connects to:
+//   ScanResultsPage.tsx - shows a card for every test of the scan
+//   uiStore.ts - keeps which cards are open
+//   constants.ts - has the names of the tests, and the colors of the badges
+//   scan.types.ts - TestResult is the type of its only prop
 // ===========================
 
 import {

@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// revocation.go
+/*
+©AngelaMos | 2026
+revocation.go
+
+Makes the CRL, the OCSP answer and the staple, good or wrong as the fault needs
+
+RevokedViaCRL and OCSPRevoked keep the certificate that is being served, because
+a session from before the fault was opened with that one. When a fault keeps an
+answer from the client, nothing is stapled, because a good staple would be an
+answer. A wrong OCSP answer is stapled as well, for clients that read only that.
+
+Connects to:
+  defect.go - calls all of these for every chain
+  issuers.go - has the signer for OCSPWrongSigner
+  chain.go - keeps the results
+  routes.go - serves the CRL and the OCSP answer
+*/
 
 package pki
 
@@ -14,8 +29,6 @@ import (
 )
 
 const (
-	// RFC 5280 5.3.1. Reason code 0 is never used: on creation it omits the
-	// extension, and on parsing it cannot be told from an absent one.
 	reasonKeyCompromise = 1
 
 	crlNumber = 1
@@ -28,8 +41,6 @@ const (
 	errOCSPGen = "%w: minting an OCSP response: %v"
 )
 
-// Go performs NO revocation checking, so every chain in this group verifies
-// with a nil error, and that is the finding rather than a weak fault.
 func (a *Authority) buildRevocation(
 	trap Trap,
 	host string,
@@ -71,14 +82,10 @@ func (a *Authority) staple(
 		chain.Staple = nil
 
 	case OCSPTryLater, OCSPUnreachable, CRLUnreachable:
-		// NOTHING is stapled. These three are about an answer the client cannot
-		// OBTAIN, and a stapled Good would be read before the broken endpoint.
 		chain.Staple = nil
 
 	case OCSPRevoked, OCSPStale, OCSPWrongSerial, OCSPWrongSigner,
 		OCSPUnknown:
-		// The responder faults staple what they would have answered, or an app
-		// that trusts staples never contacts the responder under test.
 		der, err := a.ocspFor(trap, chain, now)
 		if err != nil {
 			return nil, err
@@ -104,7 +111,6 @@ func (a *Authority) staple(
 	return chain, nil
 }
 
-// Whether the leaf is listed and whether the list is fresh are INDEPENDENT.
 func (a *Authority) CRLFor(
 	trap Trap,
 	chain *Chain,
@@ -117,15 +123,11 @@ func (a *Authority) CRLFor(
 	}
 
 	if trap.Kind == StaleCRL {
-		// ThisUpdate moves with NextUpdate, or the list is also not yet issued.
 		window := trap.window()
 		template.ThisUpdate = now.Add(-window - DefaultWindow)
 		template.NextUpdate = now.Add(-window)
 	}
 
-	// Only RevokedViaCRL lists the serial. StaleCRL deliberately does NOT: it
-	// models an old list that PREDATES the revocation, and one that revoked the
-	// leaf as well would be refused by broken and correct clients alike.
 	if trap.Kind == RevokedViaCRL {
 		template.RevokedCertificateEntries = []x509.RevocationListEntry{{
 			SerialNumber:   chain.Leaf.SerialNumber,
@@ -152,9 +154,6 @@ func (a *Authority) ocspFor(
 	chain *Chain,
 	now time.Time,
 ) ([]byte, error) {
-	// The chain's OWN issuer signs, which RFC 6960 section 2.6 permits. One
-	// delegated responder cannot work: several traps serve a chain under a
-	// DIFFERENT CA.
 	signer := &pair{cert: chain.Issuer, key: chain.issuerKey}
 
 	template := ocsp.Response{
@@ -193,13 +192,8 @@ func (a *Authority) ocspFor(
 		signer = undelegated
 
 	default:
-		// Every other kind leaves the response honest.
 	}
 
-	// x/crypto embeds the responder certificate only when this is non-nil, and
-	// ParseResponse branches on its presence: with one it checks the response
-	// against that and that against the issuer. Nil is what lets a
-	// self-issued response verify.
 	if signer != nil && signer.cert != chain.Issuer {
 		template.Certificate = signer.cert
 	}

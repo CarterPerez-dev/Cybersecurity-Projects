@@ -5,10 +5,11 @@
 # Tests for what the terminal, JSON, and HTML reports have in common
 #
 # Verifies that every rationale reaches the JSON and HTML reports, that
-# all three name the audited machine, show the number of the matching CIS
-# recommendation and mark the controls that do not count toward the score,
-# and that evidence taken from a scanned file survives in JSON exactly as
-# it was while the other two replace the characters a terminal would act
+# all three name the audited machine and show the number of the matching
+# CIS recommendation, that the terminal and HTML reports mark the
+# controls that do not count toward the score, and that evidence taken
+# from a scanned file survives in JSON exactly as it was if it is valid
+# UTF-8, while the other two replace the characters a terminal would act
 # on. Python reads the JSON back, so these tests do not rely on
 # json_escape being right. The score box and the progress bars of the
 # terminal report have to stay aligned whatever the length of a score.

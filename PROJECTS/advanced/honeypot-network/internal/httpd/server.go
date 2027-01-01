@@ -7,9 +7,10 @@ HTTP honeypot service emulating a WordPress/phpMyAdmin web server
 Serves fake WordPress login pages, phpMyAdmin panels, and common
 vulnerability probe paths like .env, .git/config, and wp-config.php.
 The Server header is spoofed to match Apache on Ubuntu. Every request
-passes through capture, which records it. When the context ends, Start
-closes every connection and returns once their last requests have been
-recorded.
+that net/http accepts passes through capture, which records it unless
+its address is over the rate limit. Those that it rejects are recorded
+with the help of connection.go. When the context ends, Start closes
+every connection and returns once their last requests have been recorded.
 */
 
 package httpd

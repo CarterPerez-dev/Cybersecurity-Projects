@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// wizard.go
+/*
+©AngelaMos | 2026
+wizard.go
+
+The questions that set up an AI provider with its key, or a local Ollama
+
+On a terminal the key stays hidden while it is typed. The address of Ollama is
+saved even if nothing answers there yet. The provider names have to be the ones
+in config.go and provider.go, the key variables the ones in provider.go, and the
+model for Ollama the default in config.go. No test compares them.
+
+Key exports:
+  Run - Asks the questions and saves the answers
+  ProviderClaude, ProviderOpenAI, ProviderGemini, ProviderQwen - Saved names
+
+Connects to:
+  ai.go, ideate.go - call Run
+  credentials.go - Save stores the answers
+  ollama.go - looks for Ollama and writes the compose file
+  paths.go - has the path that the wizard prints
+*/
 
 package setup
 

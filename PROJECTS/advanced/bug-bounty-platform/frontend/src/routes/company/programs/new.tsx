@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * new.tsx
- */
+// ===================
+// AngelaMos | 2026
+// new.tsx
+//
+// Form for creating a program
+//
+// The slug follows the name until it is changed by hand, and it is fixed once
+// the program exists. What is typed survives a reload. If the API refuses the
+// program, useCreateProgram shows the reason and the text stays in the form, so
+// the catch block has nothing to do.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   usePrograms.ts - useCreateProgram sends the program
+//   program.form.store.ts - keeps the draft until it is sent, or until a logout
+//   edit.tsx - opens next, for the scope and the rewards
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { Link, useNavigate } from 'react-router-dom'
 import { useCreateProgram } from '@/api/hooks'

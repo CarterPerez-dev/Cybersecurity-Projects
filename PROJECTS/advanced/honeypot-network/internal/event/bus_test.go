@@ -3,6 +3,17 @@
 bus_test.go
 
 Tests for the event bus fan-out pub/sub system
+
+Tests:
+  An event reaches every subscriber of its topic, and those of all topics
+  A full queue loses events instead of blocking, by number and by size
+  Reading makes room again, and a small event still fits where a big one fails
+  ReportDrops logs every lost event once, also the last ones before it ends
+  Shutdown closes the queues, and what is published later is ignored
+
+Connects to:
+  bus.go - the code under test
+  processor_test.go - uses testEvent() as well
 */
 
 package event

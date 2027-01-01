@@ -1,6 +1,8 @@
 """
 ©AngelaMos | 2026
 rate_limit.py
+
+Limiter that counts HTTP requests per client address, in the memory of the process
 """
 
 from slowapi import Limiter

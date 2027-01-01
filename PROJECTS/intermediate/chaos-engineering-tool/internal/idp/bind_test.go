@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// bind_test.go
+/*
+©AngelaMos | 2026
+bind_test.go
+
+Test that the identity provider does not listen where outsiders can reach it
+
+Tests:
+  Addresses that stand for every interface are refused, and loopback is not
+
+Connects to:
+  provider.go - has Listen(), the code under test
+  bindguard.go - has the check behind it
+  helpers_test.go - listening() needs loopback to work
+*/
 
 package idp
 
@@ -32,8 +44,5 @@ func TestAnExposedBindIsRefused(t *testing.T) {
 		}
 	}
 
-	// And loopback MUST still be accepted, or the refusal is a broken listener
-	// rather than a guard. `listening` binds loopback and fails the test if it
-	// is refused, which is the positive half.
 	_ = listening(t)
 }

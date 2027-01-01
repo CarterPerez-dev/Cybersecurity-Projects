@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # vault_dynamic.cr
+#
+# Replaces a database login that Vault issues
+#
+# generate gets a new login for the role in the role_path tag, and commit
+# revokes the leases in current_lease_id. Each rotation puts its own lease into
+# that tag and keeps the ones that it could not revoke, so it only has to be set
+# by hand to replace a login that cre has not issued. verify renews the new
+# lease. That shows that Vault knows the login, not that the database takes it.
+#
+# Connects to:
+#   client.cr (vault) - has the requests to Vault
+#   rotator.cr - the contract of the four steps
+#   rotation_orchestrator.cr - delivers the login and stores next_tags
+#   bootstrap.cr - registers it if VAULT_ADDR and VAULT_TOKEN are set
 # ===================
 
 require "json"
@@ -8,16 +22,6 @@ require "../vault/client"
 require "./rotator"
 
 module CRE::Rotators
-  # VaultDynamicRotator manages dynamic-secrets-engine credentials in HashiCorp
-  # Vault. Vault itself is the secret factory: we ask it for fresh creds and
-  # revoke old leases on commit.
-  #
-  # Required Credential.tags:
-  #   "role_path" - e.g. "database/creds/my-postgres-role"
-  #   Optional "current_lease_id" - the lease to revoke on commit, or several
-  #   separated by commas. Every rotation sets it to the lease it issued and
-  #   keeps the ones it could not revoke, so it only needs a value by hand
-  #   when a lease from outside cre is to be replaced.
   class VaultDynamicRotator < Rotator
     def initialize(@client : Vault::Client)
     end
@@ -53,15 +57,12 @@ module CRE::Rotators
 
     def apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = {c, s}
-      # Vault already issued the new credentials and they're live. No-op.
     end
 
     def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
       _ = c
       lease_id = s.metadata["lease_id"]?
       return false if lease_id.nil? || lease_id.empty?
-      # Lease renewal acts as a liveness check: if the lease is invalid Vault
-      # will return non-2xx and we get an exception.
       @client.renew_lease(lease_id, increment: 0)
       true
     rescue

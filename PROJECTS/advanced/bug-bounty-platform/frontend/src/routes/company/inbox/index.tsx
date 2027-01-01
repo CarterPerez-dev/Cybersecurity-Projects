@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Inbox with the reports to all programs of the signed-in user
+//
+// Every account can own programs, so the page is open to all signed-in users.
+// The API sends the newest reports first. The severity in the table is the one
+// that the researcher chose, also after a triage has set another one.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useReports.ts - useInbox loads one page of the list
+//   report.types.ts - ReportSummary, one row of the table
+//   company/reports/[id].tsx - the triage page, opened by a click on a row
+//   pagination.tsx - the buttons below the table
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'

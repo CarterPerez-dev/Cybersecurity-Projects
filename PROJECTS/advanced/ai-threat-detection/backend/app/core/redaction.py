@@ -16,8 +16,8 @@ and reset_code, and not in sort_key and country_code.
 redact_url does the same for a Referer, which is the address
 of another page
 
-Both cut their result, by default to what one log line may
-hold. A stored event has room for all the text the rules
+Both cut what they are given, by default to what one log line
+may hold. A stored event has room for all the text the rules
 inspect, because padding must not push a payload out of it
 
 Connects to:

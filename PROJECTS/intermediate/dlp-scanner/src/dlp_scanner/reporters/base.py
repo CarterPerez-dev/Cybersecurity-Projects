@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 base.py
+
+Helpers that make scanned text safe to print and to write
+
+File names and snippets come from the scanned data. They can hold
+characters that UTF-8 cannot carry, and escape sequences that a terminal
+obeys, which could clear the screen or fake a line of the report. The four
+reporters have the method of the Reporter protocol, but nothing imports
+it.
+
+Key exports:
+  encodable() - escapes what UTF-8 cannot carry
+  printable() - puts text on one line and spells out control characters
+  to_json() - writes a document as JSON
+  Reporter - protocol with generate()
+
+Connects to:
+  json_report.py, sarif.py - write their documents with to_json()
+  csv_report.py - passes its cells through encodable()
+  console.py, report.py - pass text through printable()
 """
 
 import json
@@ -30,7 +49,7 @@ def encodable(value: Any) -> Any:
     """
     Escape the characters of a text or document that UTF-8 cannot carry
 
-    File names and JSON strings can hold half of a surrogate pair.
+    File names and JSON strings can hold half of a surrogate pair
     """
     if isinstance(value, str):
         return value.encode("utf-8", errors = "backslashreplace").decode("utf-8")
@@ -54,7 +73,7 @@ def printable(text: str) -> str:
 
     Scanned text and file names can hold escape sequences that clear the
     screen, set the window title, or reverse the order of the letters. With a
-    line break they could fake a line of the report.
+    line break they could fake a line of the report
     """
     line: str = encodable(text.replace("\n", " "))
     return CONTROL_CHARACTER.sub(

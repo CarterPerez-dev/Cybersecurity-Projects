@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// server.go
+/*
+©AngelaMos | 2026
+server.go
+
+The two listeners of the authority: HTTP for revocation, TLS for the dependency
+
+Revocation has a listener of its own, because a client has to be able to ask
+about a certificate that is broken. SetBase has to come before Listen. The first
+of the two that is called decides which URL the certificates name, and a target
+often cannot use the address that khaos listens on.
+
+Key exports:
+  Listen, ListenTLS - Open the listeners, unless others could reach them
+  SetBase, Base - The URL in the certificates, for questions about them
+  Addr, TLSAddr - Where they listen
+
+Connects to:
+  bindguard.go - refuses an address that others can reach
+  authority.go, routes.go - have the chain, and the handlers
+  tlstier.go - sets the base
+  experiment.go (cli) - opens both listeners
+*/
 
 package pki
 
@@ -28,11 +48,6 @@ const (
 	healthBody  = "ok"
 	maxOCSPBody = 64 << 10
 
-	// Each listener names what it is, because one sentinel serves every
-	// listener khaos opens and a refusal has to say which was about to be
-	// exposed. The CA signs for one hostname and the revocation endpoint
-	// decides whether a certificate is still good, so neither belongs on an
-	// interface the target under test cannot reach anyway.
 	SubjectRevocation = "a certificate authority's revocation endpoint"
 	SubjectDependency = "a dependency khaos presents deliberately broken certificates on"
 
@@ -43,8 +58,6 @@ const (
 
 var ErrListener = errors.New("khaos's certificate authority listener")
 
-// Two listeners, because the revocation endpoints have to stay reachable while
-// the TLS certificate is broken, or every revocation fault is also an outage.
 type listenerState struct {
 	mu sync.Mutex
 
@@ -58,8 +71,6 @@ type listenerState struct {
 	wg   sync.WaitGroup
 }
 
-// Configured, not derived from the listener: khaos binds the Docker bridge
-// gateway while the target addresses `host.docker.internal`.
 func (a *Authority) Base() string {
 	a.listener.mu.Lock()
 	defer a.listener.mu.Unlock()
@@ -111,8 +122,6 @@ func (a *Authority) Listen(addr string) error {
 
 	a.listener.wg.Add(1)
 
-	// Serves the LOCAL, not the field: reading a.listener.revSrv here races
-	// shutdown, which nils it under a mutex this goroutine does not hold.
 	go func() {
 		defer a.listener.wg.Done()
 		_ = server.Serve(listener)
@@ -121,9 +130,6 @@ func (a *Authority) Listen(addr string) error {
 	return nil
 }
 
-// ListenTLS binds the endpoint where khaos plays the dependency. The
-// certificate is resolved per handshake rather than fixed at bind time, so
-// arming takes effect on the next connection.
 func (a *Authority) ListenTLS(addr string) error {
 	if err := bindguard.Check(addr, SubjectDependency); err != nil {
 		return err
@@ -153,8 +159,6 @@ func (a *Authority) ListenTLS(addr string) error {
 			GetConfigForClient: a.configForClient,
 		},
 
-		// A target that refuses the certificate breaks off the handshake, and
-		// that refusal is an answer khaos asked for and not an error.
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
 
@@ -171,8 +175,6 @@ func (a *Authority) ListenTLS(addr string) error {
 	return nil
 }
 
-// configForClient reads everything a handshake needs at once, so a target meets
-// one side of an arming or the other and is counted against the side it met.
 func (a *Authority) configForClient(
 	*tls.ClientHelloInfo,
 ) (*tls.Config, error) {
@@ -197,9 +199,6 @@ func (a *Authority) configForClient(
 	}
 	cfg.SetSessionTicketKeys([][32]byte{ticketKey})
 
-	// RequireAndVerifyClientCert, not VerifyClientCertIfGiven: that mode rejects
-	// a BAD certificate and accepts NONE, which would be khaos itself failing
-	// open.
 	if mutual {
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 		cfg.ClientCAs = a.issuingPool()
@@ -208,8 +207,6 @@ func (a *Authority) configForClient(
 	return cfg, nil
 }
 
-// keepConnections stops new requests on an open connection when it is told to,
-// which also closes the ones that are idle.
 func (a *Authority) keepConnections(keep bool) {
 	a.listener.mu.Lock()
 	defer a.listener.mu.Unlock()

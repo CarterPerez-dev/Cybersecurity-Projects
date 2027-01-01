@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_passkeys.py
+
+Tests for PasskeyManager with a passkey in software
+
+Nothing is mocked. The answers go through the same WebAuthn library as those of
+a browser, and most tests send one that has to be refused.
+
+Tests:
+  The backup flags are taken from the data of the authenticator
+  Neither registering nor signing in works without a PIN or biometric
+  A signature counter that did not go up is refused
+  A passkey that was used on another site is refused
+
+Connects to:
+  passkey_manager.py - the class under test
+  authenticator.py - the software passkey and its flags
 """
 
 import pytest
@@ -25,6 +40,9 @@ VERIFIED = USER_PRESENT | USER_VERIFIED
 
 
 def _register(passkey: SoftAuthenticator) -> VerifiedRegistration:
+    """
+    Register a passkey and verify its answer
+    """
     issued = passkey_manager.generate_registration_options(b"handle", "alice", "Alice")
     return passkey_manager.verify_registration(
         passkey.register(issued.options),
@@ -37,6 +55,9 @@ def _sign_in(
     registered: VerifiedRegistration,
     sign_count: int,
 ):
+    """
+    Sign in with a passkey whose last known counter is sign_count
+    """
     issued = passkey_manager.generate_authentication_options()
     return passkey_manager.verify_authentication(
         passkey.authenticate(issued.options),

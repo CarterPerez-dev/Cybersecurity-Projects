@@ -11,8 +11,9 @@
 // page title, and a main content area wrapped in
 // ErrorBoundary and Suspense. Sidebar collapsed state
 // persists via the Zustand UIStore. ShellErrorFallback
-// displays caught errors and ShellLoading shows a loading
-// placeholder during lazy route resolution
+// displays caught errors and ShellLoading is the placeholder
+// for a page that suspends. None does, and the router renders
+// a lazy route only once it is loaded
 // ===================
 
 import { Suspense } from 'react'

@@ -1,6 +1,19 @@
 // ===========================
 // ©AngelaMos | 2026
 // errors.test.ts
+//
+// Tests for the reason that describeApiError() finds in a failed request
+//
+// The answers have the shapes of FastAPI, of slowapi, and of a proxy that does
+// not reach the backend.
+//
+// Tests:
+//   The reason is found as a text, in a list of fields, and after a rate limit
+//   An answer without a readable reason leads to the fallback
+//   So does a request without an answer, and an error that is not from Axios
+//
+// Connects to:
+//   errors.ts - the code under test
 // ===========================
 
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios'

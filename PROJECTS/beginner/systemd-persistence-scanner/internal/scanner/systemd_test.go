@@ -1,6 +1,24 @@
 /*
 ©AngelaMos | 2026
 systemd_test.go
+
+Tests for the systemd unit scanner
+
+testdataDir finds the fixtures of all scanner tests through the path of this
+file, so those tests fail with go test -trimpath.
+
+Tests:
+  Suspicious commands, watched paths and preloaded libraries are found
+  Units are read with the continued lines, comments and line ends of systemd
+  Linked units and drop-ins are followed, and other files are left out
+  A masked unit gives no finding, but one that was just written does
+  All directories are read, and a linked one goes by its usual name
+  An environment file that two units name is reported once
+
+Connects to:
+  systemd.go, envfile.go - the code under test
+  helpers_test.go - plants the files and compares the findings
+  scanner_test.go - uses testdataDir() as well
 */
 
 package scanner

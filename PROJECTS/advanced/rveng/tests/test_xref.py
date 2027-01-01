@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_xref.py
+
+Tests for cross references
+
+Most of them ask what refers to a known address in the fixture gate. A number
+that only looks like an address must not count as one, such as the compared 1337
+or the distance in an operand that is relative to rip.
+
+Tests:
+  xrefs_to() - who calls check(), passes main() on, or loads the flag and .bss
+  references() - every relative branch, and addresses that are written out
+  build_xrefs() - the references by target
+
+Connects to:
+  xref.py - the code under test
+  disasm.py, elf.py - decode the fixture and the single instructions
 """
 
 import pytest

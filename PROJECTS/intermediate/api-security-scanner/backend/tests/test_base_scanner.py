@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_base_scanner.py
+
+Tests for what all scanners have in common
+
+The limits on time and requests are checked with each of the four scanners.
+Probe is a scanner without a test of its own, for everything else. Only the
+server that trickles a plain body is a real one, on 127.0.0.1, and that test
+takes about a second.
+
+Tests:
+  build_url() - paths and parameters below the target
+  make_request() - redirects, retries, and a 429
+  BaseScanner - limits on time, requests, and the size of an answer
+
+Connects to:
+  base_scanner.py - the class under test
+  fake_target.py, conftest.py - target and clock
 """
 
 import socket
@@ -309,7 +325,7 @@ def test_response_body_is_cut_at_the_size_limit(
 @pytest.fixture
 def trickling_server() -> Iterator[str]:
     """
-    Server that redirects to a page whose body arrives one byte at a time
+    Server that answers with a redirect whose body arrives one byte at a time
     """
     with socket.create_server(("127.0.0.1", 0)) as listener:
         port = listener.getsockname()[1]

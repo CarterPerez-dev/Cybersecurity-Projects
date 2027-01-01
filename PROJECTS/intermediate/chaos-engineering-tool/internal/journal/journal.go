@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// journal.go
+/*
+©AngelaMos | 2026
+journal.go
+
+The journal of all faults, from which khaos can undo them after a crash
+
+Each step of a fault adds one line of JSON. Append() returns only once the line
+is on the disk, because the fault comes right after it, and no test notices if
+that changes. A line that cannot be read is an error and never left out in
+silence, because it may be about a fault. Compact() puts a new file in place of
+the old one, so each write first checks that it has the file at the path open.
+
+Key exports:
+  Journal, Open, Append - The file, and one more line in it
+  Record, Phase - A line, with what a revert has to know, and how far it has got
+  Outstanding, Settled - Faults that still need a revert, and the others
+  Compact, SetAside - Drop settled faults, or move unreadable lines away
+
+Connects to:
+  session.go (run), reclaim.go (run) - write the steps, and revert what is left
+  workspace.go - opens the journal of the user
+  lock_unix.go - lets one process at a time read or write
+*/
 
 package journal
 
@@ -26,9 +47,6 @@ const (
 	PhaseReverted Phase = "reverted"
 	PhaseFailed   Phase = "failed"
 
-	// PhaseRenewed is an expiry extension and nothing else. It is distinct
-	// from PhaseApplied because an application re-opens a mutation a reaper
-	// already reverted and a renewal must never be able to.
 	PhaseRenewed Phase = "renewed"
 )
 
@@ -72,8 +90,6 @@ type Record struct {
 	LeaseID    string `json:"lease_id"`
 	Kind       string `json:"kind"`
 
-	// Daemon disambiguates a container ID across machines. Empty means khaos
-	// could not establish it, which is not the same as a mismatch.
 	Daemon string `json:"daemon,omitempty"`
 
 	TargetID   string          `json:"target_id"`
@@ -189,8 +205,6 @@ func (j *Journal) Append(record Record) error {
 	return j.file.Sync()
 }
 
-// cutOff reports whether the last write stopped inside its line. A record put
-// behind that would be as unreadable as the line is.
 func (j *Journal) cutOff() (bool, error) {
 	info, err := j.file.Stat()
 	if err != nil || info.Size() == 0 {
@@ -247,8 +261,6 @@ func Replay(path string) ([]Record, error) {
 	return records, err
 }
 
-// replay returns the records of a journal, and the lines that are none together
-// with the error that names the first of them.
 func replay(path string) ([]Record, [][]byte, error) {
 	//nolint:gosec // khaos's own journal, from statedir.Paths
 	body, err := os.ReadFile(path)
@@ -324,11 +336,6 @@ func outstanding(records []Record) []Record {
 			order = append(order, record.MutationID)
 		}
 
-		// A reversion is terminal against a renewal, because last-write-wins
-		// would let a stale one resurrect the record. It is NOT terminal
-		// against an application: a reaper can revert a mutation whose Apply
-		// is still in flight, and that Apply leaves a live fault that has to
-		// stay recoverable.
 		switch record.Phase {
 		case PhaseReverted:
 			settled[record.MutationID] = true
@@ -367,10 +374,6 @@ func Compact(path string) error {
 	return rewrite(path, outstanding(records))
 }
 
-// SetAside moves the lines khaos cannot read to a file beside the journal and
-// returns its path, which is empty when it moved none. It moves none while a
-// record is outstanding, because such a line can be the rest of what happened to
-// that fault.
 func SetAside(path string) (string, error) {
 	release, err := holdWrites(path)
 	if err != nil {
@@ -415,7 +418,6 @@ func rewrite(path string, records []Record) error {
 	return os.Rename(temp, path)
 }
 
-// save has the content on the disk before it returns.
 func save(path string, mode int, content []byte) error {
 	//nolint:gosec // a file beside khaos's own journal
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|mode, fileMode)
@@ -427,7 +429,6 @@ func save(path string, mode int, content []byte) error {
 	return errors.Join(err, file.Sync(), file.Close())
 }
 
-// ShortDaemon trims a daemon ID for display; the full value stays in the record.
 func ShortDaemon(id string) string {
 	if len(id) <= shortDaemonLength {
 		return id

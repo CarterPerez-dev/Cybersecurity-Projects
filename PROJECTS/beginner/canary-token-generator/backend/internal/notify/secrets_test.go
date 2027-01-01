@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// secrets_test.go
+/*
+©AngelaMos | 2026
+secrets_test.go
+
+Tests that the key in a bot token or a webhook path does not get into the log
+
+The real senders talk to servers that repeat the path in their answers, and each
+test reads what the service has logged. The key consists of two halves, so that
+an answer can break off in the middle of it. A part of the path that is shorter
+than eight characters stays in the log on purpose (secrets.go).
+
+Tests:
+  A key in an error page, a redirect, a status line or a trailer is hidden
+  So is half a key at the end of an answer that breaks off
+
+Connects to:
+  secrets.go, retry.go, service.go - the code under test
+  sender.go (telegram), sender.go (webhook) - the two senders
+  service_test.go - has sampleInfo() and sampleEvent()
+*/
 
 package notify_test
 

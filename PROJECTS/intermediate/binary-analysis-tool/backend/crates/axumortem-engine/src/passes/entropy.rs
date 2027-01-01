@@ -3,43 +3,31 @@
 //
 // Shannon entropy analysis and packing detection pass
 //
-// EntropyPass depends on format and computes Shannon
-// entropy for the overall binary and each section
-// individually, or each loaded segment when the file has no
-// usable sections. ByteCounts reads the file once and keeps
-// running byte counts, so the entropy of any range costs the
-// same however many sections claim it. shannon_entropy
-// calculates bits-per-byte over a 256-bucket frequency
-// distribution. classify_entropy maps values to five bands:
-// Plaintext (<3.5), NativeCode (<6.8), Compressed (<7.0),
-// Packed (<7.2), and Encrypted (>=7.2). Per-section analysis
-// flags anomalies via EntropyFlag: HighEntropy (>7.0),
-// HighVirtualToRawRatio (>10x), EmptyRawData (code that is
-// not in the file; for data that is normal, as in .bss),
-// Rwx (read+write+execute permissions), and
-// PackerSectionName (a name that packer_of_section knows).
-// Missing code only counts next to code that could unpack
-// it; a separate debug file, such as a dSYM, has none at
-// all. A packed ELF has no sections to name, so
-// PACKER_HEADERS adds the magic UPX writes right behind the
-// program headers; it counts only next to a high-entropy
-// region, because any program may mention the name of a
-// packer. Structural packing indicators track
-// empty-raw-with-executable-virtual sections and high
-// virtual-to-raw ratios; two or more structural indicators
-// trigger packing_detected. The first byte at the entry
-// point is compared with PUSHAD (0x60), a classic packer
-// stub marker. Unit tests verify zero-entropy, uniform
-// distribution (~8.0 bits), empty data, range entropy,
-// classification thresholds, packer header detection, high
-// entropy flagging, UPX packer detection, missing code, ELF
-// entropy analysis, and context population.
+// EntropyPass depends on format and computes Shannon entropy for the overall binary and each
+// section individually. When there are no sections, or the file has an entry point outside all of
+// them, it also measures each loaded segment and lists it under a name like LOAD[2], so a section
+// and the segment around it can both be in the result. ByteCounts reads the file once and keeps
+// running byte counts, so the entropy of any range costs the same however many sections claim it.
+// shannon_entropy calculates bits-per-byte over a 256-bucket frequency distribution.
+// classify_entropy maps values to five bands: Plaintext (<3.5), NativeCode (<6.8), Compressed
+// (<7.0), Packed (<7.2), and Encrypted (>=7.2). Per-section analysis flags anomalies via
+// EntropyFlag: HighEntropy (>7.0), HighVirtualToRawRatio (>10x), EmptyRawData (code that is not in
+// the file; for data that is normal, as in .bss), Rwx (read+write+execute permissions), and
+// PackerSectionName (a name that packer_of_section knows). Missing code only counts next to code
+// that could unpack it; a separate debug file, such as a dSYM, has none at all. A packed ELF has no
+// sections to name, so PACKER_HEADERS adds the magic UPX writes right behind the program headers;
+// it counts only next to a high-entropy region, because any program may mention the name of a
+// packer. Structural packing indicators track empty-raw-with-executable-virtual sections and high
+// virtual-to-raw ratios; two or more structural indicators trigger packing_detected. The first byte
+// at the entry point is compared with PUSHAD (0x60), a classic packer stub marker. Unit tests
+// verify zero-entropy, uniform distribution (~8.0 bits), empty data, range entropy, classification
+// thresholds, packer header detection, high entropy flagging, UPX packer detection, missing code,
+// ELF entropy analysis, and context population.
 //
 // Connects to:
 //   pass.rs        - AnalysisPass trait, Sealed
 //   context.rs     - AnalysisContext
-//   formats/mod.rs - SectionInfo, analysis_regions,
-//                     entry_section, packer_of_section
+//   formats/mod.rs - SectionInfo, analysis_regions, entry_section, packer_of_section
 //   types.rs       - EntropyClassification, EntropyFlag
 //   error.rs       - EngineError
 

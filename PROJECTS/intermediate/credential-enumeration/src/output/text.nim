@@ -6,10 +6,12 @@
 # File names, configuration values and history lines may hold any byte,
 # and the owner of the scanned home chooses them. characters takes a
 # text apart. A character counts as valid when decoding and encoding it
-# gives the same bytes back, which rules out overlong forms, and a byte
-# that belongs to no valid character stands for itself. validText spells
-# out those bytes as \xNN and leaves the rest alone, so a report about
-# such a file is still a valid document and the name stays recognizable.
+# gives the same bytes back, which rules out overlong forms. Surrogates
+# and codes past the last one would pass that test, so they are ruled
+# out by their number. A byte that belongs to no valid character stands
+# for itself. validText spells out those bytes as \xNN and leaves the
+# rest alone, so a report about such a file is still a valid document
+# and the name stays recognizable.
 #
 # A terminal acts on control characters. An escape sequence in a file
 # name can clear the screen above it, a line break can forge a finding

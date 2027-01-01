@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// recovery_test.go
+/*
+©AngelaMos | 2026
+recovery_test.go
+
+Tests for how the commands revert, reclaim and forget faults
+
+khaos() runs a command line, and onDaemon() points it at the fake daemon of
+dockertest. owed() and abandoned() leave a fault behind as a killed khaos does.
+
+Tests:
+  A revert says what it could not put back exactly, such as an address
+  --forget settles only an outstanding fault, and says what stays behind
+  reclaim moves a damaged journal line aside once nothing else is outstanding
+  run, inject, reclaim and range say what they reverted on the way in
+  A run is void when something else reverts its fault, even after a bypass
+  A fault on another Docker daemon is a warning and does not block this one
+
+Connects to:
+  reclaim.go, inject.go, experiment.go, rangecmd.go - the commands under test
+*/
 
 package cli
 
@@ -94,7 +112,6 @@ func owed(
 	return record
 }
 
-// abandoned leaves a fault on shopAPI the way a khaos does that is killed.
 func abandoned(
 	t *testing.T,
 	log *journal.Journal,
@@ -254,8 +271,6 @@ func TestAFaultNothingIsLeftToUndoCanBeForgotten(t *testing.T) {
 	}
 }
 
-// The journal line that held the name of the original goes in the same call, so
-// this is the last moment anybody can read it.
 func TestForgettingAFaultSaysWhatStateTheTargetMayBeIn(t *testing.T) {
 	const variable = "SECRET"
 
@@ -328,8 +343,6 @@ func TestOnlyAnOutstandingFaultCanBeForgotten(t *testing.T) {
 	}
 }
 
-// khaos cannot tell what a line cut off by a power loss was about, so it stops
-// injecting until the operator has been told, and no longer than that.
 func TestReclaimIsTheWayOutOfADamagedJournal(t *testing.T) {
 	const torn = `{"mutation_id":"m1","phase":"app`
 
@@ -349,8 +362,6 @@ func TestReclaimIsTheWayOutOfADamagedJournal(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal that says what to do", err)
 	}
 
-	// The line stays while a fault is outstanding, and for a reclaim that runs
-	// beside another khaos.
 	record := owed(t, log, inject.KindPause, otherDaemon, struct{}{})
 	for _, args := range [][]string{
 		{"reclaim"},
@@ -381,13 +392,10 @@ func TestReclaimIsTheWayOutOfADamagedJournal(t *testing.T) {
 	}
 }
 
-// A fault whose lease has run out is reverted before the command does anything
-// of its own, and that changes the operator's system like any other revert.
 func TestEveryCommandSaysWhatItRevertedOnTheWayIn(t *testing.T) {
 	abandon := func(t *testing.T, left ...*container.InspectResponse) {
 		t.Helper()
 
-		// Without a docker binary the range commands fail after the sweep.
 		t.Setenv("PATH", t.TempDir())
 		t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
@@ -435,8 +443,6 @@ func TestEveryCommandSaysWhatItRevertedOnTheWayIn(t *testing.T) {
 	}
 }
 
-// Whatever else reverts the fault ends the run. The bypass it had already seen
-// may have come after that, so it is not reported as one.
 func TestARunWhoseFaultSomethingElseRevertedIsVoid(t *testing.T) {
 	const window = time.Minute
 
@@ -449,8 +455,6 @@ func TestARunWhoseFaultSomethingElseRevertedIsVoid(t *testing.T) {
 	}
 	defer func() { _ = docker.Close() }()
 
-	// khaos waits for every answer, so it knows of the first stranger who got in
-	// when it sends the second.
 	var strangers atomic.Int32
 	taken := make(chan run.Sweep, 1)
 	rangeOn(t, daemon, func(_ http.ResponseWriter, r *http.Request) {

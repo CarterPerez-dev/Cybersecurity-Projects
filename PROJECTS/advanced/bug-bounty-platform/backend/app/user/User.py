@@ -1,6 +1,19 @@
 """
 ⒸAngelaMos | 2025
 User.py
+
+Database model of an account
+
+Researchers, companies and admins share one table. Every access token
+carries the token_version of its user, so raising it ends all of them at
+once. Refresh tokens carry none and have to be revoked separately. The
+properties can_submit_reports, can_create_program and
+is_verified_company are not used by any route or service.
+
+Connects to:
+  RefreshToken.py, Program.py, Report.py - deleted together with the account
+  repository.py - queries for accounts
+  core/dependencies.py - compares token_version and checks the role
 """
 
 from __future__ import annotations
@@ -104,27 +117,27 @@ class User(Base, UUIDMixin, TimestampMixin):
 
     def increment_token_version(self) -> None:
         """
-        Invalidate all existing tokens for this user
+        Invalidate all access tokens of this user, but no refresh token
         """
         self.token_version += 1
 
     @property
     def is_verified_company(self) -> bool:
         """
-        Check if user is a verified organization (optional upgrade)
+        Check if user has the company role, whatever is_verified says
         """
         return self.role == UserRole.COMPANY
 
     @property
     def can_submit_reports(self) -> bool:
         """
-        Any authenticated user can submit reports
+        Check if user has a role that this version of the app knows
         """
         return self.role != UserRole.UNKNOWN
 
     @property
     def can_create_program(self) -> bool:
         """
-        Any authenticated user can create a program
+        Check if user has a role that this version of the app knows
         """
         return self.role != UserRole.UNKNOWN

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_email.py
+
+Tests for scanning EML and Outlook MSG mails
+
+A mail can hold its text as plain text, as HTML, and as RTF. Whatever
+versions there are, a value in them has to be found, and only once.
+Attachments have to be read wherever a mail program puts them.
+
+Tests:
+  EmlExtractor - versions, attachments, forwarded mails, and charsets
+  MsgExtractor - versions, attached mails, and links to files
+
+Connects to:
+  file_scanner.py - FileScanner
+  documents.py - mail_file(), outlook_file(), and files to attach
+  cli.py - app, to see that the log quotes no mail
 """
 
 from email.message import EmailMessage

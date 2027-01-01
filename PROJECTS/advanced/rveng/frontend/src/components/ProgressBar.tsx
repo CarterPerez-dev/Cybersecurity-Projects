@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // ProgressBar.tsx
+//
+// Bar that shows how many of the challenges are solved
+//
+// Both numbers come from the API, which only counts challenges that it has
+// loaded. One that was solved and then removed counts in neither of them.
+//
+// Key components:
+//   ProgressBar - takes solved and total
+//
+// Connects to:
+//   index.tsx (browser) - shows it above the list
+//   routes.py - get_progress() counts the challenges
 // ===================
 
 import styles from './ProgressBar.module.scss'

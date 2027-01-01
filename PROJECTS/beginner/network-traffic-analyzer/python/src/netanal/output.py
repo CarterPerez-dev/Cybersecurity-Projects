@@ -4,7 +4,7 @@ output.py
 
 Rich console output formatting for network traffic analysis
 
-Handles all terminal display for capture sessions and analysis results.
+Handles the terminal display for capture sessions and analysis results.
 The console instances are created once with environment-aware settings for
 CI, NO_COLOR, and non-TTY environments. Display functions cover streaming
 packet output, session summary panels, protocol tables, top talkers, and
@@ -49,7 +49,6 @@ def get_console(stderr: bool = False) -> Console:
     """
     Create console with environment-aware settings
     """
-    # Rich would turn the ":b:" inside an IPv6 address into an emoji
     create = partial(Console, stderr = stderr, emoji = False)
     stream = sys.stderr if stderr else sys.stdout
 
@@ -122,7 +121,6 @@ def print_top_talkers(stats: CaptureStatistics, limit: int = 10) -> None:
     Print top talkers table
     """
     table = Table(title = f"Top {limit} Talkers")
-    # On one line the headers would leave too little of 80 columns for an address
     add_column = partial(table.add_column, overflow = "fold")
     add_column("IP Address", style = "cyan", justify = "left")
     add_column("Packets\nSent", style = "green", justify = "right")

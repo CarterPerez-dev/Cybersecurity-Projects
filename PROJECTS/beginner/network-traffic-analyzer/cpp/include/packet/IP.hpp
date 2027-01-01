@@ -1,3 +1,26 @@
+/*
+IP.hpp
+
+Parsers for IPv4 and IPv6 packets and their common base class
+
+The constructors run in a libpcap callback, so a damaged packet does not throw.
+is_valid() is false only if the fixed header (20 or 40 bytes) is cut short, the
+version wrong or the IPv4 header length below 20. IPv4 options are not checked.
+get_payload_len() comes from the headers, get_payload() from what was captured.
+wire_len is the number of bytes on the wire from the IP header on. It must not
+be smaller than data, or the payload length of an IPv6 packet can wrap around.
+
+Key exports:
+  IPv4, IPv6 - Parse one packet that starts with its IP header
+  IP_class - Addresses, ports, transport protocol and payload
+  ip_version() - Version number in the first byte of a packet
+
+Connects to:
+  IP.cpp - implements the parsers
+  packet.hpp - TransportProtocol
+  pcapCapture.cpp - picks the parser by EtherType
+*/
+
 #ifndef IP_HPP
 #define IP_HPP
 #include "packet.hpp"
@@ -8,20 +31,10 @@
 
 constexpr unsigned IP_VERSION_6 = 6;
 
-/* every IP packet starts with its version, in the upper half of the first byte */
 constexpr unsigned ip_version(uint8_t first_byte) { return first_byte >> 4U; }
 
-/**
- * What IPv4 and IPv6 packets have in common: addresses, transport protocol, ports and payload.
- *
- * Every length field in a packet is chosen by its sender, and a capture can hold less of a
- * packet than there was on the wire. No byte is read before the span of captured bytes was
- * checked to contain it, and no length counts beyond wire_len, which comes from the capture
- * and is at least the size of that span.
- */
 class IP_class {
   public:
-	/* false if the IP header is incomplete or contradicts itself, the other values are empty then */
 	bool is_valid() const { return valid; }
 
 	const std::string &get_source() const { return src; }
@@ -30,12 +43,10 @@ class IP_class {
 	uint16_t get_dest_port() const { return dest_port; }
 	TransportProtocol get_protocol() const { return protocol; }
 
-	/* payload length according to the headers, and the part of the payload that was captured */
 	uint32_t get_payload_len() const { return payload_len; }
 	std::span<const uint8_t> get_payload() const { return payload; }
 
   protected:
-	/* what an IP packet carries: its declared length and the captured part of it */
 	struct Segment {
 		uint8_t protocol;
 		bool later_fragment;
@@ -62,16 +73,14 @@ class IP_class {
 	std::span<const uint8_t> payload;
 };
 
-/*** ip4 ***/
 class IPv4 : public IP_class {
   public:
 	IPv4(std::span<const uint8_t> data, std::size_t wire_len);
 };
 
-/*** ipv6 ***/
 class IPv6 : public IP_class {
   public:
 	IPv6(std::span<const uint8_t> data, std::size_t wire_len);
 };
 
-#endif // IP_HPP
+#endif

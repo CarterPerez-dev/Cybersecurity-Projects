@@ -5,9 +5,9 @@ test_encoders.py
 Unit tests for all encoder and decoder functions in encoders.py
 
 Tests each format with known-good inputs, full roundtrips, whitespace
-tolerance in decoders, missing padding, binary and unicode data, and
-invalid input rejection. Also covers the ENCODER_REGISTRY dispatch via
-encode() and decode(), and the try_decode() safe wrapper.
+tolerance in decoders, missing padding, binary and unicode data, and,
+except for URL, invalid input rejection. Also covers the ENCODER_REGISTRY
+dispatch via encode() and decode(), and the try_decode() safe wrapper.
 
 Tests:
   TestBase64 - encode, decode, roundtrip, whitespace, binary, unicode, invalid input
@@ -358,7 +358,7 @@ class TestRegistryDispatch:
 
     def test_try_decode_invalid_returns_none(self) -> None:
         """
-        Checks that try_decode returns None instead of raising for garbage input
+        Checks that try_decode returns None instead of raising for invalid base64
         """
         result = try_decode("!!!bad!!!", EncodingFormat.BASE64)
         assert result is None

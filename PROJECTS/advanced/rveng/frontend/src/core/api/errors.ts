@@ -1,7 +1,26 @@
-/**
- * ©AngelaMos | 2025
- * errors.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// errors.ts
+//
+// Error of a failed request, with a code and a text for the user
+//
+// The code follows from the status, and is NETWORK_ERROR if no answer came in
+// time. message is what the answer has under detail, if that is a text. If
+// FastAPI itself refuses a parameter, it is a list of reasons instead. They go
+// into details, and message is only 'Validation error'. getUserMessage() is a
+// general text for the code, which is what a toast shows. The declaration at
+// the end makes ApiError the error type of every query. That is only true as
+// long as they all go through apiClient.
+//
+// Key exports:
+//   ApiError, ApiErrorCode - the error and its codes
+//   transformAxiosError() - makes an ApiError of what Axios throws
+//
+// Connects to:
+//   api.config.ts - sends every failed request through transformAxiosError()
+//   query.config.ts - decides by the code whether to try again
+//   Workspace.tsx - tells a missing challenge from an outage by the code
+// ===================
 
 import type { AxiosError } from 'axios'
 

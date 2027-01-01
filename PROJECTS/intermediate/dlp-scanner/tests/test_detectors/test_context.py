@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_context.py
+
+Tests for the keyword boost and the co-occurrence boost
+
+The matches are made up, with the position and the keywords that each test
+needs, and all that counts here is whether a score goes up. How much a
+keyword adds is tested in test_context_distance.py, and what a neighbor
+adds in test_registry.py.
+
+Tests:
+  apply_context_boost() - text with and without one of the keywords
+  _apply_cooccurrence_boost() - neighbors of the same and of another rule
+
+Connects to:
+  context.py - both functions
+  base.py - DetectorMatch
 """
 
 from dlp_scanner.detectors.base import DetectorMatch
@@ -17,6 +32,9 @@ def _make_match(
     score: float = 0.45,
     keywords: list[str] | None = None,
 ) -> DetectorMatch:
+    """
+    Make up a match, by default of an SSN with two keywords
+    """
     resolved_keywords = (
         keywords if keywords is not None else ["ssn",
                                                "social security"]

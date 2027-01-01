@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // feed.test.ts
+//
+// Tests for the stores behind the lists, with one that has room for three rows
+//
+// Tests:
+//   Rows are sorted by their own time, and by arrival if that is the same
+//   A full store keeps the newest rows, but has room for an old one that arrives
+//   A row that arrives again replaces the one before
+//   A list takes away what is not in it, but no event that it may not know yet
+//   A list that was cut off says nothing about older rows
+//
+// Connects to:
+//   feed.ts - createFeedStore() is under test
+// ===================
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFeedStore } from './feed'

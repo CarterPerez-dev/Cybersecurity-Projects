@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// source.go
+/*
+©AngelaMos | 2026
+source.go
+
+The two suppliers of the databases, DB-IP and MaxMind
+
+DB-IP needs no account. Its URL names the month, so the file of the month before
+can stand in for one that is missing. MaxMind needs an account ID and a license
+key, and sends an archive that is read to its end, where gzip compares the
+checksum. The manage page refuses any name for a source but the two below
+(event.ts), and has a credit for each of them (copy.ts).
+
+Key exports:
+  SourceDBIP, SourceMaxMind - Names of the two, stored with every location
+
+Connects to:
+  service.go - puts them in the order of preference
+  update.go - sends the requests and unpacks the answers
+*/
 
 package geoip
 
@@ -114,8 +131,6 @@ func databaseInArchive(archive io.Reader) (io.Reader, error) {
 	}
 }
 
-// The checksum comes at the very end of the archive, long after the database,
-// and gzip only compares it when somebody reads that far
 type restOf struct {
 	archive io.Reader
 }

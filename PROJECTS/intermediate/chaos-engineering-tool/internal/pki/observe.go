@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// observe.go
+/*
+©AngelaMos | 2026
+observe.go
+
+Confirms a certificate fault by looking at what the authority serves
+
+The trap only says what was asked for, so khaos looks for the fault in the chain
+itself. Many faults are also compared with an honest chain, which must not have
+them. The error of a client would not do, because Go has the same one for a
+self-signed leaf, an unknown CA and a missing intermediate.
+
+Key exports:
+  Observe - Returns what was seen, and whether that is the fault
+
+Connects to:
+  authority.go, defect.go - have the chain, and build the honest one
+  observe_revocation.go, mutual.go - look for the other faults
+  pkifault.go - calls it before khaos measures the target
+*/
 
 package pki
 
@@ -60,11 +77,6 @@ const (
 	observedNoIdentity    = "khaos requires mutual TLS and is issuing no client identity at all"
 )
 
-// Observe confirms khaos's own fault landed by reading back what the authority
-// serves, never the trap record. Every branch asserts the served material
-// carries the defect, and the branches whose fault is a DEVIATION also require
-// an honest chain not to. An unarmed authority confirms nothing either way: it
-// builds no trapped material, so the defect assertion alone fails on it.
 func (a *Authority) Observe(
 	ctx context.Context,
 	expected Kind,
@@ -150,7 +162,6 @@ func (a *Authority) observeSubject(
 		}
 
 	case IntermediateExpired:
-		// The leaf has to be BLAMELESS, or this is LeafExpired renamed.
 		if chain.Issuer.NotAfter.Before(now) &&
 			chain.Leaf.NotAfter.After(now) {
 			return sprintf(
@@ -184,14 +195,11 @@ func (a *Authority) observeSubject(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
 }
 
-// Five of these produce byte-identical client errors, so what khaos knows it
-// SERVED is the only thing that can tell them apart.
 func (a *Authority) observeChainFault(
 	trap Trap,
 	chain, honest *Chain,
@@ -251,7 +259,6 @@ func (a *Authority) observeChainFault(
 		return a.observeSigning(trap, chain, honest)
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
@@ -281,8 +288,6 @@ func (a *Authority) observeSigning(
 		}
 
 	case EKUConstrainedIntermediate:
-		// The length check is load-bearing: an EMPTY ExtKeyUsage on a CA means
-		// UNCONSTRAINED, so serverAuth alone would confirm against the control.
 		if len(chain.Issuer.ExtKeyUsage) > 0 &&
 			!serverAuth(chain.Issuer.ExtKeyUsage) &&
 			serverAuth(chain.Leaf.ExtKeyUsage) {
@@ -293,7 +298,6 @@ func (a *Authority) observeSigning(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
@@ -333,7 +337,6 @@ func (a *Authority) observePolicy(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
@@ -363,7 +366,6 @@ func (a *Authority) observeStaple(
 		}
 
 	case NoOCSPServer:
-		// The CRL pointer has to SURVIVE, or this is a revocation outage.
 		if len(chain.Leaf.OCSPServer) == 0 &&
 			len(chain.Leaf.CRLDistributionPoints) > 0 {
 			return sprintf(
@@ -373,7 +375,6 @@ func (a *Authority) observeStaple(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil

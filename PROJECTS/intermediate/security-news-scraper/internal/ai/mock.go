@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// mock.go
+/*
+©AngelaMos | 2026
+mock.go
+
+A provider that asks nobody, for tests
+
+It returns the result and the error that a test puts in, and it counts the
+calls. The tests of the commands use it as well, so it cannot be in a _test.go
+file.
+
+Connects to:
+  provider.go - has the interface
+  mock_test.go, ideate_test.go - use it
+*/
 
 package ai
 

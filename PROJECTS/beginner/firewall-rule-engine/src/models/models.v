@@ -4,62 +4,36 @@ models.v
 
 Domain types for firewall rule representation and matching
 
-Every rule parsed from iptables or nftables input lands in the same
-unified Rule struct so the analyzer and generator never need to know
-which format the original file used. Enums use explicit u8 backing for
-compact storage when rulesets grow large. NetworkAddr and PortSpec carry
-a negated flag so "! -s 10.0.0.0/8" round-trips cleanly through parse,
-analyze, and export. MatchCriteria.unsupported holds the text of every
-condition the other fields cannot express, so no module mistakes such a
-rule for a wider one. MatchCriteria.ip_version is set for a rule that
-only matches one IP version in a table that carries both, which is easy
-to miss when no address says so. Rule.str names everything that decides
-what a rule does, which makes two rules with the same text
-interchangeable. Rule.iptables_rules splits a rule into the ones iptables
-needs for it, so that the diff compares what the export writes. A Chain
-records where the kernel runs it, and chain_key names it uniquely across
-tables and address families. ip_to_u32 and cidr_contains power the
-superset and overlap checks in the conflict analyzer by converting
-dotted-quad addresses to a single u32 for prefix comparison.
+Every rule parsed from iptables or nftables input lands in the same unified Rule struct so the
+analyzer never needs to know which format the original file used. NetworkAddr and PortSpec carry a
+negated flag so "! -s 10.0.0.0/8" round-trips cleanly through parse, analyze, and export.
+MatchCriteria.unsupported holds the text of every condition the other fields cannot express, so no
+module mistakes such a rule for a wider one. MatchCriteria.ip_version is set for a rule that only
+matches one IP version in a table that carries both, which is easy to miss when no address says so.
+Rule.str names everything that decides what a rule does, which makes two rules with the same text
+interchangeable. Rule.iptables_rules splits a rule into the ones iptables needs for it, so that the
+diff compares what the export writes. A Chain records where the kernel runs it, and chain_key names
+it uniquely across tables and address families. ip_to_u32 and cidr_contains power the superset and
+overlap checks in the conflict analyzer by converting dotted-quad addresses to a single u32 for
+prefix comparison. V 0.5.3 compiles ConnState.zero() only here, so other modules use no_conn_states.
 
 Key exports:
-  Protocol      - Network protocol enum (tcp, udp, icmp, icmpv6, all, sctp, gre)
-  IpVersion     - IP version a rule is limited to (any, ipv4, ipv6)
-  Action        - Firewall target action (accept, drop, reject, log, NAT variants)
-  Table         - Netfilter table (filter, nat, mangle, raw, security)
-  ChainType     - Built-in chain identifiers plus custom
-  RuleSource    - Discriminates iptables from nftables origin
-  Severity      - Finding severity for analyzer output (info, warning, critical)
-  ConnState     - Bitflag set for conntrack states (new, established, related, invalid)
-  NetworkAddr   - IP address with CIDR prefix length and negation
-  PortSpec      - Single port or port range with negation
+  Protocol, IpVersion, Action, Table, ChainType, RuleSource, Severity - Enums in compact u8 storage
+  ConnState, no_conn_states, state_names - Bitflag set for conntrack states, an empty one, its names
+  NetworkAddr, PortSpec - IP address with CIDR prefix length, port or port range, both with negation
   MatchCriteria - Full match tuple: protocol, addresses, ports, interfaces, conntrack
   Rule          - One firewall rule: table, chain, action, criteria, line number, raw text
   Chain         - One declared chain: family, table, name, hook, type, priority
   Finding       - Analyzer result: severity, title, description, affected rules, suggestion
   Ruleset       - Collection of rules, chains and chain default policies
-  version_of_family - IP version of the packets in a table of an address family
-  no_conn_states - An empty ConnState value
-  state_names   - Lists the names of the states set in a ConnState
-  host_prefix   - Prefix length of a single host for an address
-  ip_to_u32     - Converts dotted-quad IPv4 string to a 32-bit integer
-  cidr_contains - Tests whether one CIDR prefix fully contains another
-  port_range_contains - Tests whether one port range fully contains another
-  chain_key     - Unique name of a chain, "INPUT" or "nat INPUT"
-  iptables_chain - Describes an iptables chain with its hook, type and priority
-  is_dormant    - Tests whether a statement of an nftables table switches the table off
+  ip_to_u32, cidr_contains, port_range_contains, host_prefix - Math on CIDR prefixes and port ranges
+  chain_key, iptables_chain - Unique name of a chain, and where the kernel runs an iptables chain
 
 Connects to:
-  config/config.v   - reads prefix lengths, builtin_chains, priority maps, multiport_max,
-                       icmpx_answers, default_limit_burst
-  parser/common.v   - imports all enums and structs for parsing
-  parser/iptables.v - imports Rule, Ruleset, Chain, MatchCriteria, Action, Table
-  parser/nftables.v - imports Rule, Ruleset, Chain, MatchCriteria, Action, Table
-  analyzer/conflict.v  - imports Rule, Ruleset, MatchCriteria, Finding, Action, NetworkAddr, PortSpec
-  analyzer/optimizer.v - imports Rule, Ruleset, Chain, MatchCriteria, IpVersion, Finding, Action
-  generator/generator.v - imports RuleSource
-  generator/export.v    - imports Rule, Ruleset, Chain, NetworkAddr, PortSpec, Protocol, RuleSource
-  display/display.v     - imports Ruleset, Chain, Finding, Action, Severity
+  config/config.v - reads prefix lengths, builtin_chains, priority maps, multiport_max, icmpx_answers
+  parser/common.v, parser/iptables.v, parser/nftables.v - turn ruleset text into these types
+  analyzer/conflict.v, analyzer/optimizer.v - compare the MatchCriteria of rules, return Findings
+  generator/generator.v, generator/export.v, display/display.v, main.v - use RuleSource or Ruleset
 */
 
 module models
@@ -215,8 +189,6 @@ pub enum ConnState {
 	untracked
 }
 
-// V 0.5.3 cannot compile ConnState.zero() outside the module that declares
-// the enum, so every other module has to call this function instead.
 pub fn no_conn_states() ConnState {
 	return ConnState.zero()
 }

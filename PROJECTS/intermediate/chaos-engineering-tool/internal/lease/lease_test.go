@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// lease_test.go
+/*
+©AngelaMos | 2026
+lease_test.go
+
+Tests for the lease on a fault, and for keeping it alive
+
+The loop in TestKeepRenewsUntilCancelled looks like a wait, but it reads the
+lease while Keep() renews it. That is how `go test -race` notices when the lock
+in lease.go is gone.
+
+Tests:
+  A new lease is not over, has an ID of its own, and ends if nobody renews it
+  A TTL that is too short becomes MinimumTTL
+  A renewal moves the end, and at least two of them fit into every TTL
+  Keep() renews until it is cancelled, and stops with the error of its callback
+
+Connects to:
+  lease.go - the code under test
+*/
 
 package lease
 
@@ -107,8 +124,6 @@ func TestKeepRenewsUntilCancelled(t *testing.T) {
 		})
 	}()
 
-	// Read the lease concurrently with the keeper, so -race is the negative
-	// control for the mutex guarding expiresAt.
 	deadline := time.Now().Add(l.RenewalInterval() * 2)
 	for time.Now().Before(deadline) {
 		_ = l.ExpiresAt()
@@ -133,9 +148,6 @@ func TestKeepStopsWhenRenewalFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	// The sentinel must be distinct from any error the context itself can
-	// produce, or a Keep that ignores the callback returns the expected value
-	// as well.
 	want := errors.New("journal write failed")
 
 	started := time.Now()

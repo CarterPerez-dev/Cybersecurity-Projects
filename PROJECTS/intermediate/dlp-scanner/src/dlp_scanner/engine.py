@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 engine.py
+
+Runs a scan and turns the result into a report
+
+ScanEngine builds one DetectorRegistry from the config and hands it to the
+scanner for files, databases, or captures. REPORTER_MAP names the class
+that writes each format, so a new format needs an entry there and one in
+OutputFormat.
+
+Key exports:
+  ScanEngine - scans a target and prints or writes the report
+  REPORTER_MAP - reporter class for each output format
+
+Connects to:
+  scan.py, report.py - create the engine
+  config.py, registry.py - settings and rules for every scan
+  file_scanner.py, db_scanner.py, network_scanner.py - one for each target
+  console.py, json_report.py, sarif.py, csv_report.py - one for each format
 """
 
 import structlog

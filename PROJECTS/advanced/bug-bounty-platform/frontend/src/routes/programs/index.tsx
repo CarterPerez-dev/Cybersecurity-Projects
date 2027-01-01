@@ -1,7 +1,22 @@
-/**
- * AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// AngelaMos | 2025
+// index.tsx
+//
+// Page that lists the active public programs
+//
+// A card shows the start of the description and the response time that the
+// company promises. The page asks for 20 programs at a time, and the API
+// sends the newest first.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   usePrograms.ts - usePrograms loads one page of the list
+//   program.types.ts - ProgramSummary, with an excerpt and no long text
+//   pagination.tsx - the buttons below the cards
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'

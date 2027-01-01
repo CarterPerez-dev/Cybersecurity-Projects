@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 processor.py
+
+Turns ring buffer records into events and decides which of them are shown
+
+RawEvent has to match struct event in common.c field by field. The filename of a
+process or file event becomes a full, normalized path, which the rules compare.
+It stays relative if the probe did not get as far as the root directory. The
+watched processes choose the names, so bytes that are not UTF-8 are replaced.
+
+Key exports:
+  RawEvent, TracerEvent - Record of a probe, and what the rest of the tool uses
+  parse_raw_event(), enrich_event() - Read a record, add the name of the parent
+  should_include() - Applies the filters of the command line
+
+Connects to:
+  config.py - field sizes, event names and the order of severities
+  main.py - calls all three functions
+  detector.py, renderer.py - work with TracerEvent
 """
 from __future__ import annotations
 

@@ -8,6 +8,11 @@
 # the words in INSTALLER_OPTIONS, and the variable in INSTALLER_SETTING, such as
 # CRYPHA_PREBUILT=0.
 #
+# What an installer would clone from GitHub, it gets in the version under test.
+# /tmp is small and runs no program, because many systems keep it in memory and
+# hardened ones mount it that way. The systems are built again when a package
+# server does not answer, which says nothing about the installer.
+#
 #   try-installer.sh <command to try> [debian ubuntu fedora arch suse alpine]
 
 set -euo pipefail
@@ -26,7 +31,6 @@ trap 'rm -rf "$WORK"' EXIT
 BUILD_LOG="$WORK/build.log"
 PAUSES_BEFORE_ANOTHER_BUILD=(15 30 60 120)
 
-# Holds what the installer would clone from GitHub, in the version under test
 REPOSITORIES="$WORK/repositories"
 mkdir -m 755 "$REPOSITORIES"
 
@@ -41,7 +45,6 @@ if [ -n "$name" ]; then
     git -C "$REPOSITORIES/$name.git" symbolic-ref HEAD refs/heads/main
 fi
 
-# A package server that does not answer says nothing about the installer
 build_a_fresh() {
     local pause
     for pause in 0 "${PAUSES_BEFORE_ANOTHER_BUILD[@]}"; do
@@ -55,7 +58,6 @@ build_a_fresh() {
     return 1
 }
 
-# Many systems keep /tmp in memory, and hardened ones run no program from it
 install_on_it() {
     docker run --rm --tmpfs /tmp:size=256m,noexec \
         ${INSTALLER_SETTING:+--env "$INSTALLER_SETTING"} \

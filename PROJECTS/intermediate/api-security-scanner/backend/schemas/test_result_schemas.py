@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
+test_result_schemas.py
+
 TestResult model API validation and serialization
+
+TestResultCreate is what every scan() returns. TestResultResponse has the
+same fields and adds what comes with storing them: two IDs and a time. The
+docstring of TestResultResponse is shown in the API documentation at /docs.
+
+Key exports:
+  TestResultCreate - outcome of a test, before it is stored
+  TestResultResponse - the stored outcome, as the API sends it
+
+Connects to:
+  base_scanner.py - scan() has to return a TestResultCreate
+  scan_service.py - stores them, and builds one itself if a test fails
+  scan_schemas.py - ScanResponse lists TestResultResponse
+  enums.py - types of test_name, status, and severity
 """
 
 from typing import Any

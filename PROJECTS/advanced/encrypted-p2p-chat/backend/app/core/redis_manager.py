@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 redis_manager.py
+
+Redis client for sessions and for passkey requests that are in progress
+
+Sessions expire after 24 hours, pending registrations and sign-in challenges
+after 10 minutes. A challenge is deleted by the same command that looks it up,
+so it can only be answered once.
+
+Key exports:
+  redis_manager - The instance that the app shares
+  RegistrationContext - Names and user handle of a pending registration
+
+Connects to:
+  dependencies.py - creates, reads and deletes sessions
+  auth_service.py - stores and takes challenges
+  factory.py - opens and closes the connection and asks for its health
+  conftest.py - gives it a client that keeps everything in memory
 """
 
 import json
@@ -42,7 +58,7 @@ class RedisManager:
     """
     def __init__(self) -> None:
         """
-        Initialize Redis manager with connection pool
+        Start disconnected, until connect() opens the pool
         """
         self.pool: redis.ConnectionPool | None = None
         self.client: redis.Redis | None = None
@@ -84,6 +100,9 @@ class RedisManager:
             return False
 
     async def _ping(self) -> bool:
+        """
+        Ping Redis, which raises an error when it is out of reach
+        """
         return bool(await cast(Awaitable[bool], self._require_client().ping()))
 
     def _require_client(self) -> redis.Redis:

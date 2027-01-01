@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// dto.go
+/*
+©AngelaMos | 2026
+dto.go
+
+Bodies of the requests and responses of the notification API
+
+No response contains the bot token or the webhook URL of a Slack or Discord
+channel. The webhook_url in the responses about Telegram is an address of this
+backend, which Telegram calls.
+
+Key exports:
+  CreateChannelRequest, RegisterTelegramRequest - A new webhook, or a new bot
+  ChannelListResponse - All channels of a user and the state of the bot
+  RegisterTelegramResponse - Webhook of the bot and the code that links a chat
+
+Connects to:
+  handler.go - decodes the requests and checks their validate tags
+  service.go - fills the responses, stores webhookChannelConfig encrypted
+*/
 
 package notifications
 

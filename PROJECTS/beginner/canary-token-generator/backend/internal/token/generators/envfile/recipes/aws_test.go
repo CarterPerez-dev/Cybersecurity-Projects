@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// aws_test.go
+/*
+©AngelaMos | 2026
+aws_test.go
+
+Tests for the AWS recipe
+
+Tests:
+  The section has a comment, the key ID, the secret, a region and a bucket
+  The key ID is always AKIA and 16 characters of base32
+  The secret has at least 40 characters of base64
+  The region looks like one of AWS, and nearly every section has a new key ID
+
+Connects to:
+  aws.go - the code under test
+  db_test.go, github_test.go, stripe_test.go - use linesByKey() as well
+*/
 
 package recipes_test
 

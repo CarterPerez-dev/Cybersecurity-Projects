@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // hooks.test.tsx
+//
+// Test that every change the server refuses is explained
+//
+// Each hook in MUTATIONS sends one change to an API that answers 409 with a
+// reason, and has to show exactly one toast with that reason. Login and logout
+// are not in the list, because they treat errors in their own way. A new hook
+// has to be added by hand.
+//
+// Tests:
+//   All hooks that change something, apart from login and logout
+//
+// Connects to:
+//   useAdmin.ts, useAuth.ts, usePrograms.ts, useReports.ts, useUsers.ts - tested
+//   query.config.ts - queryClient, which the hooks need around them
+//   testing/app.tsx - serve answers in place of the backend
 // ===================
 // @vitest-environment jsdom
 

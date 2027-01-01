@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// First page after the login: numbers, latest reports and shortcuts
+//
+// All of it is about reports that the user has sent. The ones to programs of
+// their own are in the inbox. If a request fails, the numbers are 0 and the
+// list says that there are no reports yet.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//   StatsGrid, RecentReports - its two parts with data from the API
+//
+// Connects to:
+//   useReports.ts - useReportStats, and useMyReports for the latest five
+//   auth.store.ts - useUser has the name for the greeting
+//   reports/[id]/index.tsx - opens when a report is clicked
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { Link } from 'react-router-dom'
 import { useMyReports, useReportStats } from '@/api/hooks'

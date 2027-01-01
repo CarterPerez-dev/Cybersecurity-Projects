@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_text_limits.py
+
+Tests for the length of texts, and for lists without the long ones
+
+The columns for long texts have no length, so only the schemas can refuse
+one that is too long. LIST_URLS is kept by hand, so a new list of programs
+or reports has to be added there.
+
+Tests:
+  The texts of reports, comments and assets end at their limit
+  A program takes PROGRAM_ASSETS_MAX assets and no more
+  An admin cannot give a program a longer name than its owner can
+  Lists of programs and reports leave out the long texts and never load them
+
+Connects to:
+  routes.py of program, report and admin - the routes under test
+  repository.py of program, report and admin - the queries of the lists
+  conftest.py - factories, bearer and session_factory
 """
 
 import pytest

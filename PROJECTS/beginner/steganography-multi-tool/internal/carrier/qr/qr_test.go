@@ -3,6 +3,20 @@
 qr_test.go
 
 Differential tests against skip2 and gozxing plus round-trip, capacity, sniff, and registry checks
+
+A mistake in crypha's own tables could cancel itself out in a round trip. So
+skip2 draws symbols to compare with, and gozxing reads the finished ones.
+
+Tests:
+  The blocks taken out of a symbol by skip2 are valid Reed-Solomon codewords
+  A symbol rebuilt from its data codewords equals the one that skip2 drew
+  gozxing reads the cover from a stego, also from one that is full
+  Payloads come back up to the exact capacity, and one byte more is refused
+
+Connects to:
+  qr.go, matrix.go, blocks.go, rs.go - the code under test
+  limits_test.go - uses testCover and qrRandom() as well
+  envelope.go - packs the envelopes
 */
 
 package qr

@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // EarthquakePanel.tsx
+//
+// Panel with the newest earthquakes from the feed of the USGS
+//
+// Lists eight of them with magnitude, place and age. An earthquake that arrives
+// while the page is open flashes once, those of the first list do not.
+//
+// Connects to:
+//   useEarthquakeData.ts - the earthquakes, newest first
+//   useCollectors.ts - age of the last successful poll
+//   Panel.tsx - frame around the table
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 import { useCollectorStatus, useEarthquakeData } from '@/api/hooks'

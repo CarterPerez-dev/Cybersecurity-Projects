@@ -1,6 +1,8 @@
 // ===================
 // © AngelaMos | 2025
 // index.ts
+//
+// Exports everything from the files of this folder under one path, @/api/types
 // ===================
 
 export * from './auth.types'

@@ -1,7 +1,22 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Admin page that lists all programs and can edit or delete each of them
+//
+// Only the status and the visibility can be edited here, the rest is up to the
+// company. Saving sends both, also the one that was not changed. The reports to
+// a program are deleted together with it.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAdmin.ts - loads the list page by page and sends the changes
+//   admin.types.ts - AdminProgramResponse, one row with its company
+//   program.types.ts - STATUS_LABELS for the filter, the table and the form
+//   routers.tsx - loads the page for admins
+// ===================
 
 import { useState } from 'react'
 import { LuPencil, LuTrash2, LuX } from 'react-icons/lu'

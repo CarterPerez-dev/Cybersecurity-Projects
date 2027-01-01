@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// restart_obligation_test.go
+/*
+©AngelaMos | 2026
+restart_obligation_test.go
+
+Tests that a target which khaos restarts is not left down
+
+They need a real Docker and run only with KHAOS_DOCKER_TESTS=1. The target runs
+sleep as its first process, which ignores SIGTERM there, so a stop takes all of
+Docker's ten seconds. Two tests act one and a half seconds into it.
+
+Tests:
+  The journal says that a start is owed before the stop is over
+  It no longer does once the target is up again, but still if the start fails
+  reclaim starts a target that was left down by an interrupted restart
+
+Connects to:
+  session.go - has Restart(), the code under test
+  registry.go - has restartMutator, which starts the target for reclaim
+  session_test.go - has tempJournal()
+*/
 
 package run
 
@@ -39,14 +57,6 @@ func dockerOrSkip(t *testing.T) *dockerx.Client {
 	return client
 }
 
-// A stop whose start cannot follow leaves the operator's target DOWN. A stop
-// followed by a start leaves the container where it was only when both halves
-// complete, so until then the journal has to say that khaos owes a start.
-//
-// The start is made to fail for real rather than simulated: the container
-// publishes a host port, the test holds that port, and the daemon refuses to
-// allocate it. Stop on an already-stopped container succeeds, so the window
-// is exact.
 func TestAStopWhoseStartFailsLeavesARestartObligation(t *testing.T) {
 	client := dockerOrSkip(t)
 
@@ -55,7 +65,6 @@ func TestAStopWhoseStartFailsLeavesARestartObligation(t *testing.T) {
 
 	id := seedPublished(t, name, port)
 
-	// Stop it, then take the port so the daemon cannot give it back.
 	if err := exec.Command("docker", "stop", name).Run(); err != nil {
 		t.Skipf("could not stop the fixture: %v", err)
 	}
@@ -101,8 +110,6 @@ func TestAStopWhoseStartFailsLeavesARestartObligation(t *testing.T) {
 	}
 }
 
-// The control: a Restart that completes leaves NOTHING outstanding, or the
-// obligation above would simply be a fault khaos never clears.
 func TestACompletedRestartLeavesNoObligation(t *testing.T) {
 	client := dockerOrSkip(t)
 
@@ -183,12 +190,6 @@ func running(name string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
-// The obligation is only worth journalling if recovery acts on it: a cold
-// reclaim has to put back a target khaos took down and never brought up.
-//
-// Modelled the way it actually happens -- khaos cancelled or killed partway
-// through the restart of a RUNNING target. The fixture ignores SIGTERM, so
-// the stop takes its full timeout and the cancellation lands inside it.
 func TestAReclaimRestoresATargetLeftDownByAFailedRestart(t *testing.T) {
 	client := dockerOrSkip(t)
 
@@ -212,7 +213,6 @@ func TestAReclaimRestoresATargetLeftDownByAFailedRestart(t *testing.T) {
 		done <- session.Restart(ctx, dockerx.Target{ID: id, Name: name})
 	}()
 
-	// Well inside the stop's own timeout.
 	time.Sleep(1500 * time.Millisecond)
 	cancel()
 
@@ -220,8 +220,6 @@ func TestAReclaimRestoresATargetLeftDownByAFailedRestart(t *testing.T) {
 		t.Skip("the restart completed before the cancellation landed")
 	}
 
-	// The daemon finishes the stop it was asked for, so the target is down
-	// with khaos no longer able to bring it back.
 	deadline := time.Now().Add(30 * time.Second)
 	for running(name) && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
@@ -255,10 +253,6 @@ func TestAReclaimRestoresATargetLeftDownByAFailedRestart(t *testing.T) {
 	}
 }
 
-// The obligation has to be DURABLE before the stop begins, not written once
-// the outcome is known: khaos killed outright partway through leaves only
-// what the journal already holds, and a stop with nothing recorded is a
-// target down with no record that it owes a start.
 func TestTheRestartObligationIsDurableBeforeTheStop(t *testing.T) {
 	client := dockerOrSkip(t)
 
@@ -283,7 +277,6 @@ func TestTheRestartObligationIsDurableBeforeTheStop(t *testing.T) {
 		done <- session.Restart(ctx, dockerx.Target{ID: id, Name: name})
 	}()
 
-	// The fixture ignores SIGTERM, so the stop is still running here.
 	time.Sleep(1500 * time.Millisecond)
 
 	outstanding, err := journal.Outstanding(log.Path())

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// journal_test.go
+/*
+©AngelaMos | 2026
+journal_test.go
+
+Tests for the journal, also for one that was cut off in the middle of a line
+
+cutOff() leaves the file as a crash or a full disk does.
+
+Tests:
+  A record comes back with its payload, and the faults in their order
+  A fault is outstanding from its first line until its revert
+  A renewal after the revert changes nothing, but an apply opens it again
+  A line that cannot be read is reported, and the others still count
+  Such lines are moved away only when no fault is outstanding
+  Only the user can read the journal, and a failed write is an error
+
+Connects to:
+  journal.go - the code under test
+*/
 
 package journal
 
@@ -250,7 +267,6 @@ func TestADamagedLineIsQuarantinedNotFatal(t *testing.T) {
 	}
 }
 
-// cutOff ends a journal the way a full disk or a power loss does.
 func cutOff(t *testing.T, path, tail string) {
 	t.Helper()
 
@@ -451,10 +467,6 @@ func TestIDsAreDistinct(t *testing.T) {
 	}
 }
 
-// A completed reversion is terminal against a RENEWAL and re-openable by an
-// APPLICATION, and the journal has to tell those apart: a stale renewal must
-// not resurrect a fault the reaper undid, while an Apply that completed after
-// the reaper reverted it leaves a LIVE fault that has to stay recoverable.
 func TestAReversionIsTerminalForARenewalAndNotForAnApplication(t *testing.T) {
 	for name, tc := range map[string]struct {
 		last Phase
@@ -483,7 +495,6 @@ func TestAReversionIsTerminalForARenewalAndNotForAnApplication(t *testing.T) {
 			for _, phase := range []Phase{
 				PhasePending,
 				PhaseApplied,
-				// The reaper wins the race and reverts.
 				PhaseReverted,
 				tc.last,
 			} {
@@ -514,8 +525,6 @@ func TestAReversionIsTerminalForARenewalAndNotForAnApplication(t *testing.T) {
 	}
 }
 
-// And the control: a mutation that was never reverted is still outstanding, or
-// the rule above would simply have hidden every fault.
 func TestAnAppliedMutationIsStillOutstanding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.ndjson")
 

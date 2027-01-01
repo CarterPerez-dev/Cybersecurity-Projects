@@ -1,5 +1,12 @@
+// ===================
 // ©AngelaMos | 2026
 // upsertById.ts
+//
+// Replaces the item with the same id in a list, or adds the new one at the end
+//
+// Connects to:
+//   ticker.ts, ui.ts - keep one version of each ticker item and of each alert
+// ===================
 
 interface Identified {
   id: string

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 auth.py
+
+Routes for registering, signing in and out, and finding users
+
+Registering and signing in take two requests each. The first returns WebAuthn
+options with a challenge, the second checks the answer of the passkey and starts
+a session. /auth/me says who is signed in. Signing out ends the session and
+closes its sockets. Both flows and the search are limited per client address.
+
+Connects to:
+  auth_service.py - does the work behind both flows and the search
+  dependencies.py - sets, reads and clears the session cookie
+  websocket_manager.py - end_session() closes the sockets
+  rate_limit.py - counts the requests
+  auth.py (schemas) - request and response models
+  api-client.ts - calls the routes from the browser
 """
 
 from typing import Any

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// live_test.go
+/*
+©AngelaMos | 2026
+live_test.go
+
+Tests on real databases, which show that khaos is right about how they behave
+
+A database is skipped unless its variable is set: KHAOS_DBX_LIVE_POSTGRES,
+KHAOS_DBX_LIVE_MYSQL or KHAOS_DBX_LIVE_MARIADB, which have the form
+host:port,database,adminrole,adminpassword. credential.sh sets them for the
+databases of the range. liveRole() makes a role for each test and drops it.
+
+Tests:
+  A new password, a lock and an expiry stop new logins but no open session
+  Terminate() ends an open session, and accepts one that is just closing
+  A role with no connection left is not taken for a wrong password
+  Quotes and backslashes in a password work, also with NO_BACKSLASH_ESCAPES
+  Observe() confirms a fault, and never one that changed nothing
+
+Connects to:
+  dbx.go, session.go, tier.go, answer.go - the code under test
+  credential.sh - runs them against the range
+*/
 
 package dbx
 
@@ -13,17 +33,6 @@ import (
 	"time"
 )
 
-// Every assertion in this file is a differential against a real engine. The
-// mapping tests in dbx_test.go prove khaos reads a code correctly; only these
-// prove the engines emit the codes khaos reads, and a self-consistent client
-// agrees with its own mistake.
-//
-// Skipped unless the engine's address is in the environment, so `go test ./...`
-// stays hermetic. scripts/credential.sh supplies them from the range.
-//
-//	KHAOS_DBX_LIVE_POSTGRES=host:port,database,adminrole,adminpassword
-//	KHAOS_DBX_LIVE_MYSQL=...
-//	KHAOS_DBX_LIVE_MARIADB=...
 const (
 	liveEnvPrefix = "KHAOS_DBX_LIVE_"
 	liveFields    = 4
@@ -202,9 +211,6 @@ func TestTerminatingSessionsThatAreEndingAlready(t *testing.T) {
 	}
 }
 
-// TestAccountLockDoesNotRevokeALiveSession and the expiry test below are the
-// two other controls an operator reaches for believing they revoke. Neither
-// does, on any engine.
 func TestAccountLockDoesNotRevokeALiveSession(t *testing.T) {
 	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
 		t.Run(string(engine), func(t *testing.T) {
@@ -247,10 +253,6 @@ func TestAccountLockDoesNotRevokeALiveSession(t *testing.T) {
 				Locked,
 			)
 
-			// A locked account presented with a WRONG password reports the
-			// wrong-password error on both MySQL-family engines, so lock state
-			// is not observable without a valid credential. Measured, and it
-			// bounds what khaos can claim.
 			wrong := Credential{Role: role, Password: "khaos" + rand.Text()}
 			locked := client.Try(ctx, wrong)
 			if locked.Answer != Locked && locked.Answer != Refused {
@@ -309,13 +311,6 @@ func TestExpiryDoesNotRevokeALiveSession(t *testing.T) {
 				Served,
 			)
 
-			// Three engines, three answers, measured. PostgreSQL refuses an
-			// expired credential with the same message it uses for a wrong
-			// password. MySQL 8.4 refuses it at connect with 1862, because
-			// khaos's client does not advertise the expired-password
-			// capability. MariaDB 11.4 admits it and then refuses to execute
-			// with 1820, which is a state a connect-only liveness probe reads
-			// as healthy.
 			want := map[Engine]Answer{
 				Postgres: Refused,
 				MySQL:    Expired,
@@ -343,10 +338,6 @@ func TestExpiryDoesNotRevokeALiveSession(t *testing.T) {
 	}
 }
 
-// TestRotatingToTheSamePasswordChangesNothing is the inert control for the
-// tier's confirmation oracle, and it needs no test-only flag: a rotation that
-// changes nothing leaves the old password working, so a confirmation that
-// requires the old password to be refused MUST say no.
 func TestRotatingToTheSamePasswordChangesNothing(t *testing.T) {
 	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
 		t.Run(string(engine), func(t *testing.T) {
@@ -379,7 +370,6 @@ func TestRotatingToTheSamePasswordChangesNothing(t *testing.T) {
 	}
 }
 
-// TestVersionComesFromTheServer pins the rule that a tag is not a version.
 func TestVersionComesFromTheServer(t *testing.T) {
 	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
 		t.Run(string(engine), func(t *testing.T) {
@@ -411,8 +401,6 @@ func TestVersionComesFromTheServer(t *testing.T) {
 	}
 }
 
-// liveRole opens a client and mints a role that only exists for this test, so
-// nothing belonging to the operator is ever mutated.
 func liveRole(
 	t *testing.T,
 	ctx context.Context,
@@ -516,13 +504,6 @@ func TestAwkwardPasswordsRoundTripAcrossSQLModes(t *testing.T) {
 	}
 }
 
-// TestAnInertArmIsRefusedByTheConfirmation is the oracle's negative control,
-// and it is the one assertion that cannot be satisfied by a confirmation gutted
-// to `return true`. Arm prepares everything and never tells the engine, so the
-// old password still works and a read-back MUST say no.
-//
-// Every kind is driven, because each one reads a different thing back and a
-// control on one arm alibis the others.
 func TestAnInertArmIsRefusedByTheConfirmation(t *testing.T) {
 	observeLive(t, true, func(t *testing.T, seen string, confirmed bool) {
 		t.Helper()
@@ -536,9 +517,6 @@ func TestAnInertArmIsRefusedByTheConfirmation(t *testing.T) {
 	})
 }
 
-// TestAnArmedFaultIsConfirmed is the other end of the same control: the same
-// kinds, armed for real, must all confirm. Without this the inert control above
-// is satisfied by an oracle that always says no.
 func TestAnArmedFaultIsConfirmed(t *testing.T) {
 	observeLive(t, false, func(t *testing.T, seen string, confirmed bool) {
 		t.Helper()
@@ -608,9 +586,6 @@ func observeLive(
 	}
 }
 
-// TestAnEngineAtItsLimitDoesNotRefuseTheCredential presents the RIGHT password
-// to an engine that has no connection left for the role. Each engine has its
-// own error for that, and none of them is about the password.
 func TestAnEngineAtItsLimitDoesNotRefuseTheCredential(t *testing.T) {
 	for _, engine := range []Engine{Postgres, MySQL, MariaDB} {
 		t.Run(string(engine), func(t *testing.T) {

@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // shell.tsx
+//
+// Frame around every page, with the navigation and the state of the live feed
+//
+// The shell opens the feed, so the events go on when the page changes. LINK
+// says whether that connection is open. The text SYS-01 / REV 1.0 is decoration
+// and has nothing to do with the sensor.
+//
+// Connects to:
+//   router.tsx - puts the page of the current path into the Outlet
+//   websocket.store.ts - connects, and knows whether it is connected
+//   shell.module.scss - has the styles
+// ===================
 
 import { useEffect } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'

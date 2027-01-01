@@ -5,10 +5,10 @@ generator_test.v
 Tests for hardened ruleset generation and cross-format export
 
 Hardened generation tests verify both iptables and nftables output
-formats: default-deny policies, loopback acceptance, conntrack early
-in the chain, SSH rate limiting per source address, HTTP/HTTPS service
+formats: default-deny policies, loopback acceptance, conntrack accept
+and drop, SSH rate limiting per source address, HTTP/HTTPS service
 rules, RFC 1918 anti-spoofing drops, ICMP rate limiting, LOG before final
-drop, COMMIT wrapping, DNS dual-protocol (tcp+udp), NTP udp-only, custom
+drop, COMMIT wrapping, DNS dual-protocol (tcp+udp), NTP over udp, custom
 interface names, the messages IPv6 depends on, that every known service
 gets a rule and any other name is an error, and that loading the
 nftables form again replaces the old rules. Serialization tests cover

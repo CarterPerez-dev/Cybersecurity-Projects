@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the admin handlers, with fakes in place of the repositories
+
+The routes are mounted without the bearer check, which has tests of its own.
+
+Tests:
+  The statistics count events, and tokens by type and by channel
+  The list comes in pages of 100 tokens at most, each with both of its links
+  An offset that is negative or no whole number is a 400
+  Disable and enable switch a token, and an unknown one is a 404
+  GET cannot disable a token, and a database error is a 500
+
+Connects to:
+  handler.go, dto.go - the code under test
+  operator_bearer_test.go - tests the bearer check
+*/
 
 package admin_test
 

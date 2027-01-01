@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 fake_servers.py
+
+Stand-ins for PostgreSQL, MySQL, and MongoDB
+
+FakeServer takes a statement apart like a real server does, so a name that
+is not quoted properly raises an error. It only knows the kinds of
+statements that db_scanner.py sends, and a new kind has to be added to
+run(). Reads outside of a read-only mode are kept in unprotected_reads.
+
+Key exports:
+  FakeServer - tables with one row each, and what the account may not read
+  FakePostgres, FakeMysql - driver connections in front of a FakeServer
+  FakeMongo - pymongo client with collections of its own
+
+Connects to:
+  test_db_servers.py - puts them in place of the drivers
 """
 
 import re
@@ -47,6 +62,9 @@ class Record:
         return len(self._values)
 
     def get(self, key: str) -> Any:
+        """
+        Read a value by the name of its column
+        """
         return self._values[key]
 
 
@@ -60,7 +78,7 @@ class FakeServer:
     of a single row is nearly always empty.
 
     The account may not read a forbidden table. If it has no privilege for a
-    table at all, the table is hidden, and the information schema leaves it out.
+    table at all, the table is hidden, and the information schema leaves it out
     """
     tables: Tables
     quote: str
@@ -172,13 +190,22 @@ class FakePostgres:
         self._server = server
 
     async def execute(self, statement: str) -> str:
+        """
+        Run a statement without returning its rows
+        """
         self._server.run(statement)
         return ""
 
     async def fetch(self, statement: str, *arguments: Any) -> list[Record]:
+        """
+        Run a query and return its rows
+        """
         return self._server.run(statement, arguments)
 
     async def close(self) -> None:
+        """
+        Do nothing, because no connection is open
+        """
         return None
 
 
@@ -191,6 +218,9 @@ class FakeMysql:
         self._rows: list[Record] = []
 
     def cursor(self, *_: Any) -> Self:
+        """
+        Hand out the connection itself as the cursor
+        """
         return self
 
     async def __aenter__(self) -> Self:
@@ -200,13 +230,22 @@ class FakeMysql:
         return None
 
     async def execute(self, statement: str, arguments: Sequence[Any] = ()) -> int:
+        """
+        Run a statement and keep its rows for fetchall()
+        """
         self._rows = self._server.run(statement, arguments)
         return len(self._rows)
 
     async def fetchall(self) -> list[Record]:
+        """
+        Return the rows of the last statement
+        """
         return self._rows
 
     def close(self) -> None:
+        """
+        Do nothing, because no connection is open
+        """
         return None
 
 
@@ -215,7 +254,7 @@ class FakeMongo:
     """
     Holds collections and answers the calls a scan makes to pymongo
 
-    A collection can be an exception, which reading it then raises.
+    A collection can be an exception, which reading it then raises
     """
     collections: Mapping[str, list[dict[str, Any]] | Exception]
     database: str = ""
@@ -226,6 +265,9 @@ class FakeMongo:
         return FakeMongoDatabase(self)
 
     async def close(self) -> None:
+        """
+        Remember that the scan closed the client
+        """
         self.is_closed = True
 
 
@@ -240,6 +282,9 @@ class FakeMongoDatabase:
         return FakeMongoCollection(self.server.collections[collection])
 
     async def list_collection_names(self) -> list[str]:
+        """
+        Name the collections that the test has set up
+        """
         return list(self.server.collections)
 
 
@@ -251,9 +296,15 @@ class FakeMongoCollection:
     documents: list[dict[str, Any]] | Exception
 
     async def aggregate(self, pipeline: list[dict[str, Any]]) -> AsyncIterator[Any]:
+        """
+        Return a cursor for at most as many documents as the sample asks for
+        """
         size = pipeline[0]["$sample"]["size"]
 
         async def cursor() -> AsyncIterator[Any]:
+            """
+            Yield the documents, or raise the exception that is in their place
+            """
             if isinstance(self.documents, Exception):
                 raise self.documents
             for document in self.documents[: size]:

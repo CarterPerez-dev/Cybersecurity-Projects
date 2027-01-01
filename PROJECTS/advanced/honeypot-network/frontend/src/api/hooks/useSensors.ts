@@ -1,6 +1,16 @@
 // ===================
 // ©AngelaMos | 2026
 // useSensors.ts
+//
+// Hook that loads the sensor behind the API, which no page does so far
+//
+// The answer is a list, but it always has exactly one entry. The backend
+// describes itself there, from its configuration. Other sensors that share its
+// database are missing, because it does not read the sensors table.
+//
+// Connects to:
+//   sensor.types.ts - has the type of a sensor
+//   config.ts, query.config.ts - have the path, the keys and the strategy
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

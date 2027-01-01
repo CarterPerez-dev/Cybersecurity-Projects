@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2025
 // useUsers.ts
+//
+// Hooks for creating an account and for changing the name or the email address
+//
+// useRegister does not log the new user in. The two others put the changed
+// account into the auth store and the cache, so the page shows it at once.
+//
+// Key exports:
+//   useRegister - Creates an account
+//   useUpdateProfile, useUpdateEmail - Change the name, or the email address
+//   userQueries - Keys under which the account is cached
+//
+// Connects to:
+//   auth.store.ts - keeps the user
+//   useAuth.ts - authQueries, the keys under which it caches the same account
+//   index.tsx - the register page and the settings page
 // ===================
 
 import {

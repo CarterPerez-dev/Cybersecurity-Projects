@@ -1,7 +1,21 @@
-/**
- * ©AngelaMos | 2026
- * anomaly.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// anomaly.tsx
+//
+// Panel with the latest alerts of ua_mismatch, known_bad and os_mismatch
+//
+// It asks the server for these three alone, because a page of all alerts fills
+// up with first_seen. An all-clear here says nothing about fp_rotation and
+// monoculture. The panel only gives it if the last request was answered.
+//
+// Key components:
+//   AnomalyHighlights - Takes a class name, and loads the alerts itself
+//
+// Connects to:
+//   index.tsx (scope) - shows it beside the live stream
+//   index.ts (hooks) - useRecentAlerts() loads the alerts
+//   atoms.tsx, marks.tsx - have the tag, the frame and the reticle
+// ===================
 
 import { useRecentAlerts } from '@/api/hooks'
 import { type Alert, formatClock, type Rule } from '@/api/types'
@@ -11,8 +25,6 @@ import { SeverityTag } from './atoms'
 import { cx } from './cx'
 import { CropFrame, Reticle } from './marks'
 
-// The rules that mean a fingerprint caught a client in a lie, the ones worth
-// pulling to the top of the console out of the ledger's noise.
 const LOUD: Rule[] = ['ua_mismatch', 'known_bad', 'os_mismatch']
 
 const HEADLINE: Record<Rule, string> = {

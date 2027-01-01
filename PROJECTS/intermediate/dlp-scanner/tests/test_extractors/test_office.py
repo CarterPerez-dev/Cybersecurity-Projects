@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_office.py
+
+Tests for scanning Word and Excel files
+
+PLACES puts an SSN into many parts of a Word document, such as a footnote
+or a tracked deletion, and each has to be found once. Sheets that Excel
+would not write are built from XML. .xls is tested in test_file_coverage.py.
+
+Tests:
+  DocxExtractor - the places, merged cells, and files that are too large
+  XlsxExtractor - comments, text boxes, sheet sizes, and damage
+
+Connects to:
+  file_scanner.py - FileScanner
+  documents.py - docx_file(), xlsx_file(), and zip_file()
+  limits.py, office.py - one test each lowers a limit there
 """
 
 import io
@@ -94,7 +109,7 @@ def _xml(content: str) -> Any:
 
 def _add_to_body(document: Any, content: str) -> None:
     """
-    Append a block to the text of a document
+    Put a block at the start of the text of a document
     """
     document.element.body.insert(0, _xml(content))
 

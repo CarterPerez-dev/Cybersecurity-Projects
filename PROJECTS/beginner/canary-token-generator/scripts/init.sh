@@ -3,13 +3,22 @@
 # ©AngelaMos | 2026
 # init.sh
 # =============================================================================
-# Idempotent setup helper.
+#
+# Idempotent setup helper
+#
 #   1. Copies .env.example -> .env (production) if .env is missing
 #   2. Writes .env.development (dev stack) if it is missing
 #   3. Generates POSTGRES_PASSWORD, OPERATOR_TOKEN and WEBHOOK_HMAC_SECRET if
 #      their values are blank
 #
 # Safe to run repeatedly: skips already-set values.
+#
+# sed -i.bak does the same on Linux and macOS. A bare -i does not: the sed of
+# macOS takes the next argument for the suffix of a backup file.
+#
+# Connects to:
+#   justfile - just init runs it
+#   .env.example - is what .env starts with
 # =============================================================================
 
 set -euo pipefail
@@ -60,7 +69,6 @@ gen_secret() {
         local newval
         newval="$(openssl rand -hex 32)"
         if grep -qE "^${key}=" "$file"; then
-            # BSD sed, which macOS has, needs the suffix, and needs it attached
             sed -i.bak "s|^${key}=.*|${key}=${newval}|" "$file"
             rm "$file.bak"
         else

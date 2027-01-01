@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 config_test.go
+
+Tests for reading the ignore file and applying its rules
+
+A field that is lost on the way makes a rule match more than it says, so each
+accepted form has to drop one finding and keep another. LoadIgnoreFile itself
+is tested in cli_test.go, with --ignore-file.
+
+Tests:
+  Quotes, comments, tabs and CRLF line ends do not change what a rule says
+  A # inside quotes belongs to the value
+  A line that cannot be used is an error that names the line
+  Every field of a rule has to match, and no rules means no filter
+
+Connects to:
+  config.go - the code under test
 */
 
 package config

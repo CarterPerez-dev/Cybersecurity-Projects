@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // guards.ts
+//
+// Checks at runtime for data that comes from outside the app
+//
+// isWSMessage() accepts a message if its type is known and the fields listed for
+// that type hold a string, a boolean or an object as expected. It does not look
+// at fields that are not listed or at what is inside an object.
+//
+// Key exports:
+//   isWSMessage - Whether something is a message that the app understands
+//   isObject - Whether something is an object, but not null or an array
+//   isPublicKeyCredential - Whether the browser returned a passkey
+//
+// Connects to:
+//   websocket.ts - every type of WSMessage needs a list of fields here
+//   websocket-manager.ts - ignores messages that do not pass
+//   api-client.ts, auth.service.ts - use the other two
 // ===================
 import type { WSMessage } from './websocket'
 

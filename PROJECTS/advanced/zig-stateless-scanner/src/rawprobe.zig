@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // rawprobe.zig
+//
+// Tries out whether an interface takes raw frames, but is not part of the build
+//
+// probe() sends a tagged frame and watches for it on a second packet socket.
+// Nothing imports this file and build.zig does not compile it, so its tests run
+// only with zig test src/rawprobe.zig. Status.ok says less than its text: the
+// kernel shows an outgoing frame to packet sockets before the driver gets it, so
+// the frame may never have left. nexthop.zig waits for the reply to an ARP request
+// or a neighbor solicitation instead.
+//
+// Key exports:
+//   probe - the Status of an interface: ok, no_cap or no_egress
 
 const std = @import("std");
 const linux = std.os.linux;

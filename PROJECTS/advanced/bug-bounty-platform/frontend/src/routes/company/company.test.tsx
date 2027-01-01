@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // company.test.tsx
+//
+// Tests for the pages on which a company manages its programs and reports
+//
+// The whole app runs in jsdom, and serve answers in place of the backend. Some
+// tests change the data behind an open page, as an admin or another tab would.
+//
+// Tests:
+//   Both lists lead to the oldest entry, and one page alone has no buttons
+//   A new program needs a name and a valid slug, and a refusal is explained
+//   Edit and triage can clear a field, and undo nothing that others have saved
+//   Triage offers the current status and what can follow it
+//
+// Connects to:
+//   inbox/index.tsx, company/programs/index.tsx - the two lists
+//   new.tsx, edit.tsx, company/reports/[id].tsx - the three forms
+//   testing/app.tsx - renders the app, and has serve and the test data
 // ===================
 // @vitest-environment jsdom
 

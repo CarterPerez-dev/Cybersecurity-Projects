@@ -1,6 +1,17 @@
-/**
- * 8-bit styled icon button component
- */
+// ===================
+// © AngelaMos | 2025
+// IconButton.tsx
+//
+// 8-bit styled icon button component
+//
+// Has an icon where other buttons have text, so ariaLabel is required. While
+// loading is set, a spinner replaces the icon, and clicks do nothing.
+//
+// Connects to:
+//   components.ts - IconButtonProps and Size
+//   Spinner.tsx - shown while loading
+//   Header.tsx, Modal.tsx and three more - use it
+// ===================
 
 import type { JSX } from 'solid-js'
 import { Show, splitProps } from 'solid-js'

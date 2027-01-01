@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 entropy.py
+
+Shannon entropy, and a detector for data that looks random
+
+Encrypted and compressed data uses all byte values about equally often,
+and that is what the entropy measures. EntropyDetector slides a window
+over the bytes and joins neighbors that reach the threshold into one
+region. The window of 512 bytes belongs to the default threshold of 7.2:
+512 random bytes measure about 7.6 bits per byte, 256 only about 7.2.
+
+Key exports:
+  shannon_entropy(), shannon_entropy_str() - bits per byte or character
+  detect_high_entropy_regions() - start, end, and entropy of each region
+  EntropyDetector - reports the regions as NET_HIGH_ENTROPY
+
+Connects to:
+  network_scanner.py - checks TCP streams of an unknown protocol
+  exfiltration.py - measures DNS names
+  base.py, constants.py - DetectorMatch and DEFAULT_ENTROPY_THRESHOLD
 """
 
 import math
@@ -86,7 +104,7 @@ class EntropyDetector:
     or compressed content
 
     It needs the original bytes, since decoding them to text first replaces
-    most of what makes them look random.
+    most of what makes them look random
     """
     def __init__(
         self,

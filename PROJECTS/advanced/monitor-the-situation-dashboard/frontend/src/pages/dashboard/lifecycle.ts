@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // lifecycle.ts
+//
+// Live connection of the dashboard, which puts each event into the right store
+//
+// HANDLERS says what happens to the events of a topic, and its keys are the
+// topics that the page asks for. Some events also go to the ticker, raise the
+// banner or draw a ring on the globe. After a reconnect, the snapshot, the lists
+// and the states of the collectors are loaded again.
+//
+// Key exports:
+//   useDashboardLifecycle - Connects, and disconnects when the page is left
+//
+// Connects to:
+//   ws.ts - the connection
+//   snapshot.ts - the snapshot, from which the ticker gets its first items
+//   cve.ts, latest.ts and twelve more stores - take the events
+//   Dashboard.tsx - calls the hook
+// ===================
 
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
@@ -111,8 +129,6 @@ export function useDashboardLifecycle(): void {
     if (newestHeadline) tickHeadline(newestHeadline)
   }, [newestHeadline])
 
-  // A snapshot that is still loading can be older than an event that arrives
-  // meanwhile, so events wait until it is there.
   useEffect(() => {
     if (isFetching) wsRef.current?.hold()
     else wsRef.current?.setReady()

@@ -10,13 +10,14 @@
 # zsh escapes some bytes, fish entries are YAML. The timestamp that zsh
 # writes in front needs no decoding, because it reads like a command of
 # its own. Each command is checked for a secret assignment, capped at 20
-# reported findings, and then for a client that was given a credential on
-# the command line, capped at 10. Both caps report the total. A secret is
-# shown as its variable name and a redacted value from redactLine, a
-# command only by program and flag, so no part of the line itself reaches
-# the report. scanEnvFiles recursively walks subdirectories up to depth 5
-# looking for .env, .env.local, .env.production, and .env.staging files,
-# skipping hidden dirs and common vendored paths.
+# reported findings, and, if it has none, for a client that was given a
+# credential on the command line, capped at 10. Both caps report the
+# total. A secret is shown as its variable name and a redacted value from
+# redactLine, a command only by program and flag, so nothing else of the
+# line reaches the report. scanEnvFiles recursively walks subdirectories
+# up to depth 5 looking for .env, .env.local, .env.production, and
+# .env.staging files, skipping hidden dirs other than .config and .local,
+# and common vendored paths.
 #
 # Connects to:
 #   collectors/base.nim     - expandHome, readFileContent, walkEntries,

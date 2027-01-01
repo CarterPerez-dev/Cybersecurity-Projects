@@ -1,6 +1,15 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Thin row of facts at the top or the bottom of a page
+//
+// Key components:
+//   Strip - Takes align, and border for the sides that have a line
+//   StripItem - One fact, with a label or a mark in front of it
+//
+// Connects to:
+//   index.tsx (landing), index.tsx (manage), index.tsx (notfound) - use both
 // ===================
 
 import type { PropsWithChildren, ReactNode } from 'react'

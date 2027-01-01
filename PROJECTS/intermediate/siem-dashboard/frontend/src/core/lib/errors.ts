@@ -7,9 +7,9 @@
 // ApiError extends Error with a typed code, HTTP status code, and the
 // field-level details of a rejected form. transformAxiosError converts raw
 // Axios errors into ApiErrors whose message is the sentence the server
-// wrote for people. Also augments the React Query type
-// registry so defaultError is typed as ApiError across all hooks without
-// explicit annotation.
+// wrote for people or, for a rejected form, what is wrong with each field.
+// Also augments the React Query type registry, which makes ApiError the
+// error type of every query and mutation that does not name one.
 //
 // Key exports:
 //   ApiError - typed error class with getUserMessage() for toast display

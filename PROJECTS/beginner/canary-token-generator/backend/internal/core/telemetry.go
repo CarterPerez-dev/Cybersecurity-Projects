@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// telemetry.go
+/*
+©AngelaMos | 2026
+telemetry.go
+
+Sends the traces to an OpenTelemetry collector over gRPC
+
+NewTelemetry sets the global tracer provider, from which tracing.go gets its
+spans. Without OTEL_ENABLED or an endpoint it sets nothing, and no request is
+traced. Only OTEL_INSECURE turns TLS off, even if the endpoint begins with
+http://. A sample rate of 0 or less, or of more than 1, becomes 0.1.
+
+Key exports:
+  Telemetry, NewTelemetry - The provider, and what creates it
+  Telemetry.Shutdown - Sends the spans that are still waiting
+
+Connects to:
+  main.go (canary) - creates it and shuts it down
+  tracing.go - makes one span per request
+  config.go - OtelConfig has the settings
+*/
 
 package core
 

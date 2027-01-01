@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # fake_vault.cr
+#
+# Stand-in for Vault's database logins and their leases
+#
+# Every read of the role issues another login with a lease of its own, and a
+# lease can be renewed until it is revoked. on_issue and on_revoke run while a
+# request is being answered, so a spec can step in at that moment.
+#
+# Key exports:
+#   FakeVault - issued and revoked list the leases, lease names one by number
+#   protected_leases - leases whose revocation is refused with 403
+#   FakeVault.credential - a credential for the role
+#
+# Connects to:
+#   client.cr (vault) - sends the requests that WebMock answers here
+#   rotation_orchestrator_spec.cr, rotate_spec.cr - rotate against it
 # ===================
 
 require "json"

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_client.py
+
+Tests the proxy through the real openai client, streaming included
+
+Upstream stands in for a model that always gives one reply. The client sends its
+requests through a TestClient, so nothing opens a port.
+
+Tests:
+  Replies - text and authorized tool calls arrive, a refused call does not
+  Streaming - text, tool calls, and refusals, as the client puts them together
+  Broken text - half a surrogate pair arrives as an escape
+  No streaming - plain JSON, also when stream is null
+
+Connects to:
+  app.py - build_app(), the code under test
+  tools.py - the replies of the upstream, and the one tool that is registered
 """
 
 import json
@@ -54,6 +69,9 @@ class Upstream:
 
 
 def _client(reply: AgentReply, **policy: Any) -> openai.OpenAI:
+    """
+    Create an openai client for a proxy whose model gives this reply
+    """
     app = build_app(
         Policy(**policy),
         registry = {SEARCH.name: SEARCH},

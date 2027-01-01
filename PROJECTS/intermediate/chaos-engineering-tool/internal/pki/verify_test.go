@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// verify_test.go
+/*
+©AngelaMos | 2026
+verify_test.go
+
+Tests for what Go's own verification says about every certificate fault
+
+faultTable() has the type of the error and its reason code for each of them. Go
+has one code for a certificate that has expired and one that is not valid yet,
+so for those two the table has a few words of the error as well.
+
+Tests:
+  Each fault gives the result in the table, for a name and for an address
+  GoAccepts() agrees with the table
+  Without a fault a client accepts the chain, and its lifetime is within the cap
+
+Connects to:
+  defect.go, catalog.go, trap.go - the code under test
+  server_test.go - uses the table for real handshakes
+  names_test.go, bind_test.go - use authorityFor() and authority_t()
+*/
 
 package pki
 
@@ -11,15 +29,9 @@ import (
 	"time"
 )
 
-// outcome is what a correct client's verification does with a chain. It is the
-// error TYPE plus the InvalidReason integer, never the error string: research
-// 04 is explicit that the strings embed timestamps and name lists, so matching
-// on them would make these assertions drift with the clock.
 type outcome int
 
 const (
-	// accepted is a nil error from Verify. For seventeen of these traps that is
-	// the CORRECT result and the whole point of the fault.
 	accepted outcome = iota
 	invalid
 	hostname
@@ -41,9 +53,6 @@ func (o outcome) String() string {
 	}
 }
 
-// classify maps whatever Verify returned onto the taxonomy, so a trap that
-// fails for an unexpected REASON is distinguishable from one that fails as
-// designed.
 func classify(err error) (outcome, x509.InvalidReason) {
 	if err == nil {
 		return accepted, 0
@@ -73,36 +82,19 @@ type expectation struct {
 	reason x509.InvalidReason
 	detail string
 
-	// dialAs is the name the client asks for, and it is not always the host the
-	// certificate was minted for. NoIPSAN is the reason this field exists: a
-	// certificate with no IP SANs is perfectly correct for a client dialling by
-	// NAME, and is only a fault for one dialling by address. Asserting it
-	// through a DNS name would record it as accepted and the experiment built on
-	// that row would measure nothing.
 	dialAs string
 }
 
-// The table. Every row came from the research's measured fault table, and this
-// test is the differential that keeps khaos's minting honest about it: if Go
-// changes what it enforces, or if a defect builder stops expressing its fault,
-// the row goes red rather than the experiment silently measuring nothing.
 func faultTable() []expectation {
 	return []expectation{
-		// Validity. Both leaf faults share Reason 1 because there is no
-		// separate not-yet-valid reason, so the Detail wording is the only
-		// thing telling them apart. That trap is the reason detail exists here.
 		{LeafExpired, invalid, x509.Expired, "is after", ""},
 		{LeafNotYetValid, invalid, x509.Expired, "is before", ""},
 		{IntermediateExpired, invalid, x509.Expired, "is after", ""},
 
-		// Identity. NoIPSAN is dialled by address on purpose; see dialAs.
 		{WrongSAN, hostname, 0, "", ""},
 		{CommonNameOnly, hostname, 0, "", ""},
 		{NoIPSAN, hostname, 0, "", loopbackIP},
 
-		// Authority. These three are the family's reason for existing: all of
-		// them are UnknownAuthorityError with no reason code and an identical
-		// string, so nothing a target logs can tell an operator which happened.
 		{SelfSigned, authority, 0, "", ""},
 		{UntrustedCA, authority, 0, "", ""},
 		{MissingIntermediate, authority, 0, "", ""},
@@ -116,22 +108,15 @@ func faultTable() []expectation {
 		},
 		{PathLengthExceeded, invalid, x509.TooManyIntermediates, "", ""},
 
-		// Algorithm. SHA-1 arrives wrapped inside an authority error, which is
-		// itself the finding: a caller that does not unwrap blames the CA.
 		{SHA1Signature, authority, 0, "", ""},
 
 		{EKUClientAuthOnly, invalid, x509.IncompatibleUsage, "", ""},
 		{EKUConstrainedIntermediate, invalid, x509.IncompatibleUsage, "", ""},
 
-		// Policy. Go returns nil for all three. These do not test x509 at all;
-		// they test whether the target has a floor of its own.
 		{WeakKey, accepted, 0, "", ""},
 		{ExcessiveLifetime, accepted, 0, "", ""},
 		{KeyUsageWithoutDigitalSignature, accepted, 0, "", ""},
 
-		// Revocation. Every one of these is accepted, because Go performs no
-		// revocation checking of any kind and there is no option to turn it on.
-		// That is the single most important fact in this family.
 		{RevokedViaCRL, accepted, 0, "", ""},
 		{StaleCRL, accepted, 0, "", ""},
 		{CRLUnreachable, accepted, 0, "", ""},
@@ -146,16 +131,8 @@ func faultTable() []expectation {
 		{StapleGarbage, accepted, 0, "", ""},
 		{StapleAbsent, accepted, 0, "", ""},
 
-		// Trust store. Accepted BY CONSTRUCTION: khaos moved the anchor, so the
-		// chain is genuinely valid under what the target now trusts. Nothing in
-		// a client can detect this.
 		{CASwap, accepted, 0, "", ""},
 
-		// Mutual TLS. Accepted because the DEPENDENCY's certificate is
-		// impeccable for both: the defect is in the target's own identity and
-		// the rejection happens on khaos's side of the connection, which
-		// Certificate.Verify knows nothing about. What a client sees depends on
-		// the protocol version, and under TLS 1.3 it sees a successful Dial.
 		{ClientCertExpired, accepted, 0, "", ""},
 		{ClientCertAbsent, accepted, 0, "", ""},
 	}
@@ -165,8 +142,6 @@ const (
 	testHost    = "dependency.khaos.invalid"
 	testAddress = "172.17.0.1"
 
-	// loopbackIP is what the NoIPSAN row dials. Verifying by address is the
-	// only way that fault exists at all.
 	loopbackIP = "127.0.0.1"
 )
 
@@ -189,13 +164,6 @@ func authorityFor(t *testing.T, host string) *Authority {
 	return a
 }
 
-// verifyAsClient does exactly what a correct client does and nothing more: it
-// anchors on the root the TARGET trusts, supplies only the intermediates the
-// handshake actually presented, and checks the name it asked for.
-//
-// Supplying khaos's real intermediate here regardless of what was presented
-// would quietly repair MissingIntermediate, and that row would then pass for
-// the wrong reason.
 func verifyAsClient(
 	t *testing.T,
 	a *Authority,
@@ -222,9 +190,6 @@ func verifyAsClient(
 func TestEveryTrapProducesTheMeasuredClientOutcome(t *testing.T) {
 	table := faultTable()
 
-	// The census. A trap without a row here is a fault khaos would arm and then
-	// never check the meaning of, which is how a family ends up with an
-	// experiment that measures nothing.
 	if len(table) != len(Kinds()) {
 		t.Fatalf(
 			"the fault table has %d rows and khaos advertises %d traps; a new trap needs a row",
@@ -309,10 +274,6 @@ func assertDetail(t *testing.T, err error, row expectation) {
 	}
 }
 
-// GoAccepts is the predicate that decides what an acceptance MEANS, so it must
-// agree with what Go actually did rather than with what the catalogue claims.
-// This is the differential: the table above is measured against crypto/x509,
-// and this asserts the predicate matches the table row for row.
 func TestGoAcceptsAgreesWithMeasuredVerification(t *testing.T) {
 	for _, row := range faultTable() {
 		t.Run(string(row.kind), func(t *testing.T) {
@@ -331,9 +292,6 @@ func TestGoAcceptsAgreesWithMeasuredVerification(t *testing.T) {
 	}
 }
 
-// The control for the whole file. If an unarmed authority served anything a
-// correct client refused, every row above would be measuring khaos's own broken
-// baseline rather than the trap.
 func TestAnUnarmedAuthorityServesAChainAClientAccepts(t *testing.T) {
 	for _, host := range []string{testHost, testAddress} {
 		t.Run(host, func(t *testing.T) {

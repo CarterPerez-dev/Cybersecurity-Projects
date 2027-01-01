@@ -8,17 +8,17 @@ Covers every public function in common.v, iptables.v, and nftables.v.
 Primitive tests verify network address CIDR, netmask and negation parsing,
 single, ranged and named port specs, protocol name and number resolution,
 action and table mapping, chain type classification, and conntrack state
-flag combinations, and that each of them rejects text it cannot read. Format
-detection tests confirm heuristic identification of iptables table
-headers, chain policies, rule lines, and nftables table blocks, also
-behind lines that do not tell the format, and an error for other text.
-Integration tests load fixture files from testdata/ to verify rule
-counts, policy extraction, SSH port rules, conntrack rules, multiport
-parsing, rate limits, NAT/masquerade actions, and IPv6 address handling.
-Also tests both tokenizers for quoted strings, ip_to_u32 for
-valid/invalid addresses, jump and goto targets, user-defined chains,
-inserted rules, packet counters, and the conditions that stay behind as
-text.
+flag combinations, and that text which is no IPv4 address, prefix length,
+port, rate, ICMP type or state is an error. Format detection tests confirm
+heuristic identification of iptables table headers, chain policies, rule
+lines, and nftables table blocks, also behind lines that do not tell the
+format, and an error for other text. Integration tests load fixture files
+from testdata/ to verify rule counts, policy extraction, SSH port rules,
+conntrack rules, multiport parsing, rate limits, and NAT/masquerade
+actions. Also tests both tokenizers for quoted strings, ip_to_u32 for
+valid/invalid addresses, IPv6 address handling, jump and goto targets,
+user-defined chains, inserted rules, packet counters, and the conditions
+that stay behind as text.
 
 Connects to:
   parser/common.v   - tests parse_network_addr, parse_port_spec, parse_port_list,
@@ -28,7 +28,7 @@ Connects to:
   parser/nftables.v - tests parse_nftables, tokenize_nft
   models/models.v   - tests ip_to_u32 directly
   testdata/         - loads iptables_basic, iptables_complex, iptables_conflicts,
-                       nftables_basic, nftables_complex, nftables_conflicts fixtures
+                       nftables_basic, nftables_complex fixtures
 */
 
 module parser

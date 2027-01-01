@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// mutual.go
+/*
+©AngelaMos | 2026
+mutual.go
+
+The client certificate for mutual TLS, which can be expired or missing
+
+khaos is the CA for both sides here. /identity hands out the certificate with
+its private key over plain HTTP, to everybody who can reach it. That is only
+fine because no server but khaos's own accepts it, so never sign it with a real
+CA.
+
+Key exports:
+  RouteIdentity - Where a target gets its certificate and its key
+  ClientIdentity, RequiresMutualTLS - What is handed out, and if it is needed
+
+Connects to:
+  authority.go - calls mintClientIdentity() whenever the chain changes
+  server.go - asks for the certificate in the handshake
+  routes.go, observe.go - call serveIdentity() and observeMutual()
+  tlsgateway.go - gets the certificate for every request
+*/
 
 package pki
 
@@ -12,8 +31,6 @@ import (
 )
 
 const (
-	// RouteIdentity issues the target's client certificate. khaos is the CA for
-	// both ends, which is the only way it can make this wrong.
 	RouteIdentity = "/identity"
 
 	nameClient = "khaos range client"
@@ -24,8 +41,6 @@ const (
 	mimePEM = "application/x-pem-file"
 )
 
-// Read per handshake through GetConfigForClient, because a ClientAuth fixed at
-// bind time could only be armed before the range was pointed at khaos.
 func (a *Authority) RequiresMutualTLS() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -33,7 +48,6 @@ func (a *Authority) RequiresMutualTLS() bool {
 	return a.mutual
 }
 
-// Withholding the identity IS the ClientCertAbsent fault.
 func (a *Authority) ClientIdentity() (*pair, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -58,7 +72,6 @@ func (a *Authority) mintClientIdentity(
 	until := now.AddDate(0, 0, DefaultLeafDays)
 
 	if trap.Kind == ClientCertExpired {
-		// Moved TOGETHER, so the identity is expired and nothing else.
 		window := trap.window()
 		from = now.Add(-window - DefaultWindow)
 		until = now.Add(-window)
@@ -71,7 +84,6 @@ func (a *Authority) mintClientIdentity(
 		NotAfter:     until,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 
-		// clientAuth, or khaos's server refuses it for the wrong reason.
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 	}
@@ -84,12 +96,9 @@ func (a *Authority) mintClientIdentity(
 	return issue(template, a.inter, key)
 }
 
-// Serving a private key over plain HTTP is defensible only in a fixture whose
-// purpose is to be broken, and is what makes the mTLS faults injectable.
 func (a *Authority) serveIdentity(w http.ResponseWriter, _ *http.Request) {
 	identity, issuing := a.ClientIdentity()
 	if !issuing {
-		// Not an error: a target that connects anyway is the finding.
 		w.WriteHeader(http.StatusNotFound)
 
 		return
@@ -109,8 +118,6 @@ func (a *Authority) serveIdentity(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// Both halves, every time: a server that requires nothing rejects nobody, and
-// an identity nobody is asked for is never presented.
 func (a *Authority) observeMutual(trap Trap) (string, bool, error) {
 	if !a.RequiresMutualTLS() {
 		return "", false, nil

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// names_test.go
+/*
+©AngelaMos | 2026
+names_test.go
+
+Tests for certificates with a wrong name, only a CommonName, or no address
+
+A client that still reads the CommonName does so only if there is no SAN
+extension. A single entry is enough to hide such a client, so the whole
+extension has to be gone.
+
+Tests:
+  CommonNameOnly has no SAN extension, and is not confirmed while there is one
+  The faults in a name also work for a target that dials an address
+  NoIPSAN leaves a DNS name in the certificate, and no address
+
+Connects to:
+  defect.go, issuers.go, observe.go - the code under test
+  verify_test.go, observe_test.go - have authorityFor() and everyKindTrap()
+*/
 
 package pki
 
@@ -8,8 +25,6 @@ import (
 	"testing"
 )
 
-// A client that still falls back to the CommonName does so only when there is
-// no SAN extension, so one that names anything at all hides that client.
 func TestALeafThatNamesItsHostInTheCommonNameAloneHasNoSANExtension(
 	t *testing.T,
 ) {
@@ -80,8 +95,6 @@ func TestACommonNameAloneIsNotConfirmedWhileThereIsASANExtension(
 	}
 }
 
-// Every fault in what a certificate names has to be one for an address too, or
-// arming it for a target that dials by address changes nothing.
 func TestAFaultInWhatACertificateNamesIsConfirmedForAnAddress(t *testing.T) {
 	for _, kind := range []Kind{
 		WrongSAN, CommonNameOnly, NoIPSAN, NameConstraintViolation,

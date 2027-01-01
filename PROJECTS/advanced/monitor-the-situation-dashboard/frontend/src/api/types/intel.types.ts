@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // intel.types.ts
+//
+// Schemas and types for space weather, headlines and theme spikes in the news
+//
+// All readings of the space weather are optional, because the backend leaves out
+// the ones that are too old. A headline has the slug of its Wikipedia article,
+// and articleUrl makes a link of it.
+//
+// Key exports:
+//   SpaceWeatherData, WikiItn, GdeltSpike - One type for each
+//   isValidSpaceWeatherData, isValidWikiItn, isValidGdeltSpike - Check them
+//   articleUrl - Address of the article behind a headline
+//
+// Connects to:
+//   lifecycle.ts - checks the events
+//   useSpaceWeather.ts, useNewsData.ts - check their data
+//   WikiPanel.tsx - links the headlines
+// ===================
 
 import { z } from 'zod'
 

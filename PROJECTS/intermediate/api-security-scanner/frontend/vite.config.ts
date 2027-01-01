@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2025
 // vite.config.ts
+//
+// Settings of Vite for the dev server and the build
+//
+// Vitest reads them too, which is how the tests find @. nginx sends /api to the
+// backend by itself, so the proxy here only serves a page that is opened on
+// Vite's own port without VITE_API_URL. It cuts the prefix off as nginx does,
+// because the routes of the backend have none. If Vite runs outside Docker,
+// VITE_PROXY_TARGET has to name the backend.
+//
+// Connects to:
+//   package.json - the scripts dev, build, preview and test use these settings
+//   tsconfig.app.json - has the alias @ for src as well
+//   dev.nginx - passes all but /api and /health on to port 5173
+//   dev.compose.yml - publishes that port and sets VITE_API_URL
 // ===================
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'

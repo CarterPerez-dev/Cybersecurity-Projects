@@ -1,15 +1,27 @@
 # ===================
 # ©AngelaMos | 2026
 # renderer.cr
+#
+# Draws one frame of the screen
+#
+# A frame starts in the top left corner and covers the one before. What a taller
+# one has left below is cleared. It goes to any IO, so a spec can read it as
+# text. Escape sequences take no room on the screen, so pad measures a text
+# without them.
+#
+# Key exports:
+#   Renderer - render writes the counts, the rotations and the last 8 events
+#
+# Connects to:
+#   state.cr - what there is to draw
+#   ansi.cr - the colors, and where a frame starts
+#   tui.cr - decides when a frame is drawn
 # ===================
 
 require "./ansi"
 require "./state"
 
 module CRE::Tui
-  # Renderer paints the four-panel TUI to a target IO. Decoupled from terminal
-  # ownership so it can render to STDOUT in production or to IO::Memory in
-  # tests for assertion.
   class Renderer
     HEADER     = "Credential Rotation Enforcer"
     PANEL_HR   = "─"

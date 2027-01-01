@@ -1,6 +1,16 @@
 """
 ©AngelaMos | 2026
 IdentityKey.py
+
+The public identity keys of a user, with one row per account
+
+The X25519 key takes part in the key exchange with a new contact. The Ed25519
+key verifies the signature on the signed prekey. The private halves stay in the
+browser that made them. A second browser that opens the account replaces both.
+
+Connects to:
+  prekey_service.py - stores the keys and puts them into bundles
+  Base.py - timestamps
 """
 
 from uuid import UUID

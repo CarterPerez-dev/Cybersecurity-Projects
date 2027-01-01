@@ -4,18 +4,17 @@ main.v
 
 CLI entry point with command dispatch and ruleset loading
 
-Parses the first positional argument as a subcommand and fans out to
-the appropriate handler. Every command that takes a ruleset reads it
-through load_ruleset, from a file or from standard input, and
-parse_ruleset picks the parser after parser.detect_format has looked at
-the text. harden and export use V's flag module for option parsing
-(--services, --iface, --format). They print the ruleset and nothing else
-on stdout, so it can be saved to a file and loaded. All other commands
-print through the display module so output formatting is consistent. The
-exit code tells a script what happened: require_args ends the program
-when an argument is missing or left over, load_ruleset when the input
-cannot be read or is not a ruleset, and analyze reports a CRITICAL
-conflict with a code of its own.
+Parses the first positional argument as a subcommand and fans out to the
+appropriate handler. Every command that takes a ruleset reads it through
+load_ruleset, from a file or from standard input, and parse_ruleset picks the
+parser after parser.detect_format has looked at the text. harden and export use
+V's flag module for option parsing (--services, --iface, --format). They print
+the ruleset and nothing else on stdout, so it can be saved to a file and loaded.
+The commands load, analyze, optimize and diff print through the display module
+so output formatting is consistent. The exit code tells a script what happened:
+require_args ends the program when an argument is missing or left over,
+load_ruleset when the input cannot be read or is not a ruleset, analyze when it
+has found a CRITICAL conflict, and export when it refuses a rule.
 
 Key exports:
   main          - Entry point, dispatches to cmd_* handlers
@@ -297,8 +296,6 @@ fn read_input(path string) !string {
 	return read_to_end(file)
 }
 
-// os.read_file cannot read a pipe, and io.read_all takes a read error for the
-// end of the file, so a ruleset could lose its last rules without a word.
 fn read_to_end(file os.File) !string {
 	mut content := []u8{}
 	mut chunk := []u8{len: config.read_chunk_size}

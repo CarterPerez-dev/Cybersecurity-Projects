@@ -4,20 +4,18 @@ peeler.py
 
 Recursive multi-layer encoding detection and decoding
 
-Iteratively calls detect_best() on the current text, decodes one
-layer at a time, and continues until no encoding is detected, the
-decoded output is not valid UTF-8, or max_depth is reached. Each
-iteration produces a PeelLayer record capturing the format, confidence,
-and one-line previews. The complete result is returned as an immutable
+Iteratively calls detect_best() on the current text, decodes one layer at a time, and
+continues until no encoding is detected, the decoded output is not valid UTF-8, or
+max_depth is reached. Each iteration produces a PeelLayer record capturing the format,
+confidence, and one-line previews. The complete result is returned as an immutable
 PeelResult.
 
-Once a layer is off, the text underneath may already be the answer. Keys,
-digests, and many words are valid base64, base32, or hex, and decoding
-them destroys them. So peel() stops when the next decode is not readable
-text, unless the current text is marked as encoded: it holds percent
-sequences, ends in padding, or is longer than MAX_IDENTIFIER_LENGTH. The
-lines of a wrapped block count as one string, but a column of values of
-equal length does not.
+Once a layer is off, the text underneath may already be the answer. Keys, digests, and
+many words are valid base64, base32, or hex, and decoding them destroys them. So peel()
+stops when the next decode is not readable text, unless the current text is marked as
+encoded: it holds percent sequences, ends in padding, or is longer than
+MAX_IDENTIFIER_LENGTH. The lines of a wrapped block count as one string, but a column of
+values of equal length does not.
 
 Whenever peel() stops at text that has a format, because of that rule or
 because of max_depth, it returns the format as PeelResult.unpeeled.
@@ -60,6 +58,9 @@ from base64_tool.utils import (
 
 @dataclass(frozen = True, slots = True)
 class PeelLayer:
+    """
+    One layer that came off, with previews of the text before and after
+    """
     depth: int
     format: EncodingFormat
     confidence: float
@@ -70,6 +71,9 @@ class PeelLayer:
 
 @dataclass(frozen = True, slots = True)
 class PeelResult:
+    """
+    The layers that came off a text, and the data that was under them
+    """
     layers: tuple[PeelLayer, ...]
     final_output: bytes
     success: bool
@@ -77,6 +81,9 @@ class PeelResult:
 
 
 def _is_marked(text: str, fmt: EncodingFormat) -> bool:
+    """
+    Checks whether text looks like encoded data rather than a key or a digest
+    """
     if fmt == EncodingFormat.URL or text.rstrip().endswith("="):
         return True
     lines = text.splitlines()
@@ -91,6 +98,9 @@ def peel(
     threshold: float = CONFIDENCE_THRESHOLD,
     verbose: bool = False,
 ) -> PeelResult:
+    """
+    Takes one encoding layer after the other off a text and returns what was under them
+    """
     layers: list[PeelLayer] = []
     current_text = data
     current_bytes = data.encode("utf-8")

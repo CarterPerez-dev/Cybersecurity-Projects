@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // live-stream.test.tsx
+//
+// Tests for when the live stream is opened again, and for what it counts
+//
+// Wire stands in for the EventSource of the browser, and each test drives it by
+// hand on a fake clock. The first six messages of the recording are all that
+// one connection gives away, and they have to count as six fingerprints.
+//
+// Tests:
+//   A refused stream is opened again, after a wait that doubles up to a limit
+//   A stream that broke is left to the browser
+//   The scope page counts the fingerprints and not the connections
+//   Nothing is opened any more once the panel is gone
+//
+// Connects to:
+//   index.ts (hooks) - has useLiveStream
+//   index.tsx (scope) - shows the count
+//   stream.jsonl - the recorded messages
 // ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -17,12 +34,8 @@ const CONNECTING = 0
 const OPEN = 1
 const CLOSED = 2
 
-// The recording starts with everything one TLS 1.2 connection gives away: two
-// TCP packets, two hellos, and two certificates.
 const ONE_CONNECTION = recording.split('\n').slice(0, 6)
 
-// The part of EventSource a browser drives: what happens on the wire shows up
-// as a new state and an event.
 class Wire {
   static readonly CLOSED = CLOSED
   static opened: Wire[] = []

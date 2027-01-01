@@ -1,5 +1,21 @@
+// ===================
 // ©AngelaMos | 2026
 // OutagePanel.tsx
+//
+// Panel with the newest internet outages and the countries they affect
+//
+// The outages come from Cloudflare Radar if the backend has a token for it, and
+// from IODA if not. The credits and the second column follow the source: Radar
+// names the cause, IODA measures the share of networks that is down. Fitting
+// renders a long and a short text, and the stylesheet shows the one that fits.
+//
+// Connects to:
+//   useOutageData.ts - the outages, newest first
+//   useCollectors.ts - which source is on, and the age of its last poll
+//   OutagePanel.module.scss - switches between the texts on phones in landscape
+//   Panel.tsx - frame around the table, and the type of the credits
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -128,7 +144,6 @@ interface FittingProps {
   narrow: string
 }
 
-// On a phone in landscape the panel is only 142 pixels wide.
 function Fitting({ wide, narrow }: FittingProps): React.ReactElement {
   if (wide === narrow) return <>{wide}</>
   return (
@@ -151,8 +166,6 @@ function fmtCC(locations: string[] | undefined, regimeLabel: string): string {
   return `${first} +${locations.length - 1}`
 }
 
-// IODA measures how many networks are down, and Radar names the cause with a
-// constant such as CABLE_CUT.
 function fmtDetail({
   networksDownPct,
   reason,

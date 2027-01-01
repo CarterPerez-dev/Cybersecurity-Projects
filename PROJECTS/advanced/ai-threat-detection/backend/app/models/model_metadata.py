@@ -14,9 +14,9 @@ deployed version per type
 
 Connects to:
   models/base        - inherits TimestampedModel
-  api/models_api     - queried for /models/status,
-                        written after retrain
-  cli/main           - _write_metadata inserts records
+  api/models_api     - queried for /models/status
+  ml/metadata        - save_model_metadata writes the rows of
+                        new models
 """
 
 from sqlalchemy import Column, Index, JSON, text
@@ -30,7 +30,7 @@ ENSEMBLE = "ensemble"
 
 class ModelMetadata(TimestampedModel, table = True):
     """
-    Tracks ML model versions, training metrics, and deployment status.
+    Tracks ML model versions, training metrics, and deployment status
     """
 
     __tablename__ = "model_metadata"

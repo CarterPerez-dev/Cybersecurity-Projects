@@ -8,8 +8,10 @@
 // Exports a lazy-loaded Component (displayName ThreatsPage)
 // that manages offset, severity filter (ALL/HIGH/MEDIUM/
 // LOW), and source IP text filter as local state. The IP
-// filter uses useDeferredValue to avoid per-keystroke API
-// calls. Passes these as ThreatParams to useThreats with
+// filter uses useDeferredValue, so the input is updated
+// before the table. There is no debounce, so typing an
+// address usually sends one request for each character.
+// Passes these as ThreatParams to useThreats with
 // PAGINATION defaults. Renders a responsive table with the
 // time of the request, source IP, MethodBadge, path with
 // query string, score to 3 decimals, SeverityBadge, and

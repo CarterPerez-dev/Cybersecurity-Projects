@@ -1,6 +1,22 @@
 // ===========================
 // ©AngelaMos | 2026
 // app.tsx
+//
+// Helpers for tests that run the whole app and answer its requests themselves
+//
+// openApp() loads every module anew, so the stores begin as they do after a
+// reload, while localStorage keeps what is in it. An adapter for Axios takes
+// each request to the test, and throws an AxiosError for a status from 400 on.
+// After each test the page and localStorage are emptied.
+//
+// Key exports:
+//   openApp() - opens the app at a path and lets a function answer for the API
+//   createScan(), refuseEmail() - answers in the shape of the backend
+//   fill(), press(), readField() - use a field or a button by its label
+//
+// Connects to:
+//   App.tsx - the app
+//   pages - the tests in there open the app with it
 // ===========================
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -23,9 +39,6 @@ export interface ApiReply {
 
 const NOW = '2026-12-01T10:30:00Z'
 
-/**
- * What the backend answers when the email address is one it refuses
- */
 export const INVALID_EMAIL = 'value is not a valid email address'
 export const refuseEmail = (): ApiReply => ({
   status: 422,
@@ -42,9 +55,6 @@ export const refuseEmail = (): ApiReply => ({
   },
 })
 
-/**
- * Start the app from scratch, the way a browser does after a reload
- */
 export const openApp = async (
   path: string,
   answer: (request: ApiRequest) => ApiReply | Promise<ApiReply>

@@ -5,8 +5,8 @@ junit_test.go
 Tests: JUnit output that CI systems can compare between runs
 
 Tests:
-  TestJUnitReporter_Failures - one distinct test case per failure, since
-CI systems identify a test by its name
+  TestJUnitReporter_Failures - one distinct test case per target that was
+not scanned, since CI systems identify a test by its name
   TestJUnitReporter_SuiteOrder - the same findings, the same document
 
 Connects to:

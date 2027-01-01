@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// ratelimit.go
+/*
+©AngelaMos | 2026
+ratelimit.go
+
+Limits how many requests a client can send
+
+The counters are in Redis. If Redis fails, the same limits are counted in the
+memory of this process, which no test covers. That cannot fail, so FailOpen
+makes no difference. A client over the limit gets a 429 with Retry-After.
+
+Key exports:
+  RateLimiter, NewRateLimiter, RateLimitConfig - One limit, as a middleware
+  KeyByIP - Counts an IPv4 address or an IPv6 /64 as one client
+  PerMinute, PerHour, PerWindow - Make a limit from a rate and a burst
+
+Connects to:
+  main.go (canary) - has one limit for /api and two more for new tokens
+  realip.go - ClientNetwork() tells the clients apart
+  integration_test.go (canary) - tests the limits
+*/
 
 package middleware
 

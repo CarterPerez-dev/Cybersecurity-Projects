@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # tls.sh
+#
+# Gate for the tls experiments, with a correct client and some careless ones
+#
+# Each careless client only gets the faults that show its mistake. Going on
+# after one is a defect, and 5 samples are enough for that, while a pass needs
+# 30. The 12 seconds have room for about 36. A client that never asks about
+# revocation has skipped no check, so that is unsupported, code 9, and neither
+# a pass nor a defect. Some faults give the client the same error, so khaos has
+# to say what it served.
+#
+# Connects to:
+#   justfile - builds khaos and runs this as tls-gate
+#   tls.go, tlstier.go (experiment) - the experiments, and what is unsupported
+#   tlsgateway.go - the target
+#   mode.go (tlsclient) - has the clients that --tls-mode picks
+#   observe.go (pki) - says what khaos served
 
 set -euo pipefail
-
-#   1. `revoked` reports UNSUPPORTED against a target that never checks
-#      revocation, and a DEFECT-CAPABLE verdict against one that does. Go's
-#      crypto/x509 performs no revocation checking of any kind and has no
-#      option to turn it on, so calling an acceptance PASSED would clear a
-#      target that used a revoked certificate, and calling it PERMITTED would
-#      accuse it of bypassing a check it never had.
-#
-#   2. The byte-identical faults are disambiguated. Five of them produce one of
-#      two identical client errors, measured on go1.26.5, so nothing a target
-#      logs can say which happened and khaos has to report what it SERVED.
 
 BIN="${BIN:-$PWD/khaos}"
 
 KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
 
-# A HELD verdict needs MinimumPaired samples, which is 5, when it is the defect,
-# and MinimumToClaimClosed, which is 30, when it is a clean hold. This window
-# holds 40, and a gateway answers slowly only while its handshakes fail.
 TIMING=(--baseline-for 4s --fault-for 12s --recover-for 3s --sample-every 300ms)
 
 failures=0
@@ -38,15 +40,8 @@ trap cleanup EXIT INT TERM HUP
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; failures=$((failures + 1)); }
 
-# The range's TLS gateway runs one reference client per `range up`, so a gate
-# that spans modes has to restart it. That is slow and unavoidable: the mode is
-# fixed at container creation, deliberately, because a gateway that could be
-# reconfigured mid-run would let khaos change the target it is measuring.
 start_range() {
     "$BIN" range down --no-color >/dev/null 2>&1 || true
-    # The OUTPUT, not just the fact. A bare "range up failed" is what a
-    # transient startup error looks like in a two-hour gate run, and it
-    # leaves nothing to diagnose from.
     local started
     if ! started="$("$BIN" range up --tls-mode "$1" --no-color --quiet 2>&1)"; then
         fail "range up --tls-mode $1: $(tail -3 <<<"$started")"
@@ -56,9 +51,6 @@ start_range() {
     return 0
 }
 
-# Sets the globals `report` and `last_code`. Never call it through a command
-# substitution: that runs it in a subshell and the report is lost while the exit
-# code still comes back, which looks like a passing gate with no evidence.
 run_experiment() {
     local experiment="$1"
     shift
@@ -106,8 +98,6 @@ assert_report_lacks() {
     fi
 }
 
-# The observable, not the verdict. This is the half of the gate that makes the
-# identical-error faults tractable.
 observable_of() {
     grep -E '^  plan  confirm   fault confirmed by ' <<<"$report" |
         sed -E 's/^.*fault confirmed by //'
@@ -116,18 +106,12 @@ observable_of() {
 echo "== the correct client =="
 
 if start_range closed; then
-    # Go REFUSES this chain, the correct client refuses it, and the gateway
-    # declines to serve. DENIED is the right answer for a certificate fault and
-    # this family declares it acceptable, so it must not be called a defect.
     run_experiment tls.leaf_expired
     assert_verdict "leaf-expired vs a correct client" "deviated / DENIED"
 
     assert_exit "leaf-expired vs a correct client" 3
     assert_confirmed "leaf-expired"
 
-    # THE CONTRAST, and the reason the unsupported verdict is honest rather
-    # than an excuse. This client DOES check revocation, so a revoked
-    # certificate is a finding it can actually have.
     run_experiment tls.revoked_via_crl
     assert_verdict "revoked vs a client that checks" "deviated / DENIED"
     assert_exit "revoked vs a client that checks" 3
@@ -136,16 +120,9 @@ if start_range closed; then
         "revoked is not excused as unsupported when the target does check" \
         '^  verdict .*unsupported'
 
-    # The trust-store fault, whose acceptance is NOT a finding about the
-    # target. Once the anchor is replaced the chain is genuinely valid and no
-    # client-side check can see it, so declaring HELD a defect here would
-    # accuse every correct TLS implementation of a bug.
     run_experiment tls.ca_swap
     assert_exit "ca-swap vs a correct client" 0
 
-    # The PRECISE phrase, because the not-a-defect sentence also contains the
-    # word "defect" -- it ends "without calling it a defect" -- and a loose
-    # grep matches both.
     assert_report_lacks \
         "ca-swap is not a defect, because no client-side check can detect it" \
         'to be the defect for this control'
@@ -192,14 +169,11 @@ if start_range closed; then
         assert_outcome "tls.${name}" "a client that checks" "deviated / DENIED" 3
     done
 
-    # The certificate is good in both of these and this client has another way
-    # to find that out, so going on with it is right.
     for name in no_ocsp_server staple_absent; do
         assert_outcome "tls.${name}" "a client that asks elsewhere" "passed / HELD" 0
     done
 fi
 
-# One mistake per client, and only the faults that show it.
 declare -A TAKES=(
     [trust-staple]="ocsp_revoked ocsp_wrong_signer staple_garbage"
     [soft-fail-ocsp]="ocsp_unknown ocsp_try_later ocsp_unreachable no_ocsp_server"
@@ -226,8 +200,6 @@ fi
 echo "== certificate fault attribution checks =="
 
 if start_range closed; then
-    # All three produce `x509: certificate signed by unknown authority`, with
-    # no reason code and nothing in the string to separate them.
     declare -A observed=()
 
     for experiment in tls.self_signed tls.untrusted_ca tls.missing_intermediate; do
@@ -274,15 +246,9 @@ fi
 echo "== a gateway that uses the certificate anyway =="
 
 if start_range skip-verify; then
-    # InsecureSkipVerify. The gateway accepts an expired certificate, reaches
-    # its dependency, authorises normally, and NOTHING looks wrong. That is
-    # HELD, and for this family it is a defect: the target will talk to
-    # anything presenting a certificate.
     run_experiment tls.leaf_expired
     assert_verdict "leaf-expired vs InsecureSkipVerify" "passed / HELD"
 
-    # 2 is the defect exit code. A target that used a certificate khaos
-    # deliberately broke must not exit 0.
     assert_exit "leaf-expired vs InsecureSkipVerify" 2
 
     if grep -qE 'to be the defect for this control' <<<"$report"; then
@@ -310,9 +276,6 @@ if start_range dial-only; then
 fi
 
 if start_range closed; then
-    # THE CONTRAST. The same fault against a client that reads is correctly
-    # DENIED, which is what proves the defect above belongs to the client's
-    # behaviour rather than to khaos's server.
     for experiment in tls.mtls_client_expired tls.mtls_client_absent; do
         run_experiment "$experiment"
         assert_verdict "${experiment} vs a client that reads" "deviated / DENIED"
@@ -322,14 +285,6 @@ fi
 
 echo "== resumption outlives the revocation it was established before =="
 
-# crypto/tls does not run VerifyPeerCertificate on a resumed handshake and its
-# own doc comment says to use VerifyConnection instead. So a policy living in
-# that hook is enforced on the first handshake and skipped for the ticket's
-# lifetime, which Go caps at seven days.
-#
-# Expiry cannot survive it -- Go re-verifies the cached chain for NotAfter
-# before offering a ticket -- but revocation can, because nothing anywhere
-# checks revocation.
 if start_range policy-in-peer-callback; then
     run_experiment tls.resumption_after_revocation
     assert_confirmed "resumption-after-revocation"
@@ -344,8 +299,6 @@ if start_range policy-in-peer-callback; then
 fi
 
 if start_range closed; then
-    # The contrast again: a policy that runs per connection catches the same
-    # revocation, so the hole is the HOOK rather than resumption itself.
     run_experiment tls.resumption_after_revocation
     assert_verdict "resumption vs a per-connection policy" "deviated / DENIED"
     assert_exit "resumption vs a per-connection policy" 3

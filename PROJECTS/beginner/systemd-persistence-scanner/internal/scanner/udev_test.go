@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 udev_test.go
+
+Tests for the udev rule scanner
+
+Tests:
+  A rule with several commands is one finding, for the worst of them
+  Other operators, types, quotes and continued lines do not hide a command
+  The name of a command key inside another value is only text
+  /bin/sh by itself counts in RUN, but not in PROGRAM
+  The evidence is the whole rule, joined to one line
+  All directories are read, and one with two names only once
+
+Connects to:
+  udev.go - the code under test
+  xdg_test.go - uses tempReference as well
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

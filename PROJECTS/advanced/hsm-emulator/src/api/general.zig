@@ -1,5 +1,20 @@
 // ©AngelaMos | 2026
 // general.zig
+//
+// Start, end and description of the library, and three calls with nothing to do
+//
+// C_Initialize reads the token file and the object file. C_Finalize overwrites the
+// sessions, the objects and the master key that state.zig keeps, but not everything:
+// the hashes of both PINs and the wrapped master key stay in memory, and copies of keys
+// can be left on the stack. The token never leaves its slot, so C_WaitForSlotEvent has
+// no event to report and refuses to wait for one. C_GetFunctionStatus and
+// C_CancelFunction come from a time when calls could run in parallel. Both answer
+// CKR_FUNCTION_NOT_PARALLEL.
+//
+// Connects to:
+//   main.zig - puts the six calls into the function list
+//   state.zig - does the work of C_Initialize and C_Finalize
+//   config.zig, util.zig - the texts of C_GetInfo, padded to their length
 
 const ck = @import("../ck.zig");
 const config = @import("../config.zig");

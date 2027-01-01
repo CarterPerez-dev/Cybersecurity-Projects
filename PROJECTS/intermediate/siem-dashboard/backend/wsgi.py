@@ -37,6 +37,10 @@ wsgi.py
 ⣿⡦⢅⣴⣿⣿⣿⣿⣿⣿⣿⣿⡸⡌⢿⣇⣿⣿⡟⡇⢿⠠⡿⢱⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣮⣝⣛⣫⣵⣾⣿⣿⣿⣿⣿⣿⣿⣿⣷⡄⢿⣇⢸⣏⠿⡄⠜⣿⣿⣿⢸⣇⠘⡞
 
 WSGI entry point for production deployment
+
+Gunicorn loads the app from here. FLASK_APP points the flask command at
+the same place, so the development server, the engine, and the admin
+commands start through this file too.
 """
 
 from app import create_app

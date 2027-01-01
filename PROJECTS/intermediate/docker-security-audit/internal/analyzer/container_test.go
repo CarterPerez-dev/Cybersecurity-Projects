@@ -2,8 +2,7 @@
 © AngelaMos | 2026
 container_test.go
 
-Tests: ContainerAnalyzer detection logic against JSON container inspect
-fixtures
+Tests: ContainerAnalyzer detection logic against JSON inspect fixtures
 
 Verifies that analyzeContainer correctly flags privileged mode, critical
 and high-severity capabilities, Docker socket mounts, sensitive path
@@ -11,33 +10,26 @@ mounts, host namespace modes, missing resource limits, and writable
 root filesystem. Also confirms that nothing is wrong with a secure
 fixture except its implicit seccomp profile. The default and unconfined
 fixtures are what docker inspect prints for a container started without
-options and for one with its confinement switched off.
+security options and for one with its confinement switched off. The names
+below leave out TestContainerAnalyzer_, which every test starts with.
 
 Tests:
-  TestContainerAnalyzer_PrivilegedContainer - all dangerous flags detected
-  TestContainerAnalyzer_SecureContainer - a hardened container has one
-finding
-  TestContainerAnalyzer_DefaultContainer - Docker's own defaults are not
-reported as missing
-  TestContainerAnalyzer_UnconfinedContainer - disabled profiles and all
-capabilities detected
-  TestContainerAnalyzer_AppArmor - only an unconfined profile is a finding
-  TestContainerAnalyzer_Seccomp - a profile that is named, whichever it is,
-does not depend on the daemon
-  TestContainerAnalyzer_NoNewPrivileges - every spelling Docker accepts
-  TestContainerAnalyzer_DaemonWideNoNewPrivileges - the daemon's default
-applies until a container overrides it
-  TestContainerAnalyzer_AllCapabilities - ALL in every spelling is critical
-  TestContainerAnalyzer_RuntimeSockets - each finding names its socket
-  TestContainerAnalyzer_Limits - settings that limit nothing do not count
-  TestContainerAnalyzer_OnlyBindMountsExposeTheHost - volumes are not host
-paths
-  TestContainerAnalyzer_TargetInfo - finding target type, name, and ID
-correct
-  TestContainerAnalyzer_CategoryAndRemediation - CIS links and remediation
-present
-  TestContainerAnalyzer_Comparison - privileged vs secure severity
-distribution
+  PrivilegedContainer - all dangerous flags detected
+  SecureContainer - a hardened container has one finding
+  DefaultContainer - Docker's own AppArmor profile is not reported as missing
+  UnconfinedContainer - disabled profiles and all capabilities detected
+  AppArmor - only an unconfined profile is a finding
+  Seccomp - a named profile, whichever it is, does not depend on the daemon
+  NoNewPrivileges - every spelling Docker accepts
+  DaemonWideNoNewPrivileges - the daemon's default applies until a
+container overrides it
+  AllCapabilities - ALL in every spelling is critical
+  RuntimeSockets - each finding names its socket
+  Limits - settings that limit nothing do not count
+  OnlyBindMountsExposeTheHost - volumes are not host paths
+  TargetInfo - finding target type, name, and ID correct
+  CategoryAndRemediation - CIS links and remediation present
+  Comparison - privileged vs secure severity distribution
 
 Connects to:
   container.go - tests analyzeContainer() directly

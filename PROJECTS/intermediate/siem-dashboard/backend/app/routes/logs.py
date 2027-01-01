@@ -4,10 +4,10 @@ logs.py
 
 Route handlers for the log events API (/v1/logs)
 
-Mounts GET /, GET /<log_id>, POST /ingest, GET /search, GET /stream
-(SSE), and GET /pivot. The ingest endpoint is unauthenticated to
-support direct log shipping from sources, with a rate limit of its
-own that leaves room for a busy source.
+Mounts GET on the prefix itself, GET /<log_id>, POST /ingest,
+GET /search, GET /stream (SSE), and GET /pivot. The ingest endpoint is
+unauthenticated to support direct log shipping from sources, with a
+rate limit of its own that leaves room for a busy source.
 
 Connects to:
   controllers/log_ctrl.py - business logic

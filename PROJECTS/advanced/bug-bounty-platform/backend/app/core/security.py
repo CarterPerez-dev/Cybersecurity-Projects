@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 security.py
+
+Password hashing, tokens and the refresh cookie
+
+Argon2 takes 64 MiB for each hash, so hashing waits for its own thread.
+An unknown address costs a login the same work as a wrong password. The
+access token is a JWT, the refresh token a random string kept as a hash.
+
+Key exports:
+  hash_password, verify_password, verify_password_with_timing_safety - Argon2id
+  create_access_token, decode_access_token - JWT with the token version
+  create_refresh_token, hash_token, set_refresh_cookie - the refresh token
+
+Connects to:
+  config.py - reads SECRET_KEY and the lifetimes of the tokens
+  auth/service.py, auth/routes.py, user/service.py - passwords, tokens, cookie
+  core/dependencies.py, rate_limit.py - call decode_access_token
 """
 
 import asyncio

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 auth.py
+
+Models for accounts and passkeys, and the rules for names
+
+A username is trimmed and converted to lower case, so no two of them differ in
+case only. A display name may have letters from any language but no brackets and
+no @, so nobody can be called "Bob (@bob)". The options and Verified models
+carry results from the passkey manager to the auth service.
+
+Key exports:
+  Username, DisplayName - Text types with the rules for names
+  UserResponse - An account, as its owner and everybody who searches sees it
+
+Connects to:
+  auth.py (api) - uses the request and response models
+  auth_service.py - takes the requests
+  passkey_manager.py - returns the options and the verified data
 """
 
 from datetime import datetime

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// inject.go
+/*
+©AngelaMos | 2026
+inject.go
+
+The inject command, which puts one fault on one container and holds it
+
+The fault is reverted on Ctrl-C, when --hold runs out, or when its lease cannot
+be renewed. If khaos is killed, `khaos reap` or the next inject or run reverts
+it once the lease is over. Only container-pause and network-disconnect can be
+held like this. The other faults need more than a container, so they belong to
+an experiment.
+
+Connects to:
+  root.go - adds the command
+  workspace.go - takes the lock and opens Docker and the journal
+  session.go (run) - Session applies, renews and reverts the fault
+  registry.go - DirectKinds() lists the faults for this command
+  reclaim.go - warnLeftBehind() prints what was reverted on the way in
+*/
 
 package cli
 
@@ -116,8 +133,6 @@ func onlyKnownKind(_ *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Refused by name, because attempting it fails deep inside the mutation
-	// with a message about a proxy the operator never asked for.
 	if !inject.IsDirect(args[0]) {
 		return fmt.Errorf(
 			errNotDirect,

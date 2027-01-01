@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// notify_test.go
+/*
+©AngelaMos | 2026
+notify_test.go
+
+Tests for what the webhook receives, and for when a story counts as delivered
+
+recordPosts keeps every message and answers with the given statuses. It decodes
+them with the type that sends them, so a renamed field goes unnoticed here.
+
+Tests:
+  The payload has text, content, and items, and names a KEV story
+  A long alert is split, and one huge story still fits into a message
+  Only accepted messages are confirmed, and a redirect or a 500 is an error
+  The text for Slack is escaped, and the others keep the title as it is
+  Without a notable story nothing is sent
+
+Connects to:
+  notify.go - the code under test
+*/
 
 package watch
 

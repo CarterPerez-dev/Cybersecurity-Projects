@@ -12,7 +12,9 @@
 # control IDs with the matching CIS number, the rationale, evidence
 # blocks, and remediation hints. Failed controls auto-expand for
 # immediate visibility. Responsive at 640px breakpoint with print
-# media query support.
+# media query support. The replacements in html_escape stand without
+# double quotes, because Bash 4.2 would otherwise print the backslash
+# that Bash 5.2 needs in front of the &.
 #
 # Connects to:
 #   lib/constants.sh - VERSION, CIS_BENCHMARK, STATUS_*
@@ -25,8 +27,6 @@
 
 html_escape() {
     local s="$1"
-    # In double quotes, Bash 4.2 would keep the backslash that Bash 5.2
-    # needs in front of the &.
     s=${s//&/\&amp;}
     s=${s//</\&lt;}
     s=${s//>/\&gt;}

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// fetch.go
+/*
+©AngelaMos | 2026
+fetch.go
+
+HTTP client for the feeds, with retries and a rate limit for each host
+
+Fetch sends back the ETag and Last-Modified of the last download, so a feed that
+did not change costs one small 304. robots.txt is not consulted, because some
+publishers forbid all bots there and still offer the feed to readers. A feed
+over 16 MiB is cut off, and the parser then refuses it.
+
+Key exports:
+  Client, New, Options - The client and its limits
+  RetryAfter - The break that a server asks for
+
+Connects to:
+  ingest.go - calls Fetch for every feed
+  scrape.go, watch.go (cmd) - create the client
+  http.go (cve) - uses RetryAfter
+  robots.go - is behind Allowed, which only tests call so far
+*/
 
 package fetch
 

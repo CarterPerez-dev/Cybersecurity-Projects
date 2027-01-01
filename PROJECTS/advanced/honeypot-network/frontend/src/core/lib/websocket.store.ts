@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // websocket.store.ts
+//
+// Store of the live feed, which receives new events over a WebSocket
+//
+// It keeps the newest 200 events, and counts all since the page was loaded. A
+// lost connection is opened again after 1 second, then after twice as long each
+// time, up to 30 seconds. The events in between are missing here. disconnect()
+// closes the socket, but onclose then opens the next one after a second.
+//
+// Connects to:
+//   shell.tsx - opens the feed, and shows whether it is connected
+//   event-feed.tsx - shows the newest events
+//   index.tsx (dashboard) - shows the count
+//   event.types.ts - has the type of an event
+// ===================
 
 import { create } from 'zustand'
 import type { HoneypotEvent } from '@/api/types'

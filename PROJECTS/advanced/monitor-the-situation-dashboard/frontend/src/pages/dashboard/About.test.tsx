@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2026
 // About.test.tsx
+//
+// Tests for the credits and notices in the About dialog
+//
+// Tests:
+//   The links in the credits follow the source of the outages, IODA or Radar
+//   The notice of the NVD is there, word for word
+//
+// Connects to:
+//   About.tsx - under test
+//   harness.tsx - fakeBackend() says which collectors are running
+// ===================
 
 import { beforeEach, expect, it, vi } from 'vitest'
 import { fakeBackend, render } from '@/test/harness'

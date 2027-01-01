@@ -1,6 +1,17 @@
 """
 ⒸAngelaMos | 2025
 Attachment.py
+
+Database model of a file that belongs to a report
+
+A row holds details only, storage_path would name the place of the file
+itself. No route takes uploads yet, so the table is empty. Once there
+are files, the app has to delete them itself, because the database only
+deletes the rows.
+
+Connects to:
+  Report.py - the report it belongs to and is deleted with
+  repository.py - AttachmentRepository, and the attachments of a report
 """
 
 from __future__ import annotations

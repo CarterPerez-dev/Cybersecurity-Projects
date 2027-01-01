@@ -1,6 +1,22 @@
-/**
- * Input validation utilities
- */
+// ===================
+// © AngelaMos | 2026
+// validators.ts
+//
+// Input validation utilities
+//
+// The form for registering checks both names here before anything is sent. The
+// lengths and characters are those that the server accepts. Capital letters in
+// a username pass, because it is converted to lower case afterwards. Nothing
+// uses the other functions yet.
+//
+// Key exports:
+//   validateUsername, validateDisplayName - The two names of an account
+//   ValidationResult - Whether the input is valid, and the text to show if not
+//
+// Connects to:
+//   AuthForm.tsx - shows the text below the field
+//   config.ts - the lengths
+// ===================
 
 import {
   DISPLAY_NAME_MAX_LENGTH,

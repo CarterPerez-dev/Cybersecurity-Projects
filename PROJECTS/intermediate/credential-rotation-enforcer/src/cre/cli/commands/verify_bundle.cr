@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # verify_bundle.cr
+#
+# 'cre verify-bundle', which checks an exported evidence ZIP offline
+#
+# It makes the checks that the README in the bundle describes: checksums, the
+# signature of the manifest, the hash chain and the signed batches. The public
+# keys have to come from outside, because whoever forges a bundle also chooses
+# the key in it. The manifest needs the key of the last batch or a later one,
+# since nothing else vouches for the entries behind that batch. Exit code 2
+# means that a check failed or that the file cannot be read.
+#
+# Connects to:
+#   batch_chain.cr - checks the batches and says which keys still count
+#   hash_chain.cr, canonical.cr, signing.cr - check links, columns, signatures
+#   bootstrap.cr - reads the public keys
+#   cli.cr - runs it
 # ===================
 
 require "base64"
@@ -14,23 +29,6 @@ require "../../audit/hash_chain"
 require "../../audit/signing"
 
 module CRE::Cli::Commands
-  # VerifyBundle reads a compliance evidence ZIP produced by 'cre export'
-  # and re-runs every check the bundle's README documents:
-  #
-  #   1. Per-file SHA-256 vs manifest.json
-  #   2. Manifest Ed25519 signature vs a public key from outside the bundle,
-  #      and not one that a later batch had already replaced
-  #   3. Audit log hash chain reconstruction, and every column vs its record
-  #   4. Audit batch Merkle-root + signature reconstruction, and no batch missing
-  #
-  # The key inside the bundle is never trusted: whoever forges a bundle also
-  # chooses that key.
-  #
-  # Exit codes:
-  #   0  - all checks passed
-  #   2  - one or more checks failed
-  #   64 - usage error
-  #   78 - a public key given is not a key
   class VerifyBundle
     alias Verifier = CRE::Audit::Signing::Ed25519Verifier
 
@@ -139,8 +137,6 @@ module CRE::Cli::Commands
       report(io, "checksums", false, "missing, changed or not in the manifest: #{wrong.join(", ")}")
     end
 
-    # Only the manifest vouches for the entries behind the last batch. A key that the batches have
-    # already left behind must not sign it, or whoever holds a replaced key could cut those entries off.
     private def verify_signature(io : IO, contents : Hash(String, String), manifest : String, verifiers : Array(Verifier), keys_in_use : Array(Verifier)) : Bool
       encoded = contents[SIGNATURE]?
       return report(io, "manifest signature", false, "the bundle is not signed") if encoded.nil?
@@ -190,7 +186,6 @@ module CRE::Cli::Commands
       end
     end
 
-    # seq has gaps, so a batch covers whatever entries fall in its range.
     private def hashes_between(entries : Array(CRE::Persistence::AuditEntry), start_seq : Int64, end_seq : Int64) : Array(Bytes)
       first = entries.bsearch_index { |entry, _| entry.seq >= start_seq } || entries.size
       behind = entries.bsearch_index { |entry, _| entry.seq > end_seq } || entries.size

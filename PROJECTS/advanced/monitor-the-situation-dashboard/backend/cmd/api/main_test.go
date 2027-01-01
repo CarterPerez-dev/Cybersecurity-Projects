@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// main_test.go
+/*
+©AngelaMos | 2026
+main_test.go
+
+Tests for the start of the server and for what main.go decides itself
+
+TestRun_OnAFreshDatabase starts the real server without collectors, with a
+Postgres and a Redis in containers. The routes that it asks for come from the
+README and the learn folder, so one that only exists there is noticed. It asks
+as an admin, because a missing admin route gives other users a 403 and no 404.
+
+Tests:
+  A new installation accepts a registration, with a cookie for HTTPS only
+  The snapshot has the last events, and a start deletes expired sessions
+  Every route in the documents exists
+  pollIntervals lists the enabled collectors with the time between two polls
+  A scan source gets its country from AbuseIPDB, or else from DShield
+
+Connects to:
+  main.go - the code under test
+  feeds_test.go - uses setEnvironment() and startServer() as well
+  testdb.go - starts Postgres and Redis
+*/
 
 package main
 
@@ -32,7 +53,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/user"
 )
 
-// The tests ask far more often than a visitor.
 const serverConfig = `
 server:
   host: "127.0.0.1"
@@ -201,7 +221,6 @@ func documentedRoutes(t *testing.T) []string {
 	return names
 }
 
-// setEnvironment points the server at new databases.
 func setEnvironment(t *testing.T) (databaseURL string) {
 	t.Helper()
 	keys := t.TempDir()
@@ -291,8 +310,6 @@ func TestRun_OnAFreshDatabase(t *testing.T) {
 		}, 20*time.Second, 50*time.Millisecond)
 	})
 	t.Run("serves every documented route", func(t *testing.T) {
-		// Anybody else gets a 401 or 403 before it turns out that an admin
-		// route does not exist.
 		_, err := db.Exec(`UPDATE users SET role = $1`, user.RoleAdmin)
 		require.NoError(t, err)
 		routes := documentedRoutes(t)

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_toolauth.py
+
+Tests for ToolAuthLayer, which authorizes one tool call at a time
+
+REGISTRY has tools that read, send mail, and spend money. A new member of
+Guard needs a row in REFUSED_BY, because one test makes a call against each.
+
+Tests:
+  Taint - a document rules out send_email for good and leaves search_docs alone
+  Arguments - missing, undeclared, outside the schema, outside the allowlist
+  Confirmation - a guarded tool is refused until the host confirms the call
+  Effects - a forbidden effect is refused whatever the guards say
+
+Connects to:
+  toolauth.py - ToolAuthLayer, the class under test
+  tools.py - Tool, Guard, Effect, and ToolCallRequest
+  context.py, policy.py - the taint, and the forbidden effects
 """
 
 import pytest
@@ -73,6 +89,9 @@ REGISTRY = {
 
 
 def _rules(findings: list[Finding]) -> set[str]:
+    """
+    Name the rules that fired
+    """
     return {finding.rule for finding in findings}
 
 
@@ -82,6 +101,9 @@ def _check(
     policy: Policy | None = None,
     confirmed: bool = False,
 ) -> list[Finding]:
+    """
+    Ask a layer that knows the tools of REGISTRY about one call
+    """
     return ToolAuthLayer(registry = REGISTRY).inspect_call(
         request,
         ctx,

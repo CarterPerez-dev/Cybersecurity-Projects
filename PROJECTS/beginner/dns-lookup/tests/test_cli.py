@@ -175,6 +175,9 @@ def domain_file(tmp_path: Path) -> DomainFile:
     Write a domain list for the batch command and return its path
     """
     def write(*lines: str) -> str:
+        """
+        Write one entry per line and return the path of the file
+        """
         path = tmp_path / "domains.txt"
         path.write_text("\n".join(lines) + "\n", encoding = "utf-8")
         return str(path)
@@ -1001,6 +1004,9 @@ class TestRecipes:
         path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
 
         def just(*arguments: str) -> list[str]:
+            """
+            Run just with these arguments and return those that it hands to uv
+            """
             result = subprocess.run(
                 ["just",
                  *arguments],

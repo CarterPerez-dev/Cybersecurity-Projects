@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // packed_stub.c
+//
+// Specimen for the analyzer: a program written like an unpacking stub
+//
+// Undoes two layers of a 128-byte payload, an XOR with a key
+// that changes after every byte and a reversal of the byte
+// order. It prints where the result is in memory and never
+// runs it. The signatures of four packers are in the source,
+// but the code reads only UPX_SIG and MPRESS_SIG, so gcc drops
+// the other two as soon as it optimizes.
+//
+// Connects to:
+//   packed_stub - built with gcc -g
 
 #include <stdio.h>
 #include <stdlib.h>

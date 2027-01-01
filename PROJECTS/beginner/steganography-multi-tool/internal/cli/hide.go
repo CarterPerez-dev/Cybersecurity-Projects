@@ -3,6 +3,18 @@
 hide.go
 
 The hide command: pack a payload into the envelope and embed it in a cover
+
+The stego file is built in memory and written last, so there is no file if the
+payload, the passphrase or the cover is refused. --cipher and --strength ask for
+encryption just like --encrypt. buildOptions checks both of them before anybody
+has to type a passphrase.
+
+Connects to:
+  root.go - adds the command
+  engine.go - Hide() does the work
+  io.go - reads the payload and writes the stego file
+  passphrase.go - finds the passphrase or asks for it
+  report.go - HideSummary() prints the receipt
 */
 
 package cli

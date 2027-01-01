@@ -1,12 +1,25 @@
+// ===================
 // ©AngelaMos | 2026
 // Dashboard.test.tsx
+//
+// Tests for the dashboard with and without the prices from Coinbase
+//
+// The whole page except for the globe runs against a fake backend.
+//
+// Tests:
+//   With Coinbase, BTC and ETH are in the panels, the footer and the dialog
+//   Without it, they are missing everywhere and the dialog speaks of ten feeds
+//
+// Connects to:
+//   Dashboard.tsx - under test
+//   harness.tsx - fakes the backend and the WebSocket and renders the page
+// ===================
 
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { fakeBackend, render, useFakeSockets } from '@/test/harness'
 import { Dashboard } from './Dashboard'
 
-// The globe needs WebGL.
 vi.mock('@/pages/globe/Globe', () => ({ Globe: () => null }))
 
 const LISTS = ['/v1/intel/', '/v1/collectors']

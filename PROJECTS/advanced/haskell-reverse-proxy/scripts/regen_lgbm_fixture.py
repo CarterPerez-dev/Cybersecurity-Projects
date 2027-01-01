@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 regen_lgbm_fixture.py
+
+Trains two small LightGBM models and saves the scores that they give
+
+One model takes NaN for a missing value, the other one zero. Each is saved with 60 probe
+rows and the raw score of LightGBM for every row, and the tests expect exactly these
+scores from the Haskell code. The seed and the LightGBM version are fixed, so a new run
+writes the same files. uv run installs what the script block below asks for.
+
+Connects to:
+  Spec.hs - parses both models and compares all the scores
+  Loader.hs, Inference.hs - the code that has to agree with LightGBM
 """
 
 # /// script

@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // BottomTicker.tsx
+//
+// Strip at the bottom of the page through which the newest events scroll
+//
+// The longer the text, the longer a round takes, so that it stays readable. If
+// the text or the window changes its size, the strip goes on from the same point
+// of its round. The items are rendered three times in a row. In presentation
+// mode the strip is hidden.
+//
+// Connects to:
+//   ticker.ts - the items, each with a source, a headline and a time
+//   lifecycle.ts - adds an item when an event arrives
+//   BottomTicker.module.scss - has the animation
+//   Dashboard.tsx - renders the strip
+// ===================
 
 import { useTicker } from '@/stores/ticker'
 import { useUIStore } from '@/stores/ui'
@@ -18,8 +33,6 @@ function measureDuration(el: HTMLDivElement): number {
   return Math.max(MIN_DURATION_S, (w + vw) / TICKER_PX_PER_SECOND)
 }
 
-// The longer the text, the longer a round has to take. Where the strip is
-// depends on the time and the duration, so it would jump if only one changed.
 function keepReadingSpeed(track: HTMLDivElement): () => void {
   const update = (): void => {
     const [animation] = track.getAnimations()

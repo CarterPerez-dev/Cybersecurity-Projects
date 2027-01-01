@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2025
 // TypingIndicator.tsx
+//
+// Line with three moving dots that says who is typing
+//
+// TypingIndicator takes the names for the open room from the store.
+// TypingIndicatorInline gets them as usernames, and nothing uses it yet.
+//
+// Key components:
+//   TypingIndicator, TypingIndicatorInline - The same line from two sources
+//
+// Connects to:
+//   typing.store.ts - $activeRoomTypingUsernames
+//   MessageList.tsx - shows it below the messages
 // ===================
 
 import type { JSX } from 'solid-js'

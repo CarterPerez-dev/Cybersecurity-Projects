@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Geo.hs
+
+Rules by country and request counts by network, from GeoIP databases
+
+A request from a blocked country gets a 403, and with a list of allowed countries so
+does one whose country is unknown. Requests are also counted per network in a fixed
+window. When a flagged network reaches the threshold, that is logged. With action: jail
+its requests are then refused for the rest of the window, and their addresses jailed.
+
+Key exports:
+  geoMiddleware - looks up the client, applies the rules and logs what it refuses
+  GeoConfigYaml, buildGeoConfig, openGeo - from the YAML section to open databases
+
+Connects to:
+  Config.hs, Section.hs - read the geo section
+  IPJail.hs - where the addresses of a flagged network go
+  Proxy.hs, Features.hs - install the middleware, take GeoInfo for the bot detector
 -}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}

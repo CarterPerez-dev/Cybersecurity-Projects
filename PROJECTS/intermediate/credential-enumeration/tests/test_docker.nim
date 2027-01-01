@@ -3,13 +3,13 @@
 #
 # The integration test without Docker
 #
-# The image needs a network to build, so it is not built here. These
-# tests cover what can go wrong before that: a file the Dockerfile copies
-# that a fresh clone does not have, fixtures that no longer match the
-# checks, and checks that pass although nothing was found. Git is asked
-# for the files of a clone, because an ignored file may still exist in
-# this one. plant.sh and validate.sh run as they do in the image, with
-# the built binary first on PATH.
+# The image needs a network to build, so it is not built here. These tests cover what
+# can go wrong before that: a file the Dockerfile copies but a fresh clone lacks
+# because Git ignores it, fixtures that no longer match the checks, and checks that
+# pass although nothing was found. Git is asked for the files it tracks or could add,
+# so an ignored file is caught even if it exists here. One that was never added is
+# not, and a copied folder passes if Git lists a single file in it. plant.sh and
+# validate.sh run as they do in the image, with the built binary first on PATH.
 #
 # Connects to:
 #   homes.nim               - newHome, binary, ProjectDir

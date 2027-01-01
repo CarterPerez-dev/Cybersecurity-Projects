@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # engine.cr
+#
+# Event bus and audit log, started and stopped as one unit
+#
+# The audit subscriber is there before the bus runs, so it misses no event.
+# drain waits until the log holds everything that was published before. After 30
+# seconds it gives up and closes the bus, so that whoever waits for room on it
+# comes to an end. stop drains once more and then closes the bus. Each returns
+# false if the log did not catch up.
+#
+# Key exports:
+#   Engine - start, drain and stop, with the bus and the audit log
+#
+# Connects to:
+#   event_bus.cr, audit_log.cr - the two parts that it puts together
+#   audit_subscriber.cr - writes the events and tells when it has caught up
+#   daemon.cr, rotate.cr, tier_1.cr - run their rotations on an engine
 # ===================
 
 require "log"
@@ -38,14 +54,9 @@ module CRE::Engine
       Log.info { "engine started" }
     end
 
-    # Waits until the audit log holds everything that was published before. After the limit it gives up,
-    # returns false and closes the bus: whoever waits for room on it would never get any, and has to
-    # come to an end.
     def drain : Bool
       return false if @bus.closed?
 
-      # Published from its own fiber, because a bus that is waiting for the
-      # audit log may have no room for one more event.
       spawn { @bus.publish(Events::ShutdownRequested.new) rescue nil }
       return true if @audit_subscriber.await_drain(@drain_limit)
 
@@ -54,7 +65,6 @@ module CRE::Engine
       false
     end
 
-    # False when audit events could not be written and are lost.
     def stop : Bool
       return true unless @started
       Log.info { "engine stopping" }

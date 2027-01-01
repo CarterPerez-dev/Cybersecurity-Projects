@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 Report.py
+
+Database model of a vulnerability report, with its workflow
+
+NEXT_STATUSES holds the steps that the company can take, and the
+frontend has a copy of it in report.types.ts. move_to keeps the three
+timestamps in line with the status. Bounties are in cents.
+
+Key exports:
+  Report - the model, with NEXT_STATUSES as its workflow
+  ACCEPTED_STATUSES, REPUTATION_POINTS - what counts for earnings and score
+
+Connects to:
+  Program.py, User.py - the program it was sent to, and the researcher
+  Comment.py, Attachment.py - deleted together with the report
+  repository.py, service.py - query it and apply the workflow
+  admin/repository.py - sums up bounties with ACCEPTED_STATUSES
 """
 
 from __future__ import annotations
@@ -234,7 +250,7 @@ class Report(Base, UUIDMixin, TimestampMixin):
     @property
     def is_closed(self) -> bool:
         """
-        Check if report has reached a terminal state
+        Check if the company has decided about the report, the opposite of is_open
         """
         return self.status in (
             ReportStatus.ACCEPTED,

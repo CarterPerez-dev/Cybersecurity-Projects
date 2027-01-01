@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2025
 // PasskeyButton.tsx
+//
+// Button that starts registering or signing in with a passkey
+//
+// Asks the browser once, when it appears, what it can do. Without WebAuthn the
+// button is disabled and says why. If the device has an authenticator built in, a
+// line below the button announces biometric sign-in.
+//
+// Key components:
+//   PasskeyButton - Takes mode and onClick, and optionally loading and disabled
+//
+// Connects to:
+//   auth.service.ts - isWebAuthnSupported(), isPlatformAuthenticatorAvailable()
+//   Button.tsx - the button itself
+//   AuthForm.tsx - submits the form when it is clicked
 // ===================
 
 import type { JSX } from 'solid-js'

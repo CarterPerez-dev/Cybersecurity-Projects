@@ -1,6 +1,24 @@
 /*
 ©AngelaMos | 2026
 migrate_test.go
+
+Tests for the migrations, nearly all on an empty PostgreSQL database
+
+Without PostgreSQL those are skipped, and only the test of a silent
+database runs. `just test-db` starts one in a container.
+
+Tests:
+  Several sensors can migrate one database at the same time
+  A database that accepts a connection and stays silent is given up
+  The sources of the locations outlive a rollback
+  Locations that were stored without a source are those of MaxMind
+  Every migration can be rolled back and applied again
+
+Connects to:
+  migrate.go - the code under test
+  migrations.go - has the migrations, and the lock for several sensors
+  database.go (testkit) - EmptyDatabase() creates a database for each test
+  pgx.go - stores and reads the sources of the locations
 */
 
 package cli

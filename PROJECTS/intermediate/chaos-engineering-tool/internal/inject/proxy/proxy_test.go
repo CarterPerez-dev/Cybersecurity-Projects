@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// proxy_test.go
+/*
+©AngelaMos | 2026
+proxy_test.go
+
+Tests for what a client sees of each fault, and of the proxy without one
+
+Go's HTTP client never notices a slow close, because it stops reading at
+Content-Length, so that is measured at the socket. The request there has to say
+Connection: close. Without that the server keeps the connection open, and the
+test would measure its own time limit and pass.
+
+Tests:
+  Each fault looks different from no fault, and a reset different from an EOF
+  Disarm brings the whole answer back, and frees a connection that was held
+  Arming drops the connections that are open, and closing the proxy ends all
+  A fault without its delay or byte count, or with an unknown kind, is refused
+  The proxy listens on loopback or a Docker bridge, and nowhere else
+
+Connects to:
+  proxy.go, fault.go - the code under test
+  bindguard.go - knows how to recognize a bridge
+  observe_test.go, race_test.go, delivery_test.go and others - use through()
+*/
 
 package proxy
 
@@ -54,8 +75,6 @@ func through(t *testing.T) *Proxy {
 	return p
 }
 
-// get returns the body, or a description of how the attempt failed. Both are
-// evidence: the whole point of these faults is that the failure SHAPE differs.
 func get(p *Proxy) (string, error) {
 	client := &http.Client{Timeout: probeWait}
 
@@ -83,9 +102,6 @@ func TestPassThroughDeliversTheDependencyUntouched(t *testing.T) {
 	}
 }
 
-// Every fault has to be distinguishable from pass-through. A fault that is not
-// is a run that measures nothing and reports a clean survival, which is the
-// single worst outcome this tool can produce.
 func TestEveryFaultIsDistinguishableFromPassThrough(t *testing.T) {
 	faults := []Fault{
 		{Kind: Hang},
@@ -115,11 +131,6 @@ func TestEveryFaultIsDistinguishableFromPassThrough(t *testing.T) {
 			got, err := get(p)
 			took := time.Since(started)
 
-			// slow-close is the one fault whose answer is supposed to arrive
-			// INTACT. It exists to find a caller that waits for the connection
-			// to end instead of reading a Content-Length, so the payload has to
-			// be delivered and only the close held back. It is distinguished by
-			// the clock, not by a damaged body.
 			if fault.Kind == SlowClose {
 				if got != body {
 					t.Fatalf(
@@ -129,16 +140,6 @@ func TestEveryFaultIsDistinguishableFromPassThrough(t *testing.T) {
 					)
 				}
 
-				// Measured at the SOCKET, not through this HTTP client. Go's
-				// client reads a Content-Length body and returns without ever
-				// waiting for the close — measured here at 296µs against a three
-				// second hold — so an HTTP GET cannot see this fault at all.
-				//
-				// That is the fault behaving correctly: it exists to find a
-				// caller that waits for EOF instead of reading a length, and a
-				// caller that reads the length is supposed to be unaffected.
-				// Asserting otherwise would be asserting that slow-close breaks
-				// clients it is not meant to break.
 				observable, confirmed, err := p.Observe(t.Context(), SlowClose)
 				if err != nil || !confirmed {
 					t.Fatalf(
@@ -211,11 +212,6 @@ func TestResetIsRefusedWhileHangIsSilence(t *testing.T) {
 	}
 }
 
-// Reset and EOF are only two faults if the client can tell them apart. An
-// ordinary close with an empty receive queue sends FIN, so without SO_LINGER 0
-// "reset" is an EOF wearing a different name and the catalogue has two entries
-// for one behaviour. Measured at the socket, not through net/http, because the
-// transport rewrites both into its own errors.
 func TestResetIsAnRSTAndEOFIsAFIN(t *testing.T) {
 	cases := []struct {
 		fault     Kind
@@ -233,10 +229,6 @@ func TestResetIsAnRSTAndEOFIsAFIN(t *testing.T) {
 				t.Fatalf("arm: %v", err)
 			}
 
-			// A reset can surface at connect OR at the first read depending on
-			// how fast the proxy gets to it, and both are the same observable.
-			// Insisting on the read would make this test flaky rather than
-			// strict.
 			var readErr error
 
 			conn, dialErr := net.DialTimeout(network, p.Addr(), probeWait)
@@ -331,8 +323,6 @@ func TestLatencyDelaysRatherThanFails(t *testing.T) {
 	}
 }
 
-// Disarm is the whole revert. If it does not fully restore pass-through, a
-// recovery window reads as a target that never came back.
 func TestDisarmRestoresPassThroughCompletely(t *testing.T) {
 	for _, fault := range []Fault{
 		{Kind: Hang},
@@ -377,9 +367,6 @@ func TestDisarmRestoresPassThroughCompletely(t *testing.T) {
 	}
 }
 
-// A target holding a pooled keepalive connection established BEFORE the fault
-// would otherwise keep sailing through it, and a fault nothing experiences reads
-// as a clean survival.
 func TestArmingDropsConnectionsOpenedBeforeTheFault(t *testing.T) {
 	p := through(t)
 
@@ -412,10 +399,6 @@ func TestArmingDropsConnectionsOpenedBeforeTheFault(t *testing.T) {
 		t.Fatalf("arm: %v", err)
 	}
 
-	// Reading once is not enough: the response above was only partly consumed,
-	// so a single Read returns the REMAINDER OF THAT ANSWER out of the socket
-	// buffer and looks indistinguishable from a connection still being served.
-	// The connection must be drained until it actually ends.
 	if err := client.SetReadDeadline(time.Now().Add(probeWait)); err != nil {
 		t.Fatalf("deadline: %v", err)
 	}
@@ -439,8 +422,6 @@ func TestArmingDropsConnectionsOpenedBeforeTheFault(t *testing.T) {
 	}
 }
 
-// Closing the proxy IS the rollback of last resort. The fault has to die with the
-// process, because that is the tier's entire safety argument.
 func TestClosingTheProxyRemovesTheFaultEntirely(t *testing.T) {
 	p := through(t)
 
@@ -467,8 +448,6 @@ func TestClosingTheProxyRemovesTheFaultEntirely(t *testing.T) {
 	}
 }
 
-// An incomplete fault is indistinguishable from pass-through at runtime, so it
-// has to be refused at arm time rather than silently measured.
 func TestAFaultThatCannotExpressItselfIsRefused(t *testing.T) {
 	p := through(t)
 
@@ -566,9 +545,6 @@ func TestSlowCloseHoldsTheConnectionOpenAfterTheAnswer(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	// Connection: close is load-bearing. Without it the upstream keeps the
-	// connection alive, the answer leg never finishes, and the "hold" being
-	// measured is the test's own read deadline rather than the fault.
 	_, _ = io.WriteString(
 		conn,
 		"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
@@ -665,9 +641,6 @@ func TestArmRefusesAFaultWhoseKindIsNotRegistered(t *testing.T) {
 	}
 }
 
-// A client that half-closes after its request is an ordinary HTTP client shape.
-// The baseline is measured through the proxy, so getting this wrong makes a
-// healthy dependency read as a dead one before any fault is armed.
 func TestAHalfClosingClientStillReceivesTheWholeAnswer(t *testing.T) {
 	p := through(t)
 
@@ -710,8 +683,6 @@ func TestAHalfClosingClientStillReceivesTheWholeAnswer(t *testing.T) {
 	}
 }
 
-// The containment property is the tier's whole safety argument, so it needs an
-// input it MUST refuse rather than a comment saying what callers should pass.
 func TestOpenRefusesAnAddressThatWouldExposeTheProxy(t *testing.T) {
 	for _, addr := range []string{"0.0.0.0:0", ":0", "[::]:0", "0.0.0.0:45001"} {
 		p, err := Open(addr, "127.0.0.1:1", "")
@@ -762,9 +733,6 @@ func TestDisarmReleasesAConnectionThatRacedTheRevert(t *testing.T) {
 	}
 }
 
-// Refusing only a wildcard would accept this host's own routable address, which
-// is both the off-box exposure the error warns about and useless, because a
-// container cannot reach the LAN address at all.
 func TestOpenRefusesThisHostsRoutableAddress(t *testing.T) {
 	routable := ""
 
@@ -817,8 +785,6 @@ func TestOpenRefusesThisHostsRoutableAddress(t *testing.T) {
 	}
 }
 
-// The bridge gateway MUST be accepted, or the only address a container can reach
-// khaos on is refused and the tier cannot run at all.
 func TestOpenAcceptsABridgeAddress(t *testing.T) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -868,14 +834,6 @@ func TestOpenAcceptsABridgeAddress(t *testing.T) {
 	t.Skip("this host has no bridge interface with an IPv4 address")
 }
 
-// Reset has two mechanisms and each covers a case the other cannot, so each needs
-// its own control or they alibi one another: with both present either alone
-// usually produces RST and the gate stops detecting the loss of either.
-//
-// This is the SO_LINGER case specifically. A target that connects and sends
-// nothing leaves an EMPTY receive queue, so awaitRequest has nothing to hold back
-// and an ordinary close would send FIN, which is the eof fault wearing the wrong
-// name.
 func TestResetIsStillAnRSTWhenTheTargetSendsNothing(t *testing.T) {
 	p := through(t)
 
@@ -892,8 +850,6 @@ func TestResetIsStillAnRSTWhenTheTargetSendsNothing(t *testing.T) {
 			t.Fatalf("dial: %v", err)
 		}
 
-		// Deliberately no write. awaitRequest will time out on an empty queue and
-		// only SO_LINGER 0 can still force a reset.
 		_ = conn.SetReadDeadline(time.Now().Add(probeWait))
 		_, readErr := conn.Read(make([]byte, 64))
 		_ = conn.Close()

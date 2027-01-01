@@ -5,10 +5,11 @@ test_training_service.py
 Tests which live requests become training data, and with
 which label
 
-A stored event is an attack when a payload rule matched or a
-reviewer said so. An alert that only the models or a
-behavioral rule raised is left out, because learning from it
-would repeat the system's own guess. Ordinary requests come
+A review decides whether a stored event is an attack or an
+ordinary request. Without one, it is an attack when a payload
+rule matched. An alert that only the models or a behavioral
+rule raised is then left out, because learning from it would
+repeat the system's own guess. Other ordinary requests come
 from the samples the dispatcher keeps, at most one per
 interval of log time and only from requests that are clearly
 not suspicious. Whatever the live data looks like, the
@@ -178,6 +179,9 @@ async def test_ordinary_requests_are_sampled_over_time(
     dispatcher = AlertDispatcher(redis, async_sessionmaker(class_ = AsyncSession))
 
     async def dispatch(scored: ScoredRequest) -> None:
+        """
+        Note the vector of a request, and pass the request on to the dispatcher
+        """
         vectors[scored.entry.response_size] = scored.feature_vector
         await dispatcher.dispatch(scored)
 

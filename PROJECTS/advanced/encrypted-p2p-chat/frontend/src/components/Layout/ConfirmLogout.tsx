@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // ConfirmLogout.tsx
+//
+// Dialog that says what signing out erases, and then does it
+//
+// Signing out removes the keys and the messages of the account from this browser.
+// If the server cannot be reached, that happens all the same, and a toast says
+// that the session there ends within a day. If erasing fails, the dialog stays
+// open and a toast asks to close the other tabs.
+//
+// Key components:
+//   ConfirmLogout - Takes isOpen and onClose
+//
+// Connects to:
+//   auth.service.ts - logout()
+//   ui.store.ts - showToast()
+//   Modal.tsx, Button.tsx - what the dialog is built from
+//   Chat.tsx - renders it
 // ===================
 
 import type { JSX } from 'solid-js'

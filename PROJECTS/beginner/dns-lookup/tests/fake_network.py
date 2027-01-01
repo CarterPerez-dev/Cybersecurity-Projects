@@ -11,10 +11,9 @@ over 512 bytes comes back truncated, as it would from a real server.
 
 It also stands in for the socket under each web request. The request and the
 reply are the bytes that a real server would see and send, so redirects, status
-codes, and headers go through the real HTTP client.
-
-And it stands in for the socket under each WHOIS query. The real python-whois
-chooses the server, or asks IANA for it, and reads the reply.
+codes, and headers go through the real HTTP client. And it stands in for the
+socket under each WHOIS query. The real python-whois chooses the server, or asks
+IANA for it, and reads the reply.
 
 A web page or a WHOIS reply can also be an exception, which is raised, or an
 event, which keeps the client waiting until it is set. A client that would wait
@@ -115,6 +114,9 @@ def replies(
     Build a server that sends the same reply to every query
     """
     def respond(query: dns.message.Message) -> dns.message.Message:
+        """
+        Send the scripted reply, whatever the query asks for
+        """
         response = dns.message.make_response(query)
         response.set_rcode(rcode)
         response.answer = parse_records(answer)
@@ -134,6 +136,9 @@ def answers(records: str, authoritative: bool = False) -> Server:
     rrsets = parse_records(records)
 
     def respond(query: dns.message.Message) -> dns.message.Message:
+        """
+        Answer from the records of the name, or with NXDOMAIN if it has none
+        """
         question = query.question[0]
         owned = [rrset for rrset in rrsets if rrset.name == question.name]
         response = dns.message.make_response(query)
@@ -155,6 +160,9 @@ def delegates(zones: dict[str, dict[str, str | None]]) -> Server:
     Build a server that refers each zone to its servers, with glue where one has an address
     """
     def respond(query: dns.message.Message) -> dns.message.Message | None:
+        """
+        Refer to the servers of the zone, or answer with NXDOMAIN if the name is in none
+        """
         for zone, servers in zones.items():
             if query.question[0].name.is_subdomain(dns.name.from_text(zone)):
                 refer = replies(

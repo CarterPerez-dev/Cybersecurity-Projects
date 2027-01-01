@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 network_scanner.py
+
+Scans the traffic in a PCAP or PCAPNG file
+
+Every packet is checked for signs of exfiltration, DNS queries only on UDP
+port 53, and added to its flow. After the last packet, the scanner puts
+together what each side of a flow sent, and scans the HTTP messages and
+the other text in it. TLS and SSH are skipped, and a TCP stream that it
+does not recognize is also checked for high entropy. A packet or flow
+that cannot be read does not stop the others.
+
+Key exports:
+  NetworkScanner - scan() for one capture
+  EXFIL_RULE_MAP - rule ID and name for each kind of indicator
+
+Connects to:
+  engine.py - creates the scanner
+  pcap.py, flow_tracker.py, protocols.py - packets, streams, and messages
+  exfiltration.py, entropy.py - signs of exfiltration and high entropy
+  registry.py, scoring.py - find the matches and build the findings
 """
 
 import re
@@ -115,7 +134,7 @@ class NetworkScanner:
         """
         Read packets, reassemble flows, and run detection
 
-        A capture that cannot be read to its end is scanned as far as it goes.
+        A capture that cannot be read to its end is scanned as far as it goes
         """
         tracker = FlowTracker()
         dns_detector = DnsExfilDetector(
@@ -238,7 +257,7 @@ class NetworkScanner:
         result: ScanResult,
     ) -> None:
         """
-        Scan what one side of a flow sent, and raise if some of it is unreadable
+        Scan what one side of a flow sent, and raise if an HTTP body is unreadable
         """
         if transport == "udp":
             self._scan_payload(stream, location, result)
@@ -311,7 +330,7 @@ def _check_dns(
     """
     Check the names in a DNS query for exfiltration patterns
 
-    A response repeats the names, so it is not checked again.
+    A response repeats the names, so it is not checked again
     """
     record = parse_dns(packet.payload)
     if record is None or record.is_response:
@@ -330,7 +349,7 @@ def _extract_http_text(message: HttpMessage) -> str:
     Extract scannable text from an HTTP message
 
     A header keeps its name, which can be all that tells what its value is. One
-    with several lines may be something else, so it is not left out.
+    with several lines may be something else, so it is not left out
     """
     headers = [
         f"{name}: {value}" for name, value in message.headers.items()

@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// disconnect_test.go
+/*
+©AngelaMos | 2026
+disconnect_test.go
+
+Tests for reconnecting a container to its network, with a stand-in for Docker
+
+Tests:
+  A container may come back on another address, and khaos reports both
+  A second revert of the same record is no error
+  One that stopped meanwhile is attached again, and starts on its old address
+
+Connects to:
+  registry.go - has disconnectMutator, the code under test
+  daemon.go - stands in for Docker, and gives out the lowest free address
+  credaddress_test.go, dns_recovery_test.go - use connected() and apiID too
+  secretfault_test.go, leftbehind_test.go - use apiName too
+*/
 
 package inject
 

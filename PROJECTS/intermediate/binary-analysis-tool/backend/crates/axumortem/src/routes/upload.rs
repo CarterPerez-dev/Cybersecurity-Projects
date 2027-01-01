@@ -14,7 +14,7 @@
 // hands the file to worker::analyze and builds a NewAnalysis
 // from the report. store writes the analysis row and all
 // pass result rows in one transaction, in place of those of
-// an earlier engine version. If another upload of the same
+// another engine version. If another upload of the same
 // file has done so first, its analysis is the answer. A pass
 // that failed has no result row and is listed in
 // failed_passes instead. extract_file iterates multipart

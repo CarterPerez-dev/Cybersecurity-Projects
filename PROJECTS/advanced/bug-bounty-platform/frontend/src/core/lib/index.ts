@@ -1,6 +1,8 @@
 // ===================
 // © AngelaMos | 2025
 // index.ts
+//
+// Re-exports changedFields and the stores that are in use as @/core/lib
 // ===================
 
 export * from './auth.form.store'

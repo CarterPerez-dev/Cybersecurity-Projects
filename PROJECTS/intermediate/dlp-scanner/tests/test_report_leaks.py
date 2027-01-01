@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_report_leaks.py
+
+Tests that reports do not show what was found
+
+Most of the files have one secret beside another, such as an SSN beside a
+card number or a password behind an email address. With the styles partial
+and full, a report must not show any of them as a whole. With none it has
+to, so the snippets do reach the neighbors.
+
+Tests:
+  partial, full - columns, lines, passwords, private keys, and tokens
+  none - every value of a table
+
+Connects to:
+  engine.py, config.py - ScanEngine and ScanConfig
+  constants.py - OutputFormat and RedactionStyle
 """
 
 from pathlib import Path

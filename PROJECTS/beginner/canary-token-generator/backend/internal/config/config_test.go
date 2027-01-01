@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// config_test.go
+/*
+©AngelaMos | 2026
+config_test.go
+
+Tests for the defaults, the checks and the environment variables
+
+withDefaults builds a Config from the defaults and a few settings. None of these
+tests calls Load, which reads only once in a process.
+
+Tests:
+  Production can send traces, but not without TLS
+  Events are pruned every five minutes by default, and a limit of 0 is allowed
+  Limits and times that cannot work are refused, and the error names them
+  A blank variable keeps the default, and an unknown one is ignored
+  Aliases lead to the same setting, and TRUSTED_PROXY_CIDRS becomes a list
+
+Connects to:
+  config.go - the code under test
+  deployment_test.go - uses withDefaults() as well
+*/
 
 package config
 

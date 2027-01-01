@@ -3,6 +3,18 @@
 passphrase_test.go
 
 Tests for what a passphrase, or the lack of one, means to hide and reveal
+
+Tests:
+  hide writes no file if a key was asked for and is missing or empty
+  --cipher alone leads to the prompt, but an unknown cipher is refused before it
+  reveal -k refuses a payload that is not encrypted, also with --json or -o
+  With CRYPHA_PASSPHRASE that payload is revealed, with a warning on stderr
+  All three entries at the prompt are tried, and a blank one counts
+
+Connects to:
+  passphrase.go, hide.go, reveal.go - the code under test
+  cli_test.go - has run(), makePNGCover() and the secret
+  interactive_test.go - has stubTerminal()
 */
 
 package cli

@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // api.config.test.ts
+//
+// Tests for the refresh of the access token and the end of a session
+//
+// They run in Node, with a stand-in for window. openTab loads the modules anew,
+// so each tab has a client and a store of its own, and all tabs share the locks
+// of Node. Those came with version 24.5, in an older one the first test fails.
+// createBackend takes each refresh cookie once, as the real one does.
+//
+// Tests:
+//   Several tabs stay signed in when they load at once
+//   A browser without locks gets its new token too
+//   Requests that are refused together share one refresh
+//   Only a refresh that is answered with a 401 ends the session
+//
+// Connects to:
+//   api.config.ts - the client under test
+//   auth.store.ts - knows if somebody is signed in
 // ===================
 
 import {

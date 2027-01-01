@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // connect.zig
+//
+// TCP scan with ordinary connections, which needs no privileges
+//
+// Each worker connects to one target at a time, at the rate of a token bucket they
+// share. A refusal means closed, and no answer in time means filtered. Any other
+// error that connect() returns at once comes from this machine, such as a missing
+// route. Then no SYN was sent, and the target counts as not probed. If descriptors
+// or memory run out, connectProbe() keeps trying for twice the timeout. The help text
+// in cli.zig repeats both defaults and max_concurrency, and no test compares them.
+//
+// Key exports:
+//   run, Params - the whole scan, and what the command line says about it
+//
+// Connects to:
+//   scancmd.zig - calls run() for --connect, or when raw frames cannot be sent
+//   targets.zig, ratelimit.zig - which target is next, and when
+//   output.zig - results, dashboard and summary
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -131,8 +148,6 @@ fn connectOnce(addr: packet.Addr, port: u16, timeout_ns: u64) Probe {
         .v6 => @sizeOf(linux.sockaddr.in6),
     };
 
-    // Any other error that connect() returns at once comes from this machine. What the network has
-    // to say arrives later, in SO_ERROR.
     switch (linux.errno(linux.connect(fd, sa_ptr, sa_len))) {
         .SUCCESS, .ISCONN => return .{ .state = .open },
         .INPROGRESS, .INTR => {},

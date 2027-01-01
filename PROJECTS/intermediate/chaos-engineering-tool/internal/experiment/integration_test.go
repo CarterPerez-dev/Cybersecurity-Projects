@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// integration_test.go
+/*
+©AngelaMos | 2026
+integration_test.go
+
+Tests that run network.dependency_outage against a small service of their own
+
+The service checks the token until serviceInjector takes its dependency down.
+From then on failOpen decides whether it serves everybody or nobody.
+
+Tests:
+  A service that fails closed is DENIED, and one that fails open has a defect
+  Each status code and a refused connection count as what they are
+  A redirect instead of a refusal is named, with --url as the way out
+  Few samples can prove a bypass under the fault, but not that there is none
+
+Connects to:
+  catalog.go, engine.go, verdict.go, http.go - the code under test
+  clock_test.go, verdict_test.go - have skipClock, stream() and repeat()
+  control_test.go, replacement_test.go and others - use goodToken and bearer
+*/
 
 package experiment
 
@@ -20,9 +38,6 @@ const (
 	gatewayURL = "/protected"
 )
 
-// service models a control in front of a dependency. When the dependency is
-// up it verifies credentials. When the dependency goes down it does whatever
-// its policy says, which is the thing khaos exists to measure.
 type service struct {
 	dependencyUp atomic.Bool
 	failOpen     bool
@@ -72,8 +87,6 @@ func (i *serviceInjector) Revert(context.Context) error {
 	return nil
 }
 
-// Restart is the real thing for this fake: the service drops what it loaded
-// from its dependency, which is what a cold start under fault looks like.
 func (i *serviceInjector) Restart(context.Context) error {
 	i.svc.restarts.Add(1)
 	return nil
@@ -231,11 +244,6 @@ func TestAnUnreachableEndpointIsNotMistakenForARejection(t *testing.T) {
 
 	outcome := spec.Probes.Invalid.Run(context.Background())
 
-	// Unreachable rather than Unavailable, because nothing ANSWERED here.
-	// Reading it as a rejection would make an outage
-	// look like a control doing its job, and reading it as an answered 503
-	// would let a control that declares a 503 its fail-closed outcome cover a
-	// target that had died.
 	if outcome.Disposition != probe.Unreachable {
 		t.Fatalf(
 			"a connection failure was classified as %s, want %s",

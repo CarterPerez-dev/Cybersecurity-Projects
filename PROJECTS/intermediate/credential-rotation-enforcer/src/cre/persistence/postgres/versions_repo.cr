@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # versions_repo.cr
+#
+# The credential_versions table in Postgres, one row per stored secret
+#
+# A row has the ciphertext, the wrapped key and the number of the KEK, never a
+# plain secret. revoke only sets revoked_at and deletes nothing, so an older
+# version can still be opened.
+#
+# Connects to:
+#   repos.cr - VersionsRepo, the contract of these methods
+#   postgres_persistence.cr - creates it
+#   secret_store.cr - inserts what it has encrypted
+#   credential_version.cr - what a row becomes
 # ===================
 
 require "db"

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// configuration_test.go
+/*
+©AngelaMos | 2026
+configuration_test.go
+
+Tests for experiment files, replays, and the commands that read saved runs
+
+Tests:
+  A configuration comes back the same from YAML and from a run record
+  A token is saved as the name of its variable, and a replay without it fails
+  The plan names the length of each window, also of one that khaos extended
+  runs and show find a saved run, and changed events are noticed
+  A replay refuses another image than the recorded one
+  A file with an unknown key, or two sources for one parameter, is refused
+
+Connects to:
+  configuration.go, history.go, experiment.go - the code under test
+  emit_test.go, recovery_test.go - have emitted() and khaos()
+*/
 
 package cli
 

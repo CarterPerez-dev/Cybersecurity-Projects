@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_api.py
+
+Tests for the HTTP API, with the whole app on databases in memory
+
+Tests:
+  A passkey registers, signs out and signs in again, and a challenge works once
+  Of two people who register the same name, the first to finish gets it
+  Usernames ignore case, and a display name cannot imitate a username
+  Every private route refuses a forged session
+  Users can only publish their own keys, and uploads that are too big are refused
+  Two people share one room, nobody else can tell that it exists, and only its
+    owner can delete it
+  Search takes wildcards literally, and /health fails while a database is down
+
+Connects to:
+  auth.py, encryption.py, rooms.py (api) - the routes under test
+  conftest.py - the app, clients for it and users who are signed in
+  authenticator.py - passkeys in software
 """
 
 import json

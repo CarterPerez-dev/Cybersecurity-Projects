@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_program_visibility.py
+
+Tests for who can see a program and report to it
+
+Drafts and invite only programs are hidden, and Program.is_visible_to
+decides that. A hidden program has to look like a missing one, so the same
+requests are also sent for a slug and IDs that do not exist.
+
+Tests:
+  Strangers get a 404 for a hidden program, and cannot report to it
+  Anonymous visitors get the same 401 for hidden and missing programs
+  The owner and admins see a hidden program
+  Whoever has the link can open the others, also when they are closed
+
+Connects to:
+  program/routes.py, report/routes.py - the routes under test
+  conftest.py - ProgramFactory, UserFactory and bearer
 """
 
 from uuid import uuid4

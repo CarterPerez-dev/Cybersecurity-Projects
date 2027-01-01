@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// provider.go
+/*
+©AngelaMos | 2026
+provider.go
+
+khaos's own identity provider, which misbehaves as soon as a trap is armed
+
+Arm() remembers the keys, and Disarm() brings them back together with every
+revoked credential. Every correct token is addressed to khaos-range, and no flag
+changes that, so a target has to accept this audience.
+
+Key exports:
+  Provider, New, Config - With Listen(), Arm(), Disarm() and Close()
+  HonestToken, StableToken, TrappedToken - Correct ones, and one with the defect
+  Opaque, Revocable - Credentials that a target has to ask about
+  JWKSFetches, Introspections - How often somebody else than khaos has asked
+
+Connects to:
+  idptier.go - makes one for every experiment in which khaos is the provider
+  idpfault.go, experiment.go (cli) - arm it, and open and close it
+  mint.go, routes.go, observe.go - its tokens, its answers and their check
+  bindguard.go - lets it listen only on loopback or a bridge of this machine
+*/
 
 package idp
 
@@ -30,7 +50,6 @@ const (
 	mimeJSON          = "application/json"
 	mimeText          = "text/plain"
 
-	// Fixed, not configurable: the target is built with this audience too.
 	DefaultAudience = "khaos-range"
 	DefaultSubject  = "khaos-operator"
 
@@ -45,9 +64,6 @@ const (
 
 	shutdownGrace = 2 * time.Second
 
-	// It mints the credentials khaos's own probes present and serves the key
-	// set a target resolves them against, so it does not belong on an
-	// interface that target cannot reach anyway.
 	SubjectProvider = "an identity provider that mints deliberately defective credentials"
 
 	errAlreadyListening = "%w: khaos's identity provider is already listening on %s"
@@ -71,7 +87,6 @@ var ErrTrapNotObserved = errors.New(
 
 var ErrNoSuchGrant = errors.New("that credential was never issued here")
 
-// armedTrap is swapped as one value, so a trap and a generation always agree.
 type armedTrap struct {
 	trap       Trap
 	generation uint64
@@ -82,14 +97,11 @@ type keySnapshot struct {
 	retired []*Key
 }
 
-// Revoking a grant flips active rather than deleting it, so Disarm can undo it.
 type grant struct {
 	subject string
 	active  bool
 }
 
-// Provider is khaos's own OIDC-shaped signing oracle, built to emit malformed
-// tokens and break its own endpoints on command. It validates VERIFIERS.
 type Provider struct {
 	audience        string
 	foreignAudience string
@@ -108,7 +120,6 @@ type Provider struct {
 	grants   map[string]*grant
 	snapshot *keySnapshot
 
-	// Read at inject time: the probe that issues it has not fired at build.
 	revocable string
 
 	state  atomic.Pointer[armedTrap]
@@ -120,7 +131,6 @@ type Provider struct {
 	server   *http.Server
 	wg       sync.WaitGroup
 
-	// The accessors report the DIFFERENCE, keeping khaos's probes out of it.
 	jwksFetches atomic.Int64
 	ownFetches  atomic.Int64
 
@@ -137,8 +147,6 @@ type Config struct {
 	Now func() time.Time
 }
 
-// New generates every key up front, so arming a trap is a pointer swap for all
-// but the two rotation traps, which mint a fresh key inside Arm.
 func New(config Config) (*Provider, error) {
 	if config.Audience == "" {
 		config.Audience = DefaultAudience
@@ -160,13 +168,11 @@ func New(config Config) (*Provider, error) {
 		return nil, err
 	}
 
-	// Published and never rotated: a liveness proof is never new-key traffic.
 	stable, err := NewRSAKey()
 	if err != nil {
 		return nil, err
 	}
 
-	// NOT published, ever: the trap's claim is a key never advertised.
 	attacker, err := NewRSAKey()
 	if err != nil {
 		return nil, err
@@ -207,14 +213,11 @@ func (p *Provider) clock() time.Time {
 	return p.now()
 }
 
-// Listen binds the address the target was built to address, not khaos's choice.
 func (p *Provider) Listen(addr string) error {
 	if err := bindguard.Check(addr, SubjectProvider); err != nil {
 		return err
 	}
 
-	// Guard and bind under ONE acquisition, or two callers both bind and the
-	// second orphans the first listener and its goroutine.
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -239,13 +242,10 @@ func (p *Provider) Listen(addr string) error {
 	p.listener = listener
 	p.server = server
 
-	// Only when nothing pinned one. A pinned issuer is the string the TARGET
-	// trusts, and khaos's own listener address is never that string.
 	if p.issuer == "" {
 		p.issuer = "http://" + listener.Addr().String()
 	}
 
-	// Inside the lock, so a Listen racing Close cannot add to a waited group.
 	p.wg.Add(1)
 
 	go func() {
@@ -262,7 +262,6 @@ func (p *Provider) Issuer() string {
 	return p.issuer
 }
 
-// SetIssuer pins the issuer to the value the target was built expecting.
 func (p *Provider) SetIssuer(issuer string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -300,7 +299,6 @@ func (p *Provider) Close() error {
 	return err
 }
 
-// Arm swaps the trap in and snapshots the key state Disarm will put back.
 func (p *Provider) Arm(trap Trap) error {
 	select {
 	case <-p.closed:
@@ -312,7 +310,6 @@ func (p *Provider) Arm(trap Trap) error {
 		return err
 	}
 
-	// Taken even when the arm is inert, or confirmation has nothing to compare.
 	p.snap()
 
 	if !p.inert.Load() {
@@ -330,7 +327,6 @@ func (p *Provider) Arm(trap Trap) error {
 				return err
 			}
 		default:
-			// The token traps hold no provider state; they act at mint time.
 		}
 	}
 
@@ -340,7 +336,6 @@ func (p *Provider) Arm(trap Trap) error {
 	return nil
 }
 
-// snap OVERWRITES rather than keeping the first snapshot of a cycle.
 func (p *Provider) snap() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -351,7 +346,6 @@ func (p *Provider) snap() {
 	}
 }
 
-// RetiredKid is the key that was signing before the current arming cycle.
 func (p *Provider) RetiredKid() (string, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -375,7 +369,6 @@ func (p *Provider) Trap() Trap {
 	return p.state.Load().trap
 }
 
-// Inert behaves correctly with a trap armed: the oracle's negative control.
 func (p *Provider) Inert(inert bool) {
 	p.inert.Store(inert)
 }
@@ -387,7 +380,6 @@ func (p *Provider) effective() Trap {
 	return p.Trap()
 }
 
-// rotate installs a fresh signing key; with overlap the old one stays live.
 func (p *Provider) rotate(overlap bool) error {
 	fresh, err := NewRSAKey()
 	if err != nil {
@@ -421,7 +413,6 @@ func (p *Provider) restoreKeys() {
 	p.snapshot = nil
 }
 
-// revoke refuses an unknown credential rather than silently succeeding.
 func (p *Provider) revoke(credential string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -445,13 +436,10 @@ func (p *Provider) restoreGrants() {
 	}
 }
 
-// HonestToken is always a correct token, whatever is armed.
 func (p *Provider) HonestToken() (string, error) {
 	return p.HonestTokenFor(p.lifetime)
 }
 
-// HonestTokenFor is for a caller that presents one token for a whole run, so it
-// has to outlive that run: once it expires, every refusal is its own `exp`.
 func (p *Provider) HonestTokenFor(lifetime time.Duration) (string, error) {
 	return p.mintToken(
 		Trap{},
@@ -466,8 +454,6 @@ func (p *Provider) TrappedToken() (string, error) {
 	)
 }
 
-// StableToken is signed by a key that is always published and never rotated,
-// so a valid stream never supplies the traffic that evicts a retired key.
 func (p *Provider) StableToken() (string, error) {
 	p.mu.RLock()
 	stable := p.stable
@@ -476,7 +462,6 @@ func (p *Provider) StableToken() (string, error) {
 	return p.mintSignedBy(stable)
 }
 
-// Opaque issues a credential carrying no claims, so a verifier has to ask.
 func (p *Provider) Opaque() string {
 	credential := opaquePrefix + rand.Text()
 
@@ -487,7 +472,6 @@ func (p *Provider) Opaque() string {
 	return credential
 }
 
-// Revocable issues an opaque credential and records it as this run's target.
 func (p *Provider) Revocable() string {
 	credential := p.Opaque()
 
@@ -509,7 +493,6 @@ func (p *Provider) RevocableCredential() (string, error) {
 	return p.revocable, nil
 }
 
-// PublishedSet is every key khaos signs with except the attacker key.
 func (p *Provider) PublishedSet() JWKSet {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -538,7 +521,6 @@ func (p *Provider) SigningKid() string {
 	return p.signing.ID
 }
 
-// JWKSFetches is how many times something OTHER than khaos fetched the key set.
 func (p *Provider) JWKSFetches() int64 {
 	return p.jwksFetches.Load() - p.ownFetches.Load()
 }

@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 server_test.go
+
+Tests for the SMB honeypot over real connections
+
+negotiate sends the request of an SMB2 client that offers the given
+dialects, and returns the answer. No test sends an SMB1 request.
+
+Tests:
+  A request is published with the version of SMB and the offered dialects
+  The answer picks 2.1, or else 2.0.2, and refuses a client with SMB 3 only
+  It is marked as a reply and repeats the message ID of the request
+  It has the current time and the ID of the server, which no other one has
+  A request that is only four bytes long is answered as well
+  A client that sends one byte at a time is dropped
+
+Connects to:
+  server.go, negotiate.go - the code under test
+  service.go (testkit) - runs the honeypot and opens the connections
 */
 
 package smbd

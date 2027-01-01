@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 console.py
+
+Report for people, as a table or as plain text
+
+display() draws the colored table that a scan prints. generate() writes
+one line for each finding, which is what a console report looks like in a
+file. Scanned text goes into the table as a Text object, because Rich
+reads square brackets in a plain string as markup. A scan with errors and
+without findings is called incomplete and not clean.
+
+Key exports:
+  ConsoleReporter - display() for a terminal and generate() for a file
+
+Connects to:
+  engine.py, report.py - create the reporter
+  base.py, constants.py - printable() and SEVERITY_COLORS
+  models.py - Finding, Location, and ScanResult
 """
 
 from rich.console import Console
@@ -23,7 +39,7 @@ class ConsoleReporter:
     Rich console output with severity-colored tables
 
     Text that comes from the scanned data is always wrapped in Text, because
-    Rich would read square brackets in a plain string as markup.
+    Rich would read square brackets in a plain string as markup
     """
     def __init__(
         self,
@@ -156,7 +172,7 @@ def _summarize(result: ScanResult) -> Text:
     """
     Count the findings of each severity
 
-    A scan without findings is only clean if it could read everything.
+    A scan without findings is only clean if it has no errors either
     """
     counts = result.findings_by_severity
     parts = [

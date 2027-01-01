@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # fake_telegram.cr
+#
+# Stand-in for the Telegram Bot API, with one chat and waiting messages
+#
+# The texts passed to new are the updates that the bot finds. When none is left,
+# getUpdates takes 10 milliseconds, like a long poll, so that a bot that asks
+# again and again lets other fibers run.
+#
+# Key exports:
+#   FakeTelegram - sent has the text of every message that cre sent
+#   TOKEN, API, CHAT - the token, the address and the chat of the stand-in
+#
+# Connects to:
+#   telegram.cr - sends the requests that WebMock answers here
+#   telegram_bot_spec.cr, telegram_spec.cr, daemon_spec.cr - use it
 # ===================
 
 require "json"
@@ -23,8 +37,6 @@ class FakeTelegram
     WebMock.stub(:post, "#{API}/getUpdates").to_return do |request|
       offset = JSON.parse(request.body.to_s)["offset"]?.try(&.as_i) || 1
       waiting = updates.select(&.[:update_id].>=(offset))
-      # Telegram keeps the bot waiting then, too. Without a pause it would ask again and again, and
-      # no other fiber would get a turn.
       sleep 10.milliseconds if waiting.empty?
       respond(waiting)
     end

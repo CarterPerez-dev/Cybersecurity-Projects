@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 passkey_manager.py
+
+Creates WebAuthn options and checks the answers, using py_webauthn
+
+Registering and signing in both begin with options that hold a random challenge
+and end with a check of what the browser sent back. The authenticator has to
+confirm that it asked for a PIN or biometric, and the answer has to come from
+the origin of the site. A signature counter that did not go up is refused,
+unless it stays at zero.
+
+Connects to:
+  auth_service.py - calls it, and stores the challenges and results
+  auth.py (schemas) - models of the options and results
+  config.py - id, name and origin of the site
+  test_passkeys.py - tests it with a passkey in software
 """
 
 import logging
@@ -156,7 +170,9 @@ class PasskeyManager:
         Verify WebAuthn authentication response
 
         The library also refuses a signature counter that did not move
-        forward, which is the sign of a cloned authenticator
+        forward, which is the sign of a cloned authenticator. A counter
+        that stays at zero is accepted, because it means that the
+        authenticator does not count
         """
         verified = verify_authentication_response(
             credential = credential,

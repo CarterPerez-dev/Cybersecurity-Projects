@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// sources.go
+/*
+©AngelaMos | 2026
+sources.go
+
+The sources command: print the configured feeds and write them to the store
+
+Nobody has to run it before a scrape, because scrape writes the feeds that it
+reads as well. A feed whose address changed loses its ETag in the store, so the
+next scrape gets the whole feed.
+
+Connects to:
+  root.go - loadConfig has the paths of the feed list and the database
+  source.go - Load reads the built-in list or the file named in sources_path
+  store.go - UpsertSource writes each feed
+*/
 
 package main
 

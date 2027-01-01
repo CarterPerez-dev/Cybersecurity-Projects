@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 exception_handlers.py
+
+Turns exceptions into JSON responses with the right status code
+
+Each type of exception has a handler that logs it and answers with its message.
+For a DatabaseError the client only reads "Internal server error", and the
+details stay in the log. Requests that come too fast get their 429 here as well.
+
+Key exports:
+  register_exception_handlers - Adds all handlers to an app
+
+Connects to:
+  exceptions.py - the types it handles
+  rate_limit.py - its limits raise RateLimitExceeded
+  factory.py - registers the handlers when it builds the app
 """
 
 import logging

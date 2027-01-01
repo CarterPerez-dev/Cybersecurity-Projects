@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # aead_spec.cr
+#
+# Tests for AES-256-GCM with associated data
+#
+# Tests:
+#   A plaintext comes back with the same key and the same AAD
+#   Another AAD or a changed ciphertext is an error
+#   A key that does not have 32 bytes is refused
+#
+# Connects to:
+#   aead.cr - the code under test
+#   random.cr - makes the keys
 # ===================
 
 require "../../spec_helper"

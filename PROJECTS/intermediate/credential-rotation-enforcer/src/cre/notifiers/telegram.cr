@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # telegram.cr
+#
+# Client for the three methods of the Telegram Bot API that cre uses
+#
+# Telegram wants the bot token in every URL, so no URL may be logged, and an
+# error text has **** in its place. A request without an answer is sent again,
+# so a message can arrive twice. The timeout of get_updates has to be shorter
+# than CRE_HTTP_READ_TIMEOUT_S, or a poll without news ends as an error.
+#
+# Key exports:
+#   Telegram - username, send_message and get_updates
+#   MESSAGE_LIMIT - how long a message may be
+#   TelegramError - any status from 300 on
+#
+# Connects to:
+#   retry.cr - sends the requests
+#   telegram_bot.cr - reads commands and answers them
+#   telegram_subscriber.cr - sends notices
+#   bootstrap.cr - creates it from TELEGRAM_TOKEN
 # ===================
 
 require "http/client"
@@ -9,14 +27,6 @@ require "log"
 require "../http/retry"
 
 module CRE::Notifiers
-  # Thin Telegram Bot API client. We hit api.telegram.org/bot<TOKEN>/<METHOD>
-  # directly with HTTP::Client, because four calls do not need a framework.
-  #
-  # Telegram requires the bot token to live in the URL path. To prevent
-  # leaks, error messages substitute the token with '****' before
-  # surfacing any URL fragment. The token is still in the underlying
-  # request's URI; operators wiring a logging proxy in front of cre
-  # should redact at the proxy layer too.
   class Telegram
     Log           = ::Log.for("cre.telegram")
     DEFAULT_API   = "https://api.telegram.org"

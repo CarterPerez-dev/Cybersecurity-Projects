@@ -1,6 +1,8 @@
 // ===================
 // ©AngelaMos | 2026
 // index.ts
+//
+// Re-exports the schemas, types and helpers of this folder as @/api/types
 // ===================
 
 export * from './alert.types'

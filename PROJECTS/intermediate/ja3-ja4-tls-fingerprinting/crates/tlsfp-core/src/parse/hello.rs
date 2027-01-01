@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // hello.rs
+//
+// Parses a ClientHello or a ServerHello into what the fingerprints read
+//
+// The input is the body of the message, without its four-byte handshake header.
+// Cipher suites and extensions keep the order they were sent in, because JA3
+// hashes that order, and GREASE is still among them. An extension borrows its
+// bytes from the packet and is only decoded when an accessor asks for it.
+//
+// Key exports:
+//   parse_client_hello, parse_server_hello - the parsers
+//   ClientHello, ServerHello - the fields, and accessors such as server_name()
+//
+// Connects to:
+//   tls.rs, conversation.rs - parse the hellos of TCP and of QUIC
+//   ja3.rs, ja4.rs - fingerprint them
+//   record.rs - builds a ClientHello from SSLv2 framing
 
 use std::borrow::Cow;
 
@@ -9,25 +25,12 @@ use crate::error::Result;
 use crate::parse::reader::Reader;
 use crate::registry::extension;
 
-/// A single TLS extension as it appeared on the wire.
-///
-/// The extension body is borrowed from the packet, not copied. Specific
-/// extensions are decoded on demand through the accessor methods on
-/// [`ClientHello`] so that the common parse path does no work for extensions a
-/// given fingerprint does not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Extension<'pkt> {
     pub ext_type: u16,
     pub data: &'pkt [u8],
 }
 
-/// A parsed ClientHello, holding exactly what the fingerprint algorithms read.
-///
-/// Cipher suites and extensions are stored in wire order. Order is preserved
-/// because JA3 hashes extensions in their original order, and because the
-/// difference between wire order and sorted order is itself a signal: a client
-/// that permutes its extension order on every connection is doing something a
-/// fixed order client is not.
 #[derive(Debug, Clone)]
 pub struct ClientHello<'pkt> {
     pub legacy_version: u16,
@@ -36,10 +39,6 @@ pub struct ClientHello<'pkt> {
     pub is_sslv2: bool,
 }
 
-/// A parsed ServerHello.
-///
-/// The server selects exactly one cipher suite, so `cipher_suite` is a single
-/// value rather than a list. Extensions are again kept in wire order.
 #[derive(Debug, Clone)]
 pub struct ServerHello<'pkt> {
     pub legacy_version: u16,
@@ -61,13 +60,6 @@ fn parse_extensions<'pkt>(r: &mut Reader<'pkt>) -> Result<SmallVec<[Extension<'p
     Ok(exts)
 }
 
-/// Parses the body of a ClientHello handshake message.
-///
-/// The input is the message body, meaning the four byte handshake header has
-/// already been stripped. The session id, which fingerprinting ignores, is
-/// skipped, as are the compression methods; getting those two skips right is a
-/// classic source of bugs because a parser that forgets them reads the wrong
-/// bytes as cipher suites.
 pub fn parse_client_hello(body: &[u8]) -> Result<ClientHello<'_>> {
     let mut r = Reader::new(body);
     let legacy_version = r.u16()?;
@@ -91,7 +83,6 @@ pub fn parse_client_hello(body: &[u8]) -> Result<ClientHello<'_>> {
     })
 }
 
-/// Parses the body of a ServerHello handshake message.
 pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>> {
     let mut r = Reader::new(body);
     let legacy_version = r.u16()?;
@@ -113,12 +104,6 @@ impl<'pkt> ServerHello<'pkt> {
         self.extensions.iter().find(|e| e.ext_type == ext_type)
     }
 
-    /// Returns the version the server selected.
-    ///
-    /// In TLS 1.3 the negotiated version lives in the supported versions
-    /// extension as a single value rather than in the legacy version word, which
-    /// the server pins to TLS 1.2 for compatibility. JA4S reads the real version
-    /// from the extension when it is present.
     #[must_use]
     pub fn selected_version(&self) -> u16 {
         self.extension(extension::SUPPORTED_VERSIONS)
@@ -129,7 +114,6 @@ impl<'pkt> ServerHello<'pkt> {
             .unwrap_or(self.legacy_version)
     }
 
-    /// Returns the ALPN protocol the server chose, if any.
     #[must_use]
     pub fn alpn_protocol(&self) -> Option<&'pkt [u8]> {
         let ext = self.extension(extension::ALPN)?;
@@ -149,9 +133,6 @@ impl<'pkt> ClientHello<'pkt> {
         self.extension(ext_type).is_some()
     }
 
-    /// Returns the server name from the SNI extension, if a host name entry is
-    /// present. Bytes that are not UTF-8 have no place in a host name, but one
-    /// that has them is still a name, so they are read as U+FFFD.
     #[must_use]
     pub fn server_name(&self) -> Option<Cow<'pkt, str>> {
         let ext = self.extension(extension::SERVER_NAME)?;
@@ -166,13 +147,11 @@ impl<'pkt> ClientHello<'pkt> {
         None
     }
 
-    /// Returns the supported groups, the field JA3 calls elliptic curves.
     #[must_use]
     pub fn supported_groups(&self) -> SmallVec<[u16; 16]> {
         self.u16_list(extension::SUPPORTED_GROUPS)
     }
 
-    /// Returns the elliptic curve point formats.
     #[must_use]
     pub fn ec_point_formats(&self) -> SmallVec<[u8; 4]> {
         let mut out = SmallVec::new();
@@ -187,9 +166,6 @@ impl<'pkt> ClientHello<'pkt> {
         out
     }
 
-    /// Returns the protocol versions the client offers in the supported versions
-    /// extension. JA4 selects its version field from the highest non GREASE
-    /// value here when the extension is present.
     #[must_use]
     pub fn supported_versions(&self) -> SmallVec<[u16; 8]> {
         let mut out = SmallVec::new();
@@ -207,14 +183,11 @@ impl<'pkt> ClientHello<'pkt> {
         out
     }
 
-    /// Returns the signature algorithms in their original order. JA4 appends
-    /// these, unsorted, to the extension hash input.
     #[must_use]
     pub fn signature_algorithms(&self) -> SmallVec<[u16; 16]> {
         self.u16_list(extension::SIGNATURE_ALGORITHMS)
     }
 
-    /// Returns the ALPN protocol identifiers in order. JA4 uses the first one.
     #[must_use]
     pub fn alpn_protocols(&self) -> SmallVec<[&'pkt [u8]; 4]> {
         let mut out = SmallVec::new();

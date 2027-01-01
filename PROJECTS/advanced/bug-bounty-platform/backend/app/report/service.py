@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 service.py
+
+Business logic for reports, triage and comments
+
+Only the researcher and the owner of the program can open a report,
+admins get the same 404 as strangers. The researcher edits the text
+while the report is open. The owner triages it along the workflow in
+Report.py and can write notes that the researcher never sees.
+
+Key exports:
+  ReportService - submitting, reading, triage, comments and statistics
+
+Connects to:
+  repository.py - queries for reports and comments
+  program/repository.py - loads and locks the program of a report
+  exceptions.py - the errors that a refused request gets
+  dependencies.py - creates the service for a route
 """
 
 from uuid import UUID

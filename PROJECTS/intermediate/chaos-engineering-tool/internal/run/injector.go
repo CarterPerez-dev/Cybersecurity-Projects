@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// injector.go
+/*
+©AngelaMos | 2026
+injector.go
+
+Lets the experiment engine apply faults without knowing about Docker
+
+Inject() looks the target up by its name, and refuses it if another container
+has taken over the name since the run began. Confirm() reads every fault back,
+since a request that was accepted does not prove that anything happened.
+Restart() takes the container of the first fault, which was checked before.
+
+Key exports:
+  Injector - Has the methods that the engine calls, and does them with a Session
+  Resolver - Finds and checks the target, as Accept() of the Docker client does
+
+Connects to:
+  engine.go - has the interface, and calls it during a run
+  session.go - does the work
+  experiment.go (cli) - creates it in wire(), with the ID of the target
+*/
 
 package run
 
@@ -23,8 +41,6 @@ type Resolver interface {
 	) (dockerx.Target, error)
 }
 
-// Injector adapts a Session to the experiment engine, so the engine never
-// touches Docker, a journal or a lease.
 type Injector struct {
 	Session  *Session
 	Resolver Resolver
@@ -64,9 +80,6 @@ func (i *Injector) Inject(ctx context.Context, kind, target string) error {
 	return nil
 }
 
-// Confirm reads the fault back from the daemon, because an injection the API
-// accepted is not the same as a fault that took effect, and a run measuring no
-// fault at all reads as a pass.
 func (i *Injector) Confirm(ctx context.Context) (string, error) {
 	first := ""
 
@@ -90,10 +103,6 @@ func (i *Injector) Revert(ctx context.Context) error {
 	return i.Session.RevertFaults(ctx, i.Progress)
 }
 
-// Restart restarts the container this run's fault was applied to, which is the
-// container the engine resolved and consent-checked before injecting. A
-// restart asked for before anything was injected is a refusal rather than a
-// guess at which container was meant.
 func (i *Injector) Restart(ctx context.Context) error {
 	if len(i.applied) == 0 {
 		return ErrNothingApplied

@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # merkle_spec.cr
+#
+# Tests for the Merkle root of a batch
+#
+# Tests:
+#   A single leaf is its own root
+#   The same leaves give the same root, other leaves another one
+#   An odd number of leaves works, an empty list raises
+#
+# Connects to:
+#   merkle.cr - the code under test
 # ===================
 
 require "../../spec_helper"

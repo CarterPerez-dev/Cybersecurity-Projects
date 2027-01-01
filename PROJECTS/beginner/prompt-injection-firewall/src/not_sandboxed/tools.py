@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 tools.py
+
+Tools, the calls a model asks for, and the reply that carries them
+
+The host defines each Tool, the model writes everything in an AgentReply. So a
+ToolCallRequest has no field for an approval and refuses unknown ones, and a host
+approves a call by its action_id, which changes with the tool and any argument.
+
+Key exports:
+  Tool, Guard, Effect - a capability, its conditions, and what it does
+  ToolCallRequest, AgentReply - one requested call, and the prose with all of them
+  strings_in() - everything inside an argument as text, nested values too
+
+Connects to:
+  toolauth.py - checks a call against its Tool
+  firewall.py - spends the action_id values that a host confirmed
+  egress.py - looks for secrets in every part of a reply
 """
 
 import hashlib
@@ -60,6 +76,9 @@ class Tool(BaseModel):
 
     @model_validator(mode = "after")
     def _allowlists_match_guard(self) -> Self:
+        """
+        Refuse a tool whose allowlists and guard do not fit together
+        """
         guarded = Guard.ARGS_ALLOWLISTED in self.guards
         if guarded and not self.allowlists:
             raise ValueError(

@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// recreate_test.go
+/*
+©AngelaMos | 2026
+recreate_test.go
+
+Tests for reading and changing the environment of a container
+
+Tests:
+  The last value of a variable counts
+  Removing a variable removes every copy of it
+  An empty value goes behind the old one, and the input stays as it is
+  A variable that the image sets is told from one that only the container has
+  Variables() has every name once, in order
+
+Connects to:
+  recreate.go - the code under test
+*/
 
 package dockerx
 
@@ -8,12 +22,6 @@ import (
 	"testing"
 )
 
-// TestEnvValueTakesTheLastOccurrence is the control for the one thing the
-// environment faults mis-report if read naively. Docker deduplicates on the
-// whole `KEY=VALUE` string rather than on the key, so a shadowed variable
-// appears TWICE in an inspect and the process sees the last one. Measured on
-// khaos's own range: the replacement's environment carried the original value
-// and an empty shadow, in that order.
 func TestEnvValueTakesTheLastOccurrence(t *testing.T) {
 	environ := []string{
 		"PATH=/usr/bin",
@@ -39,9 +47,6 @@ func TestEnvValueTakesTheLastOccurrence(t *testing.T) {
 	}
 }
 
-// TestWithoutVariableRemovesEVERYOccurrence matters for the same reason: one
-// left behind would shadow the removal and khaos would report a fault it had
-// not injected.
 func TestWithoutVariableRemovesEveryOccurrence(t *testing.T) {
 	environ := []string{
 		"KHAOS_SECRET=original",
@@ -61,9 +66,6 @@ func TestWithoutVariableRemovesEveryOccurrence(t *testing.T) {
 	}
 }
 
-// TestShadowedEmptyAppendsRatherThanReplacing is what makes the empty fault
-// reversible without khaos holding the value: the original is still underneath,
-// so the revert only has to drop what was appended.
 func TestShadowedEmptyAppendsRatherThanReplacing(t *testing.T) {
 	environ := []string{"KHAOS_SECRET=original", "PATH=/usr/bin"}
 
@@ -83,22 +85,15 @@ func TestShadowedEmptyAppendsRatherThanReplacing(t *testing.T) {
 		)
 	}
 
-	// And the process reads the shadow.
 	if value, _ := EnvValue(out, "KHAOS_SECRET"); value != "" {
 		t.Errorf("the shadow does not win: EnvValue = %q", value)
 	}
 
-	// The input is not mutated, or a second fault would compound the first.
 	if len(environ) != 2 {
 		t.Errorf("ShadowedEmpty mutated its input: %v", environ)
 	}
 }
 
-// TestImageDefinesIsTheOnePreconditionAnUnsetCannotWorkAround pins the measured
-// reason `env_unset` refuses: the daemon merges the image's environment into
-// any key a create request omits, so a variable defined in both places cannot
-// be taken away by omission and khaos would report a fault the daemon had
-// undone for it.
 func TestImageDefinesIsTheOnePrecondition(t *testing.T) {
 	imageEnv := []string{"PATH=/usr/bin", "APP_SECRET=baked-in"}
 

@@ -1,6 +1,21 @@
-/**
- * 8-bit styled spinner component
- */
+// ===================
+// © AngelaMos | 2025
+// Spinner.tsx
+//
+// 8-bit styled spinner component
+//
+// Eight orange squares in a ring that turns. Screen readers get the word Loading.
+// LoadingOverlay covers the whole window with a large one, and nothing uses it
+// yet.
+//
+// Key components:
+//   Spinner - Takes size, which is optional
+//   LoadingOverlay - Takes nothing
+//
+// Connects to:
+//   components.ts - SpinnerProps and Size
+//   Button.tsx, MessageList.tsx and four more - show it while they wait
+// ===================
 
 import type { JSX } from 'solid-js'
 import type { Size, SpinnerProps } from '../../types'

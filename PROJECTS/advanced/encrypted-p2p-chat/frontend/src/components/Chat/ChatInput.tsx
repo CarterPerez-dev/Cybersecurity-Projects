@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // ChatInput.tsx
+//
+// Line for writing a message, with a send button and a character counter
+//
+// Enter or the button sends the text without the blanks around it. The other
+// person is told when somebody starts typing, and that they stopped after two
+// seconds without input, after sending, or when the chat is left. A text over the
+// limit cannot be sent.
+//
+// Key components:
+//   ChatInput - Takes roomId, and optionally onSend and disabled
+//
+// Connects to:
+//   Chat.tsx - hands the text from onSend to sendMessage()
+//   websocket-manager.ts - wsManager sends the typing messages
+//   config.ts - MESSAGE_MAX_LENGTH
+//   Button.tsx - the send button
 // ===================
 
 import type { JSX } from 'solid-js'

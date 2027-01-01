@@ -5,12 +5,13 @@ generator.go
 Scans systemd generator directories for persistence executables
 
 Systemd generators run very early in boot, before logging starts,
-and produce unit files dynamically. Any executable placed in a
-generator directory runs as root with minimal audit trail. Flags
-all executables found, with elevated severity for world-writable
-files or recent modifications. Matches the lines of generators that are
-scripts. ELF files are left out, because the patterns describe text and
-turn up by chance in machine code.
+and produce unit files dynamically. Any executable placed in a system
+generator directory runs as root with minimal audit trail. User
+generators run when the service manager of a user starts, with the
+rights of that user. Flags every file found, with elevated severity for
+world-writable files or recent modifications. Matches the lines of
+generators that are scripts. ELF files are left out, because the
+patterns describe text and turn up by chance in machine code.
 
 MITRE ATT&CK:
   T1543.002 - Create or Modify System Process: Systemd Service

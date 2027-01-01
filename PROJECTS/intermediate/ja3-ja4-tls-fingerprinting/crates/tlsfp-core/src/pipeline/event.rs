@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // event.rs
+//
+// The events that leave the engine
+//
+// A StreamEvent is one fingerprint with what was read next to it, such as the
+// server name of a ClientHello. A FingerprintEvent adds the time and the two
+// addresses, and src is always the side that sent the fingerprinted bytes. As
+// text it is one line, and nothing a client sends can break out of it. As JSON
+// it is what --json prints and what the dashboard reads.
+//
+// Key exports:
+//   StreamEvent - one variant for each kind of fingerprint
+//   FingerprintEvent - a StreamEvent with its time, source, and destination
+//
+// Connects to:
+//   tls.rs, http.rs, conversation.rs - make the events of a stream
+//   pipeline/mod.rs - makes those of a SYN and wraps all of them
+//   matcher.rs, history.rs - look them up and remember them in tlsfp-intel
 
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
@@ -13,12 +30,6 @@ use crate::ja4::{Transport, ja4, ja4s};
 use crate::parse::{ClientHello, ServerHello};
 use crate::printable::Escaping;
 
-/// A fingerprint produced by one direction of one flow, without addressing.
-///
-/// The protocol layer emits these; the pipeline wraps them with the flow's
-/// addresses and timestamp to make a [`FingerprintEvent`]. Keeping the two
-/// layers apart means the protocol extractor can be tested with bare byte
-/// streams, no packets required.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEvent {
@@ -53,7 +64,6 @@ pub enum StreamEvent {
 }
 
 impl StreamEvent {
-    /// Fingerprints a ClientHello, whichever transport carried it.
     #[must_use]
     pub fn client_hello(hello: &ClientHello<'_>, transport: Transport) -> Self {
         Self::ClientHello {
@@ -68,7 +78,6 @@ impl StreamEvent {
         }
     }
 
-    /// Fingerprints a ServerHello, whichever transport carried it.
     #[must_use]
     pub fn server_hello(hello: &ServerHello<'_>, transport: Transport) -> Self {
         Self::ServerHello {
@@ -79,10 +88,6 @@ impl StreamEvent {
     }
 }
 
-/// One fingerprint observation, addressed and timestamped.
-///
-/// `src` is always the party that sent the fingerprinted bytes: the client
-/// for a ClientHello or SYN, the server for a ServerHello or certificate.
 #[derive(Debug, Clone, Serialize)]
 pub struct FingerprintEvent {
     pub ts_nanos: u64,
@@ -92,7 +97,6 @@ pub struct FingerprintEvent {
     pub event: StreamEvent,
 }
 
-/// One line of readable text. All of it is escaped.
 impl fmt::Display for FingerprintEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let f = &mut Escaping(f);

@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2025
- * vite.config.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// vite.config.ts
+//
+// Settings of Vite for the dev server, the build and the tests
+//
+// A font must not end up in the CSS as a data: URL, because the
+// Content-Security-Policy in index.html (font-src) blocks it. Without
+// camelCaseOnly, styles.levelPlate does not find .level-plate, and the element
+// has no class. No test notices either of the two. The proxy for /api is only
+// used without nginx. Its target can come from the .env files one folder up,
+// and nothing else is read from there.
+//
+// Connects to:
+//   index.html - has the policy
+//   dev.nginx, nginx.conf - send /api to the backend, all else to port 5173
+//   package.json - the scripts dev, build and test use these settings
+//   tsconfig.app.json - has the alias @ for src as well
+//   vite.config.test.ts - tests the proxy
+// ===================
 
 /// <reference types="vitest/config" />
 

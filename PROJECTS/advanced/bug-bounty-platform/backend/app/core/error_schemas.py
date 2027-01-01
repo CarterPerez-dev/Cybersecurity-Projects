@@ -1,6 +1,16 @@
 """
 ⒸAngelaMos | 2025
-errors.py
+error_schemas.py
+
+Shape of an error in the API documentation
+
+ErrorDetail is for the documentation alone. The handler in factory.py
+builds its answer by hand, so a new or renamed key has to be changed in
+both places.
+
+Connects to:
+  base_schema.py - inherits BaseSchema
+  responses.py - uses ErrorDetail as the model of every error
 """
 
 from typing import ClassVar

@@ -18,7 +18,9 @@ over a pyproject.toml with a mistake in it.
 A flag on the command line wins whatever its value is. unlessSet() asks cobra
 whether the flag was given, because "--depth 0" and "--hibp=false" look like
 unset variables. A setting that cannot be used is an error, because a scan
-without it would look like a scan with it.
+without it would look like a scan with it. Not every one is caught: an exclude
+pattern that matches nothing, such as a glob with a slash, is ignored without a
+word, and so are --branch, --since, and --depth next to --staged.
 
 Key exports:
   Execute - called by main to run the CLI

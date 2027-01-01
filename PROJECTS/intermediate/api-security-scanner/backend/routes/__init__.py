@@ -1,4 +1,7 @@
 """
+ⒸAngelaMos | 2025
+__init__.py
+
 API route handlers
 """
 

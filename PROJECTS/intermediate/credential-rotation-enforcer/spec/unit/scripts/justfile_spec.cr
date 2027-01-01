@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # justfile_spec.cr
+#
+# Tests that the just recipes hand on their arguments exactly as they are
+#
+# cre and demo.sh are stand-ins that print what they get. AWKWARD has blanks,
+# quotes and two commands in it, and if a shell ever ran them, there would be a
+# file named planted. Without just the tests are pending.
+#
+# Tests:
+#   Every recipe that takes an argument
+#   version shows a tag of this project and none of its neighbour
+#
+# Connects to:
+#   justfile - the recipes under test
+#   shell.cr - runs just in a temporary folder
 # ===================
 
 require "../../spec_helper"

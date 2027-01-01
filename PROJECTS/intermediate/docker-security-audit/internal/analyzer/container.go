@@ -2,30 +2,28 @@
 © AngelaMos | 2026
 container.go
 
-ContainerAnalyzer inspects live running containers via the Docker API
+ContainerAnalyzer inspects containers, running or not, via the Docker API
 
 Fetches the full inspect response for each selected container and checks
 CIS Section 5 controls: privileged mode, dangerous capabilities, Docker
 socket and sensitive path mounts, host network/PID/IPC/UTS namespace
-sharing, seccomp and AppArmor profiles, no-new-privileges flag, and
-memory/CPU/PIDs resource limits. A container that is removed between
-listing and inspecting is skipped; any other inspect error is returned
-next to the findings of the containers that could be read. If the user
-asked for a container by name and there is none, that is an error too.
+sharing, seccomp and AppArmor profiles, no-new-privileges flag, read-only
+root filesystem, and memory/CPU/PIDs resource limits. A container that is
+removed between listing and inspecting is skipped; any other inspect error
+is returned next to the findings of the containers that could be read. If the
+user asked for a container by name and there is none, that is an error too.
 
 AppArmorProfile is the profile the daemon applied, docker-default
 included. It is empty only when the container was never started or the
 host has no AppArmor, and neither is a missing profile.
-
 A daemon can restrict new privileges for every container it creates, and
 inspect does not show that. Only /info does, so it is read once per scan.
 A proxy in front of the Docker socket may refuse /info. The scan then
 goes on and judges each container by its own options.
 
 Key exports:
-  ContainerAnalyzer - implements Analyzer for live containers
-  NewContainerAnalyzer - constructor taking a docker.Client and the scan
-options
+  ContainerAnalyzer - implements Analyzer for containers
+  NewContainerAnalyzer - constructor taking a docker.Client and scan options
 
 Connects to:
   analyzer.go - implements Analyzer interface, uses Category constants

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// params.go
+/*
+©AngelaMos | 2026
+params.go
+
+The parameters that an experiment declares, and their values in one run
+
+The CLI makes its flags from the same list that Bind checks the values against.
+An empty value counts as given, because a probe without a credential is asked
+for that way. Params notes every name that is read, so Build can refuse a
+builder that reads one it did not declare and would only get an empty string.
+
+Key exports:
+  Param, Params - A parameter, and the values of a run, which Get() returns
+  Bind - Fills in the defaults, and refuses undeclared or missing parameters
+
+Connects to:
+  catalog.go - Build() calls Bind() and strayReads(), and sets timing
+  experiment.go (cli) - makes a flag out of each Param
+  idptier.go, network.go, dnstier.go and others - declare and read parameters
+*/
 
 package experiment
 
@@ -31,8 +49,6 @@ var ErrUndeclaredParam = errors.New(
 	"that is not a parameter of this experiment",
 )
 
-// Param declares one input an experiment needs, and is the single place the CLI
-// registers flags from and Bind validates against.
 type Param struct {
 	Name     string
 	Usage    string
@@ -40,14 +56,11 @@ type Param struct {
 	Default  string
 }
 
-// Params records every read, so Build can reject a builder reaching for a name
-// nobody declared, which is otherwise an empty string with no symptom.
 type Params struct {
 	values map[string]string
 	read   map[string]bool
 	stray  map[string]bool
 
-	// timing is for a builder that mints a credential the run replays.
 	timing Timing
 }
 
@@ -78,8 +91,6 @@ func Bind(declared []Param, supplied map[string]string) (*Params, error) {
 		stray:  map[string]bool{},
 	}
 
-	// Presence decides whether the default applies, not emptiness: an empty
-	// credential is the unauthenticated negative control, sent as no header.
 	for _, param := range declared {
 		value, given := supplied[param.Name]
 		if !given {
@@ -130,8 +141,6 @@ func sorted[V any](m map[string]V) []string {
 	return out
 }
 
-// Duration and Count refuse a value the fault cannot use, because a magnitude
-// that failed to parse would fall back to zero: no fault at all.
 func (p *Params) Duration(name string) (time.Duration, error) {
 	raw := p.Get(name)
 
@@ -147,8 +156,6 @@ func (p *Params) Duration(name string) (time.Duration, error) {
 	return value, nil
 }
 
-// AtLeast is Duration with a floor, for the magnitudes where a value the target
-// is ALLOWED to tolerate is not a smaller fault but a false finding.
 func (p *Params) AtLeast(
 	name string,
 	floor time.Duration,

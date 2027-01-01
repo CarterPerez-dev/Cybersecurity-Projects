@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 Base.py
+
+Base class and mixins of the database models
+
+Every model inherits Base, UUIDMixin and TimestampMixin. Constraints and
+indexes get fixed names from NAMING_CONVENTION, so that a migration can
+name what it drops. No model uses SoftDeleteMixin, deleting a record
+deletes its row.
+
+Key exports:
+  Base - declarative base with the metadata of all tables
+  UUIDMixin, TimestampMixin - id as a UUID v7, created_at and updated_at
+  SoftDeleteMixin - deleted_at and is_deleted, for rows that should stay
+
+Connects to:
+  base_repository.py - queries for any model that inherits Base
+  env.py - Alembic compares Base.metadata with the database
 """
 
 from uuid import UUID
@@ -76,9 +92,15 @@ class SoftDeleteMixin:
     is_deleted: Mapped[bool] = mapped_column(default = False)
 
     def soft_delete(self) -> None:
+        """
+        Mark the row as deleted now
+        """
         self.is_deleted = True
         self.deleted_at = datetime.now(UTC)
 
     def restore(self) -> None:
+        """
+        Remove the mark and the time of the deletion
+        """
         self.is_deleted = False
         self.deleted_at = None

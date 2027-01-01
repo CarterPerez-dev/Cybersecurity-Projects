@@ -2,7 +2,7 @@
 // © AngelaMos | 2026
 // index.test.tsx
 //
-// Tests that the models page says which models are in use,
+// Tests that the models page says whether models are in use,
 // and that a retrain can be started and followed on it
 //
 // The models come from files and their training records from

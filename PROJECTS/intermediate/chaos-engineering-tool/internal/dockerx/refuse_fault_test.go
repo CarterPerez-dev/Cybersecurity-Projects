@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// refuse_fault_test.go
+/*
+©AngelaMos | 2026
+refuse_fault_test.go
+
+Test that what one fault cannot use is still a good target for others
+
+Tests:
+  Each condition is refused with a reason and a fix, and Refuse() accepts it
+
+Connects to:
+  refuse_fault.go - has RefuseStop() and RefuseUnreadable(), the code under test
+  secretfault_test.go - has the tests for RefuseSharedSecret()
+  refuse_test.go - has acceptable()
+*/
 
 package dockerx
 

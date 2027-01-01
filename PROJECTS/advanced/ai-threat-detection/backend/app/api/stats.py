@@ -11,10 +11,9 @@ delegates to stats_service.get_stats for database
 aggregation, returning a StatsResponse. It needs the API key
 
 Connects to:
-  deps.py             - get_session, require_api_key
-  schemas/stats       - StatsResponse model, TimeRange
-  services/stats_
-    service           - get_stats business logic
+  deps.py                - get_session, require_api_key
+  schemas/stats          - StatsResponse model, TimeRange
+  services/stats_service - get_stats business logic
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -39,6 +38,6 @@ async def get_stats(
                                   alias = "range"),
 ) -> StatsResponse:
     """
-    Aggregate threat statistics for a given time window.
+    Aggregate threat statistics for a given time window
     """
     return await stats_service.get_stats(session, time_range)

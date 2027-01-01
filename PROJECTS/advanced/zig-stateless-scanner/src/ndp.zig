@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // ndp.zig
+//
+// Finds the MAC address of an IPv6 host on the local link
+//
+// Does for IPv6 what arp.zig does for IPv4. resolve() sends a neighbor solicitation
+// to the multicast group of the target and takes the MAC address from the Ethernet
+// header of the advertisement that comes back. An advertisement with a hop limit
+// below 255 is ignored, because it may have come through a router.
+//
+// Key exports:
+//   resolve - the MAC address, or NoNeighbor if nobody answers
+//   buildSolicit, matchNa - the question and the answer, without a socket
+//
+// Connects to:
+//   nexthop.zig - calls resolve() for an IPv6 next hop
+//   rawsock.zig - Socket.ask() sends the solicitation and waits for the answer
+//   packet.zig - the headers and pseudoChecksum6()
 
 const std = @import("std");
 const packet = @import("packet");

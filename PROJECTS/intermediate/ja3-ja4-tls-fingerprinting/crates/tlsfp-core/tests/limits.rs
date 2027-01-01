@@ -1,13 +1,26 @@
 // ©AngelaMos | 2026
 // limits.rs
-
-//! What the pipeline may cost an operator, whatever the network sends.
-//!
-//! A passive sensor cannot choose its input. These tests pin the three limits
-//! that keep that input affordable: how long a flow is remembered that falls
-//! silent in the middle of something, how many flows are remembered at once, and
-//! how many bytes all of them together may hold. They also check that a segment
-//! does not cost more for everything its connection has sent before.
+//
+// What the pipeline may cost an operator, whatever the network sends
+//
+// A passive sensor cannot choose its input. These tests pin the three limits
+// that keep that input affordable: how long a flow is remembered that falls
+// silent in the middle of something, how many flows are remembered at once, and
+// how many bytes all of them together may hold. They also check that a segment
+// does not cost more for everything its connection has sent before. That test
+// compares times. A walk that starts over for every segment takes dozens of times
+// as long there, so the factor of ten it allows leaves room for a busy machine.
+//
+// Tests:
+//   closed, half read, and never answered connections - are forgotten
+//   a full table - gives up many flows at once, and DNS takes no room in it
+//   one budget for TCP and QUIC - holds after every frame
+//   a message too long, a segment too far ahead - are counted and not kept
+//
+// Connects to:
+//   pipeline/mod.rs - PipelineConfig, and the counters for what was given up
+//   table.rs - gives up the flows
+//   common/mod.rs, packets.rs - build the traffic
 
 mod common;
 
@@ -26,7 +39,6 @@ fn host(n: u32, port: u16) -> Endpoint {
     ([10, b, c, d], port)
 }
 
-/// Lets an hour of capture time pass with nothing on the wire but DNS.
 fn quiet_hour(sensor: &mut Sensor) {
     for minute in 1..=60u16 {
         sensor.feed(
@@ -51,8 +63,6 @@ fn a_silent_tcp_flow_is_reclaimed_while_the_table_is_far_from_full() {
     assert_eq!(counters.unfinished_tls_streams, 1);
 }
 
-/// A connection that nobody answered never sends anything, and a scan leaves
-/// thousands of them.
 #[test]
 fn a_port_scan_is_forgotten() {
     const PORTS: u16 = 1_000;
@@ -67,8 +77,6 @@ fn a_port_scan_is_forgotten() {
     assert_eq!(counters.flows_evicted_idle, u64::from(PORTS));
 }
 
-/// An open connection can go on after any pause, and a busy link carries thousands
-/// a minute that are closed for good.
 #[test]
 fn a_connection_is_forgotten_once_both_sides_have_closed_it() {
     let client = host(1, 40_000);
@@ -169,18 +177,14 @@ fn on_a_budget() -> Sensor {
     })
 }
 
-/// Feeds a frame and checks the budget held, which has to be true after every
-/// single one.
 fn feed_checked(sensor: &mut Sensor, at: u64, frame: &[u8]) {
     sensor.feed(at, frame);
     let held = sensor.pipeline.buffered_bytes();
     assert!(held <= BUDGET, "{held} bytes held at {at}");
 }
 
-/// The header of the longest ClientHello the default limits wait for.
 const LONGEST_HELLO: [u8; 4] = [1, 0x03, 0xff, 0xff];
 
-/// A full record that starts a handshake message with this header.
 fn first_record_of(message: [u8; 4]) -> Vec<u8> {
     let mut record = vec![0x16, 3, 1, 0x40, 0];
     record.extend_from_slice(&message);
@@ -205,8 +209,6 @@ fn a_handshake_message_too_long_to_keep_is_counted_and_not_collected() {
     assert_eq!(counters.unfinished_tls_streams, 1);
 }
 
-/// Room for whatever might come before it would be room for a gap of any size, so
-/// such a segment is let go, and only the count says so.
 #[test]
 fn a_segment_too_far_ahead_to_keep_is_counted_and_not_collected() {
     let record = ClientHelloBuilder::new()
@@ -226,8 +228,6 @@ fn a_segment_too_far_ahead_to_keep_is_counted_and_not_collected() {
     assert_eq!(sensor.pipeline.counters().segments_dropped, 1);
 }
 
-/// Opens a message, adds these few bytes to it in one segment after another, and
-/// returns how long the pipeline spent on every one of them.
 fn seconds_per_tiny_segment(opening: &[u8], tiny: &[u8], segments: u32) -> f64 {
     let mut seq = 1;
     let mut frame = |bytes: &[u8]| {
@@ -249,9 +249,6 @@ fn seconds_per_tiny_segment(opening: &[u8], tiny: &[u8], segments: u32) -> f64 {
     spent / f64::from(segments)
 }
 
-/// With a hundred times the segments, a walk that starts over for every one
-/// takes dozens of times as long for each of them. One that goes on where it
-/// stopped takes no longer, which leaves room for whatever else the machine does.
 #[test]
 fn a_segment_costs_the_same_however_many_came_before_it() {
     let hello = [&[0x16, 3, 1, 0, 4][..], &LONGEST_HELLO].concat();

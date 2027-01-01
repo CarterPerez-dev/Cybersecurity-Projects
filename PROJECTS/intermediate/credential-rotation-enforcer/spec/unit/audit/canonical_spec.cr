@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # canonical_spec.cr
+#
+# Tests for the record that the hash of an audit entry covers
+#
+# Columns that differ from their record are tested in audit_log_spec.cr.
+#
+# Tests:
+#   A record covers an entry whose columns match it
+#   A record in an unknown format does not
+#   Neither does text that is no JSON object
+#
+# Connects to:
+#   canonical.cr - the code under test
 # ===================
 
 require "../../spec_helper"

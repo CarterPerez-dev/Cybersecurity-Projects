@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # telegram_subscriber.cr
+#
+# Sends violations, alerts and failed rotations to the Telegram chats
+#
+# A bot may send 20 messages a minute to a group, and one evaluation can find
+# hundreds of violations. So everything within PAUSE shares one message, the
+# most urgent first, and the last line counts what did not fit. One fiber takes
+# the events and another one sends, because the bus may wait for the first.
+#
+# Connects to:
+#   telegram.cr - sends the messages
+#   event_bus.cr - hands over the events
+#   bootstrap.cr - creates it for all chats, viewers and operators
+#   daemon.cr - starts it and stops it
 # ===================
 
 require "log"
@@ -10,19 +23,13 @@ require "../events/credential_events"
 require "../events/system_events"
 
 module CRE::Notifiers
-  # TelegramSubscriber sends emoji-prefixed messages to allowlisted chats on
-  # significant events. Best-effort delivery: Telegram errors are logged and
-  # swallowed so a network blip never blocks the engine.
   class TelegramSubscriber
     Log = ::Log.for("cre.telegram_subscriber")
 
-    # A bot may send 20 messages a minute to a group, and one evaluation can find hundreds of
-    # violations. So whatever comes within the pause shares a message.
     PAUSE = 3.seconds
 
     STOP_LIMIT = 5.seconds
 
-    # A few notices have to fit into a message, whatever text an API or a credential puts into them.
     NOTICE_LIMIT = 1000
 
     @ch : ::Channel(Events::Event)?
@@ -35,7 +42,6 @@ module CRE::Notifiers
       @waiting = [] of Events::Event
     end
 
-    # The bus waits for the fiber that takes the events, so another one sends them.
     def start : Nil
       events = @bus.subscribe(buffer: 32, overflow: Engine::EventBus::Overflow::Block) do |ev|
         ev.notifies?(Policy::Channel::Telegram) && !format(ev).nil?
@@ -51,8 +57,6 @@ module CRE::Notifiers
       end
     end
 
-    # What is waiting has to go out before the process ends, but a Telegram that does not answer must
-    # not keep the daemon from stopping.
     def stop(limit : Time::Span = STOP_LIMIT) : Nil
       @ch.try do |ch|
         ch.close
@@ -83,10 +87,6 @@ module CRE::Notifiers
       end
     end
 
-    # What is most urgent comes first. Once the message is full, the rest is only counted, because one
-    # message after the other would bury the chat.
-    #
-    # Counts bytes. Telegram counts UTF-16 units, and no character has more of those than bytes.
     private def compose(events : Array(Events::Event)) : String
       urgent, others = events.partition { |ev| urgent?(ev) }
       notices = (urgent + others).compact_map { |ev| format(ev).try(&.byte_slice(0, NOTICE_LIMIT).scrub) }

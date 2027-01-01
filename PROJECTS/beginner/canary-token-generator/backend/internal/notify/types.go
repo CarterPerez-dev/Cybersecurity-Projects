@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// types.go
+/*
+©AngelaMos | 2026
+types.go
+
+The two interfaces that the notification service calls
+
+When an alert fails, a sender returns the answer of the receiver in the error
+and never logs it. That text can repeat a bot token or a webhook URL, and
+dispatch (service.go) hides the longer parts of the token, the path and the
+query before it logs the error. The rule for that is in secrets.go.
+
+Key exports:
+  Sender - One alert channel
+  StatusWriter - Stores how an alert went
+
+Connects to:
+  sender.go (telegram), sender.go (webhook) - implement Sender
+  repository.go (event) - implements StatusWriter
+  service.go - calls both
+*/
 
 package notify
 
@@ -10,8 +28,6 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 )
 
-// Send returns what the receiver answered and never logs it: the text can
-// repeat a bot token or a webhook URL, and only dispatch hides them
 type Sender interface {
 	Channel() string
 	Send(

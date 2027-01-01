@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // ratelimit.zig
+//
+// Decides how many frames may leave now
+//
+// TokenBucket banks the time that passes, and a frame costs one second divided by
+// the rate. The bank starts empty, so a slow scan does not begin with a burst, and
+// its callers cap it at one second. With --jitter poisson, tx.zig leaves the bank
+// alone and puts a random gap between two probes. Jitter draws the gaps from an
+// exponential distribution with the same average.
+//
+// Key exports:
+//   TokenBucket - takeBatch() grants frames, refund() takes unused ones back
+//   Jitter - nextGapNs() draws the next gap
+//
+// Connects to:
+//   tx.zig - paces the frames of a raw scan
+//   connect.zig - takes a token for each connection
 
 const std = @import("std");
 

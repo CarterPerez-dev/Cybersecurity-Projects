@@ -6,10 +6,10 @@ Protocol dissection and packet analysis using Scapy layers
 
 Inspects raw Scapy packets and extracts structured data into PacketInfo.
 Addresses come from the outermost IPv4 or IPv6 header, and the protocol from
-the header directly behind it. ICMP errors and tunnels carry complete packets of
-their own, which belong to other hosts and are not looked at. DNS is recognized
-first (since DNS runs over TCP or UDP), then HTTP and HTTPS by port, then the
-transport protocol. Frames that are neither IP nor ARP count as OTHER.
+the header behind it, past IPv6 options, routing, and fragment headers. The
+packet that an ICMP error quotes or a tunnel carries is not looked at. DNS is
+recognized first (since DNS runs over TCP or UDP), then HTTP and HTTPS by port,
+then the transport protocol. Frames that are neither IP nor ARP count as OTHER.
 
 The size of a packet is its length on the wire. A capture made with a snap length
 holds only the beginning of each packet, and states the full length next to it.
@@ -203,8 +203,6 @@ def extract_dns_info(packet: Packet) -> dict[str, str | list[str]] | None:
 
     if dns_layer.qr == 0:
         info["type"] = "query"
-        # Scapy leaves a question that it cannot dissect as raw bytes without a name,
-        # and the sender of a readable one can put any bytes into its name
         question = next(iter(dns_layer.qd), None)
         if isinstance(question, DNSQR):
             name = question.qname.decode(errors = "backslashreplace")
@@ -274,7 +272,6 @@ def is_truncated(filepath: str) -> bool:
     """
     Check whether a pcap or pcapng file ends in the middle of a record
     """
-    # A pipe cannot be read twice, and opening a named one again waits forever
     if not Path(filepath).is_file():
         return False
 

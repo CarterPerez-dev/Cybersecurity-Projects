@@ -5,12 +5,14 @@ json_test.go
 Tests: the JSON document that scripts read
 
 Tests:
-  TestJSON_Finding - every field a finding has
+  TestJSON_Finding - the fields of a finding, but not its timestamp, target
+ID, and column, and of its CIS control only the ID, title, and level
   TestJSON_NothingFound - an empty list, never null
   TestJSON_Failures - what was not scanned is in the document
 
 Connects to:
   json.go - under test
+  reporter_test.go - the shared finding
 */
 
 package report

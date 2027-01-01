@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # bundle_spec.cr
+#
+# Tests for the files in an evidence bundle that nobody has signed
+#
+# Signed bundles are tested in export_spec.cr and verify_bundle_spec.cr.
+#
+# Tests:
+#   The ZIP has the log, the batches, the mapping, a manifest and a README
+#   The manifest names the framework, and its entries have a SHA-256
+#   The mapping is the one of the chosen framework
+#
+# Connects to:
+#   bundle.cr - the code under test
+#   audit_log.cr - writes the entries
+#   sqlite_persistence.cr - keeps them in memory
 # ===================
 
 require "../../spec_helper"

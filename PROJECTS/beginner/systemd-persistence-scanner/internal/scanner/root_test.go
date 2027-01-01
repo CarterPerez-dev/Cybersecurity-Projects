@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 root_test.go
+
+Tests for reading below the scan root, and for what cannot be read
+
+Whoever controls the scanned system can put a pipe, a device, a link or a huge
+file in the place of a config file. No scan may hang or leave the tree.
+
+Tests:
+  Links stay inside the tree, even if they form a loop
+  Pipes, devices, oversized and forbidden files are recorded, missing ones not
+  A link, a pipe or a device that replaced a file is refused
+  A checksum covers large programs, up to a limit of its own
+  The hostname is that of the scanned system, and each home has one path
+  Wildcards find what fits, up to a limit
+  A payload behind a very long line or deeply nested quotes is found
+
+Connects to:
+  root.go - the code under test
+  envfile_test.go, pam_test.go - use assertSkipped() as well
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

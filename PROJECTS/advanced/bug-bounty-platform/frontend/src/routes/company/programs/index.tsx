@@ -1,7 +1,22 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Page that lists the programs of the signed-in user
+//
+// All of them are here, whatever their status is. A new program is a draft,
+// which only its owner and admins can see. The edit page changes the status.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   usePrograms.ts - useMyPrograms loads one page of the list
+//   program.types.ts - ProgramSummary, one row of the table
+//   new.tsx, edit.tsx, programs/[slug]/index.tsx - create, edit and view
+//   pagination.tsx - the buttons below the table
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'

@@ -7,9 +7,10 @@ Repository interfaces for all persistent data access
 Defines the contracts that the pgx implementation fulfills. Each
 interface is scoped to a single domain: sensors, events, sessions,
 attackers, sources of locations, credentials, captured files, IOCs, and
-MITRE detections. Consumers depend on interfaces, never on concrete
-implementations. Methods that return one page of a list also return the
-size of the whole list.
+MITRE detections. Store joins them all, and the API is built on it. The
+other consumers depend on small interfaces of their own, and only
+serve.go names the concrete implementation. Methods that return one page
+of a list also return the size of the whole list.
 */
 
 package store

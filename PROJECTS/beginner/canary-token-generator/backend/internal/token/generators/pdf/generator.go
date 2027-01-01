@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for PDF files with the trigger URL in the open action of their page
+
+Generate writes the trigger URL over the placeholder in template.pdf. The length
+must not change, or the offsets inside the PDF are wrong. So a shorter URL is
+filled up to 76 bytes with ?p=___, or with underscores alone if one or two bytes
+are missing, and a longer one is an error. A hit is answered with the 1x1 GIF.
+
+Key exports:
+  Generator, New - Implements token.Generator for pdf tokens
+  PlaceholderLength, ErrTriggerURLTooLong - The 76 bytes, and what exceeds them
+
+Connects to:
+  registry.go - creates the generator
+  main.go (buildpdftemplate) - writes the template
+  handler.go (token) - cuts underscores off the end of a token ID
+  pixel.go (token) - PixelResponse() is the answer
+*/
 
 package pdf
 

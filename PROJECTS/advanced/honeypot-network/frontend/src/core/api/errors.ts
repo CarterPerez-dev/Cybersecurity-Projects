@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // errors.ts
+//
+// Error of a failed request, with a code and a text for the user
+//
+// The code follows from the HTTP status. A request without an answer, also one
+// that took too long, is a NETWORK_ERROR with the status 0. message is what the
+// backend wrote, but the dashboard only shows getUserMessage(). The declaration
+// at the end makes ApiError the default error type of TanStack Query.
+//
+// Key exports:
+//   ApiError, ApiErrorCode - The error, and the six codes that it can have
+//   transformAxiosError - Makes an ApiError of an error from Axios
+//
+// Connects to:
+//   api.config.ts - converts every failed request
+//   query.config.ts - decides by the code whether to try again, shows toasts
+//   useSessions.ts - looks for NOT_FOUND
+//   load-state.tsx - shows the text for the user
 // ===================
 
 import type { AxiosError } from 'axios'

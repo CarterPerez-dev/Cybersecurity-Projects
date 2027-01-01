@@ -1,6 +1,24 @@
 // ===================
 // AngelaMos | 2025
 // program.types.ts
+//
+// Schemas, types and labels for programs, assets and rewards
+//
+// The sets of values repeat enums.py of the backend. An answer with a value
+// that is missing here fails its check, and the page shows an error. A program
+// in a list has an excerpt and no long text, and bounties are in cents. The
+// schemas for changes only give their types, no form is checked with them.
+//
+// Key exports:
+//   ProgramStatus, ProgramVisibility, AssetType, Severity - the sets of values
+//   ProgramSummary, ProgramDetail - a program in a list, and a whole one
+//   isValidProgramList, isValidProgramDetail - checks for the answers
+//   STATUS_LABELS, SEVERITY_LABELS, ASSET_TYPE_LABELS - names for the pages
+//
+// Connects to:
+//   usePrograms.ts - checks what it loads
+//   report.types.ts, admin.types.ts - use the sets of values
+//   edit.tsx, new.tsx - offer the values in their menus
 // ===================
 
 import { z } from 'zod'

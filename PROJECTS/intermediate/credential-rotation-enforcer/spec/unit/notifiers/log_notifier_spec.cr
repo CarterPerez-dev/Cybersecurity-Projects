@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # log_notifier_spec.cr
+#
+# Tests for the notifier that writes events to the structured log
+#
+# Tests:
+#   Rotations and violations are logged with their ids as fields, ticks are not
+#   An alert is logged at the level that fits its severity
+#
+# Connects to:
+#   log_notifier.cr - the code under test
+#   event_bus.cr - carries the events to it
 # ===================
 
 require "log/spec"

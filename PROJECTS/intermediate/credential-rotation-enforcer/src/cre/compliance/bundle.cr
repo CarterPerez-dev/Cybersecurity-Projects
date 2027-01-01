@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # bundle.cr
+#
+# Evidence ZIP that an auditor can check offline
+#
+# It has the audit log, the signed batches, the control mapping and a README
+# that explains the checks. The manifest has the checksums of these files, and
+# the signature covers the manifest. The batches have to be read before the log:
+# a daemon may seal in between, and a batch that ends behind the log fails the
+# verification. public_key.pem is 64 hex characters, in spite of its name.
+#
+# Key exports:
+#   Bundle - write creates the ZIP, without a signature if it has no signer
+#
+# Connects to:
+#   export.cr - writes a bundle for 'cre export'
+#   verify_bundle.cr - reads the files of a bundle and checks them
+#   canonical.cr, control_mapping.cr, signing.cr - times, mapping, signature
 # ===================
 
 require "base64"
@@ -14,16 +30,6 @@ require "../audit/signing"
 require "./control_mapping"
 
 module CRE::Compliance
-  # Bundle assembles an evidence ZIP that an auditor can verify offline.
-  # Layout:
-  #   evidence.zip/
-  #     README.md                  - what's in here, how to verify
-  #     manifest.json              - file checksums
-  #     manifest.sig               - Ed25519 signature of manifest.json
-  #     audit_log.ndjson           - raw audit events with hash-chain fields
-  #     audit_batches.json         - signed Merkle batch roots over the period
-  #     public_key.pem             - Ed25519 public key (32 hex bytes)
-  #     control_mapping.json       - event_type -> framework controls
   class Bundle
     record FileEntry, name : String, sha256_hex : String, size : Int32
 
@@ -35,8 +41,6 @@ module CRE::Compliance
     end
 
     def write(path : String) : Nil
-      # The batches are read before the log. A daemon may seal in between, and a batch over entries
-      # that the log does not have yet would make the bundle fail verification.
       files = {
         "audit_batches.json"   => build_audit_batches_json,
         "audit_log.ndjson"     => build_audit_log_ndjson,
@@ -46,7 +50,6 @@ module CRE::Compliance
       signer = @signer
       files["public_key.pem"] = signer.public_key.hexstring if signer
 
-      # Has to be built from every other file: whatever the manifest leaves out is not signed.
       manifest = build_manifest(files.map { |name, content| FileEntry.new(name, sha256_hex(content), content.bytesize) })
       files["manifest.json"] = manifest
       files["manifest.sig"] = Base64.encode(signer.sign(manifest.to_slice)) if signer

@@ -1,6 +1,22 @@
 // ===========================
-// guards.ts
 // ©AngelaMos | 2025
+// guards.ts
+//
+// Checks if an answer of the API has the shape that its type promises
+//
+// A test type, a status and a severity have to be in the lists of constants.ts.
+// One value that is not makes the whole answer invalid, also a list with a
+// hundred other scans. Fields that the types do not have are ignored.
+//
+// Key exports:
+//   isValidLoginResponse(), isValidRegisterResponse() - answers for useAuth.ts
+//   isValidCreateScanResponse(), isValidGetScanResponse() - a single scan
+//   isValidGetScansResponse() - the list of scans
+//
+// Connects to:
+//   useAuth.ts, useScan.ts - treat an answer that is refused as a failure
+//   constants.ts - has the lists
+//   auth.types.ts, scan.types.ts - have the types
 // ===========================
 
 import { SCAN_STATUS, SCAN_TEST_TYPES, SEVERITY } from '@/config/constants'

@@ -1,17 +1,26 @@
 // ©AngelaMos | 2026
 // reassembly.rs
-
-//! Property tests for the reassembly of TCP and QUIC handshake streams.
-//!
-//! The reassembler is the component an adversary reaches first: it consumes
-//! attacker controlled sequence numbers and segment boundaries on every
-//! connection. Three properties pin it down. The first is correctness under
-//! reordering: any stream cut into any segments and delivered in any order
-//! must reassemble back to the original bytes, because that is the whole job.
-//! The second is that parts which contradict each other resolve by one rule,
-//! wherever they overlap. The third is the absence of panics under arbitrary
-//! input, because a passive sensor that can be crashed by a crafted segment is
-//! a denial of service waiting to happen.
+//
+// Property tests for the reassembly of TCP and QUIC handshake streams
+//
+// The reassembler consumes attacker controlled sequence numbers and segment
+// boundaries on every connection. Three properties pin it down. The first is
+// correctness under reordering: any stream cut into any segments and delivered
+// in any order must reassemble back to the original bytes, because that is the
+// whole job. The second is that parts which contradict each other resolve by
+// one rule, wherever they overlap. The third is the absence of panics under
+// arbitrary input, because a passive sensor that can be crashed by a crafted
+// segment is a denial of service waiting to happen.
+//
+// Tests:
+//   any segments in any order, once or twice - give the stream that was sent
+//   overlaps, over TCP and QUIC - the byte that came first stays
+//   arbitrary segments - no panic, and no more memory than the limits allow
+//
+// Connects to:
+//   flow.rs - StreamReassembler, for TCP
+//   quic.rs - CryptoAssembler, for QUIC
+//   src/reassembly.rs - Reassembly, which both of them are built on
 
 use proptest::prelude::*;
 use tlsfp_core::pipeline::flow::{PushOutcome, ReassemblyLimits, StreamReassembler};
@@ -25,7 +34,6 @@ fn generous_limits() -> ReassemblyLimits {
     }
 }
 
-/// A stream plus its segment boundaries and a delivery permutation.
 fn stream_and_delivery() -> impl Strategy<Value = (Vec<u8>, Vec<(usize, usize)>, Vec<usize>)> {
     prop::collection::vec(any::<u8>(), 1..2048).prop_flat_map(|data| {
         let len = data.len();
@@ -51,7 +59,6 @@ fn boundaries_from_cuts(cuts: &[usize], len: usize) -> Vec<(usize, usize)> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// Any segmentation delivered in any order reassembles to the original.
     #[test]
     fn arbitrary_segmentation_and_reordering_reconstructs_the_stream(
         (data, boundaries, permutation) in stream_and_delivery(),
@@ -69,7 +76,6 @@ proptest! {
         prop_assert_eq!(reasm.data(), data.as_slice());
     }
 
-    /// Duplicates layered on top of a complete stream change nothing.
     #[test]
     fn duplicate_delivery_is_idempotent(
         (data, boundaries, permutation) in stream_and_delivery(),
@@ -94,10 +100,6 @@ proptest! {
         prop_assert_eq!(reasm.data(), data.as_slice());
     }
 
-    /// Parts of one stream that overlap and contradict each other, while its
-    /// reader moves on. For every place the byte that came first is the one to
-    /// read, whether it had been joined to the others or was still waiting
-    /// behind a gap when the next one came.
     #[test]
     fn a_byte_that_has_arrived_is_never_replaced(
         parts in prop::collection::vec(
@@ -130,8 +132,6 @@ proptest! {
         }
     }
 
-    /// Arbitrary segments never panic and never hold more than the limits allow,
-    /// whether they land where the stream can use them or anywhere else.
     #[test]
     fn arbitrary_input_never_panics_or_overruns(
         segments in prop::collection::vec(

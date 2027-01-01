@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # secret.cr
+#
+# 'cre secret show', which prints a stored secret
+#
+# Without --version it is the current one. The audit log gets an entry before
+# anything is printed, and if that entry cannot be written, nothing is. So
+# nobody reads a secret without a trace, and the command needs the HMAC key as
+# well as the KEK. Log lines go to stderr, because stdout carries the secret.
+#
+# Connects to:
+#   secret_store.cr - opens the stored version
+#   audit_log.cr - takes the secret.read entry
+#   bootstrap.cr - has the keys, the database and the name of the account
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"
@@ -66,7 +79,6 @@ module CRE::Cli::Commands
         end
 
         secret = CRE::Engine::SecretStore.new(persist, envelope).open(credential, version)
-        # Has to come before the secret is printed: a read that cannot be recorded must not happen.
         CRE::Audit::AuditLog.new(persist, hmac_key).append("secret.read", Bootstrap.cli_actor, cred_id, {"version_id" => version.id.to_s})
         io.write(secret)
         io.puts

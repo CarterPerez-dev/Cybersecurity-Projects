@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// audit_test.go
+/*
+©AngelaMos | 2026
+audit_test.go
+
+Tests for what khaos still owes when something goes wrong with a fault
+
+Tests:
+  A missing container settles a pause, but no secret and no database role
+  A lease that was renewed during Apply() keeps its new end
+  A fault that is applied only in part stays owed, and reclaim keeps away
+  The database role goes last, and stays owed if it cannot be removed
+
+Connects to:
+  session.go, reclaim.go - the code under test
+  session_test.go - has fake, which plays every kind of fault here
+*/
 
 package run
 

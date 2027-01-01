@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// stories_test.go
+/*
+©AngelaMos | 2026
+stories_test.go
+
+Measures the clustering with 216 real headlines of December 2026
+
+Each headline in december-2026.yaml was filed by hand under the story it tells.
+wantPairs and wantStories are what the rule finds today, so raise them when it
+finds more. go test -v -run TwoWeeks ./internal/cluster lists what it misses.
+
+Tests:
+  No unrelated headlines share a cluster, except within one running topic
+  The rule finds at least 21 of 28 stories and 40 of 55 pairs of headlines
+  More headlines never split a cluster
+
+Connects to:
+  headline.go, vocabulary.go, cluster.go - the code under test
+  december-2026.yaml - the headlines
+  cluster_test.go - has compute and the threshold
+*/
 
 package cluster
 

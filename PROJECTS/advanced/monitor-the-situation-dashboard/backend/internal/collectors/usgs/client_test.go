@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the USGS client, against a local server with recorded feeds
+
+Most of them change something in a feed of December 2026 with three quakes, to
+see whether the client leaves out one quake, refuses the feed or goes on.
+
+Tests:
+  The quakes of two recorded feeds are read, each with all of its IDs
+  A feed without quakes, or without a field that the page needs, is an error
+  A quake without a magnitude or a depth is left out
+  A quake without a place or without a list of IDs is kept
+  AllIDs always has the ID of the quake itself
+
+Connects to:
+  client.go - the code under test
+*/
 
 package usgs_test
 

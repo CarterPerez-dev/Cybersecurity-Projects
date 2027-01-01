@@ -7,8 +7,8 @@ CLI entry point with hash type dispatch and attack mode selection
 Parses command-line arguments via boost::program_options for hash target,
 algorithm (md5/sha1/sha256/sha512/auto), attack mode (dictionary, brute-
 force, or rule-based), charset selection, salt, thread count, and JSON
-output. build_charset assembles a character set from comma-separated
-tokens (lower, upper, digits, special). dispatch_hasher selects the
+output. build_charset assembles a character set from the tokens it finds
+in --charset (lower, upper, digits, special). dispatch_hasher selects the
 concrete EVPHasher instantiation at runtime via a switch on HashType,
 then dispatch_attack picks the attack strategy (BruteForceAttack,
 RuleAttack, or DictionaryAttack) based on config flags. When auto-

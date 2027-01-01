@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// tracing.go
+/*
+©AngelaMos | 2026
+tracing.go
+
+Makes one OpenTelemetry span per request, named after its route
+
+A name is GET /c/{id}, for example. With the path in it, every token would have
+a name of its own. chi finds the route on the way to the handler, so the span
+gets its name at the end. A traceparent header from a visitor becomes a link in
+the span and never its parent.
+
+Connects to:
+  main.go (canary) - mounts it, and skips the health checks
+  logging.go - puts the trace ID into its lines
+  telemetry.go - sends the spans to the collector
+*/
 
 package middleware
 
@@ -10,9 +24,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
-// Tracing goes first in the chain, because Logger adds the trace ID to its
-// lines. The middleware in between hands chi a copy of the request, so the
-// route has to be written back for otelhttp to name the span after it
 func Tracing(skip func(*http.Request) bool) func(http.Handler) http.Handler {
 	trace := otelhttp.NewMiddleware(
 		"",

@@ -3,25 +3,28 @@
 #
 # Application constants and default configuration
 #
-# Central repository for every configurable value in the tool. Defines
-# the exit codes, the human-readable names and descriptions of the
-# modules, filesystem paths for each collector target (Firefox/
-# Chromium browser dirs, SSH paths and key headers/encryption markers,
-# AWS/GCP/Azure/Kubernetes config paths, shell history files with their
-# formats, .env file patterns, keyring/wallet/password store dirs, Git
-# credential files and token prefixes, and 20+ application token paths
-# from Docker to Terraform to rclone). ModuleTargets sums those paths up
-# per module for --dry-run and --verbose. For files that may or may not
-# hold a secret it lists the key names that carry one, written in lower
-# case and compared with the end of the name in the file, and the syntax
-# of each file format. For shell history it lists secret variable names,
-# how a value starts that is a path or a search pattern, the credential
-# flags of common clients, and the wrappers a client can run behind.
-# TargetWrappers take a host, container or similar before the client.
-# Next to each stand its short options that take a value. Also defines
-# read limits, permission constants, ANSI color codes, severity
-# color/label mappings, box-drawing characters for terminal output, the
-# ASCII banner, and the defaultConfig factory proc.
+# Central repository for the configurable values of the tool. The line
+# and finding limits of the history scan, the depth of the .env and
+# KeePass searches and the width of the report stand in the files that
+# use them. Defines the exit codes, the human-readable names and
+# descriptions of the modules, filesystem paths for each collector
+# target (Firefox/Chromium browser dirs, SSH paths and key
+# headers/encryption markers, AWS/GCP/Azure/Kubernetes config paths,
+# shell history files with their formats, .env file patterns,
+# keyring/wallet/password store dirs, Git credential files and token
+# prefixes, and application token paths from Docker to Terraform to
+# rclone). ModuleTargets sums those paths up per module for --dry-run
+# and --verbose. For files that may or may not hold a secret it lists
+# the key names that carry one, written in lower case and compared with
+# the end of the name in the file, and the syntax of each file format.
+# For shell history it lists secret variable names, how a value starts
+# that is a path or a search pattern, the credential flags of common
+# clients, and the wrappers a client can run behind. TargetWrappers take
+# a host, container or similar before the client. Next to each stand its
+# short options that take a value. Also defines read limits, permission
+# constants, ANSI color codes, severity color/label mappings,
+# box-drawing characters for terminal output, the ASCII banner, and the
+# defaultConfig factory proc.
 #
 # Connects to:
 #   types.nim               - Category, Severity, HarvestConfig, OutputFormat,

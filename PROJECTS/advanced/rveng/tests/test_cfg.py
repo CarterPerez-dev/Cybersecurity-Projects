@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_cfg.py
+
+Tests for the control-flow graph
+
+check() from the fixture gate has to give a diamond of four blocks. The other
+graphs come from short pieces of machine code: a switch that was built with
+-fcf-protection, a function with a repz ret in the middle, and a loop.
+
+Tests:
+  build_cfg() - blocks and edges for check(), a switch, a repz ret, and a loop
+
+Connects to:
+  cfg.py - the code under test
+  disasm.py, elf.py - turn the fixture and the pieces into instructions
 """
 
 from rveng.engine.cfg import (
@@ -32,6 +45,9 @@ COUNTDOWN = bytes.fromhex("31c0ffc0e2fcc3")
 
 
 def _check_cfg(gate_bytes: bytes) -> ControlFlowGraph:
+    """
+    Build the graph of check() in the fixture gate
+    """
     image = ElfImage(gate_bytes)
     symbol = image.symbol("check")
     assert symbol is not None

@@ -1,6 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # snapshotter_spec.cr
+#
+# Tests for what the screen learns from the database
+#
+# Tests:
+#   Credentials that are due soon and overdue ones are counted
+#   One that two policies match is overdue once it is so for one of them
+#   Completed rotations count for 24 hours, failed ones do not
+#   A rotation whose end was missed leaves the screen, a running one stays
+#
+# Connects to:
+#   snapshotter.cr - the code under test
+#   daemon.cr (support) - makes the database, the credentials, the policies
 # ===================
 
 require "../../spec_helper"

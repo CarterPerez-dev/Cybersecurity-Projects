@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_failed_scans.py
+
+Tests that a failed scan does not pass for a clean one
+
+FAILURES names targets that cannot be scanned at all, and one folder has a
+corrupt file in it. The exit code has to be 1, and the reason has to be on
+stderr and in the report. Only a CSV report leaves it out, because it has
+no place for errors.
+
+Tests:
+  Scans - that fail completely or in part, in every format
+  dlp-scan report - saved reports keep the reason
+
+Connects to:
+  cli.py - app
+  constants.py - OutputFormat
 """
 
 import csv

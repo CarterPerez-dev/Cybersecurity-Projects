@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// telegram_test.go
+/*
+©AngelaMos | 2026
+telegram_test.go
+
+Tests for linking a Telegram bot and sending through it
+
+The type bot stands in for the API of Telegram. It remembers the webhook that
+the backend registers, and calls it when a chat writes to the bot.
+
+Tests:
+  A stranger who writes to a linked bot cannot redirect its alerts
+  Only /start with the current code links a chat, also in the form groups use
+  A bot that Telegram refuses gets no more alerts until a test message works
+  Registering a refused bot again removes its mark
+
+Connects to:
+  service.go, handler.go, sender.go, repository.go - the code under test
+  bridge.go - LoadChannels() shows whether a bot still gets alerts
+  handler_test.go - newAPI() starts the routes and the database
+*/
 
 package notifications_test
 

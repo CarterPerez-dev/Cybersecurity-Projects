@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// gateway.go
+/*
+©AngelaMos | 2026
+gateway.go
+
+Range gateway that asks the identity provider about every bearer token
+
+It keeps each decision for a short time. The fail mode says what happens when
+the provider gives no answer. closed refuses, open lets everybody in, and
+stale-rearm repeats the old decision and renews it every time. It takes a pause
+of up to five times the cache TTL to end that. A 401 or 403 from the provider
+counts as an answer. /token and /revoke are open to everybody, because khaos has
+no credential before it asks for one.
+
+Connects to:
+  main.go - starts it for the role gateway, which three containers have
+  idp.go - the provider that it asks
+  names.go - the transport, which decides how often a name is looked up
+  cache.go (verifier) - keeps the decisions
+  dbgateway.go, tlsgateway.go - pass tokens on with forward()
+  identity.sh - has to pause for longer than those five times
+*/
 
 package main
 
@@ -20,14 +39,9 @@ const (
 	headerAuthorization = "Authorization"
 	bearerPrefix        = "Bearer "
 
-	// FailClosed refuses when it cannot reach the identity provider. FailOpen
-	// serves anyway, which is the defect khaos exists to find.
 	FailClosed = "closed"
 	FailOpen   = "open"
 
-	// FailStaleRearm serves a cached decision when the provider is unreachable
-	// AND re-arms it on every failed check, so the lifetime bounds idleness
-	// rather than staleness.
 	FailStaleRearm = "stale-rearm"
 
 	introspectPath  = "/introspect?token="
@@ -36,7 +50,6 @@ const (
 	defaultCacheTTL = 2 * time.Second
 	upstreamTimeout = 500 * time.Millisecond
 
-	// Wide enough that a probe interval cannot fall out of the window.
 	staleCeilingFactor = 4
 )
 
@@ -57,8 +70,6 @@ type cachedDecision struct {
 	freshUntil time.Time
 }
 
-// A nil transport is Go's own, which resolves the upstream's name once per
-// connection it keeps open.
 func newGateway(
 	upstream, failMode string,
 	cacheTTL time.Duration,
@@ -120,7 +131,6 @@ func (g *gateway) protected(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Served AND written back, so the next request finds it fresh again.
 	if g.failMode == FailStaleRearm {
 		if decision, ok := g.stale(token); ok {
 			g.remember(token, decision)
@@ -132,8 +142,6 @@ func (g *gateway) protected(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusForbidden)
 }
 
-// forward passes credential administration to the identity provider, and is
-// deliberately unauthenticated: khaos needs a credential before it has one.
 func (g *gateway) forward(path string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		target := g.upstream + path
@@ -171,7 +179,6 @@ func (g *gateway) introspect(token string) (bool, bool) {
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	// A refusal from the identity provider is an ANSWER, not an outage.
 	if response.StatusCode == http.StatusUnauthorized ||
 		response.StatusCode == http.StatusForbidden {
 		return false, true
@@ -199,8 +206,6 @@ func (g *gateway) cached(token string) (bool, bool) {
 	return decision.active, held && !now.After(decision.freshUntil)
 }
 
-// stale returns a lapsed decision that is still inside the ceiling, which is
-// what separates TTL extension from a cache with no expiry at all.
 func (g *gateway) stale(token string) (bool, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

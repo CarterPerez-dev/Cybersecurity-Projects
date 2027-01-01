@@ -1,6 +1,17 @@
 /*
 ©AngelaMos | 2026
 atjob_test.go
+
+Tests for the at job scanner
+
+Tests:
+  A pending job is a finding, and so is the download in its script
+  Every spool directory is read, without its counter file and its folders
+  A spool without a job gives no finding
+
+Connects to:
+  atjob.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

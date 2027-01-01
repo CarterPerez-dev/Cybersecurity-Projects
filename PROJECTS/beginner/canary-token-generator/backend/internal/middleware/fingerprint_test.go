@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// fingerprint_test.go
+/*
+©AngelaMos | 2026
+fingerprint_test.go
+
+Tests for the hash of a client, and for the headers that RealIP reads
+
+If a test sets no trusted proxies, every peer counts as one. The client is then
+the leftmost address in X-Forwarded-For.
+
+Tests:
+  CF-Connecting-IP comes first, then X-Forwarded-For, X-Real-IP and the peer
+  The headers of a peer that is not a trusted proxy are ignored
+  OptionalHeader trims a value, and a blank one becomes nil
+  The same address and User-Agent always give the same 16 hex digits
+
+Connects to:
+  fingerprint.go, realip.go - the code under test
+  realip_test.go, ratelimit_test.go - use newRequest() as well
+*/
 
 package middleware_test
 

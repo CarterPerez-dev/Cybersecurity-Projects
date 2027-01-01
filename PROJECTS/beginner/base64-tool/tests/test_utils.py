@@ -10,7 +10,7 @@ following its constant fails here as soon as the constant is changed.
 Tests:
   TestPreviews - text up to PREVIEW_LENGTH is whole, longer text is cut, binary is hex,
                  one line or several, characters that are drawn as nothing
-  TestIsPrintableText - shares above and below PRINTABLE_RATIO_THRESHOLD, line breaks,
+  TestIsPrintableText - shares at and below PRINTABLE_RATIO_THRESHOLD, line breaks,
                         data that is empty or not UTF-8
 
 Connects to:

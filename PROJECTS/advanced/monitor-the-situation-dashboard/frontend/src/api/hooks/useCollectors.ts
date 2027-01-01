@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // useCollectors.ts
+//
+// Hooks that tell how the collectors of the backend are doing
+//
+// The states come from /v1/collectors and are loaded again every minute. A
+// collector that is turned off is not in the list. If the list cannot be loaded
+// or the browser is offline, every polled feed counts as stale.
+//
+// Key exports:
+//   useCollectors, useCollectorStatus - FeedStatus of any collector, or of one
+//   useOutageSource - cfradar if that collector is on, otherwise ioda
+//   useHasPrices - False once the list shows that Coinbase is turned off
+//
+// Connects to:
+//   collector.types.ts - checks the list and has the names of the collectors
+//   StatusFooter.tsx, KEVPanel.tsx and eight more panels - show the states
+//   Dashboard.tsx, About.tsx - leave the prices out if Coinbase is off
+// ===================
 
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -46,12 +64,10 @@ export function useCollectorStatus(name: CollectorName): FeedStatus {
   return useCollectors()(name)
 }
 
-// The backend takes the outages from Radar if it has a token for it.
 export function useOutageSource(): OutageSource {
   return useCollectorStatus('cfradar').isEnabled ? 'cfradar' : 'ioda'
 }
 
-// COINBASE_ENABLED can turn the prices off, for a site that may not show them.
 export function useHasPrices(): boolean {
   return useCollectorStatus('coinbase').isEnabled !== false
 }

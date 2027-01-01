@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 profile_test.go
+
+Tests for the shell profile scanner
+
+Tests:
+  Debian's stock .bashrc gives no finding
+  A download is found in every startup and logout file on the lists
+  Homes are found in /home, in /etc/passwd and behind links, each one once
+  A copy of a profile inside an ordinary home is not read
+  An injected .bashrc gives one finding for each of its payloads
+
+Connects to:
+  profile.go - the code under test
+  root.go - FindUserDirs() finds the homes
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

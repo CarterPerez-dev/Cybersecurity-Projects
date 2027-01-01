@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2026
 // index.tsx
+//
+// Entry point of the app, which renders it into the page
+//
+// Puts the router and the query client around App, and the toasts next to it.
+// Nothing uses the query client yet. If the browser remembers somebody as signed
+// in, the server is asked whether that still holds, and rendering does not wait
+// for the answer.
+//
+// Connects to:
+//   index.html - loads this file and has the element it renders into
+//   App.tsx - the routes
+//   session.service.ts - resumeSession()
+//   Toast.tsx - ToastContainer
+//   index.css - fonts, colors and the other global styles
 // ===================
 import { Router } from '@solidjs/router'
 import { QueryClient, QueryClientProvider } from '@tanstack/solid-query'

@@ -36,16 +36,19 @@ from ml.scaler import FeatureScaler
 @pytest.fixture
 def sample_data() -> np.ndarray:
     """
-    Two-hundred samples of 35-dimensional random float32 data.
+    Two-hundred samples of 35-dimensional random float32 data
     """
     rng = np.random.default_rng(42)
     return rng.standard_normal((200, 35)).astype(np.float32)
 
 
 class TestFeatureScaler:
+    """
+    Test how features are scaled, and that a scaler survives its JSON file
+    """
     def test_fit_sets_n_features(self, sample_data: np.ndarray) -> None:
         """
-        Fitting stores the number of input features.
+        Fitting stores the number of input features
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -53,7 +56,7 @@ class TestFeatureScaler:
 
     def test_transform_preserves_shape(self, sample_data: np.ndarray) -> None:
         """
-        Transform output has the same shape as the input array.
+        Transform output has the same shape as the input array
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -62,7 +65,7 @@ class TestFeatureScaler:
 
     def test_transform_dtype_float32(self, sample_data: np.ndarray) -> None:
         """
-        Transformed array dtype remains float32.
+        Transformed array dtype remains float32
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -123,7 +126,7 @@ class TestFeatureScaler:
 
     def test_inverse_transform_recovers_original(self, sample_data: np.ndarray) -> None:
         """
-        Inverse transform recovers the original values within floating-point tolerance.
+        Inverse transform recovers the original values within floating-point tolerance
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -137,7 +140,7 @@ class TestFeatureScaler:
         tmp_path: Path
     ) -> None:
         """
-        save_json writes a non-empty file to the given path.
+        save_json writes a non-empty file to the given path
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -152,7 +155,7 @@ class TestFeatureScaler:
         tmp_path: Path
     ) -> None:
         """
-        Saved JSON contains center, scale, and n_features keys.
+        Saved JSON contains center, scale, and n_features keys
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -169,7 +172,7 @@ class TestFeatureScaler:
         tmp_path: Path
     ) -> None:
         """
-        Loading from JSON produces a scaler with identical transform output.
+        Loading from JSON produces a scaler with identical transform output
         """
         scaler = FeatureScaler()
         scaler.fit(sample_data)
@@ -209,7 +212,7 @@ class TestFeatureScaler:
 
     def test_transform_before_fit_raises(self) -> None:
         """
-        Calling transform before fit raises RuntimeError.
+        Calling transform before fit raises RuntimeError
         """
         scaler = FeatureScaler()
         with pytest.raises(RuntimeError):
@@ -217,7 +220,7 @@ class TestFeatureScaler:
 
     def test_fit_transform_convenience(self, sample_data: np.ndarray) -> None:
         """
-        fit_transform fits and transforms in one call.
+        fit_transform fits and transforms in one call
         """
         scaler = FeatureScaler()
         result = scaler.fit_transform(sample_data)

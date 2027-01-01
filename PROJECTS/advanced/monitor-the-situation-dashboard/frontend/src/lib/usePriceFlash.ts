@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // usePriceFlash.ts
+//
+// Hook that tells for a moment that a price has gone up or down
+//
+// dir is up or down for 600 milliseconds after a change, and null otherwise. key
+// is another number after every change, so a panel that uses it as the React key
+// starts its animation again. The first price does not count as a change.
+//
+// Key exports:
+//   usePriceFlash - Takes the price, or null as long as there is none
+//   FlashDir - Type of dir
+//
+// Connects to:
+//   BTCPanel.tsx, ETHPanel.tsx - color the price with it
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 

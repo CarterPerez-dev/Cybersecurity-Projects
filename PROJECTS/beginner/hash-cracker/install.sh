@@ -7,9 +7,23 @@
 # piped from the web:
 #
 #   curl -fsSL https://angelamos.com/hashcracker/install.sh | bash
+#
+# The code needs std::generator, which GCC has had since version 14. Where that
+# is not the default compiler, it goes by a name of its own, such as g++-14. The
+# libraries are tried by linking, because most systems package the headers of
+# Boost apart from them. Nothing is built in a clone, because what root builds
+# there keeps its user from building again.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. It builds in a folder below ~/.cache,
+# because /tmp may be small or forbid programs. New terminals find the command
+# through .bashrc and the first of .bash_profile, .bash_login and .profile that
+# exists. bash reads only one of those, so a new one would switch off the user's
+# own. On Arch, package lists are never renewed without the whole system,
+# because that would leave it half updated. A clone gets its name when it is
+# complete, because git takes an interrupted one for one that is up to date.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 # ============================================================================
@@ -55,7 +69,7 @@ TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -66,10 +80,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -99,8 +110,6 @@ if [ "$(id -u)" -ne 0 ]; then
     elif have doas; then SUDO="doas"; fi
 fi
 
-# Without the option, apt-get takes a name with + that it does not know for a
-# pattern, and installs every package that matches
 pkg_install() {
     if   have apt-get; then $SUDO apt-get update -y || warn "apt update had errors; continuing"
                             $SUDO apt-get install -y --no-install-recommends -o APT::Cmd::Pattern-Only=true "$@"
@@ -111,9 +120,6 @@ pkg_install() {
     else die "no known package manager. Install manually: $*"; fi
 } >&2
 
-# The mirrors of Arch only keep the newest packages, so old lists name files
-# that are gone. New lists alone would leave a half updated system, and to
-# update all of it is up to its user. Only a container has no lists at all.
 pacman_install() {
     if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
         $SUDO pacman -Syu --needed --noconfirm "$@"
@@ -150,7 +156,7 @@ done
 case "$INSTALL_DIR" in
     "")      die "--prefix needs a directory" ;;
     /*)      ;;
-    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
     *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
 [ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
@@ -275,9 +281,9 @@ clone_at_hand() {
 }
 
 resolve_project() {
-    trap 'exit 130' INT # $( ) starts without the traps of the script
+    trap 'exit 130' INT
     if clone_at_hand; then return; fi
-    cd / # git fails in a folder whose path it cannot open
+    cd /
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
@@ -286,8 +292,6 @@ resolve_project() {
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
-        # It gets its name when it is complete, because git takes the rest of
-        # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL} (only ${SUBDIR})"
         rm -rf "$cache.part"
         clone_repo "$cache.part" || die "clone failed from ${REPO_URL}"
@@ -305,8 +309,6 @@ resolve_project() {
 # ============================================================================
 # Toolchain + build from source
 # ============================================================================
-# The code needs std::generator, which GCC has had since version 14. Where that
-# is not the default compiler, it goes by a name of its own.
 compiles_generators() {
     printf '#include <generator>\n' | "$1" -std=c++23 -fsyntax-only -x c++ - 2>/dev/null
 }
@@ -319,8 +321,6 @@ choose_compiler() {
     return 1
 }
 
-# Has to link, because most systems package the headers of Boost apart from its
-# libraries
 links_libraries() {
     printf '%s\n' '#include <boost/program_options.hpp>' '#include <openssl/evp.h>' \
         'int main() { boost::program_options::options_description all("all"); return EVP_md5() == nullptr; }' \
@@ -357,8 +357,6 @@ leave_the_settings_of_the_user() {
     done
 }
 
-# In the temporary folder, because what root builds in a clone keeps its user
-# from building there again
 build_from_source() {
     if cmake --fresh --preset release -B "$TMP_DIR/build" >&2 \
         && cmake --build "$TMP_DIR/build" >&2; then
@@ -404,7 +402,6 @@ install_wordlists() {
 # ============================================================================
 # PATH wiring
 # ============================================================================
-# How the user gets a shell that has read the files changed below
 NEW_SHELL="open a new one"
 
 add_to_path_in() {
@@ -451,18 +448,13 @@ wire_path() {
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
         fish) add_to_path_of_fish ;;
-        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
-              # else. One on macOS and a login over ssh read the first of the
-              # others, which often reads .bashrc in turn. Creating .bash_profile
-              # would switch off the user's .bash_login or .profile.
+        bash)
               add_to_path_in "$HOME/.bashrc"
               for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
                   [ -f "$login" ] && break
               done
               grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
         sh|ash|dash|*ksh*)
-              # What other shells read in a new terminal is up to each of them.
-              # All of them read this at a login.
               NEW_SHELL="log in again"
               add_to_path_in "$HOME/.profile" ;;
         *)    NEW_SHELL="" ;;
@@ -493,7 +485,6 @@ path_hint() {
     esac
     user="$(id -un 2>/dev/null || true)"
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
-    # su leaves the name of whoever becomes root in USER
     if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
     if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
@@ -565,7 +556,6 @@ main() {
   ${DIM}brute force:${RESET}     ${CYAN}${BINARY} --hash <hash> --bruteforce --charset lower,digits${RESET}
   ${DIM}every option:${RESET}    ${CYAN}${BINARY} --help${RESET}
 FOOTER
-    # An old just, such as the 1.21 of Ubuntu 24.04, cannot read every justfile.
     if caller_can_open "$project" && [ "$TOOLS_OF_THE_USER_WORK" -eq 1 ] && just --list >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}    cd $(printf '%q' "$project") && just" >&2
     fi

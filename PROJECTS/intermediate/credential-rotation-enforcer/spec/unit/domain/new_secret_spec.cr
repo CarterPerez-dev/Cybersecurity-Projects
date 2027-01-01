@@ -1,6 +1,15 @@
 # ===================
 # ©AngelaMos | 2026
 # new_secret_spec.cr
+#
+# Tests for what a rotator returns from generate
+#
+# Tests:
+#   It keeps its bytes and its metadata, and is dated with the current time
+#   Without metadata it has an empty hash
+#
+# Connects to:
+#   new_secret.cr - the code under test
 # ===================
 
 require "../../spec_helper"

@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # aws_secrets.cr
+#
+# Replaces a value in AWS Secrets Manager
+#
+# Only for a value that Secrets Manager alone defines, such as a signing key. No
+# step tells a database or another service about the new value, so a password of
+# theirs would stop working. The secret_arn tag names the secret, json_key the
+# field to replace if it is JSON, and value_length the number of random bytes.
+# commit takes AWSCURRENT from the version that generate has read. AWS refuses
+# that if somebody has stored another value since.
+#
+# Connects to:
+#   secrets_client.cr - has the calls to AWS
+#   rotator.cr - the contract of the four steps
+#   random.cr - makes the new value
+#   bootstrap.cr - registers it if the AWS keys are set
 # ===================
 
 require "../aws/secrets_client"
@@ -8,24 +23,6 @@ require "../crypto/random"
 require "./rotator"
 
 module CRE::Rotators
-  # AwsSecretsRotator implements the 4-step rotation contract for a value that
-  # is defined by Secrets Manager alone, such as a signing key or a token that
-  # both sides read from there:
-  #
-  #   1. generate -> GetSecretValue, then PutSecretValue with AWSPENDING label
-  #   2. apply    -> no-op (PutSecretValue exposed it; AWSPENDING already attached)
-  #   3. verify   -> GetSecretValue by version_id, confirm decoded value matches
-  #   4. commit   -> UpdateSecretVersionStage move AWSCURRENT to new, AWSPREVIOUS to old
-  #   rollback_apply -> remove AWSPENDING stage from the new version
-  #
-  # It has no counterpart to setSecret in the AWS rotation templates, so it must
-  # not be used for a password that a database or service also has to accept:
-  # that system would keep the old one.
-  #
-  # Required Credential.tags:
-  #   "secret_arn"   - the AWS Secrets Manager ARN or name
-  #   "json_key"     - the field to replace, required when the secret is JSON
-  #   "value_length" - optional, bytes of random payload (default 32)
   class AwsSecretsRotator < Rotator
     DEFAULT_BYTES = 32
 
@@ -62,7 +59,6 @@ module CRE::Rotators
 
     def apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = {c, s}
-      # No-op: PutSecretValue with AWSPENDING already made the new version available.
     end
 
     def verify(c : Domain::Credential, s : Domain::NewSecret) : Bool
@@ -80,8 +76,6 @@ module CRE::Rotators
       version_id = s.metadata["version_id"]
       secret_arn = s.metadata["secret_arn"]
 
-      # Names the version that generate read, not the one that is current now: AWS refuses the
-      # move when they differ, and that keeps a value stored in the meantime from being lost.
       @client.update_secret_version_stage(
         secret_arn,
         Aws::SecretsManagerClient::AWSCURRENT,
@@ -89,7 +83,6 @@ module CRE::Rotators
         remove_from_version_id: s.metadata["replaced_version_id"],
       )
 
-      # Remove AWSPENDING from new version (it's now AWSCURRENT)
       @client.update_secret_version_stage(
         secret_arn,
         Aws::SecretsManagerClient::AWSPENDING,
@@ -109,8 +102,6 @@ module CRE::Rotators
       ) rescue nil
     end
 
-    # Readers of a JSON secret use its other fields too, so a document is only ever edited in the
-    # one field json_key names, and otherwise left alone.
     private def replace_in(current : String?, json_key : String?, fresh : String) : String
       raise RotatorError.new("the secret has no SecretString; binary secrets are not supported") if current.nil?
       if json_key.nil?

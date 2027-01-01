@@ -3,6 +3,18 @@
 secure.go
 
 The encryption sub-form: a focusable list of toggle, choice, and secret controls
+
+Passphrase, cipher and key strength are there only while encryption is on. An
+exported CRYPHA_PASSPHRASE switches it on, and is used until somebody types
+another one. It stays out of the text field, which would change or drop some
+characters. passphrase returns nil only if encryption is off, because nil means
+plaintext to Pack. A missing one is empty but not nil, and Pack refuses it.
+
+Connects to:
+  model.go - builds the options for the engine from the form
+  update.go - passes the keys on, and does not continue without a passphrase
+  view.go - draws the form
+  payload.go, config.go - have the ciphers, the strengths and the variable
 */
 
 package tui

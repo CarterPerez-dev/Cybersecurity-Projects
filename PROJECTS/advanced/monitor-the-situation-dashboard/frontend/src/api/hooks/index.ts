@@ -1,6 +1,11 @@
 // ===================
 // © AngelaMos | 2025
 // index.ts
+//
+// Exports the hooks of this folder under one path, @/api/hooks
+//
+// Two files are not part of it. useNotifications.ts is imported by its own path,
+// and useFeed.ts is only used by the hooks that load a list.
 // ===================
 
 export * from './useAdmin'

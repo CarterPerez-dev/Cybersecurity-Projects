@@ -35,7 +35,7 @@ NGINX_LINE_LIMIT = 8192
 
 def test_parse_standard_combined_line() -> None:
     """
-    Parse a standard nginx combined log line into all fields.
+    Parse a standard nginx combined log line into all fields
     """
     line = (
         "93.184.216.34 - - [11/Feb/2026:14:30:00 +0000] "
@@ -61,7 +61,7 @@ def test_parse_standard_combined_line() -> None:
 
 def test_parse_ipv6_address() -> None:
     """
-    Parse a line with an IPv6 source address.
+    Parse a line with an IPv6 source address
     """
     line = '::1 - - [11/Feb/2026:14:30:00 +0000] "GET / HTTP/1.1" 200 612 "-" "curl/8.0"'
     result = parse_combined(line)
@@ -75,7 +75,7 @@ def test_parse_ipv6_address() -> None:
 
 def test_parse_missing_referer() -> None:
     """
-    A dash referer is normalized to an empty string.
+    A dash referer is normalized to an empty string
     """
     line = (
         "10.0.0.1 - - [11/Feb/2026:08:15:42 +0000] "
@@ -91,7 +91,7 @@ def test_parse_missing_referer() -> None:
 
 def test_parse_complex_query_string() -> None:
     """
-    Query strings with multiple parameters and special characters.
+    Query strings with multiple parameters and special characters
     """
     line = (
         "93.184.216.34 - - [11/Feb/2026:14:30:00 +0000] "
@@ -107,21 +107,21 @@ def test_parse_complex_query_string() -> None:
 
 def test_parse_malformed_line_returns_none() -> None:
     """
-    Malformed lines return None instead of raising.
+    Malformed lines return None instead of raising
     """
     assert parse_combined("this is not a valid log line") is None
 
 
 def test_parse_empty_line_returns_none() -> None:
     """
-    Empty input returns None.
+    Empty input returns None
     """
     assert parse_combined("") is None
 
 
 def test_parse_dash_response_size() -> None:
     """
-    A dash response size (e.g. HEAD 304) is normalized to zero.
+    A dash response size (e.g. HEAD 304) is normalized to zero
     """
     line = '1.2.3.4 - - [11/Feb/2026:10:00:00 +0000] "HEAD / HTTP/1.1" 304 - "-" "Mozilla/5.0"'
     result = parse_combined(line)
@@ -133,7 +133,7 @@ def test_parse_dash_response_size() -> None:
 
 def test_parse_full_ipv6_address() -> None:
     """
-    Parse a line with a full-length IPv6 address.
+    Parse a line with a full-length IPv6 address
     """
     line = (
         "2001:0db8:85a3:0000:0000:8a2e:0370:7334 - - "

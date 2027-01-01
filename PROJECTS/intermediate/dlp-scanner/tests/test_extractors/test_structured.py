@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_structured.py
+
+Tests for scanning JSON, YAML, CSV, Parquet, and Avro files
+
+Card numbers and SSNs have to be found in every type they are stored in. The
+files in TestExpansion expand to far more than their size, and some tests
+measure how much memory that takes. XML is tested in test_file_coverage.py.
+
+Tests:
+  JsonExtractor, ParquetExtractor, AvroExtractor - numbers and size limits
+  YamlExtractor - numbers, aliases, and custom tags
+  CsvExtractor - files with a single column
+
+Connects to:
+  file_scanner.py - FileScanner
+  structured.py, base.py - YamlExtractor and open_source()
 """
 
 import json
@@ -463,6 +478,9 @@ class TestOneColumnCsv:
         rng = random.Random(rows)
 
         def value() -> str:
+            """
+            Pick a value that fits the heading
+            """
             if heading == "ssn":
                 return f"{rng.randint(100, 665)}-{rng.randint(10, 99)}-{rng.randint(1000, 9999)}"
             if heading == "email":

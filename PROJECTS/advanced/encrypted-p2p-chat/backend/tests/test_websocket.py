@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 test_websocket.py
+
+Tests for the WebSocket endpoint and the delivery of messages
+
+A Tab is a scripted socket that the real endpoint serves. It stands for one tab
+of a browser, and a test can make it stop reading or never stop talking.
+
+Tests:
+  A page of another site, a forged session and one tab too many are turned away
+  A refused message is reported with its temp_id and never stored
+  Typing, presence and read receipts reach the right people
+  A client that reads too slowly is dropped, and one that never stops talking is
+    slowed down
+  The feed delivers a message once, also after a lost connection
+  Signing out and deactivating an account close the sockets
+
+Connects to:
+  websocket.py (api) - the endpoint under test
+  websocket_service.py, websocket_manager.py, message_service.py - tested with it
+  conftest.py - signed-in users and the databases
 """
 
 import asyncio
@@ -57,21 +76,33 @@ class Tab:
         self.accepted = True
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
+        """
+        Close the socket from either end, which waits until the tab is reading
+        """
         await self.is_reading.wait()
         self.close_code = code
         self.hand_over(None)
 
     def hand_over(self, text: str | None) -> None:
+        """
+        Queue what the endpoint receives next, where None ends the connection
+        """
         self._is_idle.clear()
         self._outgoing.put_nowait(text)
 
     async def send_json(self, message: dict[str, Any]) -> None:
+        """
+        Take a message from the endpoint, which waits until the tab is reading
+        """
         await self.is_reading.wait()
         if self.close_code is not None:
             raise RuntimeError("socket is closed")
         self.received.append(message)
 
     async def receive_text(self) -> str:
+        """
+        Give the endpoint the next message of this tab
+        """
         if self._outgoing.empty():
             self._is_idle.set()
         text = await self._outgoing.get()
@@ -80,6 +111,9 @@ class Tab:
         return text
 
     async def send(self, message: Any) -> None:
+        """
+        Send a message from the tab and wait until it was dealt with
+        """
         self.hand_over(message if isinstance(message, str) else json.dumps(message))
         await self.settle()
 
@@ -155,6 +189,9 @@ async def pair(browser, register) -> AsyncGenerator[dict[str, Any]]:
 
 
 def _outgoing(pair: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """
+    A valid message from Alice to Bob, apart from the given changes
+    """
     return {
         "type": "encrypted_message",
         "sender_identity": "ik",

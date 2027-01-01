@@ -1,7 +1,20 @@
-/**
- * ©AngelaMos | 2025
- * ui.store.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// shell.ui.store.ts
+//
+// Store for the state of the sidebar, and for a theme that nothing uses yet
+//
+// sidebarOpen is for phones, where the sidebar lies over the page, and is not
+// kept. sidebarCollapsed is for wider screens and survives a reload. So does the
+// theme, but the styles only have a dark one.
+//
+// Key exports:
+//   useUIStore - the store with all its actions
+//   useTheme, useSidebarOpen, useSidebarCollapsed - one value, not used yet
+//
+// Connects to:
+//   shell.tsx - shows the sidebar and changes its state
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

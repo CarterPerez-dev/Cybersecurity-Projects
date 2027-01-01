@@ -9,32 +9,18 @@ both /items/{item_id}. Middleware runs before the router, so the
 route is found here by matching the request against the routes of
 the app in the same order as the router will.
 
-A root path, mounts and a host can stand in front of a route, and
-every app on the way sees it under another path. An option can name it
-by any of these, up to the one in the app that has the option: the app
-with the middleware, or the app of the route for a key. If several
-entries fit, the one that names more of the route wins, whichever
-option it stands in. What counts first is how much an entry leaves out
-at the end, then how much it leaves out in front. route_names() and
-request_paths() begin with the name that says the most, and
-find_entry() goes by that order.
-
-What stands in front is read from the app and not from the URL, because
-a client can leave out the root path of an app and gets the same route.
-If a mount has a parameter, a client can write anything there, so its
-paths are listed with the name of the parameter as well. request.url is
-assembled from client input and parsed again, so its path can even
-differ from the one that is served.
-
-A file has one name, however a client writes its path. HEAD and GET are
-one method, because a route for GET answers both.
+A root path, mounts and a host can stand in front of a route, and an
+option can name it with or without them. The entry that names more of
+the route wins, whichever option it stands in. What stands in front is
+read from the app, because a client can leave out the root path. The
+path of request.url is no help: it is assembled from client input and
+can differ from the one that is served.
 
 Key exports:
   counted_method() - the method a request counts as
   key_methods() - every method in a key for a request
   route_template() - the template a request counts against
-  route_names() - every path in a key for a route, the most specific one
-    first
+  route_names() - every path in a key for a route, the best one first
   whole_name() - the path in a key that names all of the way to a route
   find_group() - the name that all routes below a prefix share
   request_paths() - every way to write the path of a request
@@ -43,12 +29,8 @@ Key exports:
   is_below() - whether a path is another one or below it
 
 Connects to:
-  limiter.py - counts requests per method and template, and lists the
-    keys of a request in ENDPOINT_LIMITS
-  dependencies.py - looks up endpoint_rules and groups
-  middleware.py - names the app a request is for, and compares its
-    options with the paths of a request
-  options.py - compares the paths of two options with is_below()
+  limiter.py, dependencies.py, middleware.py, options.py - look up
+    their limits and paths with these functions
 """
 
 from __future__ import annotations

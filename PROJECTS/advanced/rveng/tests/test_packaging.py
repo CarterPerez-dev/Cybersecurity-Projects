@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_packaging.py
+
+Tests for the package and for its Docker image, without Docker
+
+The steps of the image are read out of api.dockerfile. uv plans every uv sync in
+it without installing anything, and the health check runs here against a
+stand-in server, with a proxy set that does not answer. If uv is not on the
+PATH, the install steps are not tested.
+
+Tests:
+  Package - requires what the engine imports, which is capstone and no more
+  api.dockerfile - installs uvicorn, and its health check asks no proxy
+  create_app() - asks for a store if there is no challenges folder
+
+Connects to:
+  api.dockerfile - the steps under test
+  app.py, store.py - create_app(), CHALLENGES_ROOT, and InMemoryProgress
+  conftest.py - app_port, the stand-in server
 """
 
 import json
@@ -77,6 +94,9 @@ def test_image_installs_the_server_it_starts(tmp_path: Path):
 
 
 def _health_check_behind_a_proxy(port: int) -> int:
+    """
+    Run the health check of the image on a port, while a dead proxy is set
+    """
     dockerfile = API_IMAGE.read_text().replace("\\\n", "")
     code = json.loads(HEALTH_CHECK.findall(dockerfile)[0])[-1]
     probe = subprocess.run(

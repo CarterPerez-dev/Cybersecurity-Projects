@@ -1,6 +1,16 @@
 """
 ⒸAngelaMos | 2025
 dependencies.py
+
+Provides the UserService to routes
+
+A route that declares a parameter as UserServiceDep gets a service that
+works with the session of the request.
+
+Connects to:
+  service.py - creates UserService
+  core/dependencies.py - gets the session as DBSession
+  routes.py, auth/routes.py, admin/routes.py - declare parameters with UserServiceDep
 """
 
 from typing import Annotated

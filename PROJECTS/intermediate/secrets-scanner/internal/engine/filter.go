@@ -6,52 +6,10 @@ False positive filtering for detected secrets
 
 FilterFinding runs each candidate finding through a chain of checks: known
 placeholder patterns, known stopwords, path-based allowlists, rule-level value
-allowlists, and environment variable reference patterns. Each check is also
-exported individually so tests and custom integrations can call them directly.
-
-The stopword dictionary recognizes identifiers such as module_controller_name.
-No identifier has both a digit and a symbol, but what a password policy asks for
-does, as in Backup-Server-2024!, so there a word in it says nothing. The
-dictionary and the reference check are skipped for rules that match a fixed
-format, meaning rules without an entropy threshold: github_pat_ and sk_test_ are
-made of dictionary words, and so are most database host names.
-
-What stands in brackets is a placeholder only if it reads like a description or
-a variable: <your token>, {password}, {$password}, {2}. ODBC puts a password in
-braces when it has symbols in it, and Windows writes a UUID that way. So a
-symbol in the middle of a word is the sign of a secret, and so is a random word,
-unless a secret is named next to it as in {b64encode(self.secret)}.
-
-A program puts queries and commands together from strings, as in
-"SET PASSWORD = '" + password + "'". For a pattern that goes by quotes, the code
-between two strings looks like a text in quotes. It starts with an operator. If
-a quote follows, it stays a finding, because ' + "s3cret" + ' has a secret in
-it. A shell command such as "$(vault read "$path")" ends at its inner quote, so
-its start has to be enough to know it.
-
-A text without a digit that ends in a colon is what a program asks with, as in
-"Passphrase: ", and not what it expects for an answer. Like the dictionary, that
-only holds for rules without a fixed format. A log line can have a colon right
-behind a database URL, and the URL is a secret all the same.
-
-A value without quotes can have the next name in it, as in the command
-sed "/^DB_PASSWORD=/c\DB_PASSWORD=s3cretw0rd", and the secret is behind that one.
-A password in quotes is what somebody has chosen, so "deploy-token:Winter2024!"
-is one as a whole. That does not hold for a text with blanks, which describes an
-option of a command, or for tokens and keys, which nobody chooses:
-"urn:ietf:params:oauth:token-type:jwt" only names a kind of them. Between
-backticks, name:"text" is the tag of a field in Go.
-
-A dotted name is a reference only if its last part names a secret, as in
-settings.db.password. Winter.2024 and john.smith1980 have the same shape, and
-those are passwords. The port of a URL is no random part: nginx calls the
-address of a server proxy_pass, and http://127.0.0.1:8080 is no password. $NAME,
-%NAME%, and @NAME@ are templates only if the name is in capitals, has the form
-db_pass, or names a secret, because a password can start like $ecretP4ss.
-
-Without quotes, a value with brackets in it is a call or a type more often than
-a password. IsCode tells them apart, and the detector asks it where a rule takes
-an unquoted value with any symbol.
+allowlists, and environment variable reference patterns. The dictionary and the
+checks for references, prompts, and names inside a value are skipped for rules
+with a fixed format (a pattern, but no entropy threshold): github_pat_ and
+sk_test_ are made of dictionary words, and so are most database host names.
 
 Key exports:
   FilterFinding - applies all filters; returns true if the finding is genuine
@@ -61,12 +19,9 @@ Key exports:
     and code between two strings
   IsReference - true for a path, URL, or dotted name of a secret without a random
     part, which says where a secret is kept but is not one
-  IsCode - true for a call, an index, a type, and a literal with a prefix as in
-    r"..."
-  EndsCall - true for the last argument of a call with its bracket, as in
-    password1)
-  IsTranslation - true for a word whose only digits belong to escaped letters, as
-    in Contrase\u00f1a
+  IsCode - true for a call, an index, a type, and a literal with a prefix
+  EndsCall - true for the last argument of a call with its bracket
+  IsTranslation - true for a word whose only digits belong to escaped letters
   IsAddress - true for user@host and for a selector such as input#password1
   IsStopword - true if a delimited part of the value is a dictionary word,
     unless another part mixes letters and digits like random text, or the value

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// authority.go
+/*
+©AngelaMos | 2026
+authority.go
+
+Revokes a credential at the identity provider, for identity.idp_outage
+
+The token is posted as RFC 7009 says. An authority answers 200 to that even for
+a token it does not know, so khaos asks its introspection endpoint (RFC 7662)
+before and after. If the credential is still active then, the run is void. If
+khaos got no answer, or the credential was inactive before, the verdict says so.
+
+Key exports:
+  ParamAuthority, ParamRevokePath, ParamIntrospectPath - Where khaos asks
+  ParamClientID, ParamClientSecret - Which client it asks as
+
+Connects to:
+  identity.go - calls revokerFrom(), and revoke() in the middle of a run
+  configuration.go - keeps ParamClientSecret out of the record
+  disclosure.go - keeps a password in the URL out of the errors
+*/
 
 package experiment
 
@@ -66,8 +84,6 @@ var (
 	)
 )
 
-// A redirect is an answer and is not followed, because the login page behind
-// one would answer 200 to a revocation nobody made.
 var authorityClient = &http.Client{
 	Timeout: authorityTimeout,
 	CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -141,10 +157,6 @@ func belowAuthority(params *Params, name string) (string, error) {
 	return endpoint, nil
 }
 
-// revoke returns what stays open about a revocation the authority accepted. A
-// 200 alone proves little: RFC 7009 has an authority answer that for a token it
-// does not know as well. Anything else is an error, because a credential nobody
-// revoked is one the target is right to honour.
 func (r revoker) revoke(
 	ctx context.Context,
 	credential string,
@@ -223,7 +235,6 @@ func (r revoker) post(
 	request.Header.Set(headerContentType, mimeForm)
 	request.Header.Set(headerAccept, mimeJSON)
 
-	// RFC 6749 section 2.3.1 has both encoded before they go into the header.
 	if r.secret != "" {
 		request.SetBasicAuth(
 			url.QueryEscape(r.client), url.QueryEscape(r.secret),

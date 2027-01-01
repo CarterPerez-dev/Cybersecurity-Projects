@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// service_test.go
+/*
+©AngelaMos | 2026
+service_test.go
+
+Tests for the single use of a refresh token and for the first admin
+
+The services work on a Postgres in a container. contested lets a second refresh
+finish while the first one is about to mark the same token as used.
+
+Tests:
+  Tabs that refresh at the same moment keep the session
+  A used token that turns up later ends the session
+  CreateAdmin makes an admin, and a similar address does not give the role
+  CreateAdmin takes over an address that somebody else has registered
+
+Connects to:
+  service.go, repository.go, entity.go - the code under test
+  service.go (user) - keeps the accounts
+  handler_test.go - uses newJWT() as well
+  testdb.go - starts Postgres
+*/
 
 package auth_test
 

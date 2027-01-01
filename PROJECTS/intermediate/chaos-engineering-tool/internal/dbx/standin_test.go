@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// standin_test.go
+/*
+©AngelaMos | 2026
+standin_test.go
+
+A small PostgreSQL in memory, which the tests of a Tier connect to
+
+It keeps passwords, expiries and sessions, and knows no more of the protocol
+than lib/pq needs for the statements in dbx.go. parameter() reads a Bind message
+only if it is unnamed and has one text parameter, as the one of Terminate() is.
+A session that was told to end still answers one statement, because PostgreSQL
+only sends it a signal. With full only the admin gets a connection. With blind
+the admin sees no session, and with deaf none of them really ends.
+
+Connects to:
+  dbx.go - has the statements that it has to understand
+  tier_test.go - uses it in every test, and sets the three switches
+*/
 
 package dbx
 
@@ -27,7 +42,6 @@ const (
 
 	lengthSize = 4
 
-	// An unnamed portal and statement, no parameter formats, one parameter.
 	parameterAt = 6
 )
 
@@ -40,8 +54,6 @@ var (
 	)
 )
 
-// Terminating a backend is a signal, as it is in PostgreSQL: the statement it
-// arrives during is still answered.
 type backend struct {
 	conn      net.Conn
 	role      string
@@ -55,13 +67,10 @@ type standIn struct {
 	expired   map[string]bool
 	sessions  map[*backend]bool
 
-	// full has no connection slot left for anybody but the administrator.
 	full bool
 
-	// blind shows the administrator no session but its own.
 	blind bool
 
-	// deaf reports a session as terminated and goes on serving it.
 	deaf bool
 }
 

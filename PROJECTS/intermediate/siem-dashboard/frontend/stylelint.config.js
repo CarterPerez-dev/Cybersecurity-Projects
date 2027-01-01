@@ -1,5 +1,16 @@
+// ===================
 // ©AngelaMos | 2025
 // stylelint.config.js
+//
+// Stylelint rules for the SCSS files of the frontend
+//
+// Starts from the standard SCSS rules, without those that could get in the
+// way of Prettier. Class names have to be BEM or camelCase, and !important
+// is only allowed in _reset.scss and _fonts.scss.
+//
+// Connects to:
+//   package.json - lint:scss runs Stylelint with these rules
+// ===================
 
 /** @type {import('stylelint').Config} */
 export default {

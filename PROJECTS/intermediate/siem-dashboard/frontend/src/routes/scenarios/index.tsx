@@ -15,7 +15,7 @@
 //
 // Connects to:
 //   useScenarios.ts - playbook list, running scenarios, and control mutations
-//   scenario.types.ts - ScenarioRun, PlaybookInfo types
+//   scenario.types.ts - ScenarioRun type
 //   config.ts - SCENARIO_STATUS_LABELS for display strings
 // ===================
 

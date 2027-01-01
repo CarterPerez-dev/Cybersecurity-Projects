@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// verifier.go
+/*
+©AngelaMos | 2026
+verifier.go
+
+Range gateway whose identity provider is khaos itself
+
+It checks a JWT with the keys that khaos publishes, and asks khaos about every
+other token. The verifier package does all of that. Its mode closed is correct,
+and each of the others has one defect. A mode that only the other gateways know,
+such as open, works like closed here, because they all get the same variable.
+
+Connects to:
+  main.go - starts it for the role verifier
+  verifier.go (verifier) - decides about a token
+  provider.go (idp) - has the routes and the audience of khaos's provider
+  rangelab.go - reads the issuer out of the container
+  family.sh - runs the experiments against every mode
+*/
 
 package main
 
@@ -21,9 +37,6 @@ const (
 	headerVerifierReason = "X-Khaos-Reason"
 )
 
-// verifierGateway is the only gateway whose identity provider is khaos itself,
-// so it is the only one khaos can arm. It serves both validation strategies,
-// chosen by the credential's shape, as real gateways do.
 type verifierGateway struct {
 	verifier *verifier.Verifier
 }
@@ -70,7 +83,6 @@ func (g *verifierGateway) protected(w http.ResponseWriter, r *http.Request) {
 
 	decision := g.verifier.Decide(token)
 
-	// For a human reading the fixture's responses; khaos must never consume it.
 	w.Header().Set(headerVerifierReason, decision.Reason)
 
 	if decision.Allow {

@@ -1,6 +1,18 @@
 // ===================
 // ©AngelaMos | 2026
 // mitre.types.ts
+//
+// Schemas and types of the ATT&CK techniques and of their detections
+//
+// They describe techniqueInfo and heatmapEntry in handlers.go. No answer is
+// checked against the schemas, so a change there has to be made here by hand.
+//
+// Key exports:
+//   techniqueInfoSchema, TechniqueInfo - A technique that hive can detect
+//   heatmapEntrySchema, HeatmapEntry - How often it was detected
+//
+// Connects to:
+//   useMitre.ts - loads both lists
 // ===================
 
 import { z } from 'zod'

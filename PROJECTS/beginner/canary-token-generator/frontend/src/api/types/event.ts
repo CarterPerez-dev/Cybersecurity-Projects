@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // event.ts
+//
+// Schemas for what the manage page gets, a token with one page of its events
+//
+// They describe the answers in dto.go of the token and event packages, and have
+// to change together with them. The backend sends null for no events, which
+// becomes an empty list. An extra that is no object becomes an empty one, so
+// that one odd event cannot hide all the others.
+//
+// Key exports:
+//   manageResponseSchema, ManageResponse - The whole answer
+//   eventResponseSchema, EventResponse - One hit
+//
+// Connects to:
+//   useManageToken.ts - checks the answer with manageResponseSchema
+//   token.ts - has the schemas of the token and of a time
+//   event-row.tsx - shows an event
+//   copy.ts (manage) - has a credit for every source of locations (GeoSource)
 // ===================
 
 import { z } from 'zod'

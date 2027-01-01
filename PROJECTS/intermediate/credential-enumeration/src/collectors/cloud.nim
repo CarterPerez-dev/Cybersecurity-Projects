@@ -6,10 +6,10 @@
 # Scans for credential exposure across four cloud platforms. scanAws
 # parses ~/.aws/credentials and ~/.aws/config with one parser for
 # profile counts, static keys (AKIA prefix), session keys (ASIA prefix)
-# and keys of S3-compatible services, plus SSO and MFA settings in the
-# config, and looks for tokens in the AWS CLI caches. scanGcp grades the
-# application default credentials and the accounts gcloud keeps by the
-# type named in the file, and walks the gcloud config directory for
+# and keys of S3-compatible services, plus SSO and MFA settings, and
+# looks for tokens in the AWS CLI caches. scanGcp grades the application
+# default credentials and the accounts gcloud keeps by the type named in
+# the file, and walks the top level of the gcloud config directory for
 # additional service account key files. scanAzure checks the token caches
 # and the service principal store. scanKubernetes parses ~/.kube/config
 # to count contexts and users and to find tokens, client keys and

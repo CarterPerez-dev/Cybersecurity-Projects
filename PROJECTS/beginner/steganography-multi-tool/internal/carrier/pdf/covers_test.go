@@ -3,6 +3,22 @@
 covers_test.go
 
 Tests for covers that already carry a payload, carry someone else's data, or cannot be opened
+
+fileHolds searches a whole PDF for a payload, compressed streams included. The
+attachments in these covers are sorted by name. With unsorted ones, Hide can
+leave an older payload in the file, and no test checks that.
+
+Tests:
+  Hide replaces older payloads, one or several, whichever technique hid them
+  Attachments and metadata of other people stay in the file
+  Appending to a cover without a payload changes none of its bytes
+  If the attachments cannot be listed, the other two techniques still work
+  Capacity and Hide accept the same covers
+
+Connects to:
+  pdf.go - the code under test
+  pdf_test.go - has minimalPDF(), hideWith(), opened() and metaStego()
+  limits_test.go - uses withAttachments() and attachmentNames() as well
 */
 
 package pdf

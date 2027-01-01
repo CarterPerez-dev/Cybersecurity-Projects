@@ -1,5 +1,21 @@
-// AngelaMos | 2026
-// headers.go
+/*
+AngelaMos | 2026
+headers.go
+
+Middleware for the security headers and for CORS
+
+SecurityHeaders tells the browser what it may do with an answer. Only production
+pins HTTPS, and only there scripts may not be inline. CORS lets the origins in
+the configuration read the answers, and answers every OPTIONS request itself.
+
+Key exports:
+  SecurityHeaders - Sets the headers, stricter ones in production
+  CORS - Allows the configured origins
+
+Connects to:
+  config.go - CORSConfig has the origins, the methods and the headers
+  main.go - puts both in front of all routes
+*/
 
 package middleware
 
@@ -25,8 +41,6 @@ func SecurityHeaders(isProduction bool) func(http.Handler) http.Handler {
 				"geolocation=(), microphone=(), camera=()",
 			)
 
-			// Browsers remember this for a year. It covers this host only,
-			// because other subdomains may not have HTTPS.
 			if isProduction {
 				h.Set("Strict-Transport-Security", "max-age=31536000")
 			}

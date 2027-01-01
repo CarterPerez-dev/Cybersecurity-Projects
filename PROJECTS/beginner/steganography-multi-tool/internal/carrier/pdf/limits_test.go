@@ -3,6 +3,20 @@
 limits_test.go
 
 Tests for covers that crash or overload the PDF library, and for payloads its reader would not give back
+
+The damaged PDFs are written object by object, because pdfcpu would not create
+them. allocatedBy measures how much memory a call asks for.
+
+Tests:
+  A cover that crashes pdfcpu or claims huge object numbers is refused cheaply
+  Appending works with such a cover all the same
+  Hide writes nothing if the result would not give the payload back
+  Reveal does not unpack other attachments, so their data may be damaged or huge
+  Attachments and metadata have limits, and append takes more than metadata
+
+Connects to:
+  pdf.go - the code under test
+  pdf_test.go, covers_test.go - have the helpers for ordinary covers
 */
 
 package pdf

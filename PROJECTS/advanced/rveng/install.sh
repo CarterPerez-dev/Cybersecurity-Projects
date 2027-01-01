@@ -7,9 +7,23 @@
 # browser, with zero further steps, whether run from a clone or piped from a
 # domain via curl. rveng is a Docker service, so the deliverable is the running
 # app, not a binary on PATH.
+#
+# COMPOSE_FILE and its siblings are unset, because set in the user's shell they
+# point compose at another project. Each distribution has another name for the
+# Compose plugin, and docker-compose comes last, because it is version 1 on
+# Ubuntu. The app is asked at 127.0.0.1 and past every proxy: busybox wget tries
+# only ::1 for localhost, and knows no option for proxies. resolve_project
+# prints the folder, so everything it calls stays off stdout. The clean-up is no
+# ERR trap, which bash skips inside functions.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. It builds in a folder below ~/.cache,
+# because /tmp may be small or forbid programs. On Arch, package lists are never
+# renewed without the whole system, because that would leave it half updated. A
+# clone gets its name when it is complete, because git takes an interrupted one
+# for one that is up to date.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 # ============================================================================
@@ -27,7 +41,6 @@ DOCKER_SOURCES="/etc/apt/sources.list.d/docker.* /etc/yum.repos.d/docker-ce.repo
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 HOST_PORT="${RVENG_PORT:-8790}"
 
-# Any of these, set in the user's shell, can point compose at another project
 unset COMPOSE_ENV_FILES COMPOSE_FILE COMPOSE_PROJECT_NAME
 
 # ============================================================================
@@ -47,13 +60,11 @@ die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
 header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# An ERR trap would not do: bash skips it inside functions, and set -E makes it
-# fire on runs that recover
 TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -64,10 +75,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -106,9 +114,6 @@ pkg_install() {
     else die "no known package manager. Install manually: $*"; fi
 } >&2
 
-# The mirrors of Arch only keep the newest packages, so old lists name files
-# that are gone. New lists alone would leave a half updated system, and to
-# update all of it is up to its user. Only a container has no lists at all.
 pacman_install() {
     if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
         $SUDO pacman -Syu --needed --noconfirm "$@"
@@ -226,7 +231,6 @@ esac
 # ============================================================================
 # Bootstrap  — works in-clone OR piped from a domain
 # ============================================================================
-# The name is what compose acts on, so it is the one thing that has to match
 is_project() { grep -qsx "name: rveng"$'\r*' "$1/compose.yml"; }
 
 clone_repo() {
@@ -246,11 +250,10 @@ clone_at_hand() {
     return 1
 }
 
-# Prints the project folder, so everything it calls has to stay off stdout
 resolve_project() {
-    trap 'exit 130' INT # $( ) starts without the traps of the script
+    trap 'exit 130' INT
     if clone_at_hand; then return; fi
-    cd / # git fails in a folder whose path it cannot open
+    cd /
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
@@ -259,8 +262,6 @@ resolve_project() {
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
-        # It gets its name when it is complete, because git takes the rest of
-        # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL} (only ${SUBDIR})"
         rm -rf "$cache.part"
         clone_repo "$cache.part" || die "clone failed from ${REPO_URL}"
@@ -322,7 +323,6 @@ blame_podman() {
     esac
 }
 
-# Only systemd reports back once the daemon answers
 start_docker() {
     info "starting the Docker daemon"
     if   docker_is_from_snap; then $SUDO snap start docker >&2 || return 0
@@ -368,8 +368,6 @@ ensure_docker() {
     ok "docker $(docker --version | awk '{print $3}' | tr -d ,)"
 }
 
-# The name of the plugin depends on who packages it: Docker, Ubuntu, Alpine, or
-# one of the others. On Ubuntu, docker-compose is version 1, so it comes last
 install_compose() {
     local name answer="" names="docker-compose"
     if   have apt-get; then names="docker-compose-plugin docker-compose-v2 docker-compose"
@@ -428,19 +426,15 @@ install_docker_packages() {
 # ============================================================================
 # Compose wrapper  — run against the prod stack, through sudo only if we must
 # ============================================================================
-# sudo drops the caller's variables, so the port has to be set behind it
 compose() {
     $DOCKER_SUDO env ${DOCKER_SUDO:+-u HOME} NGINX_HOST_PORT="$HOST_PORT" docker compose "$@"
 }
 
-# The app is on this machine, so no proxy may answer for it. busybox wget knows
-# neither --no-proxy nor no_proxy
 http_probe() {
     if have curl; then curl --noproxy '*' -fsS "$1" >/dev/null 2>&1
     else env -u http_proxy wget -q -O /dev/null "$1" 2>/dev/null; fi
 }
 
-# The address compose.yml publishes on: busybox wget tries only ::1 for localhost
 wait_healthy() {
     local url="http://127.0.0.1:${HOST_PORT}/api/challenges"
     for _ in $(seq 1 90); do
@@ -515,7 +509,6 @@ main() {
   ${DIM}stop:${RESET}          ${CYAN}${compose_cmd} down${RESET}
   ${DIM}logs:${RESET}          ${CYAN}${compose_cmd} logs -f${RESET}
 FOOTER
-    # An old just, such as the one of Ubuntu 24.04, cannot read the groups in there
     if [ -z "$caller_sudo" ] && just --summary >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}  ${CYAN}cd ${folder} && just${RESET}" >&2
     fi

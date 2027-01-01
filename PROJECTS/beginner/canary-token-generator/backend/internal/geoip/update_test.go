@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// update_test.go
+/*
+©AngelaMos | 2026
+update_test.go
+
+Tests for the downloads, with a fake website and a fake clock
+
+In a synctest bubble the clock starts at midnight on January 1, 2000. The files
+of January are not online yet at that moment, so thisMonth is December 1999.
+
+Tests:
+  The files come without an account, and new ones once their month is over
+  A broken file never replaces the old one, and is asked for again after a day
+  With an account MaxMind comes first, unless DB-IP has more databases
+  A slow line gets its time, and a download that hangs is given up
+  The log has neither the license key nor an address that MaxMind has signed
+  Lookups go on while a database is replaced
+
+Connects to:
+  update.go, source.go, service.go - the code under test
+  mmdb_test.go - makes the databases
+  service_test.go - uses store() and openWith() as well
+*/
 
 package geoip
 
@@ -29,8 +49,6 @@ import (
 const (
 	visitor = "203.0.113.9"
 
-	// The clock of a synctest bubble starts at midnight on 1 January 2000.
-	// The files of January are not online yet at that moment
 	monthBefore = "1999-11"
 	thisMonth   = "1999-12"
 	nextMonth   = "2000-01"

@@ -1,6 +1,23 @@
 // ===========================
-// scanService.ts
 // ©AngelaMos | 2025
+// scanService.ts
+//
+// Requests for scans, and the keys of scans in the query cache
+//
+// getScans() does not ask for a page, so the backend sends the latest 100, and
+// the list has no older ones. A key begins with the key of its group, so
+// invalidating lists() reaches list() but not detail().
+//
+// Key exports:
+//   scanQueries - getScans() and getScan()
+//   scanMutations - createScan() and deleteScan()
+//   scanQueryKeys - keys for the list and for every single scan
+//
+// Connects to:
+//   useScan.ts - uses all three
+//   api.ts - sends the requests
+//   constants.ts, scan.types.ts - SCAN_ENDPOINTS, and the types
+//   scans.py, config.py - the routes, and DEFAULT_PAGINATION_LIMIT
 // ===========================
 
 import { SCAN_ENDPOINTS } from '@/config/constants'

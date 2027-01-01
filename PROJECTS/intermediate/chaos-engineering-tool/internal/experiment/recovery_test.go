@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// recovery_test.go
+/*
+©AngelaMos | 2026
+recovery_test.go
+
+Tests for whether the target came back after khaos reverted the fault
+
+Strings such as "AAXX-" hold the answers to one credential in turn. A 429 or a
+redirect for a stranger can hide whether the target came back, but it is no
+failure.
+
+Tests:
+  A run without a conclusion still says whether the target came back
+  A 429 or a redirect that is new to the valid credential is a failure
+  A target that died is degraded, also where it issued the refused input
+  Every way out of a run that applied a fault measures the recovery
+
+Connects to:
+  verdict.go, engine.go - the code under test
+  open_end_test.go, throttled_test.go - have answers() and limiterBaseline()
+  control_test.go, engine_test.go - have guardedService and scriptedProbe
+*/
 
 package experiment
 

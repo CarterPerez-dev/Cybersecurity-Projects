@@ -1,6 +1,22 @@
 // ===========================
 // ©AngelaMos | 2026
 // scanSummary.ts
+//
+// Sums up the results of a scan in a short text and a tone
+//
+// A test that ended in an error says nothing about the target. One finding is
+// enough for the tone "danger", but "safe" needs a clean result of every test.
+// The tone is the end of a class name, so a new one needs its colors in
+// ScansList.css and ScanResultsPage.css.
+//
+// Key exports:
+//   summarizeScan() - text and tone for the results of one scan
+//   ScanSummary - the type of the two together
+//
+// Connects to:
+//   ScansList.tsx, ScanResultsPage.tsx - show the text in the color of the tone
+//   useScan.ts - shows a warning after a scan if the tone is "unknown"
+//   constants.ts - SCAN_STATUS
 // ===========================
 
 import { SCAN_STATUS, type ScanStatus } from '@/config/constants'
@@ -11,10 +27,6 @@ export interface ScanSummary {
   tone: 'danger' | 'safe' | 'unknown'
 }
 
-/**
- * A test that ended in an error says nothing about the target, so a scan is
- * only safe if every one of its tests came back clean
- */
 export const summarizeScan = (results: TestResult[]): ScanSummary => {
   const count = (status: ScanStatus): number =>
     results.filter((result) => result.status === status).length

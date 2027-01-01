@@ -1,6 +1,17 @@
 // ===================
 // ©AngelaMos | 2026
 // useIOCs.ts
+//
+// Hook that loads one page of the indicators of compromise
+//
+// Those that were seen last come first. The list is loaded when the page opens
+// or comes back into view, and is not renewed in between. The downloads on that
+// page do not use it, because they are plain links to the API.
+//
+// Connects to:
+//   index.tsx (intel) - shows the list
+//   ioc.types.ts - has the type of an indicator
+//   config.ts, query.config.ts - have the path, the keys and the strategy
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

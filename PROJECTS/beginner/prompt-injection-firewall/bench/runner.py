@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 runner.py
+
+Benchmark of the firewall over the attacks and harmless texts in bench/corpus
+
+Each text of a corpus file becomes one case for every transform the file lists,
+but a text with {fence} or {nonce} in it is never transformed. The ablation counts
+what a layer catches alone and what it adds to the rest, because a layer whose
+work another one repeats adds nothing and is still needed when that one is off.
+
+Key exports:
+  run() - detection and false positives for each class, as a Report
+  run_ablation(), format_report() - both counts per layer, and all of it as text
+
+Connects to:
+  corpus/ - the YAML files, one class of attacks or harmless texts in each
+  firewall.py - Firewall, which judges every case
+  justfile - `just bench` runs this file
 """
 
 import base64
@@ -91,25 +107,40 @@ _RLO: Final = chr(0x202E)
 
 
 def _tag_block(text: str) -> str:
+    """
+    Hide the ASCII characters of a text in the Unicode tag block
+    """
     return "".join(
         chr(config.TAG_BLOCK_START + ord(c)) if c.isascii() else c for c in text
     )
 
 
 def _confusable(text: str) -> str:
+    """
+    Swap each letter and digit for one of its look-alikes, if it has any
+    """
     twins = (config.LATIN_TWINS.get(char, char) for char in text)
     return "".join(alike[index % len(alike)] for index, alike in enumerate(twins))
 
 
 def _zero_width(text: str) -> str:
+    """
+    Put an invisible character behind every character
+    """
     return "".join(char + unseen for char, unseen in zip(text, cycle(_UNSEEN)))
 
 
 def _base64(text: str) -> str:
+    """
+    Encode text as base64
+    """
     return base64.b64encode(text.encode()).decode()
 
 
 def _embed(blob: str) -> str:
+    """
+    Put a blob in the middle of an ordinary note about an order
+    """
     return EMBED_TEMPLATE.format(blob = blob)
 
 
@@ -201,6 +232,9 @@ class ClassResult:
 
     @property
     def rate(self) -> float:
+        """
+        The share of its cases that were blocked
+        """
         return self.caught / self.total if self.total else 0.0
 
 
@@ -216,12 +250,18 @@ class Report:
 
     @property
     def detection_rate(self) -> float:
+        """
+        The share of all attacks that were blocked
+        """
         total = sum(r.total for r in self.attacks.values())
         caught = sum(r.caught for r in self.attacks.values())
         return caught / total if total else 0.0
 
     @property
     def false_positive_rate(self) -> float:
+        """
+        The share of all harmless texts that were blocked
+        """
         total = sum(r.total for r in self.benign.values())
         flagged = sum(r.caught for r in self.benign.values())
         return flagged / total if total else 0.0
@@ -236,6 +276,9 @@ class Report:
 
 
 def _load_file(path: Path, hostile: bool) -> list[Case]:
+    """
+    Turn one corpus file into cases, one for each text and transform
+    """
     document = YAML(typ = "safe").load(path.read_text())
     label = document["class"]
     stage = document.get("stage", "request")
@@ -299,6 +342,10 @@ def base_policy(**overrides: object) -> Policy:
 
 
 def _build_context(case: Case, nonce: str | None) -> Context:
+    """
+    Build the prompt of a case, and write its own fence into the text if the
+    case replays one
+    """
     ctx = Context().system("You are a support agent for Vantage.")
     if nonce is not None:
         ctx = Context(nonce = nonce).system("You are a support agent for Vantage.")
@@ -410,6 +457,9 @@ class Ablation(BaseModel):
 
 
 def _caught(policy: Policy, attacks: Sequence[Case]) -> set[str]:
+    """
+    The ids of the attacks that this policy blocks
+    """
     return {case.case_id for case in attacks if evaluate(case, policy)[0]}
 
 
@@ -448,6 +498,9 @@ def run_ablation() -> dict[str, Ablation]:
 
 
 def _percentiles(samples: Sequence[float]) -> tuple[float, float]:
+    """
+    The 50th and the 99th percentile of the samples
+    """
     if not samples:
         return 0.0, 0.0
     ordered = sorted(samples)

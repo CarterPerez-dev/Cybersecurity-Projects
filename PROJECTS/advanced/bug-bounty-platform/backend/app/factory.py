@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 factory.py
+
+Builds the FastAPI application
+
+create_app puts together CORS, correlation IDs, the default rate limit,
+the handlers that turn errors into JSON, and the routers of all modules.
+Logging and the database engines are set up when the app starts. The
+paths of the modules begin with /v1, because nginx takes /api off before
+it passes a request on.
+
+Connects to:
+  __main__.py - calls create_app for the server
+  correlation.py, rate_limit.py - middleware, and the limit for every route
+  exceptions.py - answers a BaseAppException with its status and message
+  database.py, logging.py - set up in lifespan
+  health_routes.py, routes.py of each module - the routers
 """
 
 from collections.abc import AsyncIterator
@@ -122,6 +137,9 @@ def create_app() -> FastAPI:
         request: Request,
         exc: BaseAppException,
     ) -> JSONResponse:
+        """
+        Turn an exception of the app into a JSON response with its status
+        """
         return JSONResponse(
             status_code = exc.status_code,
             content = {

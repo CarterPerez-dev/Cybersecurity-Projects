@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // SectionMap.tsx
+//
+// Sections tab, a table of all sections in the ELF file
+//
+// Sections with the flag X are marked, because they hold the code. One without
+// a name shows as (null), like the first section of every ELF file.
+//
+// Key components:
+//   SectionMap - takes sections, the list from an ElfView
+//
+// Connects to:
+//   Workspace.tsx - loads the ELF view and shows the table in the tab Sections
+//   format.ts - formatAddr() and formatOffset()
+//   elf.py - names the types, and writes the flags as letters
 // ===================
 
 import type { SectionView } from '@/api/types'

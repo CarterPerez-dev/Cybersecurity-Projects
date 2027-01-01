@@ -1,6 +1,24 @@
 // ===================
 // ©AngelaMos | 2026
 // config.ts
+//
+// Paths, cache keys, intervals and other fixed values of the dashboard
+//
+// The paths of the API begin without /api, which api.config.ts puts in front.
+// Times are in milliseconds. Only locations.test.tsx reads ROUTES. router.tsx,
+// shell.tsx and the links in the pages have copies of these addresses, so a
+// page moves only if those change. Nothing reads SERVICE_LABELS so far.
+//
+// Key exports:
+//   API_ENDPOINTS, QUERY_KEYS - where data comes from, and its key in the cache
+//   QUERY_CONFIG - how long data is fresh or kept, and when it is loaded again
+//   PAGINATION, BLOCKLIST_FORMATS - rows on a page, and formats for an export
+//
+// Connects to:
+//   hooks - use the paths and the cache keys
+//   query.config.ts - builds its strategies from QUERY_CONFIG
+//   router.go - has the same paths below /api
+//   blocklist.go - has the same formats
 // ===================
 
 export const API_ENDPOINTS = {

@@ -1,34 +1,38 @@
 // ©AngelaMos | 2026
 // detect.rs
-
-//! The detection engine: what turns a stream of fingerprints into alerts.
-//!
-//! Every fingerprint the capture pipeline produces passes six rules, which read
-//! the history in [`crate::history`], and is then added to it.
-//!
-//! The rules, in the order they are evaluated:
-//!
-//! - User-Agent mismatch: a request calls itself a browser while the handshake
-//!   the same client makes with the same server belongs to a script or a tool.
-//!   This is the headline, the lie that a fingerprint catches and a User-Agent
-//!   string cannot tell.
-//! - operating-system mismatch: the operating system a User-Agent claims
-//!   disagrees with the one the TCP SYN of the same connection reveals.
-//! - known bad: the fingerprint matches malicious or suspicious intelligence.
-//! - first seen: this fingerprint has never been recorded before.
-//! - rotation: one address has shown an unusual number of distinct client
-//!   identities, the tell of a client cycling its fingerprint to evade matching.
-//! - monoculture: one TLS client that is no known browser has appeared from an
-//!   unusual number of distinct addresses, the tell of a botnet built from one
-//!   toolkit.
-//!
-//! The two mismatch rules compare a pair of events, and whichever of the two
-//! comes second completes the picture. No rule says the same thing about the
-//! same address and fingerprint twice within the window, so a client that keeps
-//! doing what it does raises one alert and not one for every connection. A
-//! known bad fingerprint is reported once per address, however long ago, and is
-//! the one a feed lists. What a client sends can match that one and still be
-//! different every time.
+//
+// The detection engine: what turns a stream of fingerprints into alerts
+//
+// Every event of the pipeline is counted, passes six rules, which read the history in history.rs,
+// and is then added to it if a rule can use it. The rules, in the order they are evaluated:
+// - User-Agent mismatch: a request calls itself a browser while the handshake the same client makes
+//   with the same server belongs to a script or a tool. This is the headline, the lie that a
+//   fingerprint catches and a User-Agent string cannot tell.
+// - operating-system mismatch: the operating system a User-Agent claims disagrees with the one the
+//   TCP SYN of the same connection reveals.
+// - known bad: the fingerprint matches malicious or suspicious intelligence.
+// - first seen: this fingerprint has never been recorded before.
+// - rotation: one address has shown an unusual number of distinct client identities, the tell of a
+//   client cycling its fingerprint to evade matching.
+// - monoculture: one TLS client that is no known browser has appeared from an unusual number of
+//   distinct addresses, the tell of a botnet built from one toolkit.
+//
+// The two mismatch rules compare a pair of events, and whichever of the two comes second completes
+// the picture. No rule says the same thing about the same address and fingerprint twice within the
+// window, so a client that keeps doing what it does raises one alert and not one for every
+// connection. A known bad fingerprint is reported once per address, however long ago, and is the
+// one a feed lists. What a client sends can match that one and still be different every time. Only
+// the same severity is a repeat, so a suspicious one is reported again once it is malicious.
+//
+// Key exports:
+//   run - checks one event against the rules, records it, and returns its alerts
+//   Alert, Rule, AlertSeverity - what was raised, by which rule, and how urgent it is
+//   DetectConfig - window, thresholds, and rows per table (a million observations are about 300 MB)
+//   recent, since, counts_by_rule, count_between, max_id - read the alerts on record
+//
+// Connects to:
+//   lib.rs - runs each event in one transaction, so it is stored with its alerts or not at all
+//   history.rs, matcher.rs, signal.rs - know the past, the feeds, and what a label stands for
 
 use std::cmp::Reverse;
 
@@ -43,24 +47,14 @@ use crate::matcher::{event_fingerprints, match_one};
 use crate::model::{Category, FpKind, IntelHit, MatchReport, MatchStrength, Severity, Verdict};
 use crate::signal::{ja4t_os_class, label_is_browser, label_is_non_browser, ua_os_class};
 
-/// How far from an event the correlation and diversity rules look, in seconds.
 const DEFAULT_WINDOW_SECS: i64 = 3600;
 
-/// How many distinct identities from one address, inside the window, are still
-/// ordinary for one machine with a browser and a few tools.
 const DEFAULT_ROTATION_THRESHOLD: i64 = 5;
 
-/// How many distinct addresses presenting one fingerprint, inside the window,
-/// count as a popular client rather than a monoculture.
 const DEFAULT_MONOCULTURE_THRESHOLD: i64 = 10;
 
-/// How many rows each table of the history holds. A million observations take
-/// about 300 MB, and are an hour of traffic with 280 of them a second.
 const DEFAULT_MAX_ROWS: i64 = 1_000_000;
 
-/// The thresholds and limits the engine runs with. The defaults suit a quiet
-/// link; a busy sensor would raise them, and the tests lower them to trip a
-/// rule with a handful of events.
 #[derive(Debug, Clone, Copy)]
 pub struct DetectConfig {
     pub window_secs: i64,
@@ -80,7 +74,6 @@ impl Default for DetectConfig {
     }
 }
 
-/// Which rule raised an alert, the first half of its provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
@@ -93,7 +86,6 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// The token stored in the database and printed on the CLI.
     pub const fn as_str(self) -> &'static str {
         match self {
             Rule::KnownBad => "known_bad",
@@ -105,7 +97,6 @@ impl Rule {
         }
     }
 
-    /// Parses a rule token, returning `None` for anything unrecognised.
     pub fn from_token(token: &str) -> Option<Self> {
         Some(match token {
             "known_bad" => Rule::KnownBad,
@@ -118,14 +109,11 @@ impl Rule {
         })
     }
 
-    /// Reads a stored token, taking an unrecognised one for the quietest rule so
-    /// that a stray row never breaks the feed.
     fn from_stored(token: &str) -> Self {
         Self::from_token(token).unwrap_or(Rule::FirstSeen)
     }
 }
 
-/// How much a human should care, the urgency carried alongside the rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertSeverity {
@@ -137,7 +125,6 @@ pub enum AlertSeverity {
 }
 
 impl AlertSeverity {
-    /// The token stored in the database and printed on the CLI.
     pub const fn as_str(self) -> &'static str {
         match self {
             AlertSeverity::Info => "info",
@@ -148,8 +135,6 @@ impl AlertSeverity {
         }
     }
 
-    /// Parses a stored severity token, falling back to info for anything
-    /// unrecognised so reading the feed never fails on a stray row.
     pub fn from_token(token: &str) -> Self {
         match token {
             "low" => AlertSeverity::Low,
@@ -161,9 +146,6 @@ impl AlertSeverity {
     }
 }
 
-/// One alert: a rule that fired, where, and the evidence that tripped it. The
-/// `detail` field is the second half of the provenance, the human readable
-/// reason this rule decided what it did.
 #[derive(Debug, Clone, Serialize)]
 pub struct Alert {
     pub ts_nanos: i64,
@@ -182,8 +164,6 @@ pub struct Alert {
 }
 
 impl Alert {
-    /// An alert that says what it is about but not why, which is all it takes to
-    /// tell whether it is a repeat.
     fn about(
         rule: Rule,
         severity: AlertSeverity,
@@ -205,8 +185,6 @@ impl Alert {
     }
 }
 
-/// The fingerprint kind and value an event is recorded under, the JA4 family
-/// member that names the event.
 fn primary_fingerprint(event: &StreamEvent) -> (FpKind, String) {
     match event {
         StreamEvent::ClientHello { ja4, .. } => (FpKind::Ja4, ja4.hash.clone()),
@@ -218,9 +196,6 @@ fn primary_fingerprint(event: &StreamEvent) -> (FpKind, String) {
     }
 }
 
-/// Checks one event against the rules, adds it to the history, and returns
-/// every alert it raised. All of it happens inside the caller's transaction, so
-/// the event and its alerts are recorded together or not at all.
 pub(crate) fn run(
     conn: &Connection,
     event: &FingerprintEvent,
@@ -258,15 +233,10 @@ pub(crate) fn run(
     Ok(alerts)
 }
 
-/// A capture timestamp the way the database holds it. SQLite integers are
-/// signed, so a time past the year 2262 is stored as the latest one that fits.
 fn stored_time(ts_nanos: u64) -> i64 {
     i64::try_from(ts_nanos).unwrap_or(i64::MAX)
 }
 
-/// The intelligence reports for every fingerprint the event carries, keeping
-/// only the ones that matched something, so the JA3 the public feeds index on
-/// is checked alongside the JA4 the event is recorded under.
 fn lookups(conn: &Connection, event: &FingerprintEvent) -> Result<Vec<MatchReport>> {
     let mut reports = Vec::new();
     for (kind, value) in event_fingerprints(event) {
@@ -278,23 +248,13 @@ fn lookups(conn: &Connection, event: &FingerprintEvent) -> Result<Vec<MatchRepor
     Ok(reports)
 }
 
-/// What intelligence says an event is, distilled to one label and category.
 struct Summary {
     label: Option<String>,
     category: Option<Category>,
-    /// Whether the fingerprint looks like another version of a browser, and like
-    /// nothing worse.
     resembles_a_browser: bool,
 }
 
 impl Summary {
-    /// Takes the category of the worst exact hit across every report, so malware
-    /// wins over a benign collision, and names everything the fingerprint is
-    /// known as, the worst first.
-    ///
-    /// The mismatch rule calls a host a liar because of this label. A row that
-    /// only resembles the fingerprint must therefore never supply it, and a
-    /// browser that shares the fingerprint with malware must not be missing.
     fn from_reports(reports: &[MatchReport]) -> Self {
         let mut known: Vec<&IntelHit> = reports
             .iter()
@@ -320,19 +280,12 @@ impl Summary {
         }
     }
 
-    /// The label, if it names something that is certainly not a browser.
     fn tool(&self) -> Option<&str> {
         let label = self.label.as_deref()?;
         let is_tool = label_is_non_browser(label, self.category?) && !label_is_browser(label);
         is_tool.then_some(label)
     }
 
-    /// Whether this is known software that many machines are expected to run. A
-    /// browser is, whatever else shares its handshake. A scripting library is
-    /// not: it says little about the program built on it.
-    ///
-    /// Browsers update every few weeks, so one that no feed lists yet is judged by
-    /// the version it resembles.
     fn is_ordinary(&self) -> bool {
         let (Some(label), Some(category)) = (&self.label, self.category) else {
             return self.resembles_a_browser;
@@ -350,13 +303,6 @@ fn severity_rank(severity: Severity) -> u8 {
     }
 }
 
-/// The known bad rule: if any fingerprint matched malicious or suspicious
-/// intelligence, raise one alert citing the strongest report and how rare the
-/// fingerprint is in what we have seen.
-///
-/// The alert is about the listed fingerprint and quotes the observed one. A feed
-/// leaves out of a JA4H what changes with the cookies, and a near match of a JA4
-/// can change with every connection.
 fn known_bad(
     conn: &Connection,
     ip: &str,
@@ -394,8 +340,6 @@ fn known_bad(
     }))
 }
 
-/// The listed fingerprint a verdict is owed to: the worst of those that decided
-/// it, and of equals the shortest, which covers the most observations.
 fn listed_as(report: &MatchReport) -> Option<&str> {
     report
         .deciding_hits()
@@ -404,13 +348,6 @@ fn listed_as(report: &MatchReport) -> Option<&str> {
         .map(|(_, value)| value)
 }
 
-/// Whether this rule has already said this about this address and fingerprint
-/// inside the window.
-///
-/// The alerts on record decide that, not the observations. A host is often seen
-/// long before intelligence about it arrives, and that sighting raised nothing.
-/// Severity is part of the question, so a host that was only suspicious is
-/// reported again once later intelligence calls its fingerprint malicious.
 fn already_raised(conn: &Connection, alert: &Alert, window: Window) -> Result<bool> {
     let raised = conn
         .prepare_cached(
@@ -433,8 +370,6 @@ fn already_raised(conn: &Connection, alert: &Alert, window: Window) -> Result<bo
     Ok(raised)
 }
 
-/// The most severe report worth alerting on, malicious before suspicious and
-/// higher threat first, or nothing if every match was benign.
 fn worst_report(reports: &[MatchReport]) -> Option<&MatchReport> {
     reports
         .iter()
@@ -455,8 +390,6 @@ fn verdict_rank(verdict: Verdict) -> u8 {
     }
 }
 
-/// The User-Agent mismatch rule: a request that claims a browser, and a
-/// handshake of the same client with the same server that a tool is known by.
 fn ua_mismatch(conn: &Connection, seen: &Observation, window: Window) -> Result<Option<Alert>> {
     let other_half = match seen.kind {
         FpKind::Ja4 => FpKind::Ja4h,
@@ -494,8 +427,6 @@ fn ua_mismatch(conn: &Connection, seen: &Observation, window: Window) -> Result<
     }))
 }
 
-/// The operating-system mismatch rule: a request that claims one system, and
-/// the SYN of its connection, which another one sends.
 fn os_mismatch(conn: &Connection, seen: &Observation, window: Window) -> Result<Option<Alert>> {
     let other = match seen.kind {
         FpKind::Ja4t => seen.request_without_syn(conn, window)?,
@@ -543,11 +474,6 @@ fn first_seen(ip: &str, kind: FpKind, value: &str, summary: &Summary) -> Alert {
     }
 }
 
-/// The rotation rule, about what a program keeps from one connection to the
-/// next: the cipher list of a JA4, or a whole JA4T.
-///
-/// The rest of a JA4 changes with the server name, the protocol, and a resumed
-/// session. A JA4H describes a single request, and one page takes many kinds.
 fn rotation(
     conn: &Connection,
     seen: &Observation,
@@ -577,10 +503,6 @@ fn rotation(
     }))
 }
 
-/// The monoculture rule, about the one fingerprint that names a program.
-///
-/// Every machine with the same operating system has the same JA4T, and every
-/// one with the same browser sends the same first request.
 fn monoculture(
     conn: &Connection,
     seen: &Observation,
@@ -619,10 +541,6 @@ fn prevalence_phrase(seen: i64, total: i64) -> String {
     format!("prevalence {pct:.1}% ({seen}/{total} observations)")
 }
 
-/// Converts a number of sightings to a float for the prevalence percentage. A
-/// non negative integer is exact in an f64 up to two to the fifty third, more
-/// than a sensor sees in its lifetime, so the precision the lint warns about is
-/// never actually lost here.
 #[allow(clippy::cast_precision_loss)]
 fn f64_of(n: i64) -> f64 {
     n.max(0) as f64
@@ -647,8 +565,6 @@ fn persist(conn: &Connection, alert: &Alert) -> Result<()> {
     Ok(())
 }
 
-/// The most recent alerts, newest first, for the CLI feed and the dashboard. An
-/// empty list of rules stands for all of them.
 pub(crate) fn recent(conn: &Connection, rules: &[Rule], limit: i64) -> Result<Vec<Alert>> {
     let filter = if rules.is_empty() {
         String::new()
@@ -683,7 +599,6 @@ pub(crate) fn recent(conn: &Connection, rules: &[Rule], limit: i64) -> Result<Ve
     Ok(rows)
 }
 
-/// A small count of alerts per rule, for the stats summary.
 pub(crate) fn counts_by_rule(conn: &Connection) -> Result<Vec<(Rule, i64)>> {
     let mut statement =
         conn.prepare("SELECT rule, count(*) FROM alert GROUP BY rule ORDER BY count(*) DESC")?;
@@ -697,7 +612,6 @@ pub(crate) fn counts_by_rule(conn: &Connection) -> Result<Vec<(Rule, i64)>> {
     Ok(rows)
 }
 
-/// How many alerts are about traffic in a span of time, both ends included.
 pub(crate) fn count_between(conn: &Connection, from_nanos: u64, to_nanos: u64) -> Result<u64> {
     let count: i64 = conn.query_row(
         "SELECT count(*) FROM alert WHERE ts BETWEEN ?1 AND ?2",
@@ -707,9 +621,6 @@ pub(crate) fn count_between(conn: &Connection, from_nanos: u64, to_nanos: u64) -
     Ok(u64::try_from(count).unwrap_or_default())
 }
 
-/// Alerts recorded after a given row id, oldest first, for a reader tailing the
-/// store as new detections land. Alert ids are assigned in insertion order, so
-/// a poller that remembers the highest id it has emitted never replays one.
 pub(crate) fn since(conn: &Connection, after_id: i64, limit: i64) -> Result<Vec<(i64, Alert)>> {
     let mut statement = conn.prepare(
         "SELECT id, ts, rule, severity, ip, fp_kind, fp_value, title, detail, score
@@ -740,9 +651,6 @@ pub(crate) fn since(conn: &Connection, after_id: i64, limit: i64) -> Result<Vec<
     Ok(rows)
 }
 
-/// The highest alert id currently stored, or zero when the table is empty. A
-/// tailing reader starts here so it streams only alerts raised after it began
-/// watching, not the whole history.
 pub(crate) fn max_id(conn: &Connection) -> Result<i64> {
     let id: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM alert", [], |row| {
         row.get(0)

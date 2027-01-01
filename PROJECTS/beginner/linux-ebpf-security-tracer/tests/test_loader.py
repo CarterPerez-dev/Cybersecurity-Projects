@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_loader.py
+
+Tests in which order TracerLoader delivers events, and when it stops
+
+FakeBPF takes the place of BCC and hands out the records of a test. Callbacks of
+the test take the place of on_event() in main.py.
+
+Tests:
+  A connection arrives before a later exec, which another tracer reports
+  A signal, a closed output and an exit in the callback end the polling
+  Without the BCC bindings, the error names install.sh
+
+Connects to:
+  loader.py - TracerLoader
+  conftest.py - fake_bcc
+  detector.py, processor.py, renderer.py - used by the callbacks
 """
 from __future__ import annotations
 

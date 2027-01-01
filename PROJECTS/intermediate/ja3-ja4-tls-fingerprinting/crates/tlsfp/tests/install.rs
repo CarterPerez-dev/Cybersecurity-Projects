@@ -1,13 +1,27 @@
 // ©AngelaMos | 2026
 // install.rs
+//
+// What a user has after running install.sh
+//
+// Each test sets up a machine: a home directory and a PATH that holds a few basic tools
+// and nothing else. The network, the compiler, and everything that would change the real
+// machine are stand-ins. The script is the real one, and what the pretended build installs
+// is the real binary. The machine is a Linux one, because a new terminal on macOS reads
+// other files. ONE_AT_A_TIME keeps one test from starting a process while another writes a
+// script: the process would inherit the open file, and Linux does not run a script that is
+// open for writing.
+//
+// Tests:
+//   the PATH of new shells, and what happens to the startup files
+//   options, folders, and their owners - what is refused, and with which advice
+//   interrupted, failed, and repeated runs - what stays behind
+//   packages, git, Rust, and FoxIO's list - where each comes from, and what if it cannot
+//   sudo, doas, root, and live capture - who gets which rights, and is told what
+//
+// Connects to:
+//   install.sh - the script under test
+//   common/mod.rs - finds the project and the tools of this machine
 
-//! What a user has after running install.sh.
-//!
-//! Each test sets up a machine: a home directory and a PATH that holds a few
-//! basic tools and nothing else. The network, the compiler, and everything that
-//! would change the real machine are stand-ins. The script is the real one, and
-//! what the pretended build installs is the real binary. The machine is a Linux
-//! one, because a new terminal on macOS reads other files.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -21,9 +35,6 @@ use std::sync::{LazyLock, Mutex};
 use common::{installed, path_str, project_file};
 use tempfile::TempDir;
 
-/// Held to write a script and to start a terminal. A terminal that starts while
-/// another test writes a script has that file open for a moment as well, and nobody
-/// can run a file that is open for writing.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 static BUILT_WITHOUT_DEBUG_INFO: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -47,16 +58,11 @@ const TOOLS: [&str; 27] = [
     "stat", "timeout", "uname", "wc",
 ];
 
-/// The folder of a test can be mounted with nosuid, and /proc always is.
 const DF: &str = "\necho header\necho '- 0 0 0 - /nowhere'\n";
 const DF_IN_A_HOME_WITH_NOSUID: &str = "\necho header\necho 'proc 0 0 0 - /proc'\n";
 
-/// The bash of a new terminal, and the one of a login over ssh. An interactive
-/// bash takes the terminal of whoever runs these tests away from them, unless it
-/// has a session of its own.
 const NEW_SHELLS: [&str; 2] = ["setsid -w bash -ic", "setsid -w bash -lic"];
 
-/// Whoever runs the tests, the installer is run by an ordinary user.
 const ID: &str = r#"
 case "$1" in -un) echo owner ;; UNKNOWN) exit 1 ;; *) echo 1000 ;; esac
 "#;
@@ -95,7 +101,6 @@ esac
 exec /bin/sh "$@"
 "#;
 
-/// Builds the binary under test instead of compiling one.
 const CARGO: &str = r#"
 if [ "$1" = --version ]; then echo "cargo 1.97.0 (2026-06-30)"; exit; fi
 echo "$*" >> "$MACHINE/builds"
@@ -128,18 +133,12 @@ echo "error: rustup could not choose a version of cargo to run" >&2
 exit 1
 "#;
 
-/// The cargo of an older distribution, which cannot read this workspace.
 const OLD_CARGO: &str = r#"
 if [ "$1" = --version ]; then echo "cargo 1.75.0"; exit; fi
 echo "error: feature edition2024 is required" >&2
 exit 101
 "#;
 
-/// Stands in for curl and for wget, which write to the file behind an o or an O.
-/// It knows two addresses: the one of rustup's own installer, told not to touch
-/// PATH, and the one of FoxIO's list, which fails if there is no such file. Both
-/// can break off after what they have sent. Like the curl of snap, it may not write
-/// into hidden folders, and unless told otherwise it ends as a .curlrc wants it to.
 const DOWNLOAD: &str = r#"
 echo "$*" >> "$MACHINE/downloads"
 file=- ending="200 OK"
@@ -158,7 +157,6 @@ if [ -f "$MACHINE/breaks-off" ]; then exit 18; fi
 case "${0##*/}:$file" in curl:-) printf %s "$ending" ;; esac
 "#;
 
-/// Rows in the form of FoxIO's list, and one of them twice.
 const LIST: &str = "\
 Application,ja4,ja4x
 Chromium Browser,t13d1516h2_8daaf6152771_02713d6af862,
@@ -166,7 +164,6 @@ Chromium Browser,t13d1516h2_8daaf6152771_02713d6af862,
 Sliver/Havoc C2 Server,,000000000000_4f24da86fad6_bf0f0589fc03
 ";
 
-/// The most the installer takes for a list, in bytes.
 const LIST_LIMIT: usize = 1 << 20;
 
 const RUSTUP: &str = r#"
@@ -228,8 +225,6 @@ impl System {
     }
 }
 
-/// Installs what it finds in the folder of packages. Like the real one, it talks
-/// about it on standard output, and reads answers from standard input.
 const PACKAGE_MANAGER: &str = r#"
 [ "$IS_ROOT" = yes ] || { echo "are you root?" >&2; exit 100; }
 if [ "$1" = update ]; then : > "$MACHINE/lists"; fi
@@ -244,7 +239,6 @@ for package; do
 done
 "#;
 
-/// Clones a repository that has the project where the real one has it.
 const GIT: &str = r#"
 echo "$*" >> "$MACHINE/git-commands"
 if [ "$1" != clone ]; then exit; fi
@@ -271,8 +265,6 @@ const SETCAP: &str = r#"
 echo "$*" >> "$MACHINE/granted"
 "#;
 
-/// In a container the kernel refuses to start a program that asks for a capability the
-/// container does not have, until somebody takes the wish away.
 const SETCAP_IN_A_CONTAINER: &str = r#"
 echo "$*" >> "$MACHINE/granted"
 for binary; do :; done
@@ -281,7 +273,6 @@ cp "$binary" "$MACHINE/before"
 printf '#!/bin/sh\nexit 126\n' > "$binary"
 "#;
 
-/// The timeout of BusyBox has a status of its own for a program that took too long.
 const ENDED_BY_BUSYBOX: &str = "\nexit 143\n";
 
 const JUST: &str = r#"
@@ -289,7 +280,6 @@ const JUST: &str = r#"
 echo "Available recipes"
 "#;
 
-/// Finds the recipes of its user in every folder.
 const JUST_WITH_ITS_OWN_RECIPES: &str = r#"
 echo "Available recipes"
 "#;
@@ -317,7 +307,6 @@ struct Machine {
 }
 
 impl Machine {
-    /// A machine without Rust.
     fn new() -> Self {
         let machine = Self {
             root: TempDir::new().unwrap(),
@@ -339,7 +328,6 @@ impl Machine {
         machine
     }
 
-    /// A machine without Rust that has this wget and no curl.
     fn with_wget(wget: &str) -> Self {
         let machine = Self::new();
         fs::remove_file(machine.path("bin/curl")).unwrap();
@@ -372,13 +360,10 @@ impl Machine {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// The folder cargo puts binaries in.
     fn cargo_bin(&self) -> PathBuf {
         self.path("home/.cargo/bin")
     }
 
-    /// Opens a terminal with this PATH, types these commands into it, and
-    /// returns everything it showed.
     fn terminal(&self, path: &str, commands: &str) -> String {
         let starting = ONE_AT_A_TIME.lock().unwrap();
         let terminal = Command::new(self.path("bin/bash"))
@@ -400,8 +385,6 @@ impl Machine {
         String::from_utf8(terminal.wait_with_output().unwrap().stdout).unwrap()
     }
 
-    /// Starts a shell the way `new_shell` says, which reads whatever such a shell
-    /// reads, and returns what these commands print in it.
     fn shell(&self, new_shell: &str, commands: &str) -> String {
         let command = format!("{new_shell} '{commands}' 2>/dev/null");
         self.terminal(&self.default_path(), &command)
@@ -432,7 +415,6 @@ impl Machine {
         )
     }
 
-    /// Checks that every new bash finds this binary.
     fn is_found_in_new_shells(&self, binary: &Path) {
         for new_shell in NEW_SHELLS {
             let shown = self.shell(new_shell, WHICH);
@@ -455,13 +437,10 @@ impl Machine {
         path_str(&self.path("bin")).to_owned()
     }
 
-    /// The PATH of a terminal that finds the installed command.
     fn path_with_the_command(&self) -> String {
         format!("{}:{}", path_str(&self.cargo_bin()), self.default_path())
     }
 
-    /// Checks that the binary is there and fails with what the terminal showed
-    /// if it is not.
     fn has_the_binary(&self, shown: &str) {
         assert!(self.cargo_bin().join("tlsfp").is_file(), "{shown}");
     }
@@ -481,8 +460,6 @@ fn every_new_shell_finds_the_command() {
     machine.is_found_in_new_shells(&machine.cargo_bin().join("tlsfp"));
 }
 
-/// At a login bash reads the first of .bash_profile, .bash_login, and .profile.
-/// A new file in front of the one the user has would switch that one off.
 #[test]
 fn the_startup_files_the_user_has_stay_in_use() {
     const CONTENT: &str = "KEPT=yes # as in .bashrc\n";
@@ -520,7 +497,6 @@ fn a_login_file_that_reads_bashrc_stays_as_it_is() {
     machine.is_found_in_new_shells(&machine.cargo_bin().join("tlsfp"));
 }
 
-/// Tools that manage the files of a home directory often make them read-only.
 #[test]
 fn a_startup_file_that_cannot_be_written_does_not_stop_the_installation() {
     let machine = Machine::new();
@@ -547,7 +523,6 @@ fn startup_files_that_cannot_be_written_make_one_piece_of_advice() {
     assert!(shown.contains(advice), "{shown}");
 }
 
-/// zsh and fish look for their files in the folder that a variable names.
 #[test]
 fn startup_files_that_were_moved_are_found() {
     const IN_ANOTHER_FOLDER: &str = "mkdir dotfiles work; cd work";
@@ -607,8 +582,6 @@ fn a_fish_folder_that_cannot_be_written_does_not_stop_the_installation() {
     );
 }
 
-/// What a new terminal reads differs from one shell to the next, and .profile is
-/// all they have in common.
 #[test]
 fn the_user_of_a_shell_that_reads_profile_is_asked_to_log_in_again() {
     for shell in ["sh", "ash", "dash", "ksh", "mksh"] {
@@ -693,8 +666,6 @@ fn advice_for_this_terminal(shown: &str) -> &str {
         .unwrap_or_else(|| panic!("no word about it: {shown}"))
 }
 
-/// Nothing a script does changes the PATH of the shell that started it, so all
-/// it can do is tell the user what to type.
 #[test]
 fn the_terminal_it_ran_in_is_told_how_to_find_the_command() {
     let machine = Machine::new();
@@ -827,8 +798,6 @@ fn a_terminal_that_finds_the_command_gets_no_advice() {
     assert!(!machine.path("home/.profile").exists(), "{shown}");
 }
 
-/// The installer works in the folder of the project, and the user typed the
-/// command in another one.
 #[test]
 fn a_relative_prefix_starts_where_the_user_is() {
     for command in [
@@ -947,7 +916,6 @@ fn asking_for_help_installs_nothing() {
     }
 }
 
-/// The shell leaves the tilde alone if there is something in front of it.
 #[test]
 fn a_prefix_in_the_home_directory_may_start_with_a_tilde() {
     for (prefix, binary) in [("~/tools", "home/tools/bin/tlsfp"), ("~", "home/bin/tlsfp")] {
@@ -1014,8 +982,6 @@ fn the_build_takes_the_versions_in_the_lockfile() {
     assert!(build.starts_with("build --release --locked "), "{build}");
 }
 
-/// The installer of rustup downloads a program and starts it, which some systems do
-/// not allow in /tmp.
 #[test]
 fn everything_temporary_is_in_the_home_directory_and_removed_again() {
     const IN_THE_HOME_DIRECTORY: &str = r#"
@@ -1251,7 +1217,6 @@ fn a_copy_of_the_installer_takes_the_project_it_is_run_in() {
     machine.has_the_binary(&shown);
 }
 
-/// What the installer says once it is done, which is all that some people read.
 fn last_lines(shown: &str) -> &str {
     let end = shown.split("--- Verify ---").nth(1);
     end.unwrap_or_else(|| panic!("it did not get there: {shown}"))
@@ -1276,7 +1241,6 @@ fn the_examples_in_the_last_lines_use_options_the_program_has() {
     }
 }
 
-/// The command in the last lines that imports the list.
 fn import_command(shown: &str) -> &str {
     let mut last = last_lines(shown).lines();
     let line = last.find(|line| line.contains("tlsfp intel import"));
@@ -1310,7 +1274,6 @@ fn the_last_lines_say_what_the_import_brought_and_how_to_repeat_it() {
     }
 }
 
-/// What the installed program says about the copy of the list in the database.
 fn list_on_record(machine: &Machine) -> String {
     let stats = machine.terminal(&machine.path_with_the_command(), "tlsfp intel stats");
     let mut lines = stats.lines();
@@ -1318,7 +1281,6 @@ fn list_on_record(machine: &Machine) -> String {
     copy.unwrap_or(&stats).to_owned()
 }
 
-/// The first part of a list is a list as well, and would replace the one on record.
 #[test]
 fn the_command_in_the_last_lines_does_not_import_a_part_of_the_list() {
     for machine in [Machine::new(), Machine::with_wget(DOWNLOAD)] {
@@ -1334,9 +1296,6 @@ fn the_command_in_the_last_lines_does_not_import_a_part_of_the_list() {
     }
 }
 
-/// The last lines repeat the first line of the report. A program that stops reading
-/// there ends the one that is still writing, which must not be the installer. A pipe
-/// holds 64 KiB, and this report is longer.
 #[test]
 fn a_long_report_does_not_stop_the_installation() {
     let kinds: Vec<String> = (0..10_000).map(|n| format!("ja4kind{n}")).collect();
@@ -1355,9 +1314,6 @@ fn a_long_report_does_not_stop_the_installation() {
     assert!(last_lines(&shown).contains(brought), "{end:?}");
 }
 
-/// Installs without FoxIO's list, which is an extra, and returns what the terminal
-/// showed. It has to give this reason, and only a download that took too long may
-/// blame the time.
 fn installed_without_the_list(machine: &Machine, options: &str, reason: &str) -> String {
     let command = format!("{options} bash \"$INSTALLER\" && echo went well");
     let shown = machine.terminal(&machine.default_path(), &command);
@@ -1399,7 +1355,6 @@ fn no_answer_about_the_list_can_stop_the_installation() {
     }
 }
 
-/// The first part of a list looks like a list.
 #[test]
 fn a_download_that_breaks_off_is_not_imported() {
     let machine = Machine::new();
@@ -1408,8 +1363,6 @@ fn a_download_that_breaks_off_is_not_imported() {
     installed_without_the_list(&machine, "", "could not download");
 }
 
-/// Whoever runs the installer again has the list already, and keeps it whatever
-/// comes of the new download.
 #[test]
 fn a_run_that_cannot_update_the_list_says_that_the_copy_on_record_stays() {
     let install = r#"bash "$INSTALLER" && echo went well"#;
@@ -1432,8 +1385,6 @@ fn a_run_that_cannot_update_the_list_says_that_the_copy_on_record_stays() {
     }
 }
 
-/// Whatever answers in place of FoxIO can go on forever, and must not fill the disk
-/// until the time is up.
 #[test]
 fn a_download_is_cut_off_at_the_limit() {
     const PARTS: &str = r#"
@@ -1458,7 +1409,6 @@ done
     );
 }
 
-/// curl can limit the time a download takes, and wget only the pauses in it.
 #[test]
 fn a_server_that_keeps_silent_does_not_hold_up_the_installation() {
     let (limit, reason) = ("FOXIO_LIST_TIMEOUT=1", "within 1 seconds");
@@ -1480,7 +1430,6 @@ fn a_server_that_keeps_silent_does_not_hold_up_the_installation() {
     assert!(download.contains("--max-time 1 "), "{download}");
 }
 
-/// Whoever has Rust already needs neither curl nor wget for anything else.
 #[test]
 fn a_machine_that_cannot_download_is_told_what_to_install() {
     let machine = Machine::new();
@@ -1632,7 +1581,6 @@ fn an_installation_into_a_home_that_sudo_kept_is_refused() {
     if is_root(&machine) {
         return;
     }
-    // Whatever goes wrong here, nothing may be written to the real home of the user
     machine.script("bin/mkdir", REFUSES);
     for (caller, option, tool) in [
         ("SUDO_USER", "", "sudo"),
@@ -1836,8 +1784,6 @@ fn a_clone_that_cannot_be_updated_is_used_as_it_is() {
     assert_eq!(machine.read("builds").lines().count(), 2, "{shown}");
 }
 
-/// git takes what is left of an interrupted clone for one that is up to date, without
-/// a file in it.
 #[test]
 fn a_clone_that_was_interrupted_is_replaced() {
     let machine = Machine::new();
@@ -1926,8 +1872,6 @@ fn a_data_folder_that_cannot_be_written_is_named_with_two_ways_out() {
     assert!(shown.ends_with(&end), "{shown}");
 }
 
-/// The cargo that rustup installs does not start on Alpine without a library that
-/// comes with the compiler.
 #[test]
 fn the_compiler_is_there_before_rust_is() {
     let machine = Machine::new();
@@ -1940,8 +1884,6 @@ fn the_compiler_is_there_before_rust_is() {
     machine.has_the_binary(&shown);
 }
 
-/// Debian has setcap in /usr/sbin, which is on the PATH of root and not on that
-/// of anybody else.
 #[test]
 fn live_capture_is_granted_with_a_setcap_that_is_not_on_the_path() {
     for becomes_root in ["sudo", "doas"] {
@@ -2024,8 +1966,6 @@ fn live_capture_gets_setcap_from_the_package_that_has_it() {
     }
 }
 
-/// Under sudo a command is looked up on the PATH of root, and the default
-/// database is the one of root, which nobody has filled.
 #[test]
 fn a_command_for_root_names_the_binary_and_the_database_when_it_is_pasted() {
     const INSTALL: &str = r#"XDG_DATA_HOME="$HOME/my data" bash "$INSTALLER" --prefix "my tools""#;

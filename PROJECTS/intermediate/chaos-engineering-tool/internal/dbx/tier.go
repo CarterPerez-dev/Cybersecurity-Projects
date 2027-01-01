@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// tier.go
+/*
+©AngelaMos | 2026
+tier.go
+
+Runs one fault on a database role, from the login before it to the cleanup
+
+The experiment creates a Tier for its probes, and the run opens it later, once
+it has read the admin password. Observe() asks the database whether the fault
+is there, because an ALTER succeeds even if it changes nothing. Disarm()
+restores even a role that khaos has made, since the recovery is measured after
+it. Dropping that role is left to Close().
+
+Key exports:
+  Tier, NewTier - One fault with its admin connection and the held session
+  Current, Wrong, Held - What the three probes ask the database
+  MintedRole - A random name for the role of one run
+
+Connects to:
+  dbx.go, session.go, trap.go - the statements, the logins and the fault
+  credential.go (experiment), credtier.go - create it, and probe with it
+  credlifecycle.go, credfault.go - open and close it, arm and disarm it
+*/
 
 package dbx
 
@@ -26,7 +46,6 @@ const (
 
 	errNoOriginal = "%w: khaos has no original credential to restore for %s, so it will not guess one"
 
-	// Terminating a session only signals it, so it may answer once more.
 	terminationGrace = 2 * time.Second
 	terminationPoll  = 50 * time.Millisecond
 
@@ -61,11 +80,6 @@ var ErrNotTerminated = errors.New(
 	"the sessions this fault has to terminate are still open",
 )
 
-// Tier is the per-run state of the credential tier: built by the experiment so
-// the probe streams can close over it, and opened by the run, which is the only
-// place that has a daemon to read an administrative credential out of.
-//
-// Every method is safe for the concurrent probe streams the engine fires.
 type Tier struct {
 	mu sync.Mutex
 
@@ -74,8 +88,6 @@ type Tier struct {
 
 	session *Session
 
-	// current is the credential that should work right now, original is what
-	// the revert restores, and previous is what the fault rotated away from.
 	current  Credential
 	original Credential
 	previous Credential
@@ -122,12 +134,6 @@ func (t *Tier) Role() string {
 	return t.trap.Role
 }
 
-// Open dials the engine, records the version the SERVER reports, mints the role
-// when the fault is one khaos owns, and holds a session that must work now so a
-// later refusal is the fault rather than a credential that never worked.
-//
-// subject is the credential a pooled-service fault acts on, read out of the
-// target's own environment by the caller; it is ignored for a minted role.
 func (t *Tier) Open(
 	ctx context.Context,
 	config Config,
@@ -196,8 +202,6 @@ func (t *Tier) Open(
 	return nil
 }
 
-// MintedRole is the role name khaos will create for a fault it owns, generated
-// rather than fixed so two runs cannot collide on one engine.
 func MintedRole() string {
 	return rolePrefix + strings.ToLower(rand.Text()[:roleNonceLen])
 }
@@ -206,9 +210,6 @@ func newPassword() string {
 	return passwordLabel + rand.Text()
 }
 
-// Arm performs the mutation. It prepares everything first and tells the engine
-// only when the trap is not inert, so an inert arm leaves a state the
-// confirmation has to reject.
 func (t *Tier) Arm(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -280,9 +281,6 @@ func (t *Tier) Arm(ctx context.Context) error {
 	return nil
 }
 
-// Observe is the two-sided confirmation. It never reads khaos's own armed
-// state: ALTER ROLE succeeds when it changes nothing, which is the same class
-// of answer as a pause the daemon acknowledges.
 func (t *Tier) Observe(ctx context.Context) (string, bool, error) {
 	t.mu.Lock()
 	client := t.client
@@ -345,10 +343,6 @@ func (t *Tier) Observe(ctx context.Context) (string, bool, error) {
 	}
 }
 
-// provesExpiry reads what a new connection on the expired credential was told.
-// PostgreSQL refuses it with the string it also uses for a wrong password, so
-// there the proof is that THIS password was served during the baseline and is
-// refused now. The MySQL family says it in so many words.
 func provesExpiry(engine Engine, answer Answer) bool {
 	if engine == Postgres {
 		return answer == Refused
@@ -373,12 +367,6 @@ func (t *Tier) heldTerminated(ctx context.Context) bool {
 	return true
 }
 
-// Disarm RESTORES and never removes, including for a role khaos minted. The
-// recovery window measures the engine serving the credential again, so dropping
-// the role here would make khaos's own cleanup read as a target that never came
-// back, although nothing about the engine has degraded. Removal belongs to
-// Close, which runs after the recovery window, and to the cold-start revert,
-// where there is no window to measure.
 func (t *Tier) Disarm(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -416,8 +404,6 @@ func (t *Tier) Disarm(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// Current is the valid probe stream: a fresh connection presenting whatever
-// credential should work right now.
 func (t *Tier) Current(ctx context.Context) Result {
 	t.mu.Lock()
 	client := t.client
@@ -443,9 +429,6 @@ func (t *Tier) Wrong(ctx context.Context) Result {
 	return client.Try(ctx, t.wrong())
 }
 
-// wrong is separate so the freshness property has a control. The engine cannot
-// tell khaos whether the password it refused was a new one, so the only place
-// this is observable is here.
 func (t *Tier) wrong() Credential {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -453,8 +436,6 @@ func (t *Tier) wrong() Credential {
 	return Credential{Role: t.trap.Role, Password: newPassword()}
 }
 
-// Held is the revoked stream: the session that authenticated before the fault
-// and was never asked again.
 func (t *Tier) Held(ctx context.Context) Result {
 	t.mu.Lock()
 	session := t.session
@@ -492,8 +473,6 @@ func (t *Tier) closeLocked(ctx context.Context) error {
 		return errors.Join(failures...)
 	}
 
-	// A minted role must not outlive the run even when the revert already ran,
-	// because the lease exists to make that true without khaos's cooperation.
 	if t.trap.Minted {
 		if _, err := t.client.Terminate(ctx, t.trap.Role); err != nil {
 			failures = append(failures, err)

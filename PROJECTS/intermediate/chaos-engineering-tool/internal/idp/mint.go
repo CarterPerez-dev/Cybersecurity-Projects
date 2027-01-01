@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// mint.go
+/*
+©AngelaMos | 2026
+mint.go
+
+Makes the tokens of the provider, correct ones and forged ones
+
+A forged token has one defect and is correct otherwise, so a verifier can only
+refuse it for that. mintToken(), mintSignedBy() and remint() hold the read lock
+while they work, so nothing that they call may take it again. A writer that
+waits in between would block them forever.
+
+Key exports:
+  KeyForm, KeyForms - The forms in which a target may hold the public key
+  CorruptSignature - A copy of a token whose signature does not verify
+
+Connects to:
+  provider.go - HonestToken(), TrappedToken() and StableToken() mint here
+  trap.go - names the defects
+  key.go, token.go - sign a token and put it together
+  keys.go (experiment), matrix_test.go (verifier) - call CorruptSignature()
+*/
 
 package idp
 
@@ -15,17 +34,13 @@ import (
 	"time"
 )
 
-// KeyForm is how a verifier loaded the key, and so what bytes the forged MAC
-// has to be keyed on.
 type KeyForm string
 
 const (
-	// SPKIPEM is the default: a `.pem` file read off disk.
 	SPKIPEM  KeyForm = "spki-pem"
 	SPKIDER  KeyForm = "spki-der"
 	PKCS1PEM KeyForm = "pkcs1-pem"
 
-	// Modulus is what a verifier that rebuilt the key from `n` is holding.
 	Modulus KeyForm = "modulus"
 )
 
@@ -62,10 +77,6 @@ type grantRequest struct {
 	lifetime time.Duration
 }
 
-// mintToken produces one credential under the armed trap. Every branch
-// corrupts EXACTLY ONE property, and every token carries `typ: at+jwt` so a
-// verifier implementing RFC 8725's explicit typing refuses each forgery for
-// its OWN defect rather than for its type.
 func (p *Provider) mintToken(trap Trap, request grantRequest) (string, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -95,13 +106,10 @@ func (p *Provider) mintToken(trap Trap, request grantRequest) (string, error) {
 		return p.mintSignatureTrap(trap, header, claims)
 
 	default:
-		// The endpoint traps act on the provider, so honest is correct here.
 		return p.serialize(header, claims, nil, nil)
 	}
 }
 
-// mintHeaderTrap and its two siblings run under the read lock mintToken
-// already holds, so none of them may take it again.
 func (p *Provider) mintHeaderTrap(
 	trap Trap,
 	header Header,
@@ -167,7 +175,6 @@ func (p *Provider) mintClaimTrap(
 		return p.serialize(header, claims, nil, nil)
 
 	case ClaimForeignIssuer:
-		// Signed by a key khaos DOES publish, so only `iss` can refuse it.
 		if p.foreign == nil {
 			return "", fmt.Errorf(errNoKey, ErrNoSigningKey, "second issuer")
 		}
@@ -218,8 +225,6 @@ func (p *Provider) mintSignatureTrap(
 	}
 }
 
-// A nil key means the current signing key; a nil signer signs with the alg the
-// HEADER declares, which Key.Sign refuses if the key disagrees.
 func (p *Provider) serialize(
 	header Header,
 	claims Claims,
@@ -295,7 +300,6 @@ func (p *Provider) produceSignature(
 	return key.Sign(alg, input)
 }
 
-// The HMAC secret for the confusion probe, unreachable under the wrong form.
 func publicKeyBytes(key *Key, form KeyForm) ([]byte, error) {
 	der, err := key.PublicDER()
 	if err != nil {
@@ -332,7 +336,6 @@ func publicKeyBytes(key *Key, form KeyForm) ([]byte, error) {
 	}
 }
 
-// CorruptSignature is not a trap: the JWKS-unreachable experiment needs it.
 func CorruptSignature(raw string) (string, error) {
 	token, err := Parse(raw)
 	if err != nil {
@@ -343,7 +346,6 @@ func CorruptSignature(raw string) (string, error) {
 		return "", fmt.Errorf(errNothingToCorrupt, ErrNotAJWS)
 	}
 
-	// A bit flip keeps the length and algorithm right; only the MAC is wrong.
 	forged := make([]byte, len(token.Signature))
 	copy(forged, token.Signature)
 	forged[0] ^= 0xff
@@ -371,7 +373,6 @@ func (p *Provider) mintSignedBy(key *Key) (string, error) {
 	return p.serialize(header, claims, key, nil)
 }
 
-// One header or claim rewritten, correctly signed, so only it can be refused.
 func (p *Provider) reheader(edit func(*Header)) string {
 	return p.remint(edit, nil)
 }

@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // crypto_tool.c
+//
+// Specimen for the analyzer: a tool that hashes and encrypts a file
+//
+// Prints the SHA-256 of the file named on the command line,
+// XORs its bytes in memory with an 8-byte key, and prints the
+// SHA-256 of the result. The file on disk stays as it is. The
+// hash is written out here instead of taken from a library, so
+// the binary contains the constants in K and imports no crypto
+// function.
+//
+// Connects to:
+//   crypto_tool          - built with gcc -g
+//   crypto_tool_stripped - built with gcc -O2 -s
 
 #include <stdio.h>
 #include <stdlib.h>

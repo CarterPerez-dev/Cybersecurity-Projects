@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // About.tsx
+//
+// Dialog that explains the dashboard and credits the sources of its data
+//
+// The text depends on what the backend has turned on. Without Coinbase it speaks
+// of ten feeds instead of eleven, and the outages are credited to Radar or to
+// IODA. The close button, Escape or a click beside the dialog closes it.
+//
+// Connects to:
+//   ui.ts - aboutOpen says whether the dialog is open
+//   useCollectors.ts - useHasPrices() and useOutageSource()
+//   TopStrip.tsx - has the button that opens it
+//   Dashboard.tsx - renders it
+// ===================
 
 import { useEffect, useRef } from 'react'
 import { FiX } from 'react-icons/fi'
@@ -7,7 +21,6 @@ import { useHasPrices, useOutageSource } from '@/api/hooks'
 import { useUIStore } from '@/stores/ui'
 import styles from './About.module.scss'
 
-// The terms of the NVD API ask for exactly these words.
 const NVD_NOTICE =
   'This product uses the NVD API but is not endorsed or certified by the NVD.'
 

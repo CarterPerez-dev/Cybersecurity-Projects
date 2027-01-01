@@ -1,6 +1,17 @@
 // ===================
 // ©AngelaMos | 2026
 // useEvents.ts
+//
+// Hook that loads one page of the events of all services, the newest first
+//
+// The list is renewed every ten seconds. The parameter ip has to be a whole
+// address, because the backend finds nothing for a part of one. The events of a
+// single session come from useSessions.ts.
+//
+// Connects to:
+//   index.tsx (events) - shows the list
+//   event.types.ts - has the type of an event
+//   config.ts, query.config.ts - have the path, the keys and the strategy live
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

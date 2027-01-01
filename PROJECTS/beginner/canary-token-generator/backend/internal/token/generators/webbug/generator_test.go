@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the link and for the answer to a request
+
+No trusted proxies are set here, so the leftmost address of X-Forwarded-For
+counts. The backend sets some and takes the last address that is not a proxy.
+
+Tests:
+  The link is the base URL with /c/ and the token ID
+  The answer is a JPEG that is not cached, and each one has its own bytes
+  The event has the address, User-Agent and Referer, and nil for a missing one
+
+Connects to:
+  generator.go - the code under test
+*/
 
 package webbug_test
 

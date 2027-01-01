@@ -1,5 +1,20 @@
-// AngelaMos | 2026
-// validation.go
+/*
+AngelaMos | 2026
+validation.go
+
+Turns the errors of the validator into text for the client
+
+There is one message for each field, joined with semicolons. A field is called
+by its name in the Go struct in lower case, such as currentpassword, and not by
+its name in the JSON, current_password.
+
+Key exports:
+  FormatValidationError - Text about all fields that are not valid
+  FormatFieldError - Text about one of them
+
+Connects to:
+  handler.go - answers with it, in alerts, auth, notifications and user
+*/
 
 package core
 

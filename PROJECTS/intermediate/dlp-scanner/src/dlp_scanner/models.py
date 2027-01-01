@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 models.py
+
+Data classes that extractors, scanners, and reporters share
+
+Extractors yield TextChunks. The scanners turn matches into Findings and
+collect them in a ScanResult, which a reporter writes out. targets_scanned
+counts files, tables, or packets, depending on the scan. report.py loads
+a saved report by the names of these fields and skips a name it does not
+know, so a field that is renamed here is lost in reports that exist.
+
+Key exports:
+  TextChunk - extracted text with the place where it starts
+  Location - file, line, page, table, packet, or flow of a finding
+  Finding - one match with its severity, snippet, and frameworks
+  ScanResult - findings, errors, and counts of one scan
+
+Connects to:
+  extractors/ - yield TextChunk
+  scoring.py, network_scanner.py - build Finding
+  reporters/, report.py - write a ScanResult and load it again
 """
 
 import uuid
@@ -127,7 +146,7 @@ class TextChunk:
     A piece of extracted text with its source location
 
     It can be another version of the text before it. What was reported from
-    that one is not reported a second time.
+    that one is not reported a second time
     """
     text: str
     location: Location

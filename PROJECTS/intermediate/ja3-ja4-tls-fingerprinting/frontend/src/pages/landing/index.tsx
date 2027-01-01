@@ -1,7 +1,19 @@
-/**
- * ©AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// index.tsx
+//
+// Landing page, which says what the dashboard is about and leads to the scope
+//
+// It is only text and a picture, and asks the server for nothing.
+//
+// Key components:
+//   Component - The page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for / and for every unknown path
+//   config.ts - ROUTES.SCOPE is where the button leads
+//   marks.tsx - has the cross in its corners
+// ===================
 
 import { Link } from 'react-router-dom'
 import { RegMark } from '@/components'

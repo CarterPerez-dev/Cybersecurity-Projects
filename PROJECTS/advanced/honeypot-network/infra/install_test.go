@@ -3,6 +3,23 @@
 install_test.go
 
 Runs install.sh on a machine whose curl, git and go only pretend
+
+newMachine makes that machine in a temporary folder. The scripts in fakeTools
+stand in for all that would use the network, compile, or need root. HOME is
+read-only while install.sh runs, because the script can fall back to the real
+home of whoever runs the tests. runInsteadOfInstalling lifts that, but it
+leaves out the last line of the script, which starts the installation.
+
+Tests:
+  New terminals find hive by its bare name, and startup files keep working
+  A clone is used, updated or made, and one that was changed is kept
+  Missing tools and Go are fetched, and Go is gone again after the build
+  A run that fails or is stopped keeps the old hive and leaves no files behind
+  A folder of somebody else stays untouched, also under sudo and doas
+  The commands that it prints can be pasted
+
+Connects to:
+  install.sh - the script under test
 */
 
 package infra
@@ -242,8 +259,6 @@ func (m *machine) run(script string) (string, error) {
 	}
 	cmd.Stdin = strings.NewReader(script)
 	cmd.Dir = m.other
-	// Some systems let no program run from the folder for temporary files, and
-	// others have little room there, so this one does not exist
 	cmd.Env = append([]string{
 		"HOME=" + m.home, "SHELL=/bin/bash",
 		"PATH=" + m.tools + ":" + filepath.Join(m.root, "snap/bin"),
@@ -1202,7 +1217,6 @@ func TestInstallerWritesToTheFileThatTheShellReads(t *testing.T) {
 	} {
 		t.Run(env, func(t *testing.T) {
 			m := newMachine(t)
-			// The installer then brings Go and gives it a config folder
 			m.env = []string{"GO_VERSION="}
 
 			output, err := m.run("export " + env + "\n" + fromAPipe)
@@ -1231,7 +1245,6 @@ func TestInstallerAsksZshForAFolderThatItDoesNotExport(t *testing.T) {
 			folder := filepath.Join(m.root, tt.folder)
 			require.NoError(t, os.MkdirAll(folder, 0o750))
 			m.move(t, moves{"zsh": "tools/zsh"})
-			// The installer then brings Go and gives it a config folder
 			m.env = []string{"GO_VERSION="}
 			m.env = append(m.env, "SHELL=/bin/zsh", "ZSHENV="+tt.zshenv)
 
@@ -1291,7 +1304,6 @@ func TestInstallerSaysWhatIsLeftToDoWhenAFileCannotBeWritten(t *testing.T) {
 		t.Run(shell, func(t *testing.T) {
 			m := newMachine(t)
 			m.env = append(m.env, "SHELL=/bin/"+shell)
-			// A folder in its place stops even root from writing the file
 			file := filepath.Join(m.home, tt.file)
 			require.NoError(t, os.MkdirAll(file, 0o750))
 

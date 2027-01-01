@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// justfile_test.go
+/*
+©AngelaMos | 2026
+justfile_test.go
+
+Tests for the recipes `run` and `gate`, with the real just
+
+Small scripts stand in for go, docker and the other tools, so no suite starts.
+Only the last suite needs promtool and python3. Without the check in front of
+them all, a missing one would come up after every other suite had run. Both
+tests are skipped where just is not installed.
+
+Tests:
+  `just run` passes its arguments on as they were given, with spaces and quotes
+  `just gate` names every missing tool before the first suite starts
+
+Connects to:
+  justfile - has the recipes, and gate-tools, which looks for the tools
+  report.sh - the last suite
+*/
 
 package khaos
 
@@ -54,8 +71,6 @@ func TestJustHandsArgumentsOnTheWayTheyWereGiven(t *testing.T) {
 	}
 }
 
-// Every suite brings Docker containers up and down, and the last of them is the
-// first to need a parser for what khaos writes.
 func TestTheGateNamesEveryMissingToolBeforeItStarts(t *testing.T) {
 	just := installedJust(t)
 	bash, err := exec.LookPath("bash")

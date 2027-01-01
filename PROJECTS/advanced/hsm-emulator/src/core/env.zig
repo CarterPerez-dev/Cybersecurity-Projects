@@ -1,5 +1,14 @@
 // ©AngelaMos | 2026
 // env.zig
+//
+// Finds the paths of the token file and the object file
+//
+// A library has no main() that is handed the environment, so get() searches the one of
+// the C library. A variable that is missing or empty stands for a file in the home
+// directory. Without HOME there is no path, and resolvePath() returns an error.
+//
+// Connects to:
+//   token.zig, object_store.zig - call resolvePath()
 
 const std = @import("std");
 

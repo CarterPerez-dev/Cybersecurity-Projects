@@ -1,14 +1,30 @@
 // ©AngelaMos | 2026
 // stock_hellos.rs
-
-//! Handshakes that belong to a TLS library and not to a program.
-//!
-//! Malware that leaves TLS to Windows or to Go sends what every other program
-//! does that leaves it to them. A report about it prints the fingerprint all the
-//! same, and a feed that copies the label accuses them all. The hellos here are
-//! put together from what Microsoft and Go publish about their defaults. The same
-//! goes for a request, which an HTTP library writes, and for a certificate, which
-//! says more about the tool that made it than about the server that shows it.
+//
+// Handshakes that belong to a TLS library and not to a program
+//
+// Malware that leaves TLS to Windows or to Go sends what every other program
+// does that leaves it to them. A report about it prints the fingerprint all the
+// same, and a feed that copies the label accuses them all. The hellos here are
+// put together from what Microsoft and Go publish about their defaults. The same
+// goes for a request, which an HTTP library writes, and for a certificate, which
+// says more about the tool that made it than about the server that shows it.
+//
+// The cipher suites and their order are those of Microsoft's pages "TLS Cipher
+// Suites in Windows 10 v1803" and "in Windows 11", and of crypto/tls in Go 1.17
+// to 1.20. The pages do not name the signature algorithms, but the ones here give
+// JA4 that others have published. The headers of the request are the ones that
+// HTTPMethod in Synapse's httpsend.pas writes, in its order.
+//
+// Tests:
+//   what Windows sends - is filed under Windows, also if a list blames malware
+//   what Go sends - is named Sliver or another Go program
+//   keytool, Synapse - harmless in the feeds, suspicious once a list blames them
+//
+// Connects to:
+//   curated-c2-intel.csv, src/import.rs - file these fingerprints that way
+//   keytool.der - a certificate as Java's keytool makes it
+//   ja3.rs, ja4.rs, ja4h.rs, ja4x.rs - compute the fingerprints
 
 use std::path::Path;
 
@@ -21,30 +37,23 @@ const TLS_1_2: u16 = 0x0303;
 
 const WINDOWS: &str = "Windows TLS socket";
 
-/// What "TLS Cipher Suites in Windows 10 v1803" enables by default, in its order.
 const WINDOWS_10: [u16; 21] = [
     0xc02c, 0xc02b, 0xc030, 0xc02f, 0x009f, 0x009e, 0xc024, 0xc023, 0xc028, 0xc027, 0xc00a, 0xc009,
     0xc014, 0xc013, 0x009d, 0x009c, 0x003d, 0x003c, 0x0035, 0x002f, 0x000a,
 ];
 
-/// The ones of these that TLS 1.0 can use, by the same document.
 const WINDOWS_10_IN_TLS_1_0: [u16; 7] = [0xc00a, 0xc009, 0xc014, 0xc013, 0x0035, 0x002f, 0x000a];
 
-/// What "TLS Cipher Suites in Windows 11" puts in front of these.
 const TLS_1_3: [u16; 2] = [0x1302, 0x1301];
 
 const DHE: [u16; 2] = [0x009f, 0x009e];
 const TRIPLE_DES: [u16; 1] = [0x000a];
 
-/// The signature algorithms of Windows 10 up to version 1803, and the ones that
-/// later versions put in front of them. The documents on the cipher suites do not
-/// name them. That they are right shows in the published JA4 that come out here.
 const WINDOWS_SIGNATURES: [u16; 9] = [
     0x0401, 0x0501, 0x0201, 0x0403, 0x0503, 0x0203, 0x0202, 0x0601, 0x0603,
 ];
 const NEWER_SIGNATURES: [u16; 3] = [0x0804, 0x0805, 0x0806];
 
-/// What crypto/tls offers in Go 1.17 to 1.20, in the order of its source.
 const GO: [u16; 19] = [
     0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc009, 0xc013, 0xc00a, 0xc014, 0x009c, 0x009d,
     0x002f, 0x0035, 0xc012, 0x000a, 0x1301, 0x1302, 0x1303,
@@ -59,8 +68,6 @@ fn without(ciphers: &[u16], left_out: &[u16]) -> Vec<u16> {
     ciphers
 }
 
-/// The body of a ClientHello. Only the extensions a fingerprint reads have
-/// anything in them.
 fn hello(
     version: u16,
     ciphers: &[u16],
@@ -97,7 +104,6 @@ fn hello(
     .concat()
 }
 
-/// The JA3 and the JA4 of a hello.
 fn fingerprints(hello: &[u8]) -> [(FpKind, String); 2] {
     let hello = parse_client_hello(hello).unwrap();
     [
@@ -106,7 +112,6 @@ fn fingerprints(hello: &[u8]) -> [(FpKind, String); 2] {
     ]
 }
 
-/// What the curated feed says about a hello.
 fn curated(hello: &[u8]) -> Vec<(String, Category)> {
     let mut store = IntelStore::open_in_memory().unwrap();
     store.seed_bundled().unwrap();
@@ -160,9 +165,6 @@ fn what_windows_sends_for_any_program_is_filed_under_windows() {
     }
 }
 
-/// FoxIO lists the first four of these for Cobalt Strike, which it says runs over
-/// WinINET or WinHTTP, and the fifth for IcedID. The sixth is there for WinINET
-/// itself. The others are what Windows offers by default elsewhere.
 #[test]
 fn a_list_that_names_malware_for_what_windows_sends_is_about_windows() {
     const BY_ADDRESS: &[u16] = &[5, 10, 11, 13, 35, 23, 0xff01];
@@ -267,8 +269,6 @@ fn what_go_sends_for_any_program_does_not_name_sliver_alone() {
     assert_eq!(ja4, in_the_list_of_foxio);
 }
 
-/// What a database knows a fingerprint as that holds the bundled feeds, one that
-/// holds this list, and one that holds both.
 fn known_as(kind: FpKind, value: &str, list: &str) -> [(String, Verdict); 3] {
     [(true, false), (false, true), (true, true)].map(|(seeded, imported)| {
         let mut store = IntelStore::open_in_memory().unwrap();
@@ -286,8 +286,6 @@ fn known_as(kind: FpKind, value: &str, list: &str) -> [(String, Verdict); 3] {
     })
 }
 
-/// Cobalt Strike's server is written in Java, and so are many others. Whoever makes
-/// a certificate for one with Java's own tool gets what FoxIO lists for the first.
 #[test]
 fn a_certificate_made_with_keytool_does_not_prove_cobalt_strike() {
     const LISTED: &str = "2166164053c1_2166164053c1_30d204a01551";
@@ -304,8 +302,6 @@ fn a_certificate_made_with_keytool_does_not_prove_cobalt_strike() {
     assert_eq!(both, list);
 }
 
-/// The headers are the ones that `HTTPMethod` in Synapse's httpsend.pas puts in
-/// front of a body, in its order and with its defaults.
 #[test]
 fn a_default_request_of_synapse_does_not_prove_darkgate() {
     const LISTED: &str = "po10nn060000_cdb958d032b0";

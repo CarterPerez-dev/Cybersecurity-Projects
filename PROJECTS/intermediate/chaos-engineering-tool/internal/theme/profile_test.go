@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// profile_test.go
+/*
+©AngelaMos | 2026
+profile_test.go
+
+Tests for when khaos prints color, and when it must not
+
+Tests:
+  NO_COLOR counts with any value, even 0, but not if it is empty
+  With NO_COLOR or Plain() no escape sequence is left, even with forced color
+  Forced color is printed, or the test before would prove nothing
+
+Connects to:
+  profile.go - the code under test
+  gradient.go - Fg() makes the colored text
+*/
 
 package theme
 

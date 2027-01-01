@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Rule.hs
+
+The types of a firewall rule, and the regular expressions behind it
+
+A rule says which parts of a request it reads, how it compares them, how bad a match is
+and from which paranoia level on it takes part. A match is worth 2 to 5 points, as in
+the OWASP Core Rule Set. regex-tdfa does not backtrack, so no request can make a pattern
+try one combination after the other.
+
+Key exports:
+  Rule, RuleSet - one rule, and all of them with paranoia level and thresholds
+  severityScore - the points of a severity
+  compileRegex, runRegex - regular expressions that ignore case
+
+Connects to:
+  Patterns.hs - the built-in rules
+  Engine.hs - runs them against a request
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

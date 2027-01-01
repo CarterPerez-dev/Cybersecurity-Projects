@@ -8,53 +8,29 @@ Checks whether a secret appears in known data breaches using the HIBP
 k-anonymity range API. Only the SHA-1 hash prefix is sent; the suffix is
 compared locally. Results are cached in a 10k-entry LRU. A token-bucket rate
 limiter enforces one request per 200ms with burst 5. After a 429 response the
-client asks again, up to 3 times in all, 2 and 4 seconds apart.
-
-A circuit breaker opens after 5 failed checks in a row and lets one request
-through a minute later. It has no Interval, which would clear the count of
-failures on a schedule: checks that run into the rate limit take 6 seconds
-each, so a count that is cleared twice a minute never gets to 5.
+client asks again, up to 3 times in all, 2 and 4 seconds apart. A circuit
+breaker opens after 5 failed checks in a row and lets one request through a
+minute later.
 
 A proxy or a login page can answer in place of the API, with status 200 as well.
 So an answer only counts if every line of it is a hash and a count, and if there
 are at least minEntries of them, which is what the API promises for a request
-with Add-Padding. Entries that were added as padding have the count 0.
-
-A match only counts once the response was read to its end. The scanner hands
-out the last line of a response that was cut short like any other, so its
-breach count can be missing digits. A response without a length ends when the
-connection does, for whatever reason, and nobody can tell if that is all of it.
-
-The API lists the hashes of passwords in UTF-8. In another encoding a password
-has another hash, so Check does not even ask. The hash is another one as well if
-the file does not write the password as it is: JSON and XML escape characters,
-YAML doubles a quote, INI files a %, and Docker Compose a $, which starts a
-variable there. Or the text has more in it than the password, such as the next
-parameter of a URL or a connection string. But what looks like that can be part
-of the password. So Check looks it up as it is written. A match counts, and no
-match is an error.
-
-A Kubernetes Secret has its values in Base64. If a text can be decoded to
-another one, Check looks up both. One of them is the password, so there no match
-is an answer.
+with Add-Padding. What looks like an escape, a variable, or the next parameter
+of a URL can be part of the password. So Check looks up such a text as it is
+written. A match counts, and no match is an error.
 
 The address of a request ends in the hash prefix, which is for the API and
 nobody else. A redirect would pass the address on in the Referer header, so the
-requests go to a transport, which follows none, and not to an http.Client. An
-error page can repeat the address, and net/http quotes what it cannot read of an
-answer. So hide takes the prefix out of every error. What arrives on an idle
-connection is logged on stderr by net/http itself, so the transport keeps none.
-That costs nothing with HTTP/2, where requests share a connection all the same.
-
-Callers count the failures that have the same reason, so an error must not have
-anything in it that is new for each request. The errors of this file do not say
-how long an incomplete list was. From those of net/http, hide takes out the port
-on this side of a connection, the time, and the number of an HTTP/2 stream.
+requests go to a transport, which follows none, and not to an http.Client. What
+arrives on an idle connection is logged on stderr by net/http itself, so the
+transport keeps none. Callers count the failures that have the same reason, so
+an error must not have anything in it that is new for each request.
 
 Key exports:
   Client - HTTP client wiring together cache, circuit breaker, and rate limiter
   NewClient - creates a Client with all defaults configured
   Result - breach outcome (Breached bool, Count int)
+  ErrUnclear - no match for a text that may not be the password itself
 
 Connects to:
   cli/scan.go - creates a Client and calls Check() on the passwords it found

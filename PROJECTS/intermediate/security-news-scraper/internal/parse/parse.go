@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// parse.go
+/*
+©AngelaMos | 2026
+parse.go
+
+Reads an RSS, Atom, or JSON feed into a list of items
+
+gofeed takes any JSON object for a feed, also an error message, so a feed
+without items has to say what it is before isFeed accepts it. Titles and authors
+are decoded once more, because some feeds put escaped HTML into them. An item
+without a readable date has a zero time.
+
+Key exports:
+  Feed, Item - Reads a feed, and one entry of it
+
+Connects to:
+  ingest.go - calls Feed, and strips the HTML of summary and body
+  normalize.go - CleanLine and CleanText remove control characters
+*/
 
 package parse
 

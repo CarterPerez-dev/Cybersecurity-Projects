@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// disclosure_test.go
+/*
+©AngelaMos | 2026
+disclosure_test.go
+
+Tests that a credential in a URL gets into no error and no description
+
+Tests:
+  A failed probe says what went wrong, but not the credential in its URL
+  A URL that cannot be parsed is not quoted, not even in part
+  An error without a URL stays as it is, and a cause can still be recognized
+  A description shows where a probe goes, without user, password and query
+
+Connects to:
+  disclosure.go, http.go - the code under test
+  answered_test.go - has deadAddress()
+*/
 
 package probe
 

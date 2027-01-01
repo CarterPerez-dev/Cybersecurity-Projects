@@ -3,6 +3,19 @@
 matrix_test.go
 
 Unit coverage for QR geometry: mask formulas, version sizing, and capacity edge cases
+
+qr_test.go compares whole symbols with those of skip2. Most tests here look at
+one function, so that a failure shows where the mistake is.
+
+Tests:
+  Each of the eight mask formulas inverts one module and leaves another alone
+  The modules that functionModules leaves free are as many as the data needs
+  Symbol sizes lead to versions 1 to 10, and any other size to none
+  The versions have room for 0 to 52 bytes
+  Payloads come back from covers with digits, capitals and small letters
+
+Connects to:
+  matrix.go, blocks.go, qr.go - the code under test
 */
 
 package qr

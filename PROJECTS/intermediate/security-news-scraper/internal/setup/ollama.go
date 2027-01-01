@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// ollama.go
+/*
+©AngelaMos | 2026
+ollama.go
+
+Finds a running Ollama, or writes the compose file that starts one
+
+DetectOllama tries the port that the compose file publishes, which is
+OLLAMA_HOST_PORT or 39847, and then 11434, where Ollama listens after a normal
+installation. WriteCompose never replaces a file that is already there, because
+the user may have changed it.
+
+Key exports:
+  DetectOllama - Address of a running Ollama, or an empty string
+  ComposeYAML, WriteCompose - The embedded compose file, and what writes it out
+  OllamaReachable - Whether the configured address answers
+  HasBinary - Whether a program is on the PATH
+
+Connects to:
+  wizard.go - looks for Ollama and writes the compose file
+  ideate.go - calls OllamaReachable after the wizard
+  ollama.compose.yml - is embedded here
+*/
 
 package setup
 

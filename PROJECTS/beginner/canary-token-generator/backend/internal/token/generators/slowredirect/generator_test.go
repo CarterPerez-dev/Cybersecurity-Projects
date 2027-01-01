@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the link and for the page behind it
+
+Tests:
+  The link is the base URL with the token ID, and comes with the destination
+  A destination is refused if it is missing or not http or https
+  A destination cannot bring a script of its own into the page
+  The page has its own Content-Security-Policy and is not cached
+  The event has the address, User-Agent and Referer of the request
+
+Connects to:
+  generator.go - the code under test
+  template.html - the page that is checked
+*/
 
 package slowredirect_test
 

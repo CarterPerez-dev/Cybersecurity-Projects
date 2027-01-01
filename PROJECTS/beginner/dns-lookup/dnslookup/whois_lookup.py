@@ -11,69 +11,21 @@ missing fields, and a different field name for the same fact per registry).
 Also provides Rich table rendering and JSON serialization for the whois CLI
 command, whether the result comes from WHOIS or from RDAP.
 
-DNS Belgium does not publish the registrant of a .be domain, and python-whois
-files the registrar and its technical contact under name and org, so no
-registrant is read from those replies. In a .hk, .tw, or .uk reply its pattern
-for the registrant's country can match another contact or the next heading, so
-no country is read from those. Most of its parsers skip the DNSSEC line, so
-that one is looked for in the text of the reply.
-
-A registry can send a field without a value. The parsers for .ai and .jp then use
-the next line as the value, so read_reply() takes these fields out. It must not
-do so for every ending: in a .uk reply, for example, the registrant is on the
-line below the heading.
-
-python-whois can ask the registry and then the registrar in one call, and it
-reads both replies as one text. A registrar that is down, does not know the
-domain, or sends a date that is none would cost the answer of the registry too.
-So each server is asked in a call of its own here, and each reply is read on its
-own. The registrar is only asked for a registrant or a country that the registry
-leaves out, and a warning says so if it cannot tell. Some registries name its
-server by a URL, in which the library finds none. Some write other things there,
-such as NIRA for .ng or "not defined", so a word without a dot is not asked.
-
-A registry only knows the name that was registered, which is bbc.co.uk for
-www.bbc.co.uk. The list of public suffixes tells where that name starts, and
-python-whois brings a copy of it. Its second part holds domains whose owners
-give names below them to their customers, such as github.io and uk.com. For the
-registry these are domains like any other, so they are what can be looked up.
-The name of a customer comes back as well, because it can belong to somebody
-else. Only pp.ua counts as an ending here, because the names below it have a
-registry of their own and python-whois knows its WHOIS server.
-
-What was typed can be a link from a mail with a line break at its end, or a name
-from a cookie with a dot in front, and neither belongs to the host. Browsers read
-a backslash in a link as a slash, so each one becomes a slash before the host is
-taken out. Otherwise a link could show the registration of a domain that it does
-not lead to. An IP address is looked up by its host name. Whoever runs the
-address chooses that name, so the address comes back with it.
-
-The function whois() of python-whois cuts a name by a simpler rule, writes it in
-lower case, and encodes it by IDNA 2003. Each of these can lead to the domain of
-somebody else. So its client is called directly, with the name as it goes over
-the wire. Its parsers are chosen by the ending in Unicode, such as .рф.
-
-The timeout of a socket is for one read, and a server that sends a byte now and
-then never reaches it. in_time() limits a whole exchange. It waits for a thread,
-because nothing else covers every step from the first name lookup to the last
-byte. The thread is a daemon, or the program could not end before the server does.
-
-The deadline ends with the last byte, and nothing can stop a pattern that takes
-long on the text. python-whois has some whose time grows with the square of the
-length of a word or of a gap. So runs of more than 255 characters are taken out
-before anything reads a reply. Only DNSSEC keys are that long, and no result
-shows them. A .jp reply can end with a contact, and each line of its address
-multiplies the time of the patterns for it. An ordinary address can take minutes.
-No result shows anything from there, so read_reply() cuts the contact off.
+The function whois() of python-whois cuts a name by a simpler rule than
+registered_name(), writes it in lower case, and encodes it by IDNA 2003. Each of
+these can lead to the domain of somebody else. So its client is called directly,
+with the name as it goes over the wire. The deadline of in_time() ends with the
+last byte, and nothing can stop a pattern that takes long on the text. So words
+and gaps of more than 255 characters are taken out before anything reads a
+reply. The contact at the end of a .jp reply is cut off as well, because each
+line of its address multiplies the time of the patterns for it.
 
 Key exports:
   WhoisResult - Dataclass with registrar, dates, name servers, DNSSEC, error, and warnings
-  REGISTRANT_WARNING - Start of the warning if a registrar gave no answer
-  WHOIS_ONLY_SUFFIX - Ending below which only WHOIS has the registrations
   in_time() - Runs an exchange with a server and gives up on it after DEADLINE
   typed_host() - Reads the host out of a domain or a URL, or looks up that of an IP address
   registered_name() - Cuts a host down to the part that a registry knows
-  lookup_whois() - Queries WHOIS and returns a normalized WhoisResult
+  lookup_whois() - Queries WHOIS and returns a normalized WhoisResult, or None without a server
   print_whois_result() - Renders WhoisResult as a two-column Rich table
   whois_to_json() - Serializes WhoisResult to a JSON string with ISO date formatting
 
@@ -172,6 +124,9 @@ def in_time[T](action: Callable[..., T], *args: Any, **options: Any) -> T:
     outcome: Future[T] = Future()
 
     def run() -> None:
+        """
+        Keep the result or the error of the exchange for the thread that waits
+        """
         try:
             outcome.set_result(action(*args, **options))
         except BaseException as e:
@@ -452,6 +407,9 @@ def whois_to_json(result: WhoisResult) -> str:
     Convert WHOIS result to JSON string
     """
     def serialize_date(dt: datetime | list | None) -> str | None:
+        """
+        Write a date in ISO format, the first one if there are several
+        """
         if dt is None:
             return None
         if isinstance(dt, list):

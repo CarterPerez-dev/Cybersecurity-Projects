@@ -1,43 +1,38 @@
 // ©AngelaMos | 2026
 // quic.rs
-
-//! Decryption of QUIC Initial packets, from RFC 9000 and RFC 9001, and from RFC
-//! 9369 for version 2.
-//!
-//! A QUIC ClientHello is not sent in the clear. It travels inside CRYPTO
-//! frames in one or more Initial packets, and those packets are encrypted,
-//! even though the key is derivable by anyone who sees the connection start.
-//! The point of that encryption is not secrecy. It is ossification defence:
-//! by protecting the Initial under a key derived from a connection ID that
-//! every observer can read, QUIC forces middleboxes to either implement the
-//! whole scheme or leave the packet alone, which keeps the wire format free
-//! to evolve. A passive fingerprinter is the rare observer that genuinely
-//! wants to read the handshake, so it implements the whole scheme.
-//!
-//! The recipe, from RFC 9001 Section 5.2 and Section 5.4, is:
-//!
-//! 1. The initial secret is `HKDF-Extract(initial_salt, dcid)`, where `dcid`
-//!    is the Destination Connection ID of the client's first Initial packet
-//!    and `initial_salt` is a constant fixed by the QUIC version.
-//! 2. Each side protects its packets under a secret of its own. The client's is
-//!    `HKDF-Expand-Label(initial_secret, "client in", "", 32)`, and the
-//!    server's has the label `"server in"` instead. From it come the AEAD key,
-//!    the AEAD IV, and the header protection key, each its own
-//!    `HKDF-Expand-Label`.
-//! 3. Header protection masks the low bits of the first byte and the whole
-//!    packet number with `AES-ECB(hp, sample)`, where `sample` is sixteen
-//!    bytes of ciphertext taken four bytes past the start of the packet
-//!    number field. Removing it reveals the packet number length and value.
-//! 4. The payload is `AEAD_AES_128_GCM`, with the unprotected header as
-//!    associated data and a nonce built by XORing the packet number into the
-//!    IV.
-//!
-//! Version 2 keeps this recipe. It changes the salt, the labels of the three
-//! keys, and the bits that mark a packet as an Initial.
-//!
-//! Everything here is bounds checked and allocation light. A malformed or
-//! truncated Initial is an ordinary error, never a panic, because this code
-//! runs against whatever a network hands it.
+//
+// Decryption of QUIC Initial packets, from RFC 9000 and RFC 9001, and from RFC 9369 for version 2
+//
+// A QUIC ClientHello is not sent in the clear. It travels inside CRYPTO frames in one or more
+// Initial packets, and those packets are encrypted, even though the key is derivable by anyone who
+// sees the connection start. The point of that encryption is not secrecy. It is ossification
+// defence: by protecting the Initial under a key derived from a connection ID that every observer
+// can read, QUIC forces middleboxes to either implement the whole scheme or leave the packet alone,
+// which keeps the wire format free to evolve. A passive fingerprinter is the rare observer that
+// genuinely wants to read the handshake, so it implements the whole scheme. Everything here is
+// bounds checked and allocation light. A malformed or truncated Initial is an ordinary error, never
+// a panic, because this code runs against whatever a network hands it.
+//
+// The recipe, from RFC 9001 Section 5.2 and Section 5.4, is: 1. The initial secret is
+// HKDF-Extract(initial_salt, dcid), where dcid is the Destination Connection ID of the client's
+// first Initial packet and initial_salt is a constant fixed by the QUIC version. 2. Each side
+// protects its packets under a secret of its own. The client's is HKDF-Expand-Label(initial_secret,
+// "client in", "", 32), and the server's has the label "server in" instead. From it come the AEAD
+// key, the AEAD IV, and the header protection key, each its own HKDF-Expand-Label. 3. Header
+// protection masks the low bits of the first byte and the whole packet number with AES-ECB(hp,
+// sample), where sample is sixteen bytes of ciphertext taken four bytes past the start of the
+// packet number field. Removing it reveals the packet number length and value. 4. The payload is
+// AEAD_AES_128_GCM, with the unprotected header as associated data and a nonce built by XORing the
+// packet number into the IV. Version 2 keeps this recipe. It changes the salt, the labels of the
+// three keys, and the bits that mark a packet as an Initial.
+//
+// Key exports:
+//   InitialPacket, InitialKeys, Side - an Initial in a datagram, and the keys of a side to open it
+//   walk_crypto_frames, CryptoAssembler - from opened packets to a whole hello
+//
+// Connects to:
+//   conversation.rs - tries the keys of both sides, as nothing in the clear says who sent a packet
+//   pipeline/mod.rs, reassembly.rs - finds the Initials in a datagram, and orders the CRYPTO frames
 
 use aes::Aes128;
 use aes::cipher::{BlockEncrypt, KeyInit as _, generic_array::GenericArray};
@@ -51,29 +46,17 @@ use crate::error::{ParseError, Result};
 use crate::parse::message_header;
 use crate::reassembly::{PushOutcome, Reassembly, ReassemblyLimits};
 
-/// The QUIC version 1 code point, from RFC 9000.
 pub const VERSION_1: u32 = 0x0000_0001;
 
-/// The QUIC version 2 code point, from RFC 9369.
 pub const VERSION_2: u32 = 0x6b33_43cf;
 
-/// What stands in place of a version when a server lists the ones it knows, from
-/// RFC 8999 Section 6.
 const VERSION_NEGOTIATION: u32 = 0;
 
-/// The version 1 Initial salt, from RFC 9001 Section 5.2. This constant is
-/// what binds a set of Initial keys to one QUIC version: a different version
-/// uses a different salt, so keys derived under the wrong salt simply fail
-/// the AEAD tag.
 const INITIAL_SALT_V1: [u8; 20] = [
     0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad,
     0xcc, 0xbb, 0x7f, 0x0a,
 ];
 
-/// The version 2 Initial salt, from RFC 9369 Section 3.3.1. QUIC v2 deliberately
-/// changes the salt, the key derivation labels, and the long header type code
-/// for Initial away from their v1 values, so an observer must implement the
-/// version on purpose rather than assume v1 framing.
 const INITIAL_SALT_V2: [u8; 20] = [
     0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93, 0x81, 0xbe, 0x6e, 0x26, 0x9d, 0xcb,
     0xf9, 0xbd, 0x2e, 0xd9,
@@ -83,45 +66,24 @@ const KEY_LEN: usize = 16;
 const IV_LEN: usize = 12;
 const HP_LEN: usize = 16;
 
-/// The header protection sample is sixteen bytes, the AES block size.
 const SAMPLE_LEN: usize = 16;
 
-/// The AEAD authentication tag occupies the last sixteen bytes of the
-/// protected payload.
 const TAG_LEN: usize = 16;
 
-/// Header protection assumes a four byte packet number when locating the
-/// sample, because the true length is not known until protection is removed.
 const PN_SAMPLE_OFFSET: usize = 4;
 
-/// A connection ID is at most twenty bytes in QUIC version 1 (RFC 9000
-/// Section 17.2). A longer length field marks the packet as not version 1
-/// framing and is rejected rather than trusted.
 const MAX_CID_LEN: usize = 20;
 
-/// The high bit of the first byte marks a long header; the next bit is the
-/// fixed bit, which every deployed version sets. The two type bits identify an
-/// Initial, but their value differs by version, `0b00` in v1 and `0b01` in v2,
-/// so the type code is carried per version rather than as one constant.
 const LONG_HEADER_FORM: u8 = 0x80;
 const FIXED_BIT: u8 = 0x40;
 const PACKET_TYPE_MASK: u8 = 0x30;
 
-/// The size to which both sides pad a datagram with an Initial that asks for an
-/// answer, from RFC 9000 Section 14.1.
 const MIN_INITIAL_DATAGRAM: usize = 1200;
 
-/// Header protection masks the low four bits of a long header's first byte.
 const LONG_HEADER_PN_MASK: u8 = 0x0f;
 
-/// The two low bits of the unprotected first byte hold the packet number
-/// length, biased by one.
 const PN_LEN_MASK: u8 = 0x03;
 
-/// QUIC frame type codes that may appear in an Initial packet, from RFC 9000
-/// Section 12.4. Anything outside this set means the decrypted bytes are not
-/// a well formed Initial payload, which is treated as a decryption failure
-/// rather than guessed past.
 mod frame {
     pub const PADDING: u8 = 0x00;
     pub const PING: u8 = 0x01;
@@ -131,12 +93,6 @@ mod frame {
     pub const CONNECTION_CLOSE: u8 = 0x1c;
 }
 
-/// Reads a QUIC variable length integer, returning the value and the number
-/// of bytes it consumed.
-///
-/// The length lives in the top two bits of the first byte, giving a one, two,
-/// four, or eight byte encoding. A buffer too short for the indicated length
-/// is an error, not a truncated read.
 fn read_varint(buf: &[u8]) -> Result<(u64, usize)> {
     let first = *buf.first().ok_or(short(1, 0))?;
     let len = 1usize << (first >> 6);
@@ -152,15 +108,6 @@ const fn short(needed: usize, have: usize) -> ParseError {
     ParseError::Truncated { needed, have }
 }
 
-/// Decodes a truncated packet number into the full value, from RFC 9000
-/// Appendix A.3.
-///
-/// The wire carries only the low bits of the packet number; the rest is
-/// inferred from the largest packet number already seen so that the value
-/// lands in the window around what was expected next. The very first Initial
-/// on a flow has no prior packet, so its truncated value is taken as is,
-/// which is correct because a connection's first packet numbers start at zero
-/// and never need the window arithmetic.
 fn decode_packet_number(largest: Option<u64>, truncated: u64, pn_nbits: u32) -> u64 {
     let Some(largest) = largest else {
         return truncated;
@@ -179,13 +126,6 @@ fn decode_packet_number(largest: Option<u64>, truncated: u64, pn_nbits: u32) -> 
     candidate
 }
 
-/// Builds the `HkdfLabel` structure that QUIC and TLS 1.3 feed to
-/// HKDF-Expand, from RFC 8446 Section 7.1.
-///
-/// The structure is the output length as a sixteen bit integer, then the
-/// label prefixed by its own one byte length, then an empty context prefixed
-/// by a zero length byte. QUIC always uses the `tls13 ` prefix and an empty
-/// context for Initial keys.
 fn hkdf_expand_label(secret: &[u8], label: &[u8], out: &mut [u8]) {
     const PREFIX: &[u8] = b"tls13 ";
     let mut info: SmallVec<[u8; 32]> = SmallVec::new();
@@ -201,14 +141,6 @@ fn hkdf_expand_label(secret: &[u8], label: &[u8], out: &mut [u8]) {
         .expect("Initial output never exceeds the HKDF limit");
 }
 
-/// The version specific inputs to Initial key derivation: the HKDF salt, the
-/// key, IV, and header protection labels, and the long header type code that
-/// marks an Initial packet.
-///
-/// QUIC v1 (RFC 9001) and v2 (RFC 9369) differ in all of these. Binding them to
-/// the version is what makes keys derived under the wrong version fail the AEAD
-/// tag rather than silently misread a packet. The labels of the two secrets are
-/// shared because they come from the TLS 1.3 derivation, which v2 left alone.
 #[derive(Clone, Copy)]
 struct QuicVersion {
     salt: &'static [u8; 20],
@@ -235,8 +167,6 @@ impl QuicVersion {
         initial_type: 0x10,
     };
 
-    /// Returns the parameters for a known QUIC version code, or `None` for a
-    /// version this build has no Initial salt for.
     fn from_code(code: u32) -> Option<QuicVersion> {
         match code {
             VERSION_1 => Some(Self::V1),
@@ -246,7 +176,6 @@ impl QuicVersion {
     }
 }
 
-/// The two ends of a QUIC connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Client,
@@ -254,7 +183,6 @@ pub enum Side {
 }
 
 impl Side {
-    /// The label that derives the secret this side protects its Initials with.
     const fn secret_label(self) -> &'static [u8] {
         match self {
             Side::Client => b"client in",
@@ -263,7 +191,6 @@ impl Side {
     }
 }
 
-/// The AEAD and header protection keys of one side of one QUIC connection.
 pub struct InitialKeys {
     key: [u8; KEY_LEN],
     iv: [u8; IV_LEN],
@@ -271,13 +198,6 @@ pub struct InitialKeys {
 }
 
 impl InitialKeys {
-    /// Derives the Initial keys of one side from the connection ID the client
-    /// chose for the server, under the salt and labels of the given QUIC version.
-    ///
-    /// A passive observer derives these from the connection ID alone, with no
-    /// secret input, for the client and for the server alike. No field in the
-    /// clear says which of the two sent a packet. The AEAD tag does, because a
-    /// packet only verifies under the keys it was protected with.
     #[must_use]
     fn derive(dcid: &[u8], version: QuicVersion, side: Side) -> Self {
         let (initial_secret, _) = Hkdf::<Sha256>::extract(Some(version.salt), dcid);
@@ -296,50 +216,22 @@ impl InitialKeys {
     }
 }
 
-/// One QUIC Initial packet located within a UDP datagram, still protected.
-///
-/// The fields outside header protection, the connection IDs, the token, and
-/// the length, are read on construction; the first byte and the packet number
-/// stay protected until [`InitialPacket::open`] removes protection and
-/// decrypts the payload. The datagram may carry several coalesced packets, so
-/// `next_offset` says where the following packet begins.
 pub struct InitialPacket<'pkt> {
     datagram: &'pkt [u8],
-    /// The Destination Connection ID, which seeds key derivation.
     pub dcid: &'pkt [u8],
-    /// The QUIC version this packet declared, selecting the salt and labels its
-    /// keys derive under.
     version: QuicVersion,
-    /// Absolute offset of this packet's first byte within the datagram.
     start: usize,
-    /// Absolute offset of the packet number field within the datagram.
     pn_offset: usize,
-    /// Absolute offset one past this packet's protected payload.
     end: usize,
-    /// Absolute offset where the next coalesced packet would begin.
     pub next_offset: usize,
 }
 
-/// A successfully opened Initial: its decrypted frame bytes and packet number.
 pub struct OpenedInitial {
     pub packet_number: u64,
     pub frames: Vec<u8>,
 }
 
 impl<'pkt> InitialPacket<'pkt> {
-    /// Parses one long header Initial packet starting at `start` in a
-    /// datagram, reading only the unprotected header fields.
-    ///
-    /// Returns [`ParseError::NotQuicInitial`] when the bytes at `start` are
-    /// not a long header Initial, and [`ParseError::UnsupportedQuicVersion`]
-    /// when the packet is a long header of a QUIC version this code has no
-    /// salt for. Both are routine on real traffic and feed counters rather
-    /// than failing a capture.
-    ///
-    /// Half of all DNS queries and every RTP packet have the first bit of a long
-    /// header too. A version is therefore only called unsupported when the rest
-    /// of the datagram fits QUIC as well, or a capture without any QUIC would
-    /// report hundreds of handshakes it could not read.
     pub fn parse(datagram: &'pkt [u8], start: usize) -> Result<Self> {
         let buf = datagram.get(start..).ok_or(ParseError::NotQuicInitial)?;
         let first = *buf.first().ok_or(ParseError::NotQuicInitial)?;
@@ -403,26 +295,11 @@ impl<'pkt> InitialPacket<'pkt> {
         })
     }
 
-    /// Derives the Initial keys of one side of the connection this packet opens,
-    /// from its Destination Connection ID under the salt and labels of the
-    /// version it declared.
-    ///
-    /// Both sides get their keys from the first packet of the client. The
-    /// connection IDs in later packets, and in those of the server, derive
-    /// nothing.
     #[must_use]
     pub fn keys(&self, side: Side) -> InitialKeys {
         InitialKeys::derive(self.dcid, self.version, side)
     }
 
-    /// Removes header protection and decrypts the payload, returning the
-    /// cleartext QUIC frames.
-    ///
-    /// `largest_pn` is the largest packet number already decrypted from the same
-    /// side, used to reconstruct the full packet number for the AEAD nonce.
-    /// A failure to authenticate is reported as
-    /// [`ParseError::QuicCryptoFailure`]. It rarely means corruption: usually
-    /// the packet comes from the other side, or from another connection.
     pub fn open(&self, keys: &InitialKeys, largest_pn: Option<u64>) -> Result<OpenedInitial> {
         let sample_start = self.pn_offset + PN_SAMPLE_OFFSET;
         let sample = self
@@ -480,7 +357,6 @@ impl<'pkt> InitialPacket<'pkt> {
     }
 }
 
-/// Reads a one byte length prefixed connection ID, advancing the cursor.
 fn read_cid<'pkt>(buf: &'pkt [u8], pos: &mut usize) -> Result<&'pkt [u8]> {
     let len = usize::from(*buf.get(*pos).ok_or(ParseError::NotQuicInitial)?);
     if len > MAX_CID_LEN {
@@ -494,7 +370,6 @@ fn read_cid<'pkt>(buf: &'pkt [u8], pos: &mut usize) -> Result<&'pkt [u8]> {
     Ok(cid)
 }
 
-/// Computes the five byte header protection mask, `AES-ECB(hp, sample)`.
 fn header_protection_mask(hp: &[u8; HP_LEN], sample: &[u8]) -> [u8; 5] {
     let cipher = Aes128::new_from_slice(hp).expect("the header protection key is sixteen bytes");
     let mut block = GenericArray::clone_from_slice(sample);
@@ -504,8 +379,6 @@ fn header_protection_mask(hp: &[u8; HP_LEN], sample: &[u8]) -> [u8; 5] {
     mask
 }
 
-/// Builds the AEAD nonce by XORing the packet number into the static IV, from
-/// RFC 9001 Section 5.3.
 fn aead_nonce(iv: &[u8; IV_LEN], packet_number: u64) -> [u8; IV_LEN] {
     let mut nonce = *iv;
     let pn = packet_number.to_be_bytes();
@@ -515,14 +388,6 @@ fn aead_nonce(iv: &[u8; IV_LEN], packet_number: u64) -> [u8; IV_LEN] {
     nonce
 }
 
-/// Walks the frames in a decrypted Initial payload, handing each CRYPTO
-/// frame's offset and bytes to `on_crypto`.
-///
-/// Only the frame types RFC 9000 Section 12.4 permits in an Initial packet
-/// are recognized. An unrecognized type means the bytes are not a valid
-/// Initial payload after all, reported as [`ParseError::QuicCryptoFailure`];
-/// since the AEAD tag already authenticated these bytes, that points at a
-/// version or framing this code does not model rather than at an attacker.
 pub fn walk_crypto_frames(frames: &[u8], mut on_crypto: impl FnMut(u64, &[u8])) -> Result<()> {
     let mut pos = 0usize;
     while pos < frames.len() {
@@ -583,13 +448,6 @@ pub fn walk_crypto_frames(frames: &[u8], mut on_crypto: impl FnMut(u64, &[u8])) 
     Ok(())
 }
 
-/// Reassembles the cleartext handshake stream that CRYPTO frames carry.
-///
-/// CRYPTO frames are the QUIC analogue of a TCP byte stream: each carries an
-/// absolute offset, frames can arrive out of order and span packets, and a
-/// ClientHello routinely splits across several. This is the QUIC counterpart
-/// of the TCP reassembler and needs less, because CRYPTO offsets are sixty four
-/// bit and start at zero rather than at a negotiated sequence number.
 pub struct CryptoAssembler {
     stream: Reassembly,
     overflowed: bool,
@@ -604,23 +462,16 @@ impl CryptoAssembler {
         }
     }
 
-    /// Returns the contiguous handshake bytes assembled from offset zero.
     #[must_use]
     pub fn data(&self) -> &[u8] {
         self.stream.data()
     }
 
-    /// The heap memory the buffers occupy, spare capacity included.
     #[must_use]
     pub fn buffered_bytes(&self) -> usize {
         self.stream.buffered_bytes()
     }
 
-    /// Adds one CRYPTO frame's bytes at their stream offset.
-    ///
-    /// A frame there is no room for latches an overflow, so the flow can be
-    /// abandoned. The room is limited in frames as well as in bytes, and a hello
-    /// is split into a few dozen of them at most.
     pub fn push(&mut self, offset: u64, data: &[u8]) {
         if !self.overflowed {
             let outcome = self.stream.add(offset, data);
@@ -628,14 +479,6 @@ impl CryptoAssembler {
         }
     }
 
-    /// Returns the body of the message the stream begins with, once it is fully
-    /// present.
-    ///
-    /// The first thing a client sends is a ClientHello, and the first thing a
-    /// server sends is a ServerHello: a one byte type, a three byte length, then
-    /// the body. This reports the body once the contiguous bytes hold all of it,
-    /// reports that the stream begins with a message of another type, or reports
-    /// that more bytes are still needed.
     #[must_use]
     pub fn hello(&self, expected_type: u8) -> HelloState<'_> {
         let missing = if self.overflowed {
@@ -656,16 +499,11 @@ impl CryptoAssembler {
     }
 }
 
-/// What [`CryptoAssembler::hello`] found in the assembled bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HelloState<'a> {
-    /// The full body of the hello is present.
     Ready(&'a [u8]),
-    /// More CRYPTO bytes are needed before the hello is complete.
     Incomplete,
-    /// The stream does not begin with the hello and never will.
     OtherMessage,
-    /// A buffer cap was hit; the flow should be given up.
     Abandoned,
 }
 
@@ -688,7 +526,6 @@ mod tests {
         })
     }
 
-    /// RFC 9000 Appendix A.1 sample variable length integer decodings.
     #[test]
     fn varint_matches_rfc9000_appendix_a1() {
         assert_eq!(
@@ -701,7 +538,6 @@ mod tests {
         assert_eq!(read_varint(&hex("4025")).unwrap(), (37, 2));
     }
 
-    /// RFC 9000 Appendix A.3 sample packet number decoding.
     #[test]
     fn packet_number_decode_matches_rfc9000_appendix_a3() {
         assert_eq!(
@@ -711,8 +547,6 @@ mod tests {
         assert_eq!(decode_packet_number(None, 2, 8), 2);
     }
 
-    /// RFC 9001 Appendix A.1 derives a known set of client Initial keys from
-    /// the sample Destination Connection ID.
     #[test]
     fn client_initial_keys_match_rfc9001_appendix_a1() {
         let dcid = hex("8394c8f03e515708");
@@ -722,8 +556,6 @@ mod tests {
         assert_eq!(keys.hp.to_vec(), hex("9f50449e04a0e810283a1e9933adedd2"));
     }
 
-    /// RFC 9369 Appendix A derives the QUIC v2 client Initial keys from the same
-    /// sample Destination Connection ID, under the v2 salt and labels.
     #[test]
     fn client_initial_keys_match_rfc9369_appendix_a() {
         let dcid = hex("8394c8f03e515708");
@@ -733,8 +565,6 @@ mod tests {
         assert_eq!(keys.hp.to_vec(), hex("45b95e15235d6f45a6b19cbcb0294ba9"));
     }
 
-    /// The same two appendices list the keys of the server, which come from the
-    /// same connection ID.
     #[test]
     fn server_initial_keys_match_rfc9001_and_rfc9369() {
         for (version, key, iv, hp) in [
@@ -758,7 +588,6 @@ mod tests {
         }
     }
 
-    /// RFC 9001 Appendix A.1 also pins the intermediate expand label output.
     #[test]
     fn expand_label_reproduces_rfc9001_client_secret() {
         let dcid = hex("8394c8f03e515708");
@@ -772,9 +601,6 @@ mod tests {
         );
     }
 
-    /// RFC 9001 Appendix A.2 carries the full protected client Initial. Its
-    /// decryption must recover the documented CRYPTO frame and a parseable
-    /// ClientHello.
     #[test]
     fn opens_rfc9001_appendix_a2_client_initial() {
         let datagram = rfc9001_a2_protected_packet();
@@ -797,8 +623,6 @@ mod tests {
         assert!(!hello.cipher_suites.is_empty());
     }
 
-    /// RFC 9001 Appendix A.3 carries the protected Initial the server answers the
-    /// packet of Appendix A.2 with. Its own connection ID derives nothing.
     #[test]
     fn opens_rfc9001_appendix_a3_server_initial() {
         let sent = rfc9001_a2_protected_packet();
@@ -820,7 +644,6 @@ mod tests {
         assert_eq!(opened.frames, server_initial_frames());
     }
 
-    /// RFC 9369 Appendix A.3 carries the same answer in version 2.
     #[test]
     fn opens_rfc9369_appendix_a3_server_initial() {
         let answer = hex(concat!(
@@ -837,7 +660,6 @@ mod tests {
         assert_eq!(opened.frames, server_initial_frames());
     }
 
-    /// The ACK and the ServerHello inside the server Initials of both RFCs.
     fn server_initial_frames() -> Vec<u8> {
         hex(concat!(
             "02000000000600405a020000560303eefce7f7b37ba1d1632e96677825ddf739",
@@ -924,7 +746,6 @@ mod tests {
         assert!(InitialPacket::parse(udp, 0).is_err());
     }
 
-    /// The version is the one of draft 29, which was in wide use before RFC 9000.
     #[test]
     fn only_a_datagram_that_fits_quic_has_an_unsupported_version() {
         const DRAFT_29: u32 = 0xff00_001d;
@@ -954,9 +775,6 @@ mod tests {
         }
     }
 
-    /// A QUIC v2 long header Initial is recognized by its version code and its
-    /// remapped Initial type bits, `0b01`, where the v1 Initial code `0b00` is
-    /// not an Initial in v2.
     #[test]
     fn parses_a_quic_v2_initial_header() {
         let mut packet = vec![0xd3];
@@ -980,7 +798,6 @@ mod tests {
         ::hex::decode(s).unwrap()
     }
 
-    /// The protected client Initial packet from RFC 9001 Appendix A.2.
     fn rfc9001_a2_protected_packet() -> Vec<u8> {
         hex(concat!(
             "c000000001088394c8f03e5157080000449e7b9aec34d1b1c98dd7689fb8ec11",

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 policy.py
+
+The settings of a firewall, and how they turn findings into a decision
+
+A scored finding blocks from block_threshold on, an invariant always, and a
+notice never. strict_data makes invariants of orders and chat-template markers
+in a document. By default every layer runs and no host is allowed, so a reply
+with an address in it is refused.
+
+Key exports:
+  Policy - layers, threshold, secrets, allowed hosts, and forbidden effects
+  escalate(), forcing(), decide() - harden findings, pick what blocks, decide
+  PolicyError - a policy that the firewall could not keep
+
+Connects to:
+  firewall.py - applies all three, escalate() to requests only
+  levels.py - reads one Policy per arena level from YAML
 """
 
 from collections.abc import Sequence

@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // alert.types.ts
+//
+// Schemas for an alert, and for the answer of /api/stats
+//
+// They describe what detect.rs and serve.rs send, and have to change together
+// with them. A field that an alert does not have is left out there and is never
+// null. ts_nanos is above 2^53, so a JavaScript number only has it to the
+// nearest 256 nanoseconds.
+//
+// Key exports:
+//   alertSchema, Alert - One alert, with the rule that raised it
+//   statsResponseSchema, StatsResponse - The feeds, and the alerts by rule
+//
+// Connects to:
+//   index.ts (hooks) - checks the answers of /alerts and /stats
+//   stream.types.ts - has alerts in its messages too
+//   recorded.test.ts - checks the schemas against a recording
 // ===================
 
 import { z } from 'zod'

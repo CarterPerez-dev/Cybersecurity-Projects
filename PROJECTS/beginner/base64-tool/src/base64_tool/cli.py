@@ -20,7 +20,7 @@ Connects to:
   encoders.py - imports encode, decode, encode_url, decode_url
   detector.py - imports detect_encoding, score_all_formats
   peeler.py - imports peel
-  formatter.py - imports all print_* functions
+  formatter.py - imports every print_* function except print_score_breakdown
   utils.py - imports resolve_input_bytes, resolve_input_text
   test_cli.py - exercises all commands via Typer's CliRunner
 """
@@ -69,6 +69,9 @@ app = typer.Typer(
 
 
 def _version_callback(value: bool) -> None:
+    """
+    Prints the version and ends the program if --version was given
+    """
     if value:
         typer.echo(f"b64tool v{__version__}")
         raise typer.Exit()
@@ -87,6 +90,9 @@ def main(
         ),
     ] = False,
 ) -> None:
+    """
+    Adds --version to the program itself, so that it works without a command
+    """
     pass
 
 
@@ -301,6 +307,9 @@ def chain_cmd(
 
 
 def _parse_chain_steps(raw: str) -> list[EncodingFormat]:
+    """
+    Turns the comma-separated names of --steps into formats, or rejects an unknown one
+    """
     formats: list[EncodingFormat] = []
     valid_names = ", ".join(f.value for f in EncodingFormat)
 

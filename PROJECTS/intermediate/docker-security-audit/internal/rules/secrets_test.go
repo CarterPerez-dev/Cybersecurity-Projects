@@ -5,7 +5,8 @@ secrets_test.go
 Tests: which text and which variables count as credentials
 
 A false alarm costs as much as a miss: it fails a build that did what the
-tool asks for. Every rule here is tested in both directions.
+tool asks for. Rules are tested in both directions, but most SecretPatterns,
+and most names that only SensitiveEnvNames has, can stop matching unnoticed.
 
 Tests:
   TestDetectSecrets_RoutineText - checksums, UUIDs, user creation, and
@@ -20,20 +21,15 @@ them, and nothing shorter or longer
   TestDetectSecrets_OncePerPattern - several texts, one match per pattern
   TestSecretPatterns_DescriptionsAreUnique - titles are built from them
   TestIsSensitiveEnvName - names that hold a credential
-  TestIsSensitiveEnvName_Settings - names that describe one, or only look
-like it
+  TestIsSensitiveEnvName_Settings - names that describe one, or look like it
   TestMayBeSecret - switches and file names are not credentials
-  TestMayBeSecret_Base64LikeAPath - nine in ten keys that start with a
-slash and have another one
+  TestMayBeSecret_Base64LikeAPath - nine in ten keys that start with a slash
   TestMayBeSecret_Addresses - with and without a password or a token
   TestHoldsCredential - what is left of a value without its variables
   TestHoldsCredential_NestedAddresses - thousands of them take no time
-  TestIsHighEntropyString_RandomTokens - four in five random tokens of
-every length from the minimum on
-  TestIsHighEntropyString_Encodings - base64, URL-safe base64, and
-passwords
-  TestIsHighEntropyString_OrdinaryValues - versions, names, paths, and
-checksums
+  TestIsHighEntropyString_RandomTokens - four in five, from MinSecretLength on
+  TestIsHighEntropyString_Encodings - base64, URL-safe base64, and passwords
+  TestIsHighEntropyString_OrdinaryValues - versions, names, paths, checksums
 
 Connects to:
   secrets.go - under test

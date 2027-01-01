@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// registry.go
+/*
+©AngelaMos | 2026
+registry.go
+
+The registry of all faults, with the ones that need nothing but a container
+
+Every fault is a Mutator. The session writes what Plan returns into the journal
+before it calls Apply, so a killed khaos leaves behind what Revert needs.
+`khaos inject` offers only pausing and disconnecting. A restart is bookkeeping
+of khaos itself, and the other faults belong to an experiment. Docker calls a
+paused container running, so only Plan notices one that is paused already.
+
+Key exports:
+  Env - Docker, what this run has set up, and Note for what came back changed
+  Mutator - What every fault has to do, from Describe to Revert
+  Lookup, DirectKinds, NeedsProxy and others - Find faults, and ask about them
+
+Connects to:
+  authzfault.go, envfault.go and others - add their faults from init()
+  session.go (run) - journals, applies, confirms and reverts a Mutator
+  inject.go, experiment.go (cli) - look faults up and ask what they need
+  actions.go (dockerx) - pauses, disconnects and reconnects the container
+*/
 
 package inject
 
@@ -52,13 +73,9 @@ var ErrUnknownKind = errors.New(
 	"no injector is registered for this mutation kind",
 )
 
-// Env carries per-run, in-process state, nil and zero for every tier that does
-// not use it, because none of it exists outside the run that owns it.
 type Env struct {
 	Docker *dockerx.Client
 
-	// Note takes what a finished revert could not put back exactly as it was.
-	// It is nil outside a revert.
 	Note func(string)
 
 	Proxy      *proxy.Proxy
@@ -69,44 +86,26 @@ type Env struct {
 	Authority *pki.Authority
 	PKITrap   pki.Trap
 
-	// The authority khaos plays so that a dependency can answer a definitive
-	// DENY while staying perfectly reachable, which no network fault can
-	// produce and no correct dependency will do on request.
 	Authz     *authz.Dependency
 	AuthzTrap authz.Trap
 
-	// The one authority NOT in khaos's process, so khaos holds a CLIENT for a
-	// container. ResolverNetwork travels so a cold-start revert finds it.
 	Resolver        *dnsrv.Client
 	ResolverNetwork string
 	DNSTrap         dnsrv.Trap
 
-	// The one authority that behaves CORRECTLY, so khaos drives a stock engine
-	// instead of replacing it. CredPlan is how a cold start reaches it again,
-	// and it names where each credential is read from rather than carrying one.
 	Cred     *dbx.Tier
 	CredTrap dbx.Trap
 	CredPlan CredPlan
 
-	// The only tier that REPLACES the target, so its plan says which container
-	// khaos goes on to measure.
 	EnvPlan *EnvPlan
 
-	// A POINTER, like every other tier's per-run state: Plan measures the size
-	// the target had and Confirm reads it back, and a copy would hand Confirm a
-	// zero, which reads as "the file did not shrink".
 	SecretPlan *SecretPlan
 }
 
-// Mutator is one injectable fault. Plan returns what the revert needs so the
-// caller can journal it BEFORE Apply runs, and Apply consumes that payload, so
-// a process killed mid-apply still leaves a record that undoes the fault.
 type Mutator interface {
 	Describe(Env, dockerx.Target) string
 	Plan(context.Context, Env, dockerx.Target) (json.RawMessage, error)
 	Apply(context.Context, Env, dockerx.Target, json.RawMessage) error
-	// Confirm returns the observable it measured; a constant describing the
-	// technique is not evidence.
 	Confirm(context.Context, Env, dockerx.Target) (string, bool, error)
 	Revert(context.Context, Env, journal.Record) error
 }
@@ -117,8 +116,6 @@ var registry = map[string]Mutator{
 	KindDisconnect: disconnectMutator{},
 }
 
-// Lookup names only the kinds the operator can ask for directly; listing the
-// per-run kinds would make one typo produce two different refusals.
 func Lookup(kind string) (Mutator, error) {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -141,9 +138,6 @@ func Kinds() []string {
 	return kinds
 }
 
-// DirectKinds are the mutations whose whole subject is a container the daemon
-// can be told about. A proxy fault or provider trap only exists inside its own
-// run, so advertising one would offer a command that cannot work.
 func DirectKinds() []string {
 	kinds := make([]string, 0, len(registry))
 	for kind, mutator := range registry {
@@ -156,22 +150,15 @@ func DirectKinds() []string {
 	return kinds
 }
 
-// perRun is an interface rather than a type switch, so a new tier declares
-// itself by implementing one method instead of by being remembered.
 type perRun interface {
 	Prefix() string
 }
 
-// inProcess reads the mutator's TYPE, not the kind's spelling, so an
-// in-process-shaped name cannot be quietly offered under `khaos inject`.
 func inProcess(mutator Mutator) bool {
 	_, ok := mutator.(perRun)
 	return ok
 }
 
-// obligation is a mutation khaos records so its OWN recovery can undo it,
-// never one an operator asks for. Declared by the same self-identifying
-// shape as perRun rather than by a list somebody has to remember.
 type obligation interface {
 	Obligation()
 }
@@ -181,8 +168,6 @@ func internal(mutator Mutator) bool {
 	return ok
 }
 
-// PerRunPrefixes is every prefix belonging to a tier that lives inside a run,
-// read out of the registry rather than restated.
 func PerRunPrefixes() []string {
 	seen := map[string]bool{}
 
@@ -203,8 +188,6 @@ func PerRunPrefixes() []string {
 	return prefixes
 }
 
-// ObligationKinds are khaos's own recovery bookkeeping, DERIVED from the
-// registry so the exclusion cannot drift from the mutators that declare it.
 func ObligationKinds() []string {
 	kinds := make([]string, 0, len(registry))
 
@@ -223,8 +206,6 @@ func IsDirect(kind string) bool {
 	return slices.Contains(DirectKinds(), kind)
 }
 
-// NeedsProxy is derived from the registry rather than from the kind's
-// spelling, so a proxy-shaped name cannot quietly fail to get one.
 func NeedsProxy(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -234,7 +215,6 @@ func NeedsProxy(kind string) bool {
 	return isProxy
 }
 
-// NeedsIdP reports whether a mutation requires khaos's own identity provider.
 func NeedsIdP(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -244,8 +224,6 @@ func NeedsIdP(kind string) bool {
 	return isIdP
 }
 
-// NeedsPKI reports whether this mutation arms khaos's certificate authority, so
-// the run knows to stand one up before the baseline.
 func NeedsPKI(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -263,14 +241,10 @@ func (pauseMutator) Describe(_ Env, t dockerx.Target) string {
 	return fmt.Sprintf(describePause, t.Name)
 }
 
-// pausePayload records the state the target was in BEFORE khaos touched it.
 type pausePayload struct {
 	AlreadyPaused bool `json:"already_paused"`
 }
 
-// Plan refuses a target that is already paused. A paused container still
-// reports Running, so it passes every refusal predicate, and the revert would
-// then unpause a container the OPERATOR had paused.
 func (pauseMutator) Plan(
 	ctx context.Context,
 	env Env,
@@ -297,8 +271,6 @@ func (pauseMutator) Apply(
 	return env.Docker.Pause(ctx, t.ID)
 }
 
-// Revert unpauses only what khaos paused, which the journaled precondition
-// makes knowable from a cold start.
 func (pauseMutator) Revert(
 	ctx context.Context,
 	env Env,
@@ -448,8 +420,6 @@ func (disconnectMutator) Revert(
 		return err
 	}
 
-	// Every attachment is attempted and the failures joined, because returning
-	// on the first one leaves the container detached from all the rest.
 	var failures []error
 
 	for _, entry := range payload.Attachments {
@@ -481,8 +451,6 @@ func (disconnectMutator) Revert(
 	return errors.Join(failures...)
 }
 
-// restored verifies one endpoint and says where the target is now, because a
-// peer that remembered the old address is not going to find it there.
 func (a attachment) restored(
 	env Env,
 	target string,
@@ -548,16 +516,10 @@ func (a attachment) verify(current *network.EndpointSettings) error {
 	return errors.Join(failures...)
 }
 
-// recreated covers a target that is down as well: the daemon drops its endpoint
-// and keeps the configuration, so there is no address or MAC to compare yet.
 func (a attachment) recreated(current *network.EndpointSettings) bool {
 	return a.EndpointID != "" && a.EndpointID != current.EndpointID
 }
 
-// reassigned excuses a different address: khaos never recorded one, or the
-// daemon made the endpoint again and nobody had pinned what it should be. A
-// pinned address is excused only while the target is down, where the IPAM
-// configuration is what says it will come back.
 func (a attachment) reassigned(
 	before, pinned netip.Addr,
 	current *network.EndpointSettings,
@@ -600,18 +562,12 @@ func (disconnectMutator) Confirm(
 	return confirmDisconnect, true, nil
 }
 
-// restartMutator carries the obligation a cold start creates between its stop
-// and its start. The pair is not a fault -- it leaves the container where it
-// was -- but only once BOTH halves complete, and a stop whose start never
-// follows leaves the operator's target down with nothing owed to anyone.
 type restartMutator struct{}
 
 func (restartMutator) Describe(_ Env, t dockerx.Target) string {
 	return fmt.Sprintf(describeRestart, t.Name)
 }
 
-// RestartPayload records the state the target was in BEFORE khaos stopped it,
-// so recovery starts only what khaos took down.
 type RestartPayload struct {
 	WasRunning bool `json:"was_running"`
 }
@@ -638,7 +594,6 @@ func (restartMutator) Apply(
 	return env.Docker.Stop(ctx, t.ID)
 }
 
-// Revert puts back only a container khaos stopped and that is still down.
 func (restartMutator) Revert(
 	ctx context.Context,
 	env Env,
@@ -667,8 +622,6 @@ func (restartMutator) Revert(
 	return env.Docker.Start(ctx, record.TargetID)
 }
 
-// Confirm reads back that the target is down, which is the only observable
-// half of a restart that a reclaim can act on.
 func (restartMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -682,6 +635,4 @@ func (restartMutator) Confirm(
 	return fmt.Sprintf(confirmRestart, t.Name), true, nil
 }
 
-// Obligation marks this as khaos's own bookkeeping: it is resolvable by
-// Lookup so a reclaim can revert it, and absent from `khaos inject`.
 func (restartMutator) Obligation() {}

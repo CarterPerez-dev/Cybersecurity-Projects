@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// deployment_test.go
+/*
+©AngelaMos | 2026
+deployment_test.go
+
+Tests for the settings with which the backend and nginx are deployed
+
+They read the compose files and the configuration of nginx, so a mistake in one
+of those is noticed. setBackendEnv gives Load the environment of a stack.
+
+Tests:
+  Load knows whether a stack is production, and refuses an unknown environment
+  Radar runs only with a token, IODA only without one, and prices can be off
+  ransomware.live and CelesTrak are not asked more often than they allow
+  The stacks publish their ports on 127.0.0.1 only
+  nginx sends the security headers with every page, and serves the public keys
+  It limits visitors by their address, which only the tunnel may tell it
+
+Connects to:
+  config.go - Load() is under test
+  compose.yml, dev.compose.yml, cloudflared.compose.yml - the stacks
+  prod.nginx, nginx.prod.conf, dev.nginx, security-headers.conf - for nginx
+*/
 
 package config_test
 

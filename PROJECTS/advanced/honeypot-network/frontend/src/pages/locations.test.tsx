@@ -1,5 +1,25 @@
+// ===================
 // ©AngelaMos | 2026
 // locations.test.tsx
+//
+// Tests for the credits on the pages that show where attackers are
+//
+// DB-IP and MaxMind ask for a credit on every page that shows their data. The
+// real pages, hooks and query client run here, and only the answers of the API
+// are made up. A new page with locations has to be added to PAGES, because
+// nothing else notices that its credit is missing.
+//
+// Tests:
+//   The dashboard and both pages about attackers credit every source
+//   Without any source the paragraph with the credits disappears
+//
+// Connects to:
+//   index.tsx (dashboard) - DashboardPage is under test
+//   index.tsx (attackers), detail.tsx (attackers) - the other pages under test
+//   geo-credit.tsx - draws the links
+//   api.config.ts - apiClient gets its answers from here
+//   query.config.ts - queryClient is emptied before each test
+// ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createRoot, type Root } from 'react-dom/client'

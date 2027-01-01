@@ -1,13 +1,25 @@
-// ©AngelaMos | 2026
-// persister.go
+/*
+©AngelaMos | 2026
+persister.go
+
+Interfaces through which the event bus saves events and sends them to browsers
+
+Key exports:
+  Persister - Keeps an event for pages that open later
+  Broadcaster - Sends an event to the browsers that are connected
+  Broadcast - A topic with its payload, which only bus_test.go uses
+
+Connects to:
+  bus.go - calls both for each event, and leaves out one that is nil
+  persister.go (snapshot) - implements Persister
+  broadcaster.go - implements Broadcaster
+*/
 
 package bus
 
 import "github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 
 type Persister interface {
-	// Save must not wait for a database. The bus delivers nothing until it
-	// returns.
 	Save(topic events.Topic, payload []byte)
 }
 

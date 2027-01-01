@@ -15,47 +15,16 @@ What a pattern has to respect:
   rule never runs on it. The exceptions are formats that say too little on
   their own, such as Telegram bot tokens: there the keywords name the provider
   and act as required context. Those rules set KeywordsAreContext.
-
   It captures the whole token. A closing \b cuts tokens whose alphabet has
   symbols, because it finds no boundary after a final - or =. Such a pattern
   ends in endOfKey or in an open-ended quantifier.
 
-The generic rules and those for keys without a format of their own go by a name.
-assignment.go builds their patterns. For one word, the entropy threshold sets
-the minimum length: 3.0 bits need at least 8 different characters, 3.5 bits at
-least 12.
-
-People repeat characters. Summer2024 has 2.9 bits, and so do many passwords of
-up to 10 characters. So the rules for passwords have a second, lower threshold,
-MixedEntropy. It holds for a value of at least 8 characters with a letter and a
-digit in it. Labels such as password: "Password" have no digit. The second field
-of a form has one, as in password = password2, so names like that have to reach
-the higher threshold.
-
-Some names only look like that of a secret. The ARN of a secret at AWS says
-where it is kept, and every reference to a .NET assembly has a PublicKeyToken.
-The pattern has an alternative for them, which starts before the name does or
-comes first and so wins, and the allowlist of the rule drops what it finds.
-
-command-password and url-password are a last resort, because a token with a
-prefix has a rule of its own wherever it is written, and the rules for database
-URLs report the whole URL. A password may have an @ in it, so the last one
-before the host counts. The host ends at a slash, a question mark, or a hash
-sign, and an @ behind that belongs to the query. git and PostgreSQL also take a
-password with a question mark or a hash sign in it. The pattern reads a URL
-that way if it finds no password otherwise. url-password also reads the form of
-the Go driver for MySQL, app:s3cret@tcp(db:3306)/app.
-
-A URL without a password can look like one with it if there is an @ further
-back, as in jdbc:sqlserver://db:1433;user=sa;password=p@ssw0rd. So the
-allowlists drop what has a parameter before its first @, and what starts with a
-port and a separator. The tag of a pinned image, docker://node:22@sha256:...,
-has an alternative in the pattern like the names above.
-
-Documentation is full of commands and URLs, and it says api_token or
-MyPassword where the reader has to put in something else. So both rules
-drop such a description. password = "my_password" is another matter, because
-there it is the password.
+The generic rules go by a name. For one word, the entropy threshold sets the
+minimum length: 3.0 bits need at least 8 different characters, 3.5 bits at least
+12. People repeat characters, so the rules for passwords have a second, lower
+threshold, MixedEntropy. command-password and url-password are a last resort,
+because a token with a prefix has a rule of its own wherever it is written, and
+the rules for database URLs report the whole URL.
 
 Key exports:
   RegisterBuiltins - loads all built-in rules into a Registry

@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # shell.cr
+#
+# Runs scripts in specs, with stand-ins for the programs that they call
+#
+# install writes a small sh script under the name of a program. run starts a
+# command with the environment that the spec gives it and nothing else, so the
+# PATH in there decides whether the script finds a stand-in or the real one.
+#
+# Key exports:
+#   ShellSpec.with_directory - a temporary folder around a block
+#   ShellSpec.install - writes a stand-in
+#   ShellSpec.run - returns the exit code, the output and the errors
+#
+# Connects to:
+#   install_spec.cr, justfile_spec.cr, demo_stack_spec.cr - use it
 # ===================
 
 require "file_utils"

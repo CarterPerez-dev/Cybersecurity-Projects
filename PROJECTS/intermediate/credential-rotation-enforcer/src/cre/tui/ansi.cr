@@ -1,12 +1,18 @@
 # ===================
 # ©AngelaMos | 2026
 # ansi.cr
+#
+# Escape sequences for colors, the cursor and the screen
+#
+# cre uses no library for its screen, so they are written out here. strip takes
+# them out of a text again, to measure it or to compare it.
+#
+# Connects to:
+#   renderer.cr, tui.cr - draw the screen with them
+#   tier_1.cr - colors the output of 'cre demo'
 # ===================
 
 module CRE::Tui
-  # Minimal ANSI escape helpers. We hand-roll instead of depending on a TUI
-  # framework so the rendering is small, predictable, and easy to test by
-  # capturing IO writes.
   module Ansi
     ESC = "\e["
 
@@ -68,7 +74,6 @@ module CRE::Tui
       colorize(text, DIM)
     end
 
-    # Strip ANSI escape sequences (useful for testing rendered output).
     def self.strip(text : String) : String
       text.gsub(/\e\[[0-9;?]*[a-zA-Z]/, "")
     end

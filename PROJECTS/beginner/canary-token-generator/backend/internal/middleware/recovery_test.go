@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// recovery_test.go
+/*
+©AngelaMos | 2026
+recovery_test.go
+
+Tests for Recovery, with handlers that panic and one that does not
+
+Tests:
+  A panic becomes a 500 with a JSON error, and its text is in the log
+  The log has the request ID
+  Without a panic the answer stays as it is
+
+Connects to:
+  recovery.go - the code under test
+  request_id.go - sets the ID
+*/
 
 package middleware_test
 

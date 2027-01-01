@@ -1,27 +1,38 @@
 // ©AngelaMos | 2026
 // live.rs
-
-//! Live capture behind the same [`PacketSource`] seam the file path uses.
-//!
-//! libpcap blocks, tokio must not, and the two meet here. A dedicated OS
-//! thread owns the activated capture handle and does nothing but pull
-//! frames and push them into a bounded channel. A `std::thread` rather
-//! than `spawn_blocking` because an indefinite capture loop parked on the
-//! blocking pool would pin one of its slots forever. The channel is
-//! bounded so a slow consumer backs pressure up into the kernel ring
-//! buffer, where overload becomes a counted drop in [`CaptureStats`]
-//! instead of unbounded memory growth here. The consumer side is
-//! [`LiveSource`]: a synchronous [`PacketSource`] for anything that wants
-//! to block, and [`LiveSource::next_frame_async`] for the tokio side of
-//! the bridge. Both feed the exact pipeline the pcap file path uses.
-//!
-//! The capture handle runs non-blocking and the thread waits on `poll`
-//! with a bounded timeout, not on libpcap's own read timeout. That read
-//! timeout cannot be relied on to bound a read: on a silent interface
-//! several platforms never start its timer, so a `next_packet` call would
-//! park until the next frame arrives, which on an idle link can be never.
-//! Owning the wait through `poll` is what lets the loop notice a stop
-//! request promptly no matter how quiet the wire is.
+//
+// Live capture behind the same PacketSource seam the file path uses
+//
+// libpcap blocks, tokio must not, and the two meet here. A dedicated OS thread owns the
+// activated capture handle and does nothing but pull frames and push them into a bounded
+// channel. A std::thread rather than spawn_blocking because an indefinite capture loop
+// parked on the blocking pool would pin one of its slots forever. The channel is bounded so
+// a slow consumer backs pressure up into the kernel ring buffer, where overload becomes a
+// counted drop in CaptureStats instead of unbounded memory growth here. The consumer side is
+// LiveSource: a synchronous PacketSource for anything that wants to block, and
+// LiveSource::next_frame_async for the tokio side of the bridge. Both feed the exact
+// pipeline the pcap file path uses.
+//
+// The capture handle runs non-blocking and the thread waits on poll with a bounded timeout,
+// not on libpcap's own read timeout. That read timeout cannot be relied on to bound a read:
+// on a silent interface several platforms never start its timer, so a next_packet call would
+// park until the next frame arrives, which on an idle link can be never. Owning the wait
+// through poll is what lets the loop notice a stop request promptly no matter how quiet the
+// wire is.
+//
+// The snap length is 65,535 bytes, because a frame cut short leaves a hole in its stream and
+// offloads hand over frames far beyond the MTU. The any device has no promiscuous mode, and
+// asking for it makes the open fail. close drops the receiver before it joins the thread,
+// because a thread that waits on a full channel would otherwise never end.
+//
+// Key exports:
+//   LiveSource - the open capture; next_frame() blocks, next_frame_async() does not
+//   LiveConfig, DEFAULT_BPF_FILTER - what to capture
+//   StopHandle, CaptureStats - ends a capture, and what the kernel counted
+//
+// Connects to:
+//   cli.rs, serve.rs - the live command, and the live feed of the dashboard
+//   source.rs - PacketSource, RawFrame, and SourceError
 
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -36,49 +47,24 @@ use thiserror::Error;
 
 use tlsfp_core::{PacketSource, RawFrame, SourceError};
 
-/// The device that captures on all interfaces at once. It has no promiscuous
-/// mode. libpcap answers a request for one with a warning, and the pcap crate
-/// takes every warning for a failure to open the device.
 const ANY_DEVICE: &str = "any";
 
-/// Kernel side prefilter applied before frames ever reach userspace.
-///
-/// Every TCP segment stays: TLS runs on any port, JA4T wants the SYNs, and
-/// JA4H wants cleartext HTTP wherever it appears. UDP narrows to 443,
-/// where QUIC lives. Everything else, ARP, ICMP, DNS, mDNS, DHCP, drops in
-/// the kernel for the cost of a BPF program, not a context switch.
 pub const DEFAULT_BPF_FILTER: &str = "tcp or (udp and port 443)";
 
-/// Full frames, never clipped. A truncated segment would punch a hole in
-/// TCP reassembly and silently end fingerprinting for that stream, and
-/// offloads like GRO can hand the capture socket frames far beyond the
-/// wire MTU.
 const SNAPLEN: i32 = 65_535;
 
-/// How long the capture thread waits in `poll` before looping back to
-/// re-check the stop flag. This is the upper bound on shutdown latency on
-/// an idle interface, and it is paid only as latency, never as busy work.
 const POLL_TIMEOUT_MILLIS: i64 = 100;
 
-/// Kernel capture buffer. This is the shock absorber while the channel is
-/// full: bursts queue here, and only when it overflows does the kernel
-/// drop, visibly, into [`CaptureStats::kernel_dropped`].
 const KERNEL_BUFFER_BYTES: i32 = 4 * 1024 * 1024;
 
-/// Frames in flight between the capture thread and the consumer. Bounded
-/// so the bridge applies backpressure instead of growing without limit.
 const CHANNEL_CAPACITY: usize = 512;
 
-/// Frames at or under this size live inline in the channel message, no
-/// heap allocation per frame. Sized to cover an ethernet frame at the
-/// usual 1500 MTU plus VLAN tags; offload jumbos spill to the heap.
 const INLINE_FRAME_BYTES: usize = 2048;
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const NANOS_PER_MILLI: i64 = 1_000_000;
 const NANOS_PER_MICRO: u64 = 1_000;
 
-/// Errors that prevent a live capture from starting.
 #[derive(Debug, Error)]
 pub enum LiveError {
     #[error("{0}")]
@@ -91,12 +77,9 @@ pub enum LiveError {
     Spawn(std::io::Error),
 }
 
-/// Knobs for a live capture session.
 #[derive(Debug, Clone)]
 pub struct LiveConfig {
-    /// BPF program text compiled into the kernel before capture begins.
     pub filter: String,
-    /// Whether to ask the interface for traffic beyond its own addresses.
     pub promiscuous: bool,
 }
 
@@ -109,11 +92,6 @@ impl Default for LiveConfig {
     }
 }
 
-/// Final tallies from the kernel side of a finished capture.
-///
-/// `kernel_dropped` is the honesty number: frames the kernel discarded
-/// because the consumer fell behind. When it is nonzero, an absence of
-/// fingerprints is not evidence of an absence of handshakes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CaptureStats {
     pub received: u64,
@@ -121,14 +99,6 @@ pub struct CaptureStats {
     pub interface_dropped: u64,
 }
 
-/// Asks the capture thread to stop, from any thread or task.
-///
-/// The request is honored within one poll timeout: the capture loop
-/// checks the flag between packets, and an idle interface wakes it every
-/// [`POLL_TIMEOUT_MILLIS`]. Relaxed ordering is enough because the flag
-/// carries no data of its own: every captured frame crosses the channel
-/// and every error crosses the `OnceLock`, each of which synchronizes
-/// itself, and the join in [`LiveSource::close`] is the final barrier.
 #[derive(Debug, Clone)]
 pub struct StopHandle(Arc<AtomicBool>);
 
@@ -138,21 +108,11 @@ impl StopHandle {
     }
 }
 
-/// One frame copied out of the kernel buffer, owned so it can cross the
-/// thread boundary.
 struct CapturedFrame {
     ts_nanos: u64,
     data: SmallVec<[u8; INLINE_FRAME_BYTES]>,
 }
 
-/// Frames from a live interface, behind the [`PacketSource`] seam.
-///
-/// Construction activates the interface, installs the BPF filter, and
-/// spawns the capture thread. From then on this type is the receiving end
-/// of the bridge: [`PacketSource::next_frame`] blocks for synchronous
-/// consumers, [`LiveSource::next_frame_async`] suspends for tokio ones,
-/// and both hand out frames borrowing from an internal staging buffer
-/// exactly like [`tlsfp_core::PcapFileSource`] does.
 pub struct LiveSource {
     receiver: flume::Receiver<CapturedFrame>,
     staged: CapturedFrame,
@@ -164,7 +124,6 @@ pub struct LiveSource {
 }
 
 impl LiveSource {
-    /// Opens an interface by name and starts capturing immediately.
     pub fn open(interface: &str, config: &LiveConfig) -> Result<Self, LiveError> {
         let inactive = Capture::from_device(interface)
             .map_err(|error| open_error(interface, &error))?
@@ -212,14 +171,10 @@ impl LiveSource {
         })
     }
 
-    /// Returns a handle that requests a graceful stop of the capture.
     pub fn stop_handle(&self) -> StopHandle {
         StopHandle(Arc::clone(&self.stop))
     }
 
-    /// The async twin of [`PacketSource::next_frame`] for the tokio side
-    /// of the bridge: suspends instead of blocking, then stages and
-    /// returns the frame through the same internals.
     pub async fn next_frame_async(&mut self) -> Result<Option<RawFrame<'_>>, SourceError> {
         let received = self.receiver.recv_async().await;
         match received {
@@ -228,9 +183,6 @@ impl LiveSource {
         }
     }
 
-    /// Stops the capture, waits for the thread to finish, and returns the
-    /// kernel's final counts. `None` when the statistics could not be
-    /// read.
     pub fn close(mut self) -> Option<CaptureStats> {
         self.stop.store(true, Ordering::Relaxed);
         let thread = self.thread.take();
@@ -247,10 +199,6 @@ impl LiveSource {
         }
     }
 
-    /// Maps channel disconnection to the trait's vocabulary: a recorded
-    /// capture failure surfaces as an error exactly once, then the source
-    /// reads as exhausted; a clean shutdown reads as exhausted from the
-    /// start.
     fn drained(&mut self) -> Result<Option<RawFrame<'_>>, SourceError> {
         if self.failure_reported {
             return Ok(None);
@@ -274,31 +222,12 @@ impl PacketSource for LiveSource {
     }
 }
 
-/// Dropping the source signals the capture thread instead of joining it.
-/// The receiver field drops right after, which unblocks a capture thread
-/// parked on a full channel, so the thread always exits on its own within
-/// one poll timeout. [`LiveSource::close`] is the path that also waits
-/// and collects statistics.
 impl Drop for LiveSource {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
-/// The capture thread: wait for readability, drain the ring, repeat.
-///
-/// Each turn polls the capture fd with a bounded timeout. A timeout is the
-/// heartbeat that lets an idle interface still notice a stop request. When
-/// the fd is readable the loop drains every queued packet before polling
-/// again, since one readiness signal can cover a burst. A full channel
-/// makes `send` block, which stops the draining, which lets the kernel
-/// buffer absorb the burst and count what it sheds. The non-blocking
-/// handle reports an empty ring as `TimeoutExpired`, the signal to go wait
-/// again. An error or hangup latched on the fd, the mark of an interface
-/// going down, is drained of any last packets and then ends the loop,
-/// because `poll` keeps reporting a latched condition as ready and would
-/// otherwise spin a core over an empty ring. Any other capture or poll
-/// error is recorded for the consumer and ends the loop.
 fn capture_loop(
     mut capture: Capture<Active>,
     sender: &flume::Sender<CapturedFrame>,
@@ -360,10 +289,6 @@ fn capture_loop(
     })
 }
 
-/// Converts a capture timestamp to nanoseconds since the epoch, the unit
-/// [`RawFrame`] carries. Generic over the integer widths because libc's
-/// timeval fields differ across platforms. Saturates rather than wraps,
-/// and clamps timestamps from before the epoch to zero.
 fn timeval_to_nanos(sec: impl Into<i64>, micros: impl Into<i64>) -> u64 {
     let sec = u64::try_from(sec.into()).unwrap_or(0);
     let micros = u64::try_from(micros.into()).unwrap_or(0);
@@ -371,9 +296,6 @@ fn timeval_to_nanos(sec: impl Into<i64>, micros: impl Into<i64>) -> u64 {
         .saturating_add(micros.saturating_mul(NANOS_PER_MICRO))
 }
 
-/// Builds the open failure message an operator can act on: the underlying
-/// error, the capability grant when the cause is permissions, and the
-/// interfaces libpcap can actually see.
 fn open_error(interface: &str, error: &pcap::Error) -> LiveError {
     use std::fmt::Write as _;
 
@@ -397,10 +319,6 @@ fn open_error(interface: &str, error: &pcap::Error) -> LiveError {
     LiveError::Open(message)
 }
 
-/// libpcap has no structured permission error; it reports activation
-/// failures as text. The two phrasings Linux produces both name the
-/// problem, which is enough to decide whether the setcap hint belongs in
-/// the message.
 fn is_permission_denied(error: &pcap::Error) -> bool {
     match error {
         pcap::Error::PcapError(message) => {

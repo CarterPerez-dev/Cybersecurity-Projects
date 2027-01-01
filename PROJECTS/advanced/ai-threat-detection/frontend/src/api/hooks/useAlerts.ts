@@ -20,7 +20,7 @@
 // and closes the socket. A socket reports its closing later,
 // so its handlers are removed first. They would connect again
 // for a page that is gone. Connects to api/types/
-// websocket.types, config, components/alert-feed
+// websocket.types, config, pages/dashboard
 // ===================
 
 import { useEffect } from 'react'

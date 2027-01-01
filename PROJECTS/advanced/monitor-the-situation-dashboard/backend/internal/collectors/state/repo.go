@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the states of the collectors
+
+There is one row per collector. RecordSuccess and RecordError update it, and
+only log it if that fails, so the collector goes on. The text of an error can
+quote anything, and what Postgres cannot store in it is replaced. LastSuccess
+returns 1970 for a collector that never had one.
+
+Key exports:
+  Repo, NewRepo - Reads and writes collector_state
+  Row, CollectorState - A stored row, and its state: healthy or degraded
+
+Connects to:
+  handler.go - lists the rows
+  collectors - record how each poll went, through their StateRecorder
+  collector.go (ioda) - asks for the last success when it starts
+*/
 
 package state
 
@@ -94,7 +112,6 @@ func storable(text string) string {
 		strings.ToValidUTF8(text, unreadable), zeroByte, unreadable)
 }
 
-// LastSuccess returns 1970 for a collector that never had one.
 func (r *Repo) LastSuccess(
 	ctx context.Context,
 	name string,

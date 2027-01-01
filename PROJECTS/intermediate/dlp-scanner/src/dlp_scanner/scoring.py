@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 scoring.py
+
+Turns the matches of a text into the findings of a report
+
+All three scanners use it, so a setting like min_confidence means the same
+for files, databases, and captures. matches_to_findings() takes all
+matches of a text at once, because each has to be hidden in the snippets
+of the others. It drops what the settings rule out and adds line,
+severity, frameworks, advice, and snippet to the rest.
+
+Key exports:
+  matches_to_findings() - findings for the matches of one text
+  ReportPolicy - settings that decide what is reported and shown
+  LineIndex - line and column of a position in a text
+
+Connects to:
+  compliance.py, redaction.py - what a finding says and what it shows
+  pattern.py - join_groups() compares the values of two mail versions
+  config.py - ReportPolicy.from_config() reads the settings
+  file_scanner.py, db_scanner.py, network_scanner.py - call it for each text
 """
 
 import re
@@ -91,7 +110,7 @@ class LineIndex:
 
     The location of the text is that of its first character. A location
     without a line stays as it is, and so does one without a column, for text
-    that is not laid out like the file.
+    that is not laid out like the file
     """
     def __init__(self, text: str, start: Location) -> None:
         self._start = start
@@ -125,7 +144,7 @@ def matches_to_findings(
 
     Every match is hidden from the snippets of the others, including the
     matches that are not reported themselves. A value that is reported from
-    another version of the text is not reported again.
+    another version of the text is not reported again
     """
     reported = policy.select(matches)
     if other_versions:
@@ -161,7 +180,7 @@ def _spell_value(match: DetectorMatch) -> str:
     """
     Spell a value the same way in all versions of a text
 
-    A token can end with the dot of a sentence, or be between marks like _this_.
+    A token can end with the dot of a sentence, or be between marks like _this_
     """
     return join_groups(match.matched_text.strip(SURROUNDING_MARKS))
 

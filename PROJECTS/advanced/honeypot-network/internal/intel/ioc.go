@@ -7,7 +7,8 @@ Indicator of Compromise extraction from honeypot events
 Turns events into actionable IOCs: the source address, URLs from shell
 commands, queries, and web requests, the domains of those URLs, and the
 user agents of attack tools. Each IOC is tagged with its source context
-and assigned a confidence score based on the extraction method.
+and assigned a confidence score. For an address the score depends on the
+kind of event, and for the others only on the type of the IOC.
 
 URLs come from text the attacker wrote. In a command they end where a
 shell would end the word. An & does that, too, unless the URL is in

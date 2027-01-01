@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 websocket.py
+
+The WebSocket endpoint at /ws
+
+A connection from the page of another site is refused right away. One without a
+valid session, or one more than a user may have, is accepted and closed again,
+so that the browser learns the reason. For all others, reading, writing and
+heartbeats run side by side. When the client leaves or can no longer be written
+to, the socket is dropped and the contacts are sent the new presence.
+
+Connects to:
+  websocket_manager.py - Connection, and the list of open sockets
+  websocket_service.py - route_message() acts on each message
+  presence_service.py - sends presence when a socket opens or ends
+  dependencies.py - user_for_session() checks the cookie
+  websocket-manager.ts - the other end, in the browser
 """
 
 import asyncio

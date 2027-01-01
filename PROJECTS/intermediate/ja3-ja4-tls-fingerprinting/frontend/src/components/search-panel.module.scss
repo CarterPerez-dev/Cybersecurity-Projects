@@ -44,8 +44,6 @@ $room-for-a-ja4h: 350px;
   border: 1px solid $line;
   @include transition-fast;
 
-  // The caret already announces focus, so the field only whispers: a faint
-  // lift of the ground and a hairline that barely warms. No ring, no flare.
   &:focus-within {
     background: $ink-900;
     border-color: $line-strong;
@@ -106,15 +104,12 @@ $room-for-a-ja4h: 350px;
   }
 }
 
-// The selected filter is a quiet bordered state, not a white slab: bright text
-// and a near-white hairline against the same dark fill the others sit on.
 .kindOn {
   color: $chalk;
   background: $ink-600;
   border-color: $ash;
 }
 
-// The columns belong to the list and not to its rows, so every row has the same.
 .results {
   flex: 1;
   min-height: 0;

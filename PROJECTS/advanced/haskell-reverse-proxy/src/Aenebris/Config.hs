@@ -1,6 +1,24 @@
 {-
 ©AngelaMos | 2026
 Config.hs
+
+Schema of the YAML config file: a record and a parser for every section
+
+loadConfig refuses unknown keys, keys that stand twice and values of the wrong kind.
+validateConfig has to follow, because only that step refuses port 0, a rate_limit that
+is no rate, an unknown honeypot or geo action, or a route to an upstream that does not
+exist. The honeypot section is parsed in Honeypot.hs, but its keys are listed here as
+well. A new one has to go into honeypotSection too, or the proxy refuses it as unknown.
+
+Key exports:
+  Config - the whole file, with a record for each of its sections
+  loadConfig, validateConfig - the two steps, each with the reason if it fails
+
+Connects to:
+  Section.hs - builds the parsers and finds unknown keys
+  Honeypot.hs, Geo.hs, RateLimit.hs - parse their own sections, actions and rates
+  Main.hs - loads and validates the file
+  Proxy.hs, LoadBalancer.hs, Backend.hs, Security.hs - use the records
 -}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -100,8 +118,6 @@ instance FromJSON Config where
     <*> optionalWith honeypotSection "honeypot"
     <*> optional "geo"
 
--- HoneypotConfigYaml has a parser of its own. A key that it learns has to be
--- added here as well.
 honeypotSection :: Value -> Parser HoneypotConfigYaml
 honeypotSection = section "honeypot" $ delegated
   [ "enabled"
@@ -123,7 +139,6 @@ data SecurityPreset
   | SecurityStrict
   deriving (Bounded, Enum, Show, Eq, Generic)
 
--- YAML reads a bare off as the boolean false.
 instance FromJSON SecurityPreset where
   parseJSON (Bool False) = pure SecurityOff
   parseJSON value = parseName "security_headers" name value

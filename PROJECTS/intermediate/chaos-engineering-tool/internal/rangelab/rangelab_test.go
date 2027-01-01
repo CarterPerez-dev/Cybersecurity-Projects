@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// rangelab_test.go
+/*
+©AngelaMos | 2026
+rangelab_test.go
+
+Tests for accepting a compose.yml, picking a port and finding the gateway
+
+`khaos range down` deletes volumes, so the file of another project is refused.
+A node port of Kubernetes can be bound, but the cluster gets the connections to
+it, so khaos never picks one.
+
+Tests:
+  Only a file that names the project khaos-range at its top level is accepted
+  A port is high, random and outside of the node ports
+  Without a running gateway there is no range, and the error says so
+  The URL of the gateway is on loopback
+
+Connects to:
+  rangelab.go - the code under test
+  bundle_test.go - uses writeCompose()
+*/
 
 package rangelab
 
@@ -87,8 +105,6 @@ func TestAMissingComposeFileIsRefusedNotAssumed(t *testing.T) {
 	}
 }
 
-// Binding a node port succeeds, and then every connection to it reaches the
-// cluster's service instead: khaos would hand its credentials to that one.
 func TestNoPortOfTheRangeCanBelongToAKubernetesOnTheHost(t *testing.T) {
 	const firstNodePort, lastNodePort = 30000, 32767
 

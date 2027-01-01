@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 office.py
+
+Reads Word documents and Excel workbooks
+
+Word stores headers, comments, and notes apart from the main text, so
+every part of a WordprocessingML type is parsed as XML. An embedded .docx
+file or printer settings have such a type but are not XML, and make the
+whole document fail. Charts and most other embedded files are skipped.
+Sheets are read row by row, then the comments and text boxes of an .xlsx
+file. Of an .xls file only the cells are read. The libraries unpack .docx
+and .xlsx without a limit, so _count_parts() adds up the sizes first.
+
+Key exports:
+  DocxExtractor, XlsxExtractor, XlsExtractor - one for each format
+
+Connects to:
+  file_scanner.py - creates the extractors
+  tables.py - puts the column heading in front of every cell
+  values.py - chunk_values() for comments and text boxes
+  limits.py - ExpansionLimit, which counts the parts and the cells
 """
 
 import re
@@ -83,10 +102,10 @@ class DocxExtractor:
 
     def extract(self, source: Source) -> Iterator[TextChunk]:
         """
-        Extract text from every part of a document, and from its metadata
+        Extract text from the Word parts of a document, and its author and title
 
         Headers, footers, comments and notes are parts of their own, beside
-        the one with the main text.
+        the one with the main text
         """
         from docx import Document
         from docx.opc.part import XmlPart
@@ -129,7 +148,7 @@ class XlsxExtractor:
         Extract text from all sheets and cells
 
         A sheet states its own size, and rows outside of it would be left
-        out. Some programs write a size that is too small.
+        out. Some programs write a size that is too small
         """
         from openpyxl import load_workbook
 
@@ -168,7 +187,7 @@ class XlsExtractor:
         Extract text from legacy Excel workbooks
 
         The library reports odd files on stdout unless told otherwise, which
-        would end up in the middle of a JSON report.
+        would end up in the middle of a JSON report
         """
         import xlrd
 
@@ -191,7 +210,7 @@ def _count_parts(source: Source, streamed: str | None = None) -> None:
     Stop an Office file that expands to far more than its size
 
     It is a ZIP archive, and the libraries hold its parts in memory, except
-    for the sheets of a workbook, of which they hold one row at a time.
+    for the sheets of a workbook, of which they hold one row at a time
     """
     with zipfile.ZipFile(source.file) as package:
         for part in package.infolist():
@@ -208,8 +227,8 @@ def _check_row_width(sheet: IO[bytes]) -> None:
     """
     Stop a sheet with a row that has more cells than Excel allows
 
-    openpyxl loads all of them, and needs up to a kilobyte for each. A block
-    is only searched up to its last tag, which can go on in the next one.
+    openpyxl loads all of them, and can need more than a kilobyte for each. A
+    block is only searched up to its last tag, which can go on in the next one
     """
     in_row = False
     tags = 0
@@ -240,7 +259,7 @@ def _write_cells(
     Write the cells of a sheet as text
 
     Any number of cells can refer to the same text. A row can also have any
-    number, and openpyxl makes up all the rows that are missing before it.
+    number, and openpyxl makes up all the rows that are missing before it
     """
     for number, row in enumerate(rows, 1):
         if number > SHEET_MAX_ROWS:
@@ -255,7 +274,7 @@ def _read_notes(source: Source) -> Iterator[str]:
     Read the comments and text boxes of a workbook
 
     They are stored beside the sheets, and openpyxl leaves them out when it
-    reads a workbook row by row.
+    reads a workbook row by row
     """
     from defusedxml.ElementTree import fromstring
 
@@ -272,7 +291,7 @@ def _separate_text_boxes(root: Any) -> None:
     Move text boxes behind the text of the paragraphs they are attached to
 
     Each of them is stored twice, and the copy for old versions of Word is
-    removed.
+    removed
     """
     for copy in list(root.iter(FALLBACK)):
         copy.getparent().remove(copy)

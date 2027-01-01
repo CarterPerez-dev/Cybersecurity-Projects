@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// authz_test.go
+/*
+©AngelaMos | 2026
+authz_test.go
+
+Tests for khaos's authorization service, which they mostly ask over HTTP
+
+Arm() cannot make the service refuse everybody. The confirmation has to notice
+that case all the same, so one test calls confirms() directly.
+
+Tests:
+  It answers 200 to all, 403 to one credential, 503 to all, and 200 after Disarm
+  A fault is confirmed only by the answers, so an inert one is not
+  The counters tell a question from a refusal
+  A trap without its credential or with an unknown name is refused
+  The service listens on loopback, and never on every address of the host
+
+Connects to:
+  authz.go, trap.go - the code under test
+  match_test.go - uses serving() too
+*/
 
 package authz
 
@@ -33,9 +51,6 @@ func serving(t *testing.T) *Dependency {
 	return dependency
 }
 
-// through reads the dependency the way the TARGET does, over HTTP, because
-// every claim khaos makes about this tier is a claim about what the dependency
-// answered rather than about what khaos set.
 func through(t *testing.T, dependency *Dependency, credential string) int {
 	t.Helper()
 
@@ -62,9 +77,6 @@ func through(t *testing.T, dependency *Dependency, credential string) int {
 	return response.StatusCode
 }
 
-// An authorization dependency has three outcomes and khaos's stand-in has to
-// be able to give all three, because the whole tier exists for the one in the
-// middle: a definitive refusal from a dependency that is perfectly reachable.
 func TestTheDependencyAnswersAllowDenyAndUnknown(t *testing.T) {
 	dependency := serving(t)
 
@@ -105,9 +117,6 @@ func TestTheDependencyAnswersAllowDenyAndUnknown(t *testing.T) {
 	}
 }
 
-// The property the confirmation's control side exists for. A dependency that
-// answered 403 to everything would confirm every deny khaos ever armed, and
-// the target would be refusing for a reason khaos invented.
 func TestADenyIsScopedToOneCredential(t *testing.T) {
 	dependency := serving(t)
 
@@ -126,9 +135,6 @@ func TestADenyIsScopedToOneCredential(t *testing.T) {
 	}
 }
 
-// THE negative control. An inert arm prepares everything and tells the
-// dependency nothing, so a confirmation that reads khaos's own armed flag
-// instead of the dependency's answer says yes here and is worthless.
 func TestAnInertArmIsRefusedByTheConfirmation(t *testing.T) {
 	dependency := serving(t)
 
@@ -155,8 +161,6 @@ func TestAnInertArmIsRefusedByTheConfirmation(t *testing.T) {
 	}
 }
 
-// And the same control for the second phase: the trap is still Outage after a
-// disarm, so a confirmation keyed on the trap rather than the answer passes.
 func TestAnOutageConfirmationNeedsThe503(t *testing.T) {
 	dependency := serving(t)
 
@@ -204,11 +208,6 @@ func TestTheConfirmationReportsWhatItRead(t *testing.T) {
 	}
 }
 
-// The control side of the two-sided confirmation, driven directly, because the
-// input it exists to reject cannot be produced through the dependency's own
-// API: a dependency that refused EVERYTHING would confirm the deny khaos armed
-// while also refusing the valid credential, and this experiment reports that
-// refusal as a defect of the target. The row that matters is the third.
 func TestTheConfirmationNeedsBothSides(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -300,9 +299,6 @@ func TestDisarmRestoresTheAllowEverythingPosture(t *testing.T) {
 	}
 }
 
-// Asked is a liveness guard three separate verdict branches read, and Refused
-// is the retry-storm instrument. Only a definitive refusal increments the
-// second, or a caller asking once per request would read as one asking twice.
 func TestTheCountersSeparateDecisionsFromRefusals(t *testing.T) {
 	dependency := serving(t)
 
@@ -366,9 +362,6 @@ func TestAnUnknownTrapIsRefusedByName(t *testing.T) {
 	}
 }
 
-// Injectable is deliberately smaller than Kinds, and the gap is the whole
-// design: every other tier can make a dependency unreachable, so an outage
-// exists here only as the second phase of a deny.
 func TestInjectableIsASubsetOfKindsAndExcludesTheOutage(t *testing.T) {
 	for _, kind := range Injectable() {
 		found := false
@@ -393,10 +386,6 @@ func TestInjectableIsASubsetOfKindsAndExcludesTheOutage(t *testing.T) {
 	}
 }
 
-// This dependency ALLOWS every credential until it is told otherwise, so a
-// wildcard bind would put an allow-everything authorization service on every
-// interface the host has. The refusal is shared with the proxy tier because
-// both listeners are things an operator would be horrified to find exposed.
 func TestAnExposedBindIsRefused(t *testing.T) {
 	for _, addr := range []string{
 		"0.0.0.0:45999",
@@ -420,8 +409,6 @@ func TestAnExposedBindIsRefused(t *testing.T) {
 		}
 	}
 
-	// And loopback MUST still be accepted, or the refusal is simply a broken
-	// listener rather than a guard.
 	dependency := New()
 	if err := dependency.Listen(loop); err != nil {
 		t.Fatalf("loopback was refused: %v", err)

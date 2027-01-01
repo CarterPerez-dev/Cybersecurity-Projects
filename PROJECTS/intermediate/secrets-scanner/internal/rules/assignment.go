@@ -9,64 +9,25 @@ assignedText and assignedWord list these ways. The names go in as a pattern, and
 each form has a capture group of its own for the value.
 
 assignedText takes any text in quotes behind a name, at least minLength
-characters of it:
-  password = "any text"      also with a type, as in password: str = "..."
-  --password "any text"      behind an option
-  CREATE USER bob PASSWORD 'any text'
-                             and SET PASSWORD FOR bob = 'any text', in SQL
-
-assignedWord takes one word, if it cannot be anything else than a value:
+characters of it. assignedWord takes one word, if it cannot be anything else
+than a value, as in:
   "password": "s3cret!"      in quotes with a digit or symbol, because
                              translation files map "password" to the word for it
-                             in another language. Some of those have no blanks
-                             between words, so letters of them end the word as
-                             well. ==, ||, and ?? count like the colon, and the
-                             quotes can be escaped, as in JSON inside of JSON
-  setPassword("s3cret!")     as an argument, also behind the name, as in
-                             env("PASSWORD", "s3cret!")
-  #define DB_PASS "s3cret!"  in C, because without the #define a short name in
-                             front of a text is a word in a sentence
+                             in another language
   password = s3cret          without quotes with a digit, because in source code
                              this is usually the name of a variable
-  password = aB3(kL;9        the same up to the end of the line with any symbol,
-                             unless the detector takes it for code
-  {password: aB3kL9}         before a comma, a bracket, or the semicolon of a
-                             statement only what no variable is called, because
-                             that is where code has them
-  Server=db;Password=secret; between two parameters of a connection string or a
-                             URL anything
-  <password>s3cret</password>
-                             and value="s3cret" behind the name, as in XML
-  --password s3cret          also with a single dash, in quotes, and behind the
-                             pass: of openssl. ENV PASSWORD s3cret and the lines
-                             of a .netrc are read like an option
-  ${PASSWORD:-s3cret}        the default of a variable
 
 passwordCommands lists what takes a password without a name for it, such as
-IDENTIFIED BY in SQL and the option -u of curl. An option belongs to a command
-if it is among the 20 arguments behind it, and no ;, &, or | in between ends the
-command. In quotes they do not, as in curl -H "Accept: a/b; q=1" -u bob:s3cret.
-Any text in quotes counts where only a password can stand, which is behind such
-an option or ConvertTo-SecureString, and in a statement such as CREATE USER.
-Without the statement, "identified by 'user_id'" can be English.
-
-A value in quotes ends at the next quote of the same kind that is not escaped.
-Two of them in a row are an escaped one, as in 'it''s', which is how YAML, SQL,
-and PowerShell write it. Without quotes, a quote right before a letter or digit
-is part of the value. If any quote ended it, "s3cret-of-Bob's" would lose its
-last letter.
+IDENTIFIED BY in SQL and the option -u of curl. Any text in quotes counts behind
+such an option, and in a statement such as CREATE USER. Without the statement,
+"identified by 'user_id'" can be English.
 
 What a pattern captures has to be the password and nothing else, because a
 breach lookup hashes it. So an unquoted value takes the shortest text that
-something can follow which cannot be a part of it. The parameters of a query
-string count as such, but not if the value starts them itself. A signed Azure
-URL is a list of parameters as a whole.
-
-Go has no lookahead. A match can end inside of the next parameter, and the
-detector goes on behind the secret and not behind the match to find that one.
-
-The type in a declaration has to be one for strings. With any word in its place,
-the attribute in <token type="..."/> would be a declaration too.
+something can follow which cannot be a part of it. A quote right before a letter
+or digit is part of the value, as in s3cret-of-Bob's. Go has no lookahead. A
+match can end inside of the next parameter, and the detector goes on behind the
+secret and not behind the match to find that one.
 
 Connects to:
   rules/builtin.go - builds the patterns of the generic rules and of keys such

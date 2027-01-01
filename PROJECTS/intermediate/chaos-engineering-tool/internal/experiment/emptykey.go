@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// emptykey.go
+/*
+©AngelaMos | 2026
+emptykey.go
+
+The two credentials for a service that lost the secret it signs with
+
+The invalid one is a copy of --token signed with an empty key. Only a service
+that takes an empty secret without looking at its length accepts that. Every
+second copy is new, so no cached refusal can answer for it. The others keep the
+header of --token, because some services compare the header with a constant. If
+khaos cannot sign in the format of --token, a refusal proves nothing, and the
+second result of signedPair says so.
+
+Connects to:
+  secret.go, env.go - call signedPair()
+  forge.go, token.go (secretfile) - sign the copies
+  http.go - asks forging() for a credential before every probe
+*/
 
 package experiment
 
@@ -23,9 +39,6 @@ const (
 	untestedFormat = "khaos can sign a credential with the empty key in the format of its own range, or as a JWT that uses HS256, HS384 or HS512, and --token is neither. The target refuses what khaos presented for its format alone, so this run cannot rule out that it accepts a credential signed with the empty key"
 )
 
-// signedPair is the credential the target accepts and a forgery of it that only
-// a verifier with an empty key would accept. The second result is why refusing
-// that forgery proves nothing, and is empty when it does.
 func signedPair(params *Params) (probe.Pair, string) {
 	url := params.Get(ParamURL)
 	accepted := params.Get(ParamToken)
@@ -52,10 +65,6 @@ func signedPair(params *Params) (probe.Pair, string) {
 	}, untested
 }
 
-// forging signs with the EMPTY key every time, which is the one thing that must
-// not vary, and makes every second credential a new one so that a cached refusal
-// cannot answer for it. The others are the only kind a verifier that compares
-// the header with a constant will look at.
 func forging(accepted string) func(context.Context) (string, error) {
 	var turn atomic.Int64
 

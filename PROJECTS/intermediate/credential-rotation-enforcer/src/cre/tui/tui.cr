@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # tui.cr
+#
+# The live screen of 'cre watch' and 'cre tui-demo'
+#
+# One fiber applies the events of the bus, another one keeps the clock going,
+# and both draw at most once per refresh_interval. An exception would end its
+# fiber and leave a dead screen in front of a daemon that goes on, so errors are
+# caught here and the first one is logged. stop gives the terminal back. It may
+# be called twice and never raises, because the daemon is stopped after it.
+#
+# Key exports:
+#   Tui - start, stop, and the state that it draws
+#
+# Connects to:
+#   state.cr, renderer.cr - what is shown, and how
+#   event_bus.cr - hands over the events, and drops some if there are too many
+#   watch.cr, tui_demo.cr (demo) - start it and stop it
 # ===================
 
 require "log"
@@ -11,9 +27,6 @@ require "./snapshotter"
 require "../engine/event_bus"
 
 module CRE::Tui
-  # Tui glues State + Renderer to the event bus. A single fiber consumes events
-  # (Drop overflow - stale UI is acceptable) and triggers a repaint at most
-  # every refresh_interval to coalesce bursts.
   class Tui
     Log = ::Log.for("cre.tui")
 
@@ -64,8 +77,6 @@ module CRE::Tui
       surviving_errors { maybe_render(force: true) }
     end
 
-    # Gives the terminal back. Does nothing when that has been done, and never raises, because the
-    # daemon still has to be stopped after it.
     def stop : Nil
       return unless @running
       @running = false
@@ -82,8 +93,6 @@ module CRE::Tui
       @last_render = Time.utc
     end
 
-    # An error would end the fiber it happens in, and the screen would stand still while the daemon
-    # goes on. Only the first one is logged, because the next frame most likely meets the same.
     private def surviving_errors(&) : Nil
       yield
     rescue ex

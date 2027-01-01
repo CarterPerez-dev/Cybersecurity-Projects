@@ -1,6 +1,16 @@
 {-
 ©AngelaMos | 2026
 IP.hs
+
+Writes the address of a client as text, without its port
+
+The rate limits, the jail and the connection limit know a client by this text, and the
+log lines show it. IPv6 comes out as eight groups without any shortening, so ::1 is
+0:0:0:0:0:0:0:1. A client on a Unix socket is written as unix: and the path.
+
+Connects to:
+  RateLimit.hs - clientIPKey, for everything that has a request at hand
+  ConnLimit.hs, Framing.hs - call it with the address of a connection
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

@@ -2,35 +2,25 @@
 ©AngelaMos | 2026
 pipeline.py
 
-Four-stage async pipeline transforming raw nginx log lines
-into scored threat candidates
+Four-stage async pipeline transforming raw nginx log lines into scored threat candidates
 
-Stage 1 (_parse_worker): parses raw lines via parse_
-combined into ParsedLogEntry. Stage 2 (_feature_worker):
-enriches with GeoIP lookup, extracts 23 per-request
-features, aggregates 12 windowed features via Redis-backed
-WindowAggregator, and encodes the merged 35-dim float
-vector. Stage 3 (_detection_worker): takes the requests that
-are waiting, up to batch_size, runs ML ensemble inference on
-them in one call if models are loaded, scores each via
-RuleEngine, combines the scores (fuse with configurable
-weights, blend with rule score at 0.7 ML weight), and
-persists the scores of the models and their versions on
-ScoredRequest. The rule score is a floor: the models can
-raise it, never lower it, so a matched payload alerts
-whatever the models say, and also when they fail. Stage 4
-(_dispatch_worker): forwards ScoredRequests via the
-on_result callback. Stages are connected by sized
-asyncio.Queues with poison-pill shutdown propagation.
-EnrichedRequest and ScoredRequest dataclasses carry data
-between stages
+Stage 1 (_parse_worker): parses raw lines via parse_combined into ParsedLogEntry.
+Stage 2 (_feature_worker): enriches with GeoIP lookup, extracts 23 per-request features,
+aggregates 12 windowed features via Redis-backed WindowAggregator, and encodes the
+merged 35-dim float vector. Stage 3 (_detection_worker): takes the requests that are
+waiting, up to batch_size, runs ML ensemble inference on them in one call if models are
+loaded, scores each via RuleEngine, combines the scores (fuse with configurable weights,
+blend with rule score at 0.7 ML weight), and persists the scores of the models and their
+versions on ScoredRequest. The rule score is a floor: the models can raise it, never
+lower it, so a matched payload alerts whatever the models say, and also when they fail.
+Stage 4 (_dispatch_worker): forwards ScoredRequests via the on_result callback. Stages
+are connected by sized asyncio.Queues with poison-pill shutdown propagation.
+EnrichedRequest and ScoredRequest dataclasses carry data between stages
 
-A dependency that fails costs what it contributes, and not
-the request. Without GeoIP the location is unknown. Without
-Redis the windowed features describe the request alone, and
-the RedisBreaker keeps the next requests from waiting for a
-server that does not answer. Every failure is counted in
-stats, and each kind is logged once a minute
+A dependency that fails costs what it contributes, and not the request. Without GeoIP
+the location is unknown. Without Redis the windowed features describe the request alone,
+and the RedisBreaker keeps the next requests from waiting for a server that does not
+answer. Pipeline.stats counts every failure, and each kind is logged once a minute
 
 Connects to:
   core/ingestion/parsers    - parse_combined

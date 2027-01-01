@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // AuthForm.tsx
+//
+// Form for registering and for signing in, both with a passkey
+//
+// Registering asks for a username and a display name and checks both before
+// anything is sent. Signing in only has the username, and it is optional. Without
+// it, the authenticator offers the passkeys that it has for this site. A toast
+// says how it went.
+//
+// Key components:
+//   AuthForm - Takes mode, either login or register
+//
+// Connects to:
+//   auth.service.ts - register() and login() do the work
+//   validators.ts - checks the two names before registering
+//   AuthCard.tsx, PasskeyButton.tsx, Input.tsx - what the form is built from
+//   Login.tsx, Register.tsx - render it with their mode
 // ===================
 
 import { A } from '@solidjs/router'

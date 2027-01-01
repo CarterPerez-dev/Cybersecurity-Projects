@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// install_test.go
+/*
+©AngelaMos | 2026
+install_test.go
+
+Tests for install.sh on a machine that is made of stand-ins
+
+newMachine gives each test a home with a blank in its name and a PATH with a few
+real tools and scripts in place of git, Go, curl, sudo and the package managers.
+One of them hands out a release that the test has packed. So nothing is
+downloaded or installed, and nobody becomes root.
+
+Tests:
+  A release that matches its checksum is installed, and a damaged one is not
+  Without a release nadezhda is built, with a Go for this build if yours is no use
+  A run that fails or is stopped leaves nothing behind, and an old copy stays
+  The PATH goes into the file that the shell of the user reads
+  Folders of somebody else are named, with the command that gives them back
+  An option that cannot be used, and --help, change nothing
+
+Connects to:
+  install.sh - the script under test
+*/
 
 package nadezhda
 
@@ -129,8 +149,6 @@ PATH=/usr/bin:/bin; exec rm "$@"`)
 	m.downloads(`
     https://api.github.com/*) printf '{\n  "tag_name": "v9.9.9",\n}\n' ;;
     */v9.9.9/nadezhda_9.9.9_linux_amd64.tar.gz) cat "` + archive + `" ;;`)
-	// The folder for temporary files does not exist, because some systems let
-	// no program run from it and others have little room there
 	m.env = []string{
 		"HOME=" + m.home, "PATH=" + m.bin, "SHELL=/bin/bash", "SYSTEM=Linux x86_64", "TMPDIR=" + filepath.Join(root, "no-such-folder"),
 	}
@@ -366,7 +384,6 @@ func TestInstallerWritesToTheFileThatTheShellReads(t *testing.T) {
 		"fish with XDG_CONFIG_HOME": {"fish", "XDG_CONFIG_HOME", "mine/fish/conf.d/nadezhda.fish", fishLine},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The Go that the installer brings gets a config folder of its own
 			m := newMachineWithoutRelease(t)
 			m.uninstall("go")
 			m.offerGo(correctChecksum)
@@ -393,7 +410,6 @@ func TestInstallerAsksZshForAFolderThatItDoesNotExport(t *testing.T) {
 		"the home, because no folder for settings is set": {"ZDOTDIR=${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/zsh}", "."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The Go that the installer brings gets a config folder of its own
 			m := newMachineWithoutRelease(t)
 			m.uninstall("go")
 			m.offerGo(correctChecksum)
@@ -441,7 +457,6 @@ func TestInstallerSaysWhatIsLeftToDoWhenAFileCannotBeWritten(t *testing.T) {
 			if err := os.Remove(filepath.Join(m.home, ".bashrc")); err != nil {
 				t.Fatal(err)
 			}
-			// A folder in its place stops even root from writing the file
 			m.write(tc.file+"/notes", "")
 			out, err := m.install()
 			if err != nil {

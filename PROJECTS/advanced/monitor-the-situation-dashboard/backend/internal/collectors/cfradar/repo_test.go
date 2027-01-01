@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored hijacks, with a Postgres in a container
+
+Tests:
+  A second report of a hijack updates the row but keeps its enrichment
+  KnownHijackIDs returns the stored IDs, and none for an empty list
+
+Connects to:
+  repo.go - the code under test
+  testdb.go - starts Postgres
+*/
 
 package cfradar_test
 

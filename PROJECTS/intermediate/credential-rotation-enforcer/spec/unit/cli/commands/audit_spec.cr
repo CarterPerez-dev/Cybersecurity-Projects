@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_spec.cr
+#
+# Tests for 'cre audit verify' and 'cre audit public-key'
+#
+# Tests:
+#   An intact log passes, and a batch that is missing or does not fit is named
+#   The end and the root of the last batch are printed
+#   A log with batches of two signing keys needs both public keys, in order
+#   A replaced seed has to be in CRE_HMAC_KEY_HEX_PREVIOUS
+#   A backup stays as it is, and a missing database is not created
+#   An empty log fails without --allow-empty, and a malformed key with 78
+#   public-key prints the key that belongs to CRE_SIGNING_KEY_HEX
+#
+# Connects to:
+#   audit.cr - the code under test
+#   cli.cr (support) - writes the log, and changes it without its triggers
 # ===================
 
 require "digest/sha256"

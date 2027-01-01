@@ -1,6 +1,17 @@
 # ===================
 # ©AngelaMos | 2026
 # credentials_repo.cr
+#
+# The credentials table in SQLite
+#
+# Times are stored as RFC 3339 text in whole seconds, and tags as JSON text.
+# update sets updated_at to the current time and leaves kind, external_id and
+# created_at as they are.
+#
+# Connects to:
+#   repos.cr - CredentialsRepo also sorts out the rows that do not parse
+#   sqlite_persistence.cr - creates it
+#   credential.cr - what a row becomes
 # ===================
 
 require "db"

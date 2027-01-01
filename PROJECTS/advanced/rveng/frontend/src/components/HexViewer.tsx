@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // HexViewer.tsx
+//
+// Hex tab, which shows the binary 256 bytes at a time
+//
+// The API sends finished lines, and LINE_RE takes them apart so that each
+// column has its color. No test compares it with hex.py. A line that does not
+// fit is shown in one piece. In the box for an offset, a number without 0x is
+// decimal, and one behind the end of the file leads to the last line.
+//
+// Key components:
+//   HexViewer - takes cid, and size, the length of the binary in bytes
+//
+// Connects to:
+//   Workspace.tsx - shows it in the tab Hex
+//   index.ts (hooks) - useHex() loads one page of lines
+//   config.ts - HEX has the length of a page and of a line
+//   hex.py - writes the lines that LINE_RE takes apart
 // ===================
 
 import { type FormEvent, useState } from 'react'

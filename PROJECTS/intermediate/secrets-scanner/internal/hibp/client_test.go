@@ -19,13 +19,13 @@ Tests:
   A secret that is not UTF-8 is an error, because the list has hashes of UTF-8
   So is a secret with an escape, a variable, or another parameter in it, unless
     the list has it the way it is written
-  A text in Base64 is looked up as it is and decoded, and any other text once
+  A text in Base64 is looked up as it is and decoded, and any other text once,
+    unless it is a short one behind a user name
   A redirect is an error, and nobody asks the address it leads to
   The errors never contain the hash prefix, also when they quote an answer that
     repeats the address
-  What fails in the same way gives the same error each time: broken connections
-    from different ports or at different places of an answer, an expired
-    certificate, lists of different lengths, and HTTP/2 streams
+  What fails in the same way gives the same error each time: broken connections,
+    an expired certificate, incomplete lists, and aborted HTTP/2 streams
   Non-200 server responses propagate as errors
   429 responses trigger retries and succeed once the server recovers
   All 3 retries exhausted returns a "retries exhausted" error
@@ -33,10 +33,7 @@ Tests:
     takes seconds of retries, and one successful request a minute later closes
     it again
   An answer that does not start or end within 10 seconds is an error
-  Cancelled context fails Check() before the HTTP call reaches the server
-
-The tests of the breaker and the slow answers run in a synctest bubble, where
-time passes as soon as nothing else is left to do.
+  Cancelled context fails Check()
 */
 
 package hibp

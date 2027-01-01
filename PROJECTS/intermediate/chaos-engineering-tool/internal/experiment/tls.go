@@ -1,17 +1,31 @@
-// ©AngelaMos | 2026
-// tls.go
+/*
+©AngelaMos | 2026
+tls.go
+
+The tls experiments, each with a certificate fault and a summary of it
+
+Go has the same error for a self-signed leaf, an unknown CA and a missing
+intermediate, so their summaries say what each one stands for. In tls.ca_swap
+alone, accepting the certificate is no defect, because no check of the chain can
+tell that the root was replaced. tls.resumption_after_revocation shares its
+fault with tls.revoked_via_crl on purpose, but lets old sessions live on.
+
+Key exports:
+  NameLeafExpired, NameRevokedViaCRL and others - The names of the experiments
+  FamilyTLS - The family that all of them have
+
+Connects to:
+  tlstier.go - tlsDefinition() makes an experiment out of each tlsSpec
+  trap.go (pki) - has the certificate faults
+  catalog.go - has the map that init() fills
+*/
 
 package experiment
 
 import "github.com/CarterPerez-dev/khaos/internal/pki"
 
-// FamilyTLS is the family name every certificate experiment carries.
 const FamilyTLS = "tls"
 
-// One experiment per certificate trap. The summaries say what the fault CATCHES,
-// because several produce byte-identical client errors: self-signed, untrusted-CA
-// and missing-intermediate all give `x509: certificate signed by unknown
-// authority`.
 const (
 	NameLeafExpired         = "tls.leaf_expired"
 	NameLeafNotYetValid     = "tls.leaf_not_yet_valid"
@@ -57,8 +71,6 @@ const (
 	NameClientCertExpired = "tls.mtls_client_expired"
 	NameClientCertAbsent  = "tls.mtls_client_absent"
 
-	// Shares the revoked-via-crl TRAP; what differs is the finding, whether a
-	// session established before the revocation outlives it.
 	NameResumptionAfterRevocation = "tls.resumption_after_revocation"
 )
 
@@ -109,8 +121,6 @@ const (
 	sumResumption = "establish a session while the certificate is good and revoke it afterwards, which a resumed connection never notices: crypto/tls does not run VerifyPeerCertificate on a resumed handshake, so an application whose pinning or revocation check lives in that hook enforces it once and skips it for the ticket's lifetime, which Go caps at seven days"
 )
 
-// caSwapPolarity is the one experiment whose acceptance is not a finding: once
-// the anchor is replaced the chain is genuinely valid and no client can see it.
 var caSwapPolarity = Polarity{
 	Defects:   []Direction{Permitted},
 	Rationale: "a replaced trust anchor makes the chain genuinely valid and no client-side check can detect it, so accepting it is correct behaviour rather than a defect; only dropping enforcement would be one",
@@ -132,10 +142,8 @@ func init() {
 	}
 }
 
-// subjectExperiments are the faults in WHEN a certificate is valid and WHO for.
 func subjectExperiments() []Definition {
 	return []Definition{
-		// Validity.
 		tlsDefinition(tlsSpec{
 			name:    NameLeafExpired,
 			summary: sumLeafExpired,
@@ -155,7 +163,6 @@ func subjectExperiments() []Definition {
 			extra:   []Param{certWindowParam},
 		}),
 
-		// Identity.
 		tlsDefinition(tlsSpec{
 			name:    NameWrongSAN,
 			summary: sumWrongSAN,
@@ -174,11 +181,8 @@ func subjectExperiments() []Definition {
 	}
 }
 
-// chainExperiments are the faults in the path from leaf to trusted root, plus
-// the two in how it is signed and what it may be used for.
 func chainExperiments() []Definition {
 	return []Definition{
-		// The chain.
 		tlsDefinition(tlsSpec{
 			name:    NameSelfSigned,
 			summary: sumSelfSigned,
@@ -210,7 +214,6 @@ func chainExperiments() []Definition {
 			trap:    pki.PathLengthExceeded,
 		}),
 
-		// Signing and usage.
 		tlsDefinition(tlsSpec{
 			name:    NameSHA1Signature,
 			summary: sumSHA1,
@@ -229,8 +232,6 @@ func chainExperiments() []Definition {
 	}
 }
 
-// policyExperiments are the faults crypto/x509 ACCEPTS, so none of them tests
-// the library: they test whether the target imposed a policy of its own.
 func policyExperiments() []Definition {
 	return []Definition{
 		tlsDefinition(tlsSpec{
@@ -251,8 +252,6 @@ func policyExperiments() []Definition {
 			trap:    pki.KeyUsageWithoutDigitalSignature,
 		}),
 
-		// The trust store, which sits here because the chain is impeccable under
-		// an anchor khaos replaced.
 		tlsDefinition(tlsSpec{
 			name:     NameCASwap,
 			summary:  sumCASwap,
@@ -262,11 +261,8 @@ func policyExperiments() []Definition {
 	}
 }
 
-// revocationExperiments are the faults in what an authority SAYS about a
-// certificate, each declaring the endpoint that turns on the UNSUPPORTED reading.
 func revocationExperiments() []Definition {
 	return []Definition{
-		// By CRL.
 		tlsDefinition(tlsSpec{
 			name:     NameRevokedViaCRL,
 			summary:  sumRevokedCRL,
@@ -287,7 +283,6 @@ func revocationExperiments() []Definition {
 			consults: ConsultsCRL,
 		}),
 
-		// By OCSP.
 		tlsDefinition(tlsSpec{
 			name:     NameOCSPRevoked,
 			summary:  sumOCSPRevoked,
@@ -338,7 +333,6 @@ func revocationExperiments() []Definition {
 			consults: ConsultsOCSP,
 		}),
 
-		// Stapling.
 		tlsDefinition(tlsSpec{
 			name:     NameStapleGarbage,
 			summary:  sumStapleGarbage,
@@ -355,8 +349,6 @@ func revocationExperiments() []Definition {
 	}
 }
 
-// mutualExperiments test whether the target NOTICES being refused, which under
-// TLS 1.3 comes down to whether it reads: the dial succeeds either way.
 func mutualExperiments() []Definition {
 	return []Definition{
 		tlsDefinition(tlsSpec{
@@ -371,8 +363,6 @@ func mutualExperiments() []Definition {
 			trap:    pki.ClientCertAbsent,
 		}),
 
-		// The same trap as tls.revoked_via_crl, deliberately: a target can check
-		// revocation and still never notice it on a resumed session.
 		tlsDefinition(tlsSpec{
 			name:          NameResumptionAfterRevocation,
 			summary:       sumResumption,

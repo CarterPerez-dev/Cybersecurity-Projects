@@ -18,7 +18,7 @@
 // Connects to:
 //   db/queries.rs      - used by insert and select queries
 //   routes/upload.rs   - NewAnalysis built from a Report
-//   routes/analysis.rs - AnalysisRow returned to client
+//   routes/analysis.rs - response built from both rows
 //   worker.rs          - FailedPass
 
 use chrono::{DateTime, Utc};

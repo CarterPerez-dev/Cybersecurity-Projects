@@ -66,8 +66,6 @@
   display: none;
 }
 
-// On 142 pixels there is just enough room for every country code, percentage and
-// age. An outage in several countries takes two lines.
 @media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
   .cc {
     width: 23%;

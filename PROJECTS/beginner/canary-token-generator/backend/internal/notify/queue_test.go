@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// queue_test.go
+/*
+©AngelaMos | 2026
+queue_test.go
+
+Tests for the order of the queue and for what it keeps
+
+They belong to the package itself, because fairQueue is not exported. How the
+workers get along with it is tested in service_test.go.
+
+Tests:
+  After its first alert, a token with three waits for the others
+  An alert that is dropped or done leaves nothing behind
+
+Connects to:
+  queue.go - the code under test
+*/
 
 package notify
 

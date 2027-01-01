@@ -4,10 +4,10 @@ initd.go
 
 Scans SysV init scripts and rc.local for persistence indicators
 
-Checks /etc/init.d/ for non-standard scripts and /etc/rc.local for
-any executable content beyond comments, and flags those that any user
-can edit. Legacy persistence mechanism that still works on many modern
-Linux distributions.
+Checks the scripts in /etc/init.d/ for suspicious commands and
+/etc/rc.local for any executable content beyond comments, and flags
+those that any user can edit. Legacy persistence mechanism that still
+works on many modern Linux distributions.
 
 MITRE ATT&CK:
   T1037.004 - Boot or Logon Initialization Scripts: RC Scripts

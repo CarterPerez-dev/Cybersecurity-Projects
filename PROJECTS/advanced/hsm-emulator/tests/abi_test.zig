@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // abi_test.zig
+//
+// Compares ck.zig with the official PKCS#11 headers
+//
+// translate-c turns the headers in vendor/pkcs11 into the module p11c, and the tests go
+// through the declarations of both. A new constant in ck.zig is checked without a
+// change here, unless the headers do not know its name: then it is passed over without
+// a word. A new struct needs its own line.
+//
+// Tests:
+//   the structs of ck.zig - size, alignment, and number and offsets of the fields
+//   the constants of ck.zig - value
+//   CK_FUNCTION_LIST - order of the functions, and number and size of their arguments
+//
+// Connects to:
+//   build.zig - makes both modules and runs this in the test step
+//   ck.zig - the module "ck"
+//   shim.h - includes the headers for translate-c
 
 const std = @import("std");
 const ck = @import("ck");

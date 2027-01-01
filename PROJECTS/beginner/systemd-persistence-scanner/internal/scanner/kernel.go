@@ -4,12 +4,14 @@ kernel.go
 
 Scans kernel module configuration for persistence indicators
 
-Checks the modules-load.d and modprobe.d directories below /etc, /run,
-and /usr for suspicious module load directives and for install and
-remove hooks that execute shell commands when modules are loaded or
-unloaded. Debian links /etc/modules into modules-load.d, so a list that
-has two names is read once. systemd reads these lists, and with the same
-line ends and comments as in a unit file.
+Lists every module that the modules-load.d directories below /etc, /run,
+/usr, and /lib load at boot, and checks the modprobe.d directories there
+for install and remove hooks, which run a command when a module is loaded
+or unloaded. A hook is reported when its command matches a pattern or
+names a shell by its usual path, such as /bin/sh. Debian links
+/etc/modules into modules-load.d, so a list that has two names is read
+once. systemd reads these lists, and with the same line ends and comments
+as in a unit file.
 
 In modprobe.d a backslash continues a line or quotes the next character.
 kmod resolves both before it splits a line into fields, so the same is

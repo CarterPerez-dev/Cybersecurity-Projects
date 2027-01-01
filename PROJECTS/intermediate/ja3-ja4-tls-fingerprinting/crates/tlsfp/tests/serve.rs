@@ -1,11 +1,21 @@
 // ©AngelaMos | 2026
 // serve.rs
-
-//! The dashboard server as an operator runs it, up to and including ctrl-c.
-//!
-//! Each test starts the real binary on a free loopback port. The deadlines only
-//! bound how long a failure takes to show, because a server that works is done
-//! long before them.
+//
+// The dashboard server as an operator runs it, up to and including ctrl-c
+//
+// Each test starts the real binary on a free loopback port. The deadlines only bound how
+// long a failure takes to show, because a server that works is done long before them.
+//
+// Tests:
+//   the end on ctrl-c and SIGTERM, with a dashboard open or in a pause of the replay
+//   a write-protected, outdated, or broken database - what the server says about it
+//   a sensor that starts later - its alerts reach the event stream
+//   the pages, with and without a built dashboard, and the command of the production image
+//
+// Connects to:
+//   common/mod.rs - finds the captures and changes permissions
+//   src/serve.rs - the server under test
+//   tlsfp.prod.dockerfile - its CMD is what one test runs
 
 mod common;
 
@@ -32,14 +42,12 @@ struct Server {
     child: Child,
     address: String,
     said_at_the_start: String,
-    /// Everything it logged after it was up, once it has ended.
     log: Receiver<String>,
     db: PathBuf,
     dir: TempDir,
 }
 
 impl Server {
-    /// Starts replaying a capture for ever, with this pause after each event.
     fn replay(interval_ms: &str) -> Self {
         let capture = capture("tls-alpn-h2.pcap");
         Self::start(&["--loop", "--replay", &capture, "--interval-ms", interval_ms])
@@ -59,8 +67,6 @@ impl Server {
         Self::run(command, dir)
     }
 
-    /// Starts what a container of the production image starts, with a folder of
-    /// this test for its volume. The user of the image has no home folder.
     fn of_the_image() -> Self {
         let dockerfile = project_file("infra/docker/tlsfp.prod.dockerfile");
         let dockerfile = std::fs::read_to_string(dockerfile).unwrap();
@@ -80,8 +86,6 @@ impl Server {
         Self::run(command, dir)
     }
 
-    /// Runs a command that starts the server with its database in this folder,
-    /// and waits until it is up.
     fn run(mut command: Command, dir: TempDir) -> Self {
         let mut child = command
             .env("NO_COLOR", "1")
@@ -97,8 +101,6 @@ impl Server {
                 break address.split_whitespace().next().unwrap().to_owned();
             }
         };
-        // A server that logs into a full pipe stands still, so somebody has to
-        // read along.
         let (sender, log) = channel();
         thread::spawn(move || {
             let mut rest = String::new();
@@ -122,7 +124,6 @@ impl Server {
         BufReader::new(socket)
     }
 
-    /// The status line of an answer, and what it says.
     fn page(&self, path: &str) -> (String, String) {
         let mut answer = String::new();
         self.get(path).read_to_string(&mut answer).unwrap();
@@ -130,15 +131,12 @@ impl Server {
         (head.lines().next().unwrap().to_owned(), body.to_owned())
     }
 
-    /// Opens the event stream like a browser tab and waits for its first event.
     fn watch(&self) -> BufReader<TcpStream> {
         let mut tab = self.get("/api/stream");
         next_event(&mut tab);
         tab
     }
 
-    /// Waits until the replay has recorded its first event, which is when it
-    /// pauses.
     fn wait_for_the_first_event(&self) {
         let started = Instant::now();
         loop {
@@ -152,12 +150,10 @@ impl Server {
         }
     }
 
-    /// Presses ctrl-c once and waits for the process to end.
     fn interrupt(&mut self) -> Option<ExitStatus> {
         self.end_with(Signal::INT)
     }
 
-    /// Sends the process this signal once and waits for it to end.
     fn end_with(&mut self, signal: Signal) -> Option<ExitStatus> {
         kill_process(Pid::from_child(&self.child), signal).unwrap();
         let sent = Instant::now();
@@ -311,8 +307,6 @@ fn ctrl_c_does_not_wait_for_the_pause_between_replayed_events() {
     assert!(status.success(), "{status}");
 }
 
-/// This is the signal `docker stop` sends. Whoever does not listen for it is
-/// killed, in a container only after ten seconds.
 #[test]
 fn a_request_to_terminate_ends_the_server_like_ctrl_c() {
     let mut server = Server::replay("20");
@@ -331,8 +325,6 @@ fn the_image_serves_the_database_of_its_volume() {
     assert!(server.db.is_file());
 }
 
-/// The binary comes without the dashboard, which is built from another folder of
-/// the repository. A blank page would leave the reader to find that out.
 #[test]
 fn a_dashboard_that_was_never_built_says_how_to_build_it() {
     let mut server = Server::start(&["--web", "nowhere/dist"]);
@@ -368,8 +360,6 @@ fn every_page_of_a_built_dashboard_is_its_index() {
     assert!(!log.contains("WARN"), "{log}");
 }
 
-/// The stream carries on when detections are lost, so the log is the only place
-/// that can say so.
 #[test]
 fn detections_the_store_refuses_are_logged() {
     let mut server = Server::replay("20");

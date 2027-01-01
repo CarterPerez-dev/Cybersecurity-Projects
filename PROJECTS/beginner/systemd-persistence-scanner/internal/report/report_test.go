@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 report_test.go
+
+Tests for the terminal and the JSON report
+
+They expect text without colors. On a terminal, go test gives them that from
+the project folder, but in this folder only with NO_COLOR=1.
+
+Tests:
+  Control characters in paths and evidence come out as visible escapes
+  Evidence is cut after 100 characters, and never inside one
+  A scan that could not read everything does not look like a clean one
+  Paths are shown below the scan root
+  JSON has an empty list for no findings, and leaves <, > and & as they are
+
+Connects to:
+  terminal.go, json.go - the code under test
 */
 
 package report

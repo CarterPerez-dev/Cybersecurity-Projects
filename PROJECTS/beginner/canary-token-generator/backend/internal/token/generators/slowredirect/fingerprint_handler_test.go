@@ -1,7 +1,21 @@
-// ©AngelaMos | 2026
-// fingerprint_handler_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+fingerprint_handler_test.go
+
+Tests for FingerprintHandler, with a Postgres in a container
+
+Tests:
+  A fingerprint is merged into the event, next to what it had before
+  Without an event the answer is a 204 as well
+  Broken JSON, another content type and more than 64 KB change nothing
+
+Connects to:
+  fingerprint_handler.go - the code under test
+  repository.go (event), repository.go (token) - store the event and its token
+  postgres.go - NewTestDB() starts Postgres
+*/
 
 package slowredirect_test
 

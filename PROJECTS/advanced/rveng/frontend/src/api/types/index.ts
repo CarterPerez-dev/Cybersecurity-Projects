@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // index.ts
+//
+// Types of what the API takes and returns, and of a function to look at
+//
+// They repeat the models in schemas.py, except for Target, which only exists
+// here. Nothing checks what arrives, and no test compares the two files, so a
+// field that is renamed in only one of them is undefined on the page.
+//
+// Key exports:
+//   ChallengeSummary, ChallengeDetail - a challenge in the list and on its page
+//   HexView, ElfView, DisasmView and others - what the tabs show
+//   SubmitRequest, SubmitResult, ProgressView - an answer, and what came of it
+//   Target - a function, without a symbol if the binary is stripped
+//
+// Connects to:
+//   schemas.py - has the models that are repeated here
+//   client.ts, index.ts (hooks) - send and return them
+//   Workspace.tsx - makes the targets from an ElfView
 // ===================
 
 import type { Category } from '@/config'

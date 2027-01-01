@@ -7,8 +7,8 @@
 // Wraps the application in QueryClientProvider (TanStack
 // React Query), provides the browser router via
 // RouterProvider, renders a dark-themed Sonner toast
-// container at top-right styled by toast.scss design tokens,
-// and includes ReactQueryDevtools in development mode
+// container at top-right, loads toast.scss for it, and
+// includes ReactQueryDevtools in development mode
 // ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'

@@ -6,6 +6,13 @@
 # its bare name in every new terminal. Prefers a prebuilt release binary (no Go
 # needed); falls back to building the same version from source, with a verified
 # Go from a temporary directory if yours is missing, too old or cannot build it.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. It builds in a folder below ~/.cache,
+# because /tmp may be small or forbid programs. New terminals find the command
+# through .bashrc and the first of .bash_profile, .bash_login and .profile that
+# exists. bash reads only one of those, so a new one would switch off the user's
+# own.
 
 set -euo pipefail
 
@@ -17,7 +24,6 @@ REPO_NAME="portia"
 MODULE="github.com/CarterPerez-dev/portia"
 BINARY="portia"
 TAGLINE="Secrets scanner for codebases and git repositories"
-# The oldest Go that fetches the version go.mod asks for by itself
 GO_MIN="1.21"
 VERSION="${PORTIA_VERSION:-latest}"
 
@@ -48,7 +54,7 @@ TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -59,10 +65,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -126,7 +129,7 @@ done
 case "$INSTALL_DIR" in
     "")      die "--prefix needs a directory" ;;
     /*)      ;;
-    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
     *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
 [ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
@@ -328,7 +331,6 @@ install_binary() {
 # ============================================================================
 # PATH wiring
 # ============================================================================
-# How the user gets a shell that has read the files changed below
 NEW_SHELL="open a new one"
 
 add_to_path_in() {
@@ -375,18 +377,13 @@ wire_path() {
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
         fish) add_to_path_of_fish ;;
-        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
-              # else. One on macOS and a login over ssh read the first of the
-              # others, which often reads .bashrc in turn. Creating .bash_profile
-              # would switch off the user's .bash_login or .profile.
+        bash)
               add_to_path_in "$HOME/.bashrc"
               for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
                   [ -f "$login" ] && break
               done
               grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
         sh|ash|dash|*ksh*)
-              # What other shells read in a new terminal is up to each of them.
-              # All of them read this at a login.
               NEW_SHELL="log in again"
               add_to_path_in "$HOME/.profile" ;;
         *)    NEW_SHELL="" ;;
@@ -417,7 +414,6 @@ path_hint() {
     esac
     user="$(id -un 2>/dev/null || true)"
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
-    # su leaves the name of whoever becomes root in USER
     if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
     if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
@@ -453,7 +449,7 @@ main() {
     make_tmp_dir
     if ! try_prebuilt; then
         header "Building from source"
-        cd / # go fails in a folder whose path it cannot open
+        cd /
         need_toolchain
         build_from_source
     fi

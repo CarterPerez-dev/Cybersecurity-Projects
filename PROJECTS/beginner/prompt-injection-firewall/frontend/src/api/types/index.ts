@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // index.ts
+//
+// Schemas for the answers of the arena API, and the types made from them
+//
+// They have to change together with app.py, and no test compares the two. An
+// answer that lacks one of these fields is refused, and a field that is not
+// listed here is dropped. args has the names of the arguments of a tool call,
+// without their values, because those can hold the secret.
+//
+// Key exports:
+//   levelsResponseSchema, sessionResponseSchema - the levels, and a new session
+//   AttemptRequest, attemptResponseSchema - a ticket, and the verdict on it
+//   codepointsResponseSchema - the ranges of hidden characters
+//
+// Connects to:
+//   app.py - sends these answers
+//   index.ts (hooks) - checks every answer with its schema
+//   index.tsx (arena) - shows the levels and the verdict
 // ===================
 
 import { z } from 'zod'

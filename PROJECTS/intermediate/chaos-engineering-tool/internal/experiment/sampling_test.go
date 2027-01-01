@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// sampling_test.go
+/*
+©AngelaMos | 2026
+sampling_test.go
+
+Tests for how khaos paces its probes, and for targets that are slow or limited
+
+The probes here take time of their own, so most tests run under synctest with
+the clock that the engine has without skipClock. The pause between two rounds is
+random, so a test that it could spoil repeats its run.
+
+Tests:
+  Slow probes still bring enough samples, and no round starts before its turn
+  The steady state gets more than 5 rounds at any pace, the fault only its time
+  A limit on requests does not decide a run, and the advice for it works
+  A hold on too few decisions names what would bring more
+
+Connects to:
+  engine.go, experiment.go, verdict.go - the code under test
+  engine_test.go - has scriptedProbe, scriptedInjector and spec()
+  silence_test.go, open_end_test.go - have adviceIn() and mustJudge()
+*/
 
 package experiment
 
@@ -35,13 +54,10 @@ func (p slowProbe) Run(ctx context.Context) probe.Outcome {
 	}
 }
 
-// A zero cancelAfter leaves the run alone.
 type phase struct {
 	delay, duration, interval, cancelAfter time.Duration
 }
 
-// sampled runs a phase on the clock an engine has when nobody sets one, and
-// returns how long it took as well.
 func (p phase) sampled(t *testing.T) (window probe.Window, took time.Duration) {
 	t.Helper()
 

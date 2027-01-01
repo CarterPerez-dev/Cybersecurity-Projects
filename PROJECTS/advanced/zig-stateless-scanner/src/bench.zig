@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // bench.zig
+//
+// Microbenchmarks of checksums, cookies, SYN frames, target order and deduplication
+//
+// A raw TCP scan repeats this work for every probe or answer, except for checksumSimd()
+// and validateSynAck(), which only this file and the tests call. Every loop runs in one
+// thread on changing input and adds up its results, and the sum is printed at the end,
+// or the compiler would drop the work. zig build bench always compiles it as
+// ReleaseFast. Nothing else shows whether checksumSimd() in packet.zig still turns into
+// vector instructions, so run it after a change there and after every new Zig version.
+//
+// Connects to:
+//   packet.zig, cookie.zig, template.zig, targets.zig, dedup.zig - what it measures
+//   build.zig - the bench step
 
 const std = @import("std");
 const linux = std.os.linux;

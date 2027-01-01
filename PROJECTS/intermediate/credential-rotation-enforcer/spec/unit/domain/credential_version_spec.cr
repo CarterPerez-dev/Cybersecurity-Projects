@@ -1,6 +1,15 @@
 # ===================
 # ©AngelaMos | 2026
 # credential_version_spec.cr
+#
+# Tests for the stored version of a secret
+#
+# Tests:
+#   A version keeps the numbers of its KEK and of its algorithm
+#   It counts as revoked once it has a revoked_at, and not by default
+#
+# Connects to:
+#   credential_version.cr - the code under test
 # ===================
 
 require "../../spec_helper"

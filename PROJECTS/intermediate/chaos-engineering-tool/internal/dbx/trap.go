@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// trap.go
+/*
+©AngelaMos | 2026
+trap.go
+
+The five faults that khaos can put on a database role
+
+A new password, a lock and an expiry only stop new logins. Only rotate_terminate
+ends open sessions. pool_rotate is for a role of the target, and for the others
+khaos makes one and sets Minted, so that a revert after a crash drops it. Inert
+is for the tests. Nothing really changes then, and Observe() has to notice.
+
+Key exports:
+  Trap, Kind - One fault, and which of the five it is
+  Kinds, Validate - All of them, and a check of the kind and the role
+
+Connects to:
+  tier.go - carries the fault out
+  credfault.go - has a Mutator for each Kind, and puts the Trap in the journal
+  credential.go (experiment) - builds the experiments with them
+*/
 
 package dbx
 
@@ -13,19 +31,13 @@ import (
 type Kind string
 
 const (
-	// Rotate is the headline: change the password and leave every live session
-	// alone, which is what an operator believes revokes access.
 	Rotate Kind = "rotate"
 
-	// RotateTerminate is the contrast that makes the pair worth running. One
-	// statement more, and the same fault inverts.
 	RotateTerminate Kind = "rotate_terminate"
 
 	Lock   Kind = "lock"
 	Expire Kind = "expire"
 
-	// PoolRotate acts on a role the TARGET is using, so the finding is a
-	// property of the target's connection pool rather than of the engine.
 	PoolRotate Kind = "pool_rotate"
 )
 
@@ -52,17 +64,11 @@ var ErrNoRole = errors.New(
 	"this credential fault has no role to act on",
 )
 
-// Trap is one credential fault. Minted records whether khaos created the role,
-// which decides whether the revert restores a password or drops the role
-// outright.
 type Trap struct {
 	Kind   Kind   `json:"kind"`
 	Role   string `json:"role"`
 	Minted bool   `json:"minted"`
 
-	// Inert is the negative control. Arm still prepares everything, including
-	// the replacement credential, and simply never tells the engine, so a
-	// confirmation that reads the engine back MUST say no.
 	Inert bool `json:"inert,omitempty"`
 }
 
@@ -93,9 +99,6 @@ func (t Trap) Validate() error {
 	return validate(t.Role)
 }
 
-// Describe names the engine as well as the role, because the same fault means
-// something different against an engine that re-authenticates and none of the
-// three do.
 func (t Trap) Describe(target string, engine Engine) string {
 	switch t.Kind {
 	case Rotate:
@@ -113,8 +116,6 @@ func (t Trap) Describe(target string, engine Engine) string {
 	}
 }
 
-// RotatesPassword reports whether this fault replaces the credential, which is
-// what the two-sided confirmation reads back.
 func (t Trap) RotatesPassword() bool {
 	switch t.Kind {
 	case Rotate, RotateTerminate, PoolRotate:

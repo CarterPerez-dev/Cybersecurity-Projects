@@ -1,6 +1,23 @@
 {-
 ©AngelaMos | 2026
 Security.hs
+
+Adds missing security headers, and hides the backend's Server and X-Powered-By
+
+A policy from the backend is left alone, because a browser applies every policy it gets,
+and a second, stricter one could break the page. X-Frame-Options and frame-ancestors are
+the same policy in two places, so either of them from the backend keeps out both of
+ours. Our HSTS and Expect-CT only go out over TLS. Every preset but off takes out Server
+and X-Powered-By, and default and testing then put our own name into Server.
+
+Key exports:
+  addSecurityHeaders, withSecurityHeaders - for an application, for one response
+  securityConfigFor - the headers that a security_headers preset stands for
+  announcedServer - the name that Warp gets for the Server header, instead of its own
+
+Connects to:
+  Config.hs - SecurityPreset
+  Proxy.hs - covers every listener, and the responses that Warp writes itself
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
@@ -93,8 +110,6 @@ securityConfigFor preset = case preset of
   SecurityDefault -> Just defaultSecurityConfig
   SecurityStrict  -> Just strictSecurityConfig
 
--- Warp puts its own name and version into a response without a Server header,
--- unless it is given another name. An empty one stands for no header at all.
 announcedServer :: SecurityPreset -> ByteString
 announcedServer =
   maybe productName (fromMaybe "" . scServerHeader) . securityConfigFor
@@ -107,9 +122,6 @@ withSecurityHeaders :: SecurityConfig -> Bool -> Response -> Response
 withSecurityHeaders config overTLS =
   mapResponseHeaders (addHeaders config overTLS)
 
--- A browser applies every policy it receives, so one that the backend has set
--- must not get a second one beside it. X-Frame-Options and the frame-ancestors
--- directive are the same policy in two places.
 addHeaders :: SecurityConfig -> Bool -> ResponseHeaders -> ResponseHeaders
 addHeaders config overTLS headers =
   filter (not . isHidden) headers <> filter isMissing policies <> server

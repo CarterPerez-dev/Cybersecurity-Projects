@@ -1,6 +1,22 @@
 // ===========================
-// scan.types.ts
 // ©AngelaMos | 2025
+// scan.types.ts
+//
+// Types of scans and their results, as the API takes and sends them
+//
+// scan_date is when a scan began. created_at is when it was stored, which is
+// after its last test. evidence_json has no fixed keys, every test has its own.
+//
+// Key exports:
+//   Scan, TestResult - a scan, and the result of one of its tests
+//   CreateScanRequest - what the form sends
+//   CreateScanResponse, GetScansResponse, GetScanResponse - answers with scans
+//   ScanTestType, ScanStatus, Severity - passed on from constants.ts
+//
+// Connects to:
+//   scan_schemas.py, test_result_schemas.py - the same types in the backend
+//   guards.ts - checks the answers against them
+//   scanService.ts, useScan.ts, scanSummary.ts, TestResultCard.tsx - use them
 // ===========================
 
 import type { ScanStatus, ScanTestType, Severity } from '@/config/constants'

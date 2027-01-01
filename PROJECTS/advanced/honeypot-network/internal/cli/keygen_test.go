@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 keygen_test.go
+
+Tests for hive keygen and the files that it writes
+
+Each test runs the real command in an empty directory.
+
+Tests:
+  A second run replaces all three keys, and serve generates none of its own
+  The keys go where the configuration says, or where --output says
+
+Connects to:
+  keygen.go - the code under test
+  root.go - newRootCmd() builds the command line
+  hostkey.go - LoadOrGenerateHostKeys() loads the keys as serve does
 */
 
 package cli

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the victims that ransomware groups name on their leak sites
+
+Every 30 minutes it stores the victims of the feed and announces those that are
+new. The terms of ransomware.live may count more frequent requests as a breach,
+so each one is reserved in Redis first, and a restart does not repeat it. If the
+newest victim is more than a day old, the feed has stopped and the poll fails.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls the feed
+  Slot - Reserves the next request
+  Name - Name of the feed, and of its reservation
+
+Connects to:
+  client.go - fetches the victims
+  repo.go - stores them and tells which ones are known
+  slot.go - the Slot that the backend uses
+  entity.go (alerts) - has the default rule for every new victim
+  main.go - creates and runs it
+*/
 
 package ransomware
 
@@ -17,11 +38,8 @@ import (
 const (
 	Name = "ransomware"
 
-	// The terms of ransomware.live call more frequent polls a breach.
 	defaultRansomCadence = 30 * time.Minute
 
-	// New victims are listed several times a day, so a feed without one for a
-	// whole day is no longer updated.
 	maxSilence = 24 * time.Hour
 )
 
@@ -115,7 +133,6 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	// The snapshot keeps the last event, which has to be the newest victim.
 	slices.SortStableFunc(victims, func(a, b Victim) int {
 		return a.Discovered.Compare(b.Discovered)
 	})

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// observe_test.go
+/*
+©AngelaMos | 2026
+observe_test.go
+
+Tests that every certificate fault can be confirmed, but only if it is there
+
+An inert authority remembers the trap and goes on with honest certificates.
+Observe has to look at those and say no. An error would mean that it never
+looked.
+
+Tests:
+  Every fault is confirmed, with a sentence about what was seen
+  An inert authority confirms none of them
+  Asking about another fault than the armed one is an error
+
+Connects to:
+  observe.go, observe_revocation.go, mutual.go - the code under test
+  server_test.go - has listening(), and uses everyKindTrap() as well
+  names_test.go, verify_test.go - use everyKindTrap()
+*/
 
 package pki
 
@@ -7,16 +25,6 @@ import (
 	"context"
 	"testing"
 )
-
-// The census, and the oracle's own negative control.
-//
-// Every trap khaos advertises has to be confirmable by its own observable. A
-// trap that cannot be confirmed is a fault khaos would apply and then measure
-// without knowing it landed, which is the one thing the engine refuses to do.
-//
-// And every trap has to be UNCONFIRMABLE when the authority was never actually
-// armed. Without that half, an Observe that always says yes passes the whole
-// file.
 
 func everyKindTrap(kind Kind, host string) Trap {
 	return Trap{
@@ -66,9 +74,6 @@ func TestEveryTrapIsConfirmedByItsOwnObservable(t *testing.T) {
 	}
 }
 
-// The negative control. The authority records the trap and builds nothing, so
-// the oracle runs its real observable against HONEST material and has to say
-// no.
 func TestNoTrapIsConfirmedByAnInertAuthority(t *testing.T) {
 	for _, name := range Kinds() {
 		kind := Kind(name)
@@ -86,9 +91,6 @@ func TestNoTrapIsConfirmedByAnInertAuthority(t *testing.T) {
 
 			_, confirmed, err := a.Observe(context.Background(), kind)
 			if err != nil {
-				// An error is a refusal to confirm, which is the right
-				// direction, but it means the branch under test was never
-				// reached and this control is weaker than it looks.
 				t.Fatalf(
 					"%s errored instead of declining (%v); the oracle short-circuited and its observable was never exercised",
 					kind,
@@ -106,9 +108,6 @@ func TestNoTrapIsConfirmedByAnInertAuthority(t *testing.T) {
 	}
 }
 
-// Observe must refuse to confirm a DIFFERENT trap than the one armed. Without
-// this, an experiment whose build and whose mutator disagreed would confirm the
-// wrong fault and report a finding about something khaos never did.
 func TestObserveRefusesATrapItDidNotArm(t *testing.T) {
 	a := listening(t)
 

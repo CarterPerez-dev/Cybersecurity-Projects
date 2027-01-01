@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// unpaired_test.go
+/*
+©AngelaMos | 2026
+unpaired_test.go
+
+Test that the record keeps a window even if it has no pair of valid and invalid
+
+Tests:
+  TestUnpairedAndUncountableObservationsRemainInTheRecord - One acceptance of a
+    revoked credential, and one failed probe, each alone in its window
+
+Connects to:
+  record.go - has windows(), the code under test
+*/
 
 package record
 

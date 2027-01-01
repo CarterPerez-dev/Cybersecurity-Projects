@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 config.py
+
+Settings of a scan, read from .dlp-scanner.yml
+
+Each section of the file has a Pydantic model in which every setting has a
+default, so all of them can be left out. A setting that does not exist is
+an error, because a typo would otherwise go unnoticed. In the file, the
+sections file, database, and network stand below "scan".
+allowlists.file_patterns is accepted, but nothing reads it yet.
+
+Key exports:
+  ScanConfig - all sections, and the log level that follows from them
+  find_config() - looks in the working directory, then in the home directory
+  load_config() - reads and validates a file, or returns the defaults
+
+Connects to:
+  constants.py - defaults and allowed values
+  scan.py - loads the config and puts the command line on top
+  engine.py, scoring.py - settings for detection, allowlists, and output
+  file_scanner.py, db_scanner.py, network_scanner.py - one section each
 """
 
 from pathlib import Path
@@ -117,7 +136,7 @@ class LoggingConfig(ConfigSection):
     Configuration for logging behavior
 
     Without a level, console reports log progress and other formats only
-    log warnings.
+    log warnings
     """
     level: LogLevel | None = None
     json_output: bool = False

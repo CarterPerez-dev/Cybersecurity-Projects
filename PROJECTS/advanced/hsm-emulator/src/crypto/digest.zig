@@ -1,5 +1,20 @@
 // ©AngelaMos | 2026
 // digest.zig
+//
+// SHA-256, SHA-384 and SHA-512 behind one type
+//
+// A Hasher takes its input in parts. writeState() and fromState() copy the memory of
+// the std hasher as it is, so a saved state only fits the build that wrote it.
+// fromState() looks at the tag and the length and takes the other bytes on trust.
+//
+// Key exports:
+//   Hasher - init(), update() and finalInto(), and the two calls for its state
+//
+// Connects to:
+//   crypto_ops.zig - runs the digest calls with it
+//   session.zig (api) - saves and restores the state of a digest
+//   session.zig (core) - keeps the Hasher of a running digest
+//   ecdsa.zig - hashes the message for CKM_ECDSA_SHA256
 
 const std = @import("std");
 const ck = @import("../ck.zig");

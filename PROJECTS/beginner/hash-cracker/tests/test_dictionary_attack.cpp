@@ -4,9 +4,9 @@ test_dictionary_attack.cpp
 
 Tests for memory-mapped wordlist reading and thread partitioning
 
-Loads tests/data/small_wordlist.txt (10 words) and verifies all words
-are read in order, first/last word content, correct total count,
-two-thread partitioning that covers all words without overlap, and
+Loads tests/data/small_wordlist.txt (10 words) and verifies that ten
+words are read, first/last word content, correct total count,
+two-thread partitioning that adds up to ten words again, and
 graceful CrackError on missing files.
 
 Connects to:

@@ -1,6 +1,16 @@
 """
 ⒸAngelaMos | 2026
 dependencies.py
+
+Provides the AdminService to routes
+
+A route that declares a parameter as AdminServiceDep gets a service that
+works with the session of the request.
+
+Connects to:
+  service.py - creates AdminService
+  core/dependencies.py - gets the session as DBSession
+  routes.py - declares its parameters with AdminServiceDep
 """
 
 from typing import Annotated

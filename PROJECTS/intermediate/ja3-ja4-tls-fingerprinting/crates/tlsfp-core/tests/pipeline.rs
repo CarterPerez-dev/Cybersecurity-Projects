@@ -1,17 +1,29 @@
 // ©AngelaMos | 2026
 // pipeline.rs
-
-//! Full pipeline known answer tests over the vendored FoxIO captures.
-//!
-//! These read a real capture file off disk, run it through the entire stack
-//! the binary uses, and assert the fingerprints against the values FoxIO
-//! published for the same files. A unit test proves an algorithm in isolation;
-//! these prove that the file reader, the link layer decoder, the TCP
-//! reassembler, the protocol sniffer, and the algorithms together still land
-//! on the published answer. Every hash asserted here was independently
-//! recomputed from its raw pre hash string with a shell tool before being
-//! pinned, so a regression in any stage shows up as a mismatch rather than a
-//! silently wrong but self consistent number.
+//
+// Full pipeline known answer tests over the vendored FoxIO captures
+//
+// These read a real capture file off disk, run it through the entire stack
+// the binary uses, and assert the fingerprints against the values FoxIO
+// published for the same files. Nobody publishes a JA3 for them, so the JA3 and
+// the JA3S are those that Wireshark computes. A unit test proves an algorithm
+// in isolation; these prove that the file reader, the link layer decoder, the
+// TCP reassembler, the protocol sniffer, and the algorithms together still land
+// on the published answer. Every hash asserted here was independently
+// recomputed from its raw pre hash string with a shell tool before being
+// pinned, so a regression in any stage shows up as a mismatch rather than a
+// silently wrong but self consistent number.
+//
+// Tests:
+//   every kind of fingerprint but JA4T - in one capture or more
+//   QUIC Initials - of both sides, and a hello split over several frames
+//   an ALPN value that is not ASCII - shows as hex digits in the JA4
+//   tunnels, and CVE-2018-6794.pcap - are read without a panic
+//
+// Connects to:
+//   source.rs, pipeline/mod.rs - PcapFileSource and Pipeline::run
+//   event.rs - StreamEvent, which holds the values
+//   testdata/pcap - the captures, and PROVENANCE.md about them
 
 use std::path::PathBuf;
 
@@ -24,7 +36,6 @@ fn pcap_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// Runs one capture all the way through the pipeline and returns its events.
 fn fingerprint(name: &str) -> Vec<FingerprintEvent> {
     let mut source =
         PcapFileSource::open(pcap_path(name)).unwrap_or_else(|e| panic!("opening {name}: {e}"));
@@ -46,7 +57,6 @@ fn client_hellos(events: &[FingerprintEvent]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Returns the ClientHello events whose JA4 transport marker is QUIC.
 fn quic_client_hellos(events: &[FingerprintEvent]) -> Vec<&FingerprintEvent> {
     events
         .iter()
@@ -102,8 +112,6 @@ fn tls_alpn_h2_reproduces_published_ja4_and_ja4x() {
     );
 }
 
-/// Nobody publishes JA3 values for these captures. Wireshark computes both kinds
-/// on its own, and these are its values.
 #[test]
 fn tls_alpn_h2_has_the_ja3_and_the_ja3s_wireshark_computes() {
     let events = fingerprint("tls-alpn-h2.pcap");
@@ -147,12 +155,6 @@ fn chrome_cloudflare_tcp_handshake_reproduces_published_ja4() {
 
 #[test]
 fn chrome_cloudflare_quic_initial_decrypts_to_published_q_ja4() {
-    // The same capture carries the same browser over both transports. The TCP
-    // ClientHello above and this QUIC one share a JA4_a prefix family but
-    // differ where the transport and ALPN do, which is the whole reason JA4
-    // records the transport. The QUIC value below was reproduced from the
-    // decrypted Initial by an independent decryptor and recomputed from its
-    // raw string with a shell digest before being pinned.
     let events = fingerprint("chrome-cloudflare-quic-with-secrets.pcapng");
 
     let quic = quic_client_hellos(&events);
@@ -169,8 +171,6 @@ fn chrome_cloudflare_quic_initial_decrypts_to_published_q_ja4() {
     assert!(servers.contains(&published), "saw {servers:?}");
 }
 
-/// Every connection in this browser session opens with its first packet, so none
-/// of its Initials may stay sealed, whichever side sent it.
 #[test]
 fn quic_initials_of_both_sides_are_opened() {
     let mut source = PcapFileSource::open(pcap_path("tls-handshake.pcapng")).unwrap();
@@ -188,8 +188,6 @@ fn quic_initials_of_both_sides_are_opened() {
     assert_eq!(over_quic.count(), 20);
 }
 
-/// A SYN ACK can come without a single option, as the ones in this capture do.
-/// FoxIO publishes what its Wireshark plugin prints for them.
 #[test]
 fn a_syn_ack_without_options_reproduces_the_published_ja4ts() {
     let events = fingerprint("CVE-2018-6794.pcap");
@@ -205,10 +203,6 @@ fn a_syn_ack_without_options_reproduces_the_published_ja4ts() {
 
 #[test]
 fn quic_several_tls_frames_reassembles_split_client_hello() {
-    // This capture's ClientHello is delivered across several CRYPTO frames in
-    // one Initial, exercising the offset based reassembler. It lands on the
-    // identical JA4 as the chrome capture despite being a different client,
-    // because JA4 sorts the cipher and extension lists before hashing.
     let events = fingerprint("quic-with-several-tls-frames.pcapng");
 
     let quic = quic_client_hellos(&events);
@@ -227,9 +221,6 @@ fn quic_several_tls_frames_reassembles_split_client_hello() {
 fn tls_handshake_reproduces_published_ja4s_raw_and_hash() {
     let events = fingerprint("tls-handshake.pcapng");
 
-    // The capture holds many flows to many Google and Cloudflare endpoints, so
-    // several distinct JA4S values appear. The published vector is the one for
-    // the first flow, and it must carry both its published hash and raw form.
     let servers = ja4s_hashes(&events);
     assert!(
         servers

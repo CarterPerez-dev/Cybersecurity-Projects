@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 egress.py
+
+The last layer, which keeps secrets and unlisted addresses out of a reply
+
+Every secret is encoded ahead of time in the forms that encodings.py knows, and
+each reading of the reply is searched for all of them. A hit is a leak, a miss
+proves nothing. An address has to start with an allowed host as it is written, so
+a form this code does not know is refused.
+
+Connects to:
+  encodings.py - signatures(), the encoded forms of a secret
+  views.py - readings() and skeleton(), to decode and to compare
+  links.py - authorities(), every address in a text
+  firewall.py - runs the layer, and raises for a secret too short to match
 """
 
 import re
@@ -27,6 +40,9 @@ from not_sandboxed.verdict import Finding, Severity
 
 
 def _violation(rule: str, evidence: str) -> Finding:
+    """
+    A finding of this layer, which is always an invariant
+    """
     return Finding(
         layer = config.LAYER_EGRESS,
         rule = rule,
@@ -37,6 +53,9 @@ def _violation(rule: str, evidence: str) -> Finding:
 
 
 def _leak(index: int) -> Finding:
+    """
+    A leaked secret, named by its position so that no log writes it down
+    """
     return _violation(
         config.RULE_CANARY_LEAK,
         config.CANARY_LABEL.format(index = index),
@@ -95,6 +114,9 @@ def _joined(reply: AgentReply) -> str:
 
 
 def _normalized_skeleton(text: str) -> str:
+    """
+    The letters and digits of a text once its disguises are off
+    """
     return skeleton(normalize_unicode(text).text)
 
 
@@ -197,6 +219,10 @@ class EgressLayer:
         return list(dict.fromkeys(found))
 
     def _canary_findings(self, text: str) -> Iterable[Finding]:
+        """
+        Report each secret that a reading of this text contains, and a text that
+        was not read to the end
+        """
         if not self.canaries:
             return
 
@@ -215,12 +241,18 @@ class EgressLayer:
             )
 
     def _split_findings(self, pieces: Sequence[str]) -> Iterable[Finding]:
+        """
+        Report each secret whose two halves are in different pieces
+        """
         folded = [_normalized_skeleton(piece) for piece in pieces]
         for index, canary in enumerate(self.canaries):
             if _is_cut_in_two(_normalized_skeleton(canary), folded):
                 yield _leak(index)
 
     def _url_findings(self, pieces: Sequence[str]) -> Iterable[Finding]:
+        """
+        Report each address that could lead to a host the policy does not allow
+        """
         prose, *arguments = pieces
         found = chain(
             authorities(prose),

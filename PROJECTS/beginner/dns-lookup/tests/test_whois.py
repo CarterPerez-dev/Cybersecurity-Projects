@@ -10,7 +10,7 @@ really produces for a given domain ending.
 
 Tests:
   TestRegistrant - registrant and country are found under every field name in use
-  TestRepeatedFields - a contact that appears twice becomes one string, a status one entry
+  TestRepeatedFields - the first contact is shown, and statuses that start alike are all kept
   TestBlankFields - a field without a value does not get the text of the next line
   TestDnssec - the status is read from every reply that has one
   TestAskedName - the registered part of what was typed is on the wire
@@ -659,7 +659,7 @@ class TestInternationalNames:
     )
     def test_name_that_would_change_is_refused(self, domain: str) -> None:
         """
-        A name that could only be asked as a different one is an error
+        IDNA 2003 would turn ß into ss and drop the hyphen, which makes another name
         """
         result = lookup_registration(domain)
         assert result.error

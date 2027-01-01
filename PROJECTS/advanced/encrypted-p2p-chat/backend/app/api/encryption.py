@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 encryption.py
+
+Routes for publishing public keys and fetching those of other users
+
+A browser uploads the public halves of its keys and can ask which of them the
+server holds. To start a chat, it fetches the prekey bundle of the other user,
+which uses up one of that user's one-time prekeys. An upload has no field for
+an owner. The keys are always stored for the user of the session.
+
+Connects to:
+  prekey_service.py - stores the keys and puts the bundles together
+  dependencies.py - current_user() is the owner of an upload
+  rate_limit.py - limits how often bundles can be fetched
+  api-client.ts - calls the routes from the browser
 """
 
 from typing import Annotated

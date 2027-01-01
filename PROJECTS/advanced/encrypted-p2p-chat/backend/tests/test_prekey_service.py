@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_prekey_service.py
+
+Tests for storing public keys and handing out prekey bundles
+
+Tests:
+  A one-time prekey is handed out once, even if it is uploaded again later
+  A bundle works without a one-time prekey, but not before any keys exist
+  Uploading the same keys twice changes nothing
+  A new signed prekey keeps the one-time prekeys, a new identity retires them
+  Keys for an unknown user are refused
+
+Connects to:
+  prekey_service.py - the service under test
+  conftest.py - db_session and test_user
 """
 
 from datetime import UTC, datetime
@@ -23,6 +36,9 @@ async def _publish(
     identity: str = "ik1",
     signed: str = "spk1",
 ) -> PublishedKeys:
+    """
+    Upload made-up keys for a user
+    """
     return await prekey_service.store_client_keys(
         session,
         user.id,
@@ -35,6 +51,9 @@ async def _publish(
 
 
 async def _spend(session: AsyncSession, user: User) -> str | None:
+    """
+    Fetch a bundle and return the one-time prekey in it
+    """
     return (await prekey_service.get_prekey_bundle(session, user.id)).one_time_prekey
 
 

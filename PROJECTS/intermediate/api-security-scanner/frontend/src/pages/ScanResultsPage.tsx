@@ -1,6 +1,19 @@
 // ===========================
-// ScanResultsPage.tsx
 // ©AngelaMos | 2025
+// ScanResultsPage.tsx
+//
+// Page at /scans/:id, with the results of one scan
+//
+// It shows the target, the date and a summary, and below them a card for every
+// test. If the scan does not exist or belongs to somebody else, the page only
+// says that loading has failed, as it does after any refused request.
+//
+// Connects to:
+//   router.tsx - shows it to a user who is logged in
+//   useScan.ts - useGetScan() loads the scan
+//   TestResultCard.tsx - the card for one test
+//   scanSummary.ts, utils.ts - the summary, and the date as text
+//   ScanResultsPage.css - has the colors of each tone
 // ===========================
 
 import { Link, useParams } from 'react-router-dom'

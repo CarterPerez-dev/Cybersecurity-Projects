@@ -3,6 +3,20 @@
 root.go
 
 Cobra root command and CLI entry wiring for crypha
+
+Without arguments crypha starts the wizard, or prints the help if there is no
+terminal. An error can quote a name from inside a hostile file, so errorText
+escapes control characters before they get to the terminal.
+
+Key exports:
+  Execute - Runs the command line, prints an error to stderr and exits with 1
+
+Connects to:
+  main.go - calls Execute()
+  hide.go, reveal.go, capacity.go, formats.go, version.go, tui.go - the commands
+  tui.go (tui) - Run() is the wizard
+  report.go - Printable() escapes the control characters
+  config.go - has the name, the version and the help text
 */
 
 package cli

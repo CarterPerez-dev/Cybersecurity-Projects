@@ -1,6 +1,19 @@
 """
 ⒸAngelaMos | 2025
+Scan.py
+
 Scan model for storing security scan metadata
+
+A row says who scanned which URL, and when. scan_date is the start of the
+scan, created_at the moment it was stored, which is after the last test. The
+results are rows of TestResult and are deleted together with their scan.
+
+Connects to:
+  Base.py - BaseModel
+  User.py - the owner, who gets a list called scans from here
+  TestResult.py - test_results, one row for every test
+  scan_repository.py - all queries for scans
+  config.py - URL_MAX_LENGTH
 """
 
 from datetime import (

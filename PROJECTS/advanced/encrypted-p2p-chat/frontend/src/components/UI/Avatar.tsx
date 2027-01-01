@@ -1,6 +1,18 @@
-/**
- * 8-bit styled avatar component
- */
+// ===================
+// © AngelaMos | 2025
+// Avatar.tsx
+//
+// 8-bit styled avatar component
+//
+// Shows the image at src, or two initials if there is none or it fails to load.
+// The initials come from fallback, and from alt without one. With showStatus, a
+// mark in the color of the status is added. Nothing passes an image or a status
+// yet.
+//
+// Connects to:
+//   components.ts - AvatarProps and Size
+//   Header.tsx, Sidebar.tsx - show people with it
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createSignal, onMount, Show } from 'solid-js'

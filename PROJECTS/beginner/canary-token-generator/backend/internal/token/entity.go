@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// entity.go
+/*
+©AngelaMos | 2026
+entity.go
+
+A token as the database stores it, with the names of its types and channels
+
+An attacker knows the ID, because it is in the artifact. ManageID opens the
+manage page and can delete the token, while ViewID only opens the page. A new
+type or channel also has to go into the constraints of the tokens table, the
+validate tags of dto.go and the schemas of token.ts.
+
+Key exports:
+  Token - One row of the tokens table
+  Type, AlertChannel - The seven token types and the two channels
+
+Connects to:
+  repository.go - reads and writes tokens
+  dto.go - picks what the API shows of a token
+  0001_create_tokens.sql, 0006_view_id.sql - create the columns
+*/
 
 package token
 

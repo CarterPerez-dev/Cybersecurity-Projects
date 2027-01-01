@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // index.test.tsx
+//
+// Tests for the analysis page and its tabs
+//
+// Each test opens the page in the whole app and replaces only the server, so the
+// Zod schemas and the retries run as in a browser. The retries use a fake clock.
+//
+// Tests:
+//   The score card, the findings, and the passes that failed
+//   The disassembly, or the reason why a file has none
+//   An analysis of an earlier engine, which can be read in every tab
+//   An unknown analysis, a broken server, and an answer it cannot read
+//
+// Connects to:
+//   index.tsx - the page under test
+//   testing/app.tsx - has serve, openPage, and the sample analyses
 // ===================
 // @vitest-environment jsdom
 

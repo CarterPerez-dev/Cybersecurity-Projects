@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // TopStrip.tsx
+//
+// Strip at the top of the page with the title and the buttons
+//
+// The buttons open the About dialog, play a sound, switch to full screen and
+// lead to the settings, or to the login page if nobody is logged in. In an iOS
+// browser, the one for full screen shows how to add the page to the home screen.
+// The strip is hidden in presentation mode.
+//
+// Connects to:
+//   ui.ts - openAbout() and presentationMode
+//   auth.store.ts - whether somebody is logged in
+//   Dashboard.tsx - renders the strip
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 import {

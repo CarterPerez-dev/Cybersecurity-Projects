@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// endpoint.go
+/*
+©AngelaMos | 2026
+endpoint.go
+
+Finds out which Docker daemon khaos talks to
+
+DOCKER_HOST comes first, then DOCKER_CONTEXT, the current context of the Docker
+configuration, a rootless socket and /var/run/docker.sock. A context that has no
+readable metadata is an error, because khaos would otherwise act on another
+machine than the one that was named.
+
+Key exports:
+  ResolveEndpoint, Endpoint - The address, and where it came from
+  ComposeEnvironment - An environment in which Compose uses the same daemon
+
+Connects to:
+  client.go - Open() connects to it
+  doctor.go - shows where the address came from
+  rangelab.go - runs Compose with ComposeEnvironment()
+*/
 
 package dockerx
 
@@ -72,10 +90,6 @@ func ResolveEndpoint(
 		return Endpoint{Host: host, Source: SourceEnvHost}, nil
 	}
 
-	// An explicit DOCKER_CONTEXT=default SELECTS the default endpoint rather
-	// than meaning "unset". Treating it as unset diverges from the CLI, so
-	// khaos would inject on one machine while `docker compose` acted on
-	// another. DOCKER_HOST outranks DOCKER_CONTEXT, hence the order here.
 	if name := environ(EnvDockerContext); name == defaultContext {
 		return defaultEndpoint(environ)
 	}
@@ -113,8 +127,6 @@ func ResolveEndpoint(
 	return defaultEndpoint(environ)
 }
 
-// defaultEndpoint is the `default` context: the rootless socket when one is
-// present, otherwise the system socket.
 func defaultEndpoint(environ func(string) string) (Endpoint, error) {
 	if runtimeDir := environ(EnvXDGRuntime); runtimeDir != "" {
 		path := filepath.Join(runtimeDir, socketBaseName)

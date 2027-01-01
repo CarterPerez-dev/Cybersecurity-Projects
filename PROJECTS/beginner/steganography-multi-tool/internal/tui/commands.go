@@ -3,6 +3,18 @@
 commands.go
 
 Bubbletea commands and messages for engine calls, file IO, and the embed animation
+
+Bubbletea runs a command in the background and passes its result to Update as a
+message, so ctrl+c works even while the engine is busy. hideCmd writes the stego
+only if the engine reports no error. hideCmd and saveCmd overwrite a file
+without a question. The clipboard becomes the same message as a paste in the
+terminal, so that one check covers both.
+
+Connects to:
+  update.go - gets the messages, and asks for files and for the clipboard
+  model.go - starts the commands that measure, hide and reveal
+  engine.go - does the work
+  inputs_test.go - replaces readClipboard
 */
 
 package tui

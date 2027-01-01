@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// reclaim.go
+/*
+©AngelaMos | 2026
+reclaim.go
+
+Reverts the faults that no running khaos looks after any more
+
+A fault that is being applied right now is left out. One on another Docker
+daemon is an error, because its container would look deleted from here. Whoever
+reads the journal and then writes to it holds the lock from holdSettle() the
+whole time. SetAside() is only for a caller that has the instance lock as well,
+so that no other khaos is applying a fault meanwhile.
+
+Key exports:
+  Reclaim, Sweep - Revert what is outstanding, and what came of it
+  Outstanding - What is left, on this Docker daemon and on others
+  Forget, SetAside - Settle without a revert, and move damaged lines away
+
+Connects to:
+  session.go - has revertWith(), and takes the same locks
+  workspace.go - reclaims when a command starts, and has the instance lock
+  reclaim.go (cli) - has the commands reclaim and reap
+*/
 
 package run
 
@@ -17,7 +37,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/lock"
 )
 
-// settleSuffix mirrors statedir.Paths.Settle.
 const settleSuffix = ".settle"
 
 const CleanupTimeout = 30 * time.Second
@@ -36,12 +55,6 @@ func mutationPath(path, id string) string {
 	return fmt.Sprintf("%s.%x.active", path, sha256.Sum256([]byte(id)))
 }
 
-// tidy lets go of what settled mutations leave in the state directory: the lock
-// each was applied under and its lines in the journal. The caller holds the
-// settle lock. A journal with a damaged line stays as it is, because that line
-// may name a fault, and so does a lock that is held, because that application
-// has yet to journal how it ended. No fault depends on this having worked, so
-// it reports nothing.
 func tidy(path string) {
 	settled, err := journal.Settled(path)
 	if err != nil || len(settled) == 0 {
@@ -54,9 +67,6 @@ func tidy(path string) {
 	_ = journal.Compact(path)
 }
 
-// SetAside clears the journal of the lines nobody can read, once no fault that
-// can be read is outstanding, and returns the file it kept them in. The caller
-// holds the workspace to itself, or a fault could be on its way into the journal.
 func SetAside(ctx context.Context, log *journal.Journal) (string, error) {
 	release, err := holdSettle(ctx, log.Path())
 	if err != nil {
@@ -167,9 +177,6 @@ func reclaimWith(
 		}
 		_ = active.Release()
 
-		// A fault on another daemon is left outstanding. Reverting it here
-		// would not fail cleanly: the ID is NotFound on this daemon, which
-		// khaos would read as the target being gone and write REVERTED.
 		if mismatch := daemonMismatch(
 			record,
 			attachedDaemon(env),
@@ -200,9 +207,6 @@ func attachedDaemon(env inject.Env) string {
 	return env.Docker.Daemon()
 }
 
-// daemonMismatch reports why this sweep must not touch a record. Unknown on
-// either side gets the benefit of the doubt, or a record that does not name its
-// daemon would be stranded.
 func daemonMismatch(record journal.Record, here string) error {
 	if here == "" || record.Daemon == "" {
 		return nil
@@ -216,8 +220,6 @@ func daemonMismatch(record journal.Record, here string) error {
 		journal.ShortDaemon(record.Daemon), journal.ShortDaemon(here))
 }
 
-// Outstanding splits what the journal still owes by daemon. A fault on another
-// one cannot be settled from here, and it says nothing about this one.
 func Outstanding(
 	env inject.Env,
 	log *journal.Journal,
@@ -235,9 +237,6 @@ func Outstanding(
 	return here, elsewhere, damage
 }
 
-// Forget settles a record WITHOUT undoing its fault, and returns it as it
-// stood. Only the operator can ask for it, because khaos cannot tell a target
-// that is gone for good from one that will be back.
 func Forget(
 	ctx context.Context,
 	log *journal.Journal,

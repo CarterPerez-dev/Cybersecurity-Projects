@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_engine.py
+
+Tests for ScanEngine
+
+They scan a small folder and a SQLite file, and write one made-up result in
+every format. What a scanner finds and what a report looks like is tested
+in test_scanners/ and test_reporters/. scan_network() is not called here,
+but in test_network_scanner.py.
+
+Tests:
+  ScanEngine - scans, reports as text and as a file, and console output
+  REPORTER_MAP - one reporter for each format
+
+Connects to:
+  engine.py - ScanEngine and REPORTER_MAP
+  config.py, models.py - ScanConfig, and the result to report on
 """
 
 import json

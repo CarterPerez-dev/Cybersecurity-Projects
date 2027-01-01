@@ -12,8 +12,8 @@ models to pass the quality gates, verifies all
 5 output files (ae.onnx, rf.onnx, if.onnx, scaler.json,
 threshold.json), loads models via InferenceEngine, runs
 batch prediction, normalizes and fuses per-model scores,
-blends with rule scores, and asserts all values are in
-[0, 1]
+blends the result with a rule score of 0, and asserts that
+the fused and the blended score are in [0, 1]
 
 Connects to:
   ml/orchestrator          - TrainingOrchestrator

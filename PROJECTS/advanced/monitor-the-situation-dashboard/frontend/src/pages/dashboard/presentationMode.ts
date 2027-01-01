@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // presentationMode.ts
+//
+// Keys that turn the presentation mode on and off, and its place in localStorage
+//
+// F switches between both, except while somebody types into a text field.
+// Escape always turns the mode off. The choice is still there on the next visit.
+//
+// Key exports:
+//   presentationMode - useGlobalShortcut() listens for the keys, readInitial()
+//     reads what was stored
+//
+// Connects to:
+//   ui.ts - presentationMode, by which the strips and the footer hide themselves
+//   Dashboard.tsx - calls useGlobalShortcut()
+// ===================
 
 import { useEffect } from 'react'
 import { STORAGE_KEYS } from '@/config'

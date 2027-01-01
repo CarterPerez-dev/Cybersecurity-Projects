@@ -120,8 +120,6 @@
   }
 }
 
-// A phone in landscape only has room for the polled feeds that fail. If none
-// does, the line takes no space. Panels and globe show how the live feeds are.
 @media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
   .bar {
     min-height: 0;

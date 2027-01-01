@@ -1,8 +1,23 @@
 """
 ©AngelaMos | 2025
+sqli_scanner.py
+
 SQL injection vulnerability scanner
 
 Tests error based, boolean based, and time based blind SQLi
+
+They run in this order, and the first finding ends the test. All payloads go
+into one parameter of the URL, so a clean result says nothing about the
+others. If some got no answer and the rest found nothing, the test ends
+without a verdict.
+
+Key exports:
+  SQLiScanner - the test behind TestType.SQLI
+
+Connects to:
+  base_scanner.py - BaseScanner sends the requests and times the target
+  payloads.py - SQLiPayloads has the payloads and the database errors
+  scan_service.py - runs the scanner
 """
 
 import statistics
@@ -37,7 +52,7 @@ class SQLiScanner(BaseScanner):
     - Time-based blind SQLi (response timing analysis)
 
     Uses payloads covering MySQL, PostgreSQL, MSSQL, Oracle. They go into the
-    first query parameter of the target URL, or into "id" if it has none.
+    first query parameter of the target URL, or into "id" if it has none
     """
 
     dropped_payloads = 0
@@ -269,7 +284,7 @@ class SQLiScanner(BaseScanner):
         for false positive reduction
 
         Args:
-            delay_seconds: Delay to inject (from settings)
+            delay_seconds: Delay that is written in the payloads
 
         Returns:
             dict[str, Any]: Time-based SQLi test results

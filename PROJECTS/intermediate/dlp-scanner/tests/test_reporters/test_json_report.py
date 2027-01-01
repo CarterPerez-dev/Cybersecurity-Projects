@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_json_report.py
+
+Tests for the JSON report
+
+They write a result with two findings and one without any, and look for
+the metadata, the findings, and the counts in what comes out.
+
+Tests:
+  JsonReporter - the three sections and the fields of a finding
+
+Connects to:
+  json_report.py - JsonReporter
+  models.py - Finding, Location, and ScanResult to report on
 """
 
 import json

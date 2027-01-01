@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// delivery_test.go
+/*
+©AngelaMos | 2026
+delivery_test.go
+
+Tests for counting what the target itself does at the proxy
+
+The target has the address 127.0.0.2 here. The probe of khaos comes from
+127.0.0.1, so the two can be told apart.
+
+Tests:
+  Only the target counts, and only one of the counters starts again at Disarm
+  A target that keeps its connection counts each time it uses it
+
+Connects to:
+  delivery.go - the code under test
+  proxy_test.go - has through() and probeWait
+*/
 
 package proxy
 

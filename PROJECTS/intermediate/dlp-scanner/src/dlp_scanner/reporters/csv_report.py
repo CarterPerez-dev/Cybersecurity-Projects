@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 csv_report.py
+
+CSV report with one row for each finding
+
+The report is meant for spreadsheets, and those run a cell that starts
+like a formula. Whoever wrote a scanned file also chose its name and its
+text, so such a cell gets a single quote in front. A CSV file has no
+place for the errors of a scan. Those are logged to stderr, unless the
+log level is above WARNING.
+
+Key exports:
+  CsvReporter - generate() returns the report as text
+  CSV_COLUMNS - names of the columns in their order
+
+Connects to:
+  engine.py - creates the reporter
+  base.py - encodable()
+  models.py - ScanResult
 """
 
 import csv
@@ -83,7 +100,7 @@ def _quote_formula(cell: str | int | None) -> str | int | None:
     Put a quote in front of text that a spreadsheet would run as a formula
 
     Whoever wrote a scanned file also chose its name and what a snippet of it
-    says. With the quote in front, a spreadsheet only shows the text.
+    says. With the quote in front, a spreadsheet only shows the text
     """
     if isinstance(cell, str) and cell.startswith(FORMULA_STARTS):
         return f"'{cell}"

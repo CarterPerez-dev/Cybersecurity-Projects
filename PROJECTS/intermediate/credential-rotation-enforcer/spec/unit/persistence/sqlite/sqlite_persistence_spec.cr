@@ -1,6 +1,21 @@
 # ===================
 # ©AngelaMos | 2026
 # sqlite_persistence_spec.cr
+#
+# Tests for the SQLite database: opening, migrations and the four repos
+#
+# Tests:
+#   A path with blanks, +, %, ? or # opens that very file
+#   busy_timeout is set, and synchronous is FULL
+#   A migration step that fails part way is undone and can run again
+#   The seed statements in CONFIGURATION.md fit the rotators
+#   Credentials, versions and audit entries come back as they were stored
+#   Rows that cannot be read are kept apart from the others
+#   A second rotation of a credential is refused while one is in flight
+#
+# Connects to:
+#   sqlite_persistence.cr, migrations.cr, *_repo.cr (sqlite) - under test
+#   seed_examples.cr - takes the statements from CONFIGURATION.md
 # ===================
 
 require "file_utils"

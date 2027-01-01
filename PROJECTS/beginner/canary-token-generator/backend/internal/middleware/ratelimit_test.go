@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// ratelimit_test.go
+/*
+©AngelaMos | 2026
+ratelimit_test.go
+
+Tests for KeyByIP, which decides who shares a budget
+
+The limits themselves are tested in integration_test.go of cmd/canary.
+
+Tests:
+  Another User-Agent does not give anybody a new budget
+  Two IPv4 addresses are two clients, and so are two IPv6 networks
+  All addresses of an IPv6 /64 are the same client
+
+Connects to:
+  ratelimit.go - the code under test
+  fingerprint_test.go, realip_test.go - have newRequest() and proxyPeer
+*/
 
 package middleware_test
 

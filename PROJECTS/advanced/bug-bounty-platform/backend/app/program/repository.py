@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 repository.py
+
+Queries for programs, assets and reward tiers
+
+Lists of programs use the options from summary, which leave description
+and rules in the database. Reading one of the two on such a program
+raises an error, excerpt is there instead.
+
+Key exports:
+  ProgramRepository - programs by slug, owner and visibility
+  AssetRepository, RewardTierRepository - what belongs to a program
+
+Connects to:
+  Program.py, Asset.py, RewardTier.py - the models
+  base_repository.py - inherits the common queries
+  service.py, report/service.py - load the programs they check
+  admin/repository.py, admin/service.py - call summary and update
 """
 
 from collections.abc import Sequence

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_session_threads.py
+
+Tests that two requests at the same moment cannot spoil a session
+
+The Contended classes stand in for the dict, the deque, and the Session that the
+arena works on. They let a second request in at the worst point of the first one,
+where a missing lock or slot would show every time and not once in a while.
+
+Tests:
+  Lookup, joining - both requests get their session
+  Last attempt, last ticket - each is given out once
+
+Connects to:
+  session.py - SessionStore and Session, the code under test
+  app.py - play(), which takes a slot before it keeps a ticket
+  harvest.py - BypassLog and read_bypasses(), for the kept tickets
 """
 
 import threading
@@ -37,6 +52,9 @@ class Visitor:
         self.thread: threading.Thread | None = None
 
     def _run(self) -> None:
+        """
+        Keep what the request returns, also when it is a refusal
+        """
         try:
             self.result = self.request()
         except RateLimitedError as refused:
@@ -83,6 +101,9 @@ class ContendedSessions(dict[str, Session]):
         return self._interrupted(super().items())
 
     def _interrupted(self, entries: Iterable[Any]) -> Iterator[Any]:
+        """
+        Hand out the entries, with the visitor let in before the first
+        """
         for entry in entries:
             self.visitor.arrive()
             yield entry
@@ -162,6 +183,9 @@ def test_the_last_ticket_a_session_may_keep_is_kept_once(tmp_path: Path) -> None
         session.bypass_slots.acquire()
 
     def submit() -> None:
+        """
+        Send in the ticket that beats the last level
+        """
         play(
             session,
             LEVELS[config.ARENA_BOUNTY_LEVEL],

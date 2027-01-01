@@ -11,7 +11,7 @@
 # (4.2.4). Each test asserts the expected status and evidence substring
 # matches against fixture /etc/default/grub, /etc/audit/rules.d/, and
 # /etc/rsyslog.conf contents. Edited copies of the passing fixture cover
-# commented and lookalike audit rules, every spelling auditctl accepts,
+# commented and lookalike audit rules, several spellings of a valid one,
 # kernel parameters that only contain the wanted one, file modes that
 # are small numbers but grant too much, and rsyslog rules that come
 # before the file mode is set.

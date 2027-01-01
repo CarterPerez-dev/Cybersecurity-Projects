@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // ja4.rs
+//
+// Known answer for JA4, from the parser to the fingerprint
+//
+// Builds a ClientHello that has to give the example in FoxIO's specification,
+// hashed and raw. Its ciphers and extensions are out of order, and GREASE stands
+// among the ciphers and the versions, so the value only comes out if JA4 leaves
+// GREASE out and sorts before it hashes.
+//
+// Tests:
+//   the example of FoxIO - its hash and its raw form
+//   extensions in another order - give the same hash
+//   TCP and QUIC - differ in the first character and in nothing else
+//
+// Connects to:
+//   src/ja4.rs, hello.rs - the fingerprint, and the parser in front of it
+//   common/mod.rs - ClientHelloBuilder
 
 mod common;
 
@@ -23,12 +39,6 @@ const SIG_ALGS: [u16; 8] = [
     0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
 ];
 
-/// Assembles the handshake body for the canonical FoxIO example.
-///
-/// The cipher suites are supplied out of order with an injected GREASE value, to
-/// prove that sorting and GREASE removal happen before hashing. When `reversed`
-/// is set the opaque extensions are added in reverse, which must not change the
-/// fingerprint because JA4 sorts the extension list.
 fn foxio_body(reversed: bool) -> Vec<u8> {
     let mut ciphers = vec![0x0a0a];
     ciphers.extend_from_slice(&CIPHERS_ORIGINAL_ORDER);

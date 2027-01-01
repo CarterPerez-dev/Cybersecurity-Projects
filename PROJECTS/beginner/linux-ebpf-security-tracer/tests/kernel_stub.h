@@ -1,5 +1,20 @@
 // ©AngelaMos | 2026
 // kernel_stub.h
+//
+// Small fake kernel with which a normal C compiler can build the probes
+//
+// It replaces the helpers, macros and structs that the probes get from BCC and
+// the kernel. stub_context says what the helpers answer. A reserved record is
+// full of garbage, because a real ring buffer hands out used memory, and a read
+// from the first page fails like a null pointer. SYSCALL declares the arguments
+// of a tracepoint, each 8 bytes wide, because the tests pass 64-bit words.
+//
+// Key exports:
+//   stub_context - Process, clocks and directories that a probe sees
+//   stub_records, stub_submitted - Records that the probes have submitted
+//
+// Connects to:
+//   native_probes.py - includes it above the probes and sets stub_context
 
 #define _GNU_SOURCE
 #include <errno.h>

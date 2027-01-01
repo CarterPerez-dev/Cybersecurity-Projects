@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # demo_stack_spec.cr
+#
+# Tests for the files of the Docker demo, without Docker
+#
+# The compose file, the guides and the justfile are only read. demo.sh runs with
+# two stand-ins: one for docker, which takes every call for 'compose port', and
+# one for the binary, which prints the environment that it gets.
+#
+# Tests:
+#   Containers have fixed names, and every image is pinned to a release
+#   Ports are open on 127.0.0.1 only, also that of the test database
+#   Every local address in a guide has the port of a service
+#   demo.sh sets keys, a database and all four rotators, but no Telegram bot
+#
+# Connects to:
+#   docker-compose.yml, demo.sh, justfile - the files under test
+#   bootstrap.cr - reads the environment that demo.sh sets
 # ===================
 
 require "yaml"
@@ -22,7 +38,6 @@ private def ports_by_variable : Hash(String, String)
   end
 end
 
-# The stand-in for docker knows one question only: 'compose port SERVICE PORT'.
 private def demo_environment : Hash(String, String)
   environment = {} of String => String
   ShellSpec.with_directory do |directory|

@@ -1,40 +1,42 @@
 // ©AngelaMos | 2026
 // model.rs
-
-//! Domain types for the intelligence store.
-//!
-//! These describe what the store holds (a fingerprint, its kind, and how its
-//! label is classified) and what a lookup returns (a set of hits and the
-//! verdict they add up to). The scoring lives here too, kept apart from the SQL
-//! so it can be unit tested on plain values with no database in the picture.
+//
+// Domain types for the intelligence store
+//
+// These describe what the store holds (a fingerprint, its kind, and how its
+// label is classified) and what a lookup returns (a set of hits and the
+// verdict they add up to). The scoring lives here too, kept apart from the SQL
+// so it can be unit tested on plain values with no database in the picture.
+//
+// Key exports:
+//   FpKind, Category - which method made a fingerprint, and what its label stands for
+//   IntelHit, MatchStrength - a listed fingerprint that matched, and how closely
+//   MatchReport - from_hits() scores the hits of a lookup into a Verdict
+//   CatalogEntry - a listed fingerprint that a search found, without a score
+//
+// Connects to:
+//   matcher.rs - makes the reports and the catalog entries
+//   detect.rs - raises alerts from the verdicts
+//   import.rs, seed.rs - give every fingerprint its Category
+//   report.rs, serve.rs - show reports and catalog entries
 
 use std::fmt;
 
 use serde::Serialize;
 
-/// The threat score at or above which a fingerprint is judged malicious.
 const MALICIOUS_THRESHOLD: f64 = 0.8;
 
-/// The threat score at or below which a fingerprint is judged benign; between
-/// the two thresholds it is suspicious.
 const BENIGN_THRESHOLD: f64 = 0.2;
 
-/// How much a suspicious, dual use hit counts toward the threat score, half a
-/// malicious vote.
 const SUSPICIOUS_VOTE: f64 = 0.5;
 
 const LOWEST_DISPUTED_SCORE: f64 = 0.25;
 const HIGHEST_DISPUTED_SCORE: f64 = 0.75;
 
-/// The share of confidence the best match earns before corroboration, so a lone
-/// exact hit is already fairly trusted and agreeing hits raise it the rest of
-/// the way without ever exceeding the best match weight.
 const CONFIDENCE_FLOOR: f64 = 0.6;
 
-/// The remaining share of confidence that corroborating, aligned hits supply.
 const CONFIDENCE_CORROBORATION: f64 = 0.4;
 
-/// Which fingerprint algorithm a stored value belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FpKind {
@@ -49,7 +51,6 @@ pub enum FpKind {
 }
 
 impl FpKind {
-    /// The lowercase token used for this kind in the database and on the CLI.
     pub const fn as_str(self) -> &'static str {
         match self {
             FpKind::Ja3 => "ja3",
@@ -63,7 +64,6 @@ impl FpKind {
         }
     }
 
-    /// Parses a kind token, returning `None` for anything unrecognised.
     pub fn from_token(token: &str) -> Option<Self> {
         Some(match token {
             "ja3" => FpKind::Ja3,
@@ -78,13 +78,6 @@ impl FpKind {
         })
     }
 
-    /// Whether partial, structure aware matching applies to this kind.
-    ///
-    /// Only the JA4 client fingerprint carries a cipher list hash and a
-    /// capability prefix that mean something on their own, so it is the only
-    /// kind that supports the cipher and prefix match tiers. Everything else is
-    /// either an opaque digest (JA3) or a single server side value where a
-    /// partial match would not be informative.
     pub const fn supports_partial(self) -> bool {
         matches!(self, FpKind::Ja4)
     }
@@ -96,7 +89,6 @@ impl fmt::Display for FpKind {
     }
 }
 
-/// The classification carried by a stored label, as read from a seed feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
@@ -109,7 +101,6 @@ pub enum Category {
 }
 
 impl Category {
-    /// The token used for this category in the database and seed files.
     pub const fn as_str(self) -> &'static str {
         match self {
             Category::Malware => "malware",
@@ -121,8 +112,6 @@ impl Category {
         }
     }
 
-    /// Parses a category token, falling back to `Unknown` for anything else so
-    /// that a dirty feed value never aborts an import.
     pub fn from_token(token: &str) -> Self {
         match token.trim().to_ascii_lowercase().as_str() {
             "malware" => Category::Malware,
@@ -134,13 +123,6 @@ impl Category {
         }
     }
 
-    /// How a hit in this category weighs on the final verdict.
-    ///
-    /// Command and control and malware are malicious. Dual use tooling, such as a
-    /// Tor client, is suspicious rather than malicious because its presence is
-    /// noteworthy but not proof of compromise. Benign and operating system
-    /// baselines are benign. An unlabelled entry is treated as suspicious, since
-    /// it was put in the store for some reason.
     pub const fn severity(self) -> Severity {
         match self {
             Category::Malware | Category::C2 => Severity::Malicious,
@@ -150,7 +132,6 @@ impl Category {
     }
 }
 
-/// The coarse direction a single hit pushes the verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Malicious,
@@ -158,24 +139,15 @@ pub enum Severity {
     Benign,
 }
 
-/// How closely a stored fingerprint matched the observed one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchStrength {
-    /// Everything the stored fingerprint holds is identical.
     Exact,
-    /// JA4 only: the capability prefix and the cipher hash both match but the
-    /// extension hash differs, the way one client differs between two of its
-    /// versions.
     CipherAndPrefix,
-    /// JA4 only: the cipher hash matches but the capability prefix differs. The
-    /// two clients share a TLS library or copied its cipher list, which says
-    /// nothing about whether they are the same program.
     CipherOnly,
 }
 
 impl MatchStrength {
-    /// The token used for this strength on the CLI and in JSON.
     pub const fn as_str(self) -> &'static str {
         match self {
             MatchStrength::Exact => "exact",
@@ -184,8 +156,6 @@ impl MatchStrength {
         }
     }
 
-    /// A weight in the range zero to one expressing how much trust a match of
-    /// this strength earns when scoring.
     pub const fn weight(self) -> f64 {
         match self {
             MatchStrength::Exact => 1.0,
@@ -195,7 +165,6 @@ impl MatchStrength {
     }
 }
 
-/// One stored fingerprint that matched the observed one, with its provenance.
 #[derive(Debug, Clone, Serialize)]
 pub struct IntelHit {
     pub kind: FpKind,
@@ -208,8 +177,6 @@ pub struct IntelHit {
     pub strength: MatchStrength,
 }
 
-/// Names the label and the feed that said it, and how close the match was
-/// unless it was exact, so a resemblance never reads like an identification.
 impl fmt::Display for IntelHit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({}", self.label, self.source)?;
@@ -220,11 +187,6 @@ impl fmt::Display for IntelHit {
     }
 }
 
-/// One stored fingerprint as returned by a catalogue search.
-///
-/// This is the browse view of the database, a row of intelligence found by a
-/// free text query, rather than a hit scored against an observed value. It
-/// carries no match strength because nothing was matched against it.
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogEntry {
     pub kind: FpKind,
@@ -236,7 +198,6 @@ pub struct CatalogEntry {
     pub reference: Option<String>,
 }
 
-/// The judgement for an observed fingerprint after weighing every hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
@@ -263,7 +224,6 @@ impl fmt::Display for Verdict {
     }
 }
 
-/// The full result of looking up one observed fingerprint.
 #[derive(Debug, Clone, Serialize)]
 pub struct MatchReport {
     pub kind: FpKind,
@@ -275,12 +235,10 @@ pub struct MatchReport {
 }
 
 impl MatchReport {
-    /// Whether the lookup found any intelligence at all.
     pub fn has_hits(&self) -> bool {
         !self.hits.is_empty()
     }
 
-    /// The hits the verdict rests on, leaving out those kept as context.
     pub fn deciding_hits(&self) -> impl Iterator<Item = &IntelHit> {
         let strength = voting_strength(&self.hits);
         self.hits
@@ -288,20 +246,6 @@ impl MatchReport {
             .filter(move |hit| Some(hit.strength) == strength)
     }
 
-    /// Scores a set of hits into a verdict.
-    ///
-    /// Only the strongest kind of match has a vote, and a near match alone never
-    /// makes a fingerprint malicious. Hits without a vote stay in the report as
-    /// context.
-    ///
-    /// The threat score follows the prevalence idea from public sandboxes: a
-    /// fingerprint seen mostly in malicious sources scores high, one seen mostly
-    /// in benign sources scores low, and one claimed by both lands in the
-    /// middle.
-    ///
-    /// Confidence is separate from the score: it says how sure the verdict is,
-    /// rising with the strength of the match and with the number of votes that
-    /// agree with the verdict.
     pub fn from_hits(kind: FpKind, observed: String, hits: Vec<IntelHit>) -> Self {
         let Some(strength) = voting_strength(&hits) else {
             return Self {
@@ -358,20 +302,12 @@ impl MatchReport {
     }
 }
 
-/// Which hits get to decide a verdict, or `None` when none of them can.
-///
-/// An exact hit says what a fingerprint is, and rows that merely resemble it add
-/// nothing to that, however many of them a large feed holds. A shared cipher
-/// list never decides anything: it names a TLS library, and browsers, scripts,
-/// and malware are built on the same ones.
 fn voting_strength(hits: &[IntelHit]) -> Option<MatchStrength> {
     [MatchStrength::Exact, MatchStrength::CipherAndPrefix]
         .into_iter()
         .find(|strength| hits.iter().any(|hit| hit.strength == *strength))
 }
 
-/// Converts a small count to a float without tripping the precision loss lint.
-/// Intel hit counts are tiny, so saturating at `u32::MAX` is unreachable.
 fn count_to_f64(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }

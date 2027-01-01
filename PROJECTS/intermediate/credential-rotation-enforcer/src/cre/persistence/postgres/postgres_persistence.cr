@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # postgres_persistence.cr
+#
+# Opens a Postgres database and hands out its repos
+#
+# This is the database for production. The daemon should connect as a role that
+# owns no table, because an owner can switch off the triggers of the audit log.
+# migrated? looks for the table audit_events, so that no command takes some
+# other database for one of cre.
+#
+# Connects to:
+#   bootstrap.cr - opens it for a postgres:// URL
+#   persistence.cr - the class that it implements
+#   migrations.cr (postgres) - migrate! applies the missing steps
+#   *_repo.cr (postgres) - the four repos, created when they are first used
 # ===================
 
 require "db"

@@ -1,6 +1,22 @@
 #!/usr/bin/env -S uv run --script
 """
+©AngelaMos | 2026
+test_client.py
+
 Test client for WebSocket and SSE through Aenebris proxy
+
+Runs both at the same time against one listener and exits with 1 if one of them fails.
+Host and port can be given as arguments, the default is localhost and 8081. uv run
+installs what the script block below asks for.
+
+Tests:
+  test_websocket - ping, an echo as JSON and the time over /ws
+  test_sse - opens /events and prints the first three events
+
+Connects to:
+  ws_echo_server.py, sse_server.py - the servers behind the proxy
+  config_ws_sse.yaml - has the routes to both
+  justfile - `just ws-test` runs it while `just ws-sse` is up
 """
 
 # /// script

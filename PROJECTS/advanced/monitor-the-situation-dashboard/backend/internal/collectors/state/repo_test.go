@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored states of the collectors, with a Postgres in a container
+
+Tests:
+  An error is stored next to the last success, and the event counts add up
+  An error that quotes broken text or a zero byte is stored all the same
+  LastSuccess is 1970 without a success, and an error does not change it
+  The rows are sorted by the name of the collector
+
+Connects to:
+  repo.go - the code under test
+  client.go (httpx) - makes the errors, which quote the answer of a server
+  testdb.go - starts Postgres
+*/
 
 package state_test
 

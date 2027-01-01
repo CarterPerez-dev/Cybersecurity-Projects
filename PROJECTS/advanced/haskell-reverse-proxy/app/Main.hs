@@ -1,6 +1,18 @@
 {-
 ©AngelaMos | 2026
 Main.hs
+
+Entry point of the aenebris command
+
+Takes the path of the YAML file as its first argument, or config.yaml without one. A
+file that cannot be read or does not make sense ends the program with the reason on
+stderr and exit code 1, before any port is opened. Both outputs are line buffered, so
+that every line reaches a redirected log at once.
+
+Connects to:
+  Config.hs - loadConfig reads the file, validateConfig checks it
+  Connection.hs - defaultTimeoutConfig, the time limits for the proxy
+  Proxy.hs - initProxyState builds the state, startProxy serves it
 -}
 {-# LANGUAGE OverloadedStrings #-}
 

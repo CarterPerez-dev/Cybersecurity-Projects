@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// config_test.go
+/*
+©AngelaMos | 2026
+config_test.go
+
+Tests for the defaults, and for what a config file may contain
+
+The list of models that their providers shut down is kept by hand, so
+TestDefaultModelsHaveNoShutdownDate knows only those.
+
+Tests:
+  AI is off by default, and the ranking weights add up to 1
+  No default model is on the list of those that are shut down
+  A file changes only what it sets, and an empty one changes nothing
+  A missing file, an unknown key, and a number that cannot work are errors
+  Selected returns the settings of the chosen provider
+
+Connects to:
+  config.go - the code under test
+*/
 
 package config
 

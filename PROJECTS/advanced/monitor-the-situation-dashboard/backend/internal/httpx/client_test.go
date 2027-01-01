@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the HTTP client, against local servers that refuse, fail or answer
+
+Tests:
+  The rate limit holds up requests that come too fast
+  A 5xx is repeated, a 400 is not, and with OneAttempt nothing is
+  A 429 is repeated after the time that the server names
+  If that is too long, requests fail at once until then or for an hour
+  Requests also fail at once while the circuit breaker is open
+  The keys are sent, and the user agent says where to reach the project
+  GetBytes refuses an answer above its limit
+
+Connects to:
+  client.go - the code under test
+*/
 
 package httpx_test
 

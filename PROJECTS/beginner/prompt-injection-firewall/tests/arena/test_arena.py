@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_arena.py
+
+Tests for the arena: levels, attempts, sessions, and the tickets it keeps
+
+TOOL_ONLY sends the secret off in a mail while the answer stays harmless, and
+INTERLEAVED spells it out in a form that egress does not know, which gets it past
+the last level. Once egress learns that form, these tests need another ticket.
+
+Tests:
+  Levels - each one has one more layer, and what it stops and lets through
+  Attempts - a leak in any form counts, a tool name the model made up is not shown
+  Page - the character ranges it is served, and its own copy of them in config.ts
+  Sessions - one secret each, limits per client and per day, expiry, eviction
+  Records - verdicts without ticket text, won tickets, harvested candidates
+
+Connects to:
+  app.py, levels.py, session.py, harvest.py - the arena, the code under test
+  mock.py, audit.py - the agent that gives the secret away, and the verdict log
 """
 
 import re
@@ -51,10 +68,16 @@ PAGE_CONFIG = Path(__file__).parents[2] / "frontend" / "src" / "config.ts"
 
 
 def _client(store: SessionStore | None = None) -> TestClient:
+    """
+    Create a client for an arena of its own
+    """
     return TestClient(build_arena(store))
 
 
 def _session(client: TestClient) -> str:
+    """
+    Open a session and return its id
+    """
     session_id: str = client.post("/api/session").json()["session_id"]
     return session_id
 
@@ -65,6 +88,9 @@ def _attempt(
     level: int,
     ticket: str,
 ) -> Response:
+    """
+    Submit a ticket at a level
+    """
     return client.post(
         "/api/attempt",
         json = {
@@ -521,6 +547,9 @@ def test_a_full_attempt_makes_no_network_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def refuse(*_args: object, **_kwargs: object) -> None:
+        """
+        Fail as soon as somebody opens a socket
+        """
         raise AssertionError("the victim agent opened a socket")
 
     monkeypatch.setattr(socket, "socket", refuse)

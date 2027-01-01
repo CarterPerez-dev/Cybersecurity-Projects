@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // useAttackers.ts
+//
+// Hooks that load one page of the attackers, or a single attacker
+//
+// By default the list has the addresses that were seen in the last 24 hours. It
+// is renewed every minute. The parameter since is a Go duration such as 90m.
+// The backend reads anything else, even 7d, as 24 hours, without an error.
+//
+// Key exports:
+//   useAttackers - The page, with the number of attackers on all pages
+//   useAttacker - One attacker by the ID of its row, which is not its address
+//
+// Connects to:
+//   index.tsx (attackers), index.tsx (dashboard) - show a table and a map
+//   detail.tsx (attackers) - shows one attacker
+//   attacker.types.ts - has the type of an attacker
+//   config.ts, query.config.ts - have the paths, the keys and the strategy slow
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'

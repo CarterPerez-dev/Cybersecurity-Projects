@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// freeport_test.go
+/*
+©AngelaMos | 2026
+freeport_test.go
+
+Tests that a port counts as free only if it is free on every address
+
+127.0.0.2 stands in for the gateway of the Docker bridge, so no Docker is
+needed. 192.0.2.1 is reserved for documentation and belongs to no machine, so
+no port can be free there.
+
+Tests:
+  A port that is taken on one of the addresses is not free
+  FreePort() really tries the addresses it gets, and needs none
+  14 of the 18 ports from FreePorts() are checked to be free, high and different
+
+Connects to:
+  rangelab.go - has FreePort(), FreePorts() and freeOn(), the code under test
+*/
 
 package rangelab
 
@@ -9,9 +25,6 @@ import (
 )
 
 func TestAPortTakenOnAnyRequiredAddressIsNotFree(t *testing.T) {
-	// A second loopback address stands in for the bridge gateway: it is a
-	// different address on the same host, which is the whole property under
-	// test, and it needs no daemon.
 	const other = "127.0.0.2"
 
 	probe, err := net.Listen("tcp", net.JoinHostPort(other, "0"))
@@ -23,8 +36,6 @@ func TestAPortTakenOnAnyRequiredAddressIsNotFree(t *testing.T) {
 
 	defer func() { _ = probe.Close() }()
 
-	// Free on 127.0.0.1 and taken on the other address, which a check of
-	// loopback alone passes.
 	if !freeOn(taken, []string{loopback}) {
 		t.Skipf(
 			"port %d is also taken on loopback, so this case is not set up",
@@ -41,14 +52,6 @@ func TestAPortTakenOnAnyRequiredAddressIsNotFree(t *testing.T) {
 	}
 }
 
-// AND FreePort has to actually USE the extra addresses, which the case above
-// does not prove: it calls the predicate directly, so a FreePort that ignores
-// its argument passes it.
-//
-// This is deterministic rather than probabilistic. 192.0.2.1 is TEST-NET-1 and
-// is not assigned to this host, so NO port can be bound on it -- every
-// candidate fails, and the only way FreePort can succeed is by not testing the
-// address it was given.
 func TestFreePortActuallyTestsTheAddressesItIsGiven(t *testing.T) {
 	const unbindable = "192.0.2.1"
 
@@ -68,15 +71,11 @@ func TestFreePortActuallyTestsTheAddressesItIsGiven(t *testing.T) {
 		)
 	}
 
-	// And without it, the same call still has to answer, or the guard is a
-	// range that cannot come up.
 	if _, err := FreePort(); err != nil {
 		t.Fatalf("FreePort with no extra addresses failed: %v", err)
 	}
 }
 
-// And the allocator still has to return something usable, or the range cannot
-// come up.
 func TestFreePortsStillAnswersWithEveryPortDistinct(t *testing.T) {
 	const other = "127.0.0.2"
 

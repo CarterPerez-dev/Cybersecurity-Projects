@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// watch_test.go
+/*
+©AngelaMos | 2026
+watch_test.go
+
+Tests for the rules of the watch command, one function at a time
+
+The tests that run whole cycles are in alerts_test.go.
+
+Tests:
+  isNotable, alertDue - score, KEV, and what was sent before decide on an alert
+  toNotable - the outlet with the highest weight gives the headline and the link
+  queueAlerts - stories beyond the cap stay in the queue
+  resolveWatchInterval - the flag wins, and too short or unreadable is an error
+  validateWebhookURL - only full http and https addresses are accepted
+
+Connects to:
+  watch.go (cmd) - the code under test
+  store.go, watch.go (store) - hold the stories and alerts of the queue test
+*/
 
 package main
 

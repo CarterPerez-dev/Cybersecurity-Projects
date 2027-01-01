@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # renderer_spec.cr
+#
+# Tests for a frame of the screen, drawn into memory and read as text
+#
+# Tests:
+#   Every panel is there, also when there is nothing to show
+#   A rotation shows its rotator and its step, whatever events were lost
+#   Recent events are listed
+#   All lines are equally wide, and every number stands under its heading
+#   What a taller frame has left below is cleared
+#
+# Connects to:
+#   renderer.cr - the code under test
+#   state.cr - what is drawn
 # ===================
 
 require "../../spec_helper"

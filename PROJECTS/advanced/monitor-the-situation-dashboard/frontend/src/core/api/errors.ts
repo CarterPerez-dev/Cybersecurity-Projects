@@ -1,7 +1,25 @@
-/**
- * ©AngelaMos | 2025
- * errors.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// errors.ts
+//
+// Error of a failed request, with a code and with texts for the user
+//
+// transformAxiosError picks the code by the status of the answer, except for
+// NOTIFICATIONS_DISABLED, which the backend names itself. The message comes from
+// the backend if it sent one. A request without an answer is a NETWORK_ERROR. The
+// declaration at the end makes ApiError the error type of TanStack Query.
+//
+// Key exports:
+//   ApiError, ApiErrorCode - The error, whose getUserMessage() has a general text
+//   describeFailure - Adds the reason to a text if the backend refused a request
+//   transformAxiosError - Makes an ApiError of an error from axios
+//
+// Connects to:
+//   api.config.ts - turns every failure into an ApiError
+//   query.config.ts - decides by the code whether to try again
+//   useAlerts.ts, useAuth.ts and two more hooks - call describeFailure()
+//   index.tsx (settings) - looks for the code NOTIFICATIONS_DISABLED
+// ===================
 
 import type { AxiosError } from 'axios'
 import { HTTP_STATUS } from '@/config'

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// tracker.go
+/*
+©AngelaMos | 2026
+tracker.go
+
+Stores the outages of a poll and announces when one begins or is over
+
+The collectors look back for weeks. So an outage that is not stored yet is only
+announced if it began in the last 24 hours. The end of a stored outage is always
+announced. One that cannot be stored is not announced either, so the next poll
+tries again.
+
+Key exports:
+  Tracker, NewTracker, TrackerConfig - Track() for what a poll has found, and
+    Active() for the outages that are not over
+  Repository, Emitter - Interfaces to the table and to the event bus
+
+Connects to:
+  collector.go - those of ioda and cfradar call Track()
+  repo.go - is the Repository
+  bus.go - is the Emitter
+  main.go - creates the tracker for the feed that is in use
+*/
 
 package outage
 
@@ -12,8 +32,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 )
 
-// The sources go back weeks to see how long outages end. One that began earlier
-// than this is stored without an announcement.
 const newsAge = 24 * time.Hour
 
 type Repository interface {
@@ -36,7 +54,6 @@ type TrackerConfig struct {
 	Logger  *slog.Logger
 }
 
-// Tracker follows the outages of a source from one poll to the next.
 type Tracker struct {
 	cfg    TrackerConfig
 	logger *slog.Logger
@@ -56,7 +73,6 @@ func (t *Tracker) Active(
 	return t.cfg.Repo.Active(ctx, since)
 }
 
-// Track stores the outages of a poll and announces those that are new or over.
 func (t *Tracker) Track(
 	ctx context.Context,
 	outages []Outage,

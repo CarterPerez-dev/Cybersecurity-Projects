@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// root_test.go
+/*
+©AngelaMos | 2026
+root_test.go
+
+Tests for which setting wins, and for the database that a command opens
+
+Tests:
+  The config file wins over the wizard, and exported variables win over the file
+  --db wins over the config file, and db_path over a nadezhda.db in this folder
+  Without any of them the database is the same from every directory
+  A relative XDG_DATA_HOME is ignored
+  scrape, list, and watch need no home directory if the config names a database
+  scrape prints the path of the database
+
+Connects to:
+  root.go - the code under test
+  credentials.go - Save stores a choice as the wizard would
+  harness_test.go - has the lab with a home directory of its own
+  ideate_test.go - uses effectiveConfig as well
+*/
 
 package main
 

@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 cli_test.go
+
+Tests for the command line, each command in a process of its own
+
+Flags are package variables, so a second command in the same process would
+still have the values of the first. runCommand starts this test binary again
+instead, and TestMain turns it into sentinel. Without GORACE the race detector
+waits a second after each run that succeeds, which adds up to a minute here.
+
+Tests:
+  Help names every scanner, and no banner comes before a completion script
+  A wrong severity, argument, root or ignore file is an error
+  A report describes the scanned system and lists what was not read
+  Severity and ignore rules apply to the scan and to the diff
+  Redirected output is plain text or valid JSON, and the log goes to stderr
+  A diff shows additions to known files, but no new mount point or file date
+
+Connects to:
+  root.go, scan.go, baseline.go - the commands under test
+  scanner.go - All() has the names that help must show
 */
 
 package cli
@@ -43,10 +62,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// runCommand starts this test binary again, as sentinel. The commands
-// keep state between two runs in one process, so each needs its own. The
-// Go settings add the run to the coverage report and take away the second
-// that the race detector otherwise waits at every exit.
 func runCommand(
 	t *testing.T, args ...string,
 ) (stdout, stderr string, err error) {

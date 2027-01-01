@@ -3,6 +3,20 @@
 wav_test.go
 
 Tests for the headers and chunk layouts that covers arrive with, and for the WAV files crypha writes
+
+waveFile builds the covers chunk by chunk, because encodeWAV knows one layout.
+
+Tests:
+  Extensible headers are read, and unsupported ones lead to the error that fits
+  Samples are found in any order of chunks, and if their length is too large
+  Reveal gives back all that Capacity promises, even if the last frame is cut
+  A length or a sample count that a file only claims is never allocated
+  The stego keeps the channels and the sample rate of its cover
+  encodeWAV writes the same bytes as go-audio
+
+Connects to:
+  wav.go, audio.go - the code under test
+  audio_test.go - makes the samples, the payloads and a FLAC without frames
 */
 
 package audio

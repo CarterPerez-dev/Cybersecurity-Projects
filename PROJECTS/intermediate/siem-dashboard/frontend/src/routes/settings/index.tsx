@@ -5,8 +5,8 @@
 // Settings page showing current account info and a profile update form
 //
 // The top section displays the current username, email, and role read-only
-// from the auth store. The form only submits when at least one field has a
-// new value and current_password is provided. On success the form fields
+// from the auth store. The form only submits when at least one field is
+// filled in and current_password is provided. On success the form fields
 // reset to empty so placeholders show the current values again.
 //
 // Key components:

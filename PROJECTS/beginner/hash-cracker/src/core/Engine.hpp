@@ -7,7 +7,7 @@ Template-driven crack engine orchestrating threads, attacks, and progress
 Engine::crack<H, A> is the single function that runs an entire crack
 session. It creates a ThreadPool, spawns one attack instance per thread
 (each partitioned to a disjoint slice of the keyspace or wordlist), and
-runs a background jthread for progress display updates. Each worker
+on a TTY runs a background jthread for progress display updates. Each worker
 thread hashes candidates through the Hasher H, prepending or appending
 salt if configured, and checks against the target hash. The first match
 sets SharedState::found atomically and stores the plaintext. Candidate

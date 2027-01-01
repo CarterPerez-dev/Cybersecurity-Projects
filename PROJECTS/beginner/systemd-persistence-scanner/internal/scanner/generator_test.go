@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 generator_test.go
+
+Tests for the systemd generator scanner
+
+World-writable generators are tested in scanner_test.go.
+
+Tests:
+  Every generator is a finding, and so is each suspicious line of a script
+  A generator that was just written gets a second finding, rated high
+  A masked one is still listed, and the lines of an ELF file are not matched
+  All nine directories are read, and one with two names only once
+  A system without generators gives no finding
+
+Connects to:
+  generator.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

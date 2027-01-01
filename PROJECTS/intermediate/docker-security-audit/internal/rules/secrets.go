@@ -2,63 +2,38 @@
 ©AngelaMos | 2026
 secrets.go
 
-Secret detection patterns, sensitive env names, and Shannon entropy
-analysis
+Secret detection patterns, sensitive env names, and Shannon entropy analysis
 
-SecretPatterns covers 100+ regex patterns for cloud providers (AWS,
-GCP, Azure), CI/CD platforms, payment processors, AI APIs, databases,
-and generic credentials. SensitiveEnvNames is a lookup set for
-variable names that should never hold hardcoded values. Entropy
-functions catch secrets that don't match any known pattern. They only
-judge strings shaped like a token: URLs and option lists can score just
-as high, but contain spaces, colons, or variables.
+SecretPatterns covers 100+ regex patterns for cloud providers (AWS, GCP,
+Azure), CI/CD platforms, payment processors, AI APIs, databases, and generic
+credentials. SensitiveEnvNames is a lookup set for variable names that should
+never hold hardcoded values. Entropy functions catch secrets that don't match
+any known pattern. What gives a random token away at any length is that it
+keeps changing between upper case, lower case, and digits. Names, versions,
+and paths do so far less often, and hex has only one case, so checksums stay
+quiet and hex keys are found by pattern or name alone.
 
-Entropy per character is never more than the binary logarithm of the
-length. A limit of 4.5 is out of reach up to 22 characters, and of random
-tokens with 32 letters and digits a third still misses it. What gives a
-random token away at any length is that it keeps changing between upper
-case, lower case, and digits. Names, versions, and paths do so far less
-often, and hex has only one case, so checksums stay quiet and hex keys
-are found by pattern or name alone.
-
-A pattern must not match a checksum or a UUID. A token without a prefix
-of its own can only be told apart by the variable that holds it.
-
-A name counts as sensitive when it holds a credential (DB_PASSWORD), not
-when it says something about one (PASSWORD_MIN_LENGTH) or where to find
-one (POSTGRES_PASSWORD_FILE). KEY, AUTH, PASS, and PWD are too common
-inside other names to count anywhere. They have to come last, except for
-words that say which one it is or how it is encoded (SIGNING_KEY_V2,
-JWT_KEY_BASE64).
-
-A value counts unless it is empty, a switch, a file name, or an address.
-An address counts if it has a password, in front of the host or as a
-parameter. For http and https a path or a parameter is enough, because
-that is where webhooks have their token. Base64 has slashes too, so a
-value with other signs of base64 is not taken for a path.
-
-An address in the parameter of another one is not followed. It would mean
-reading the rest of the value again for every level, and a hostile file
-can have thousands of levels. A password in front of any of the hosts is
-found anyway, because that pattern searches the whole value.
+A pattern must not match a checksum or a UUID. A token without a prefix of its
+own can only be told apart by the variable that holds it. A name counts as
+sensitive when it holds a credential (DB_PASSWORD), not when it says something
+about one (PASSWORD_MIN_LENGTH) or where to find one (POSTGRES_PASSWORD_FILE).
+A value counts unless it is empty, a switch, a file name, or an address. An
+address counts if it has a password. For http and https a path or a parameter
+is enough, because that is where webhooks have their token.
 
 Key exports:
-  SecretPatterns - slice of compiled regex patterns with type and
-description
+  SecretPatterns - slice of compiled regex patterns with type and description
   SensitiveEnvNames - set of environment variable names to flag
   DetectSecrets - returns the patterns that match any of the given texts
-  IsSensitiveEnvName - checks against known sensitive names and naming
-patterns
+  IsSensitiveEnvName - checks against known sensitive names and name patterns
   MayBeSecret - whether a complete value can be a credential
-  HoldsCredential - whether an address, or what is known of it, has a
-password in it
+  HoldsCredential - whether an address, or what is known of it, has a password
   CalculateEntropy, IsHighEntropyString - Shannon entropy detection
 
 Connects to:
   analyzer/dockerfile.go - scans ENV, ARG, RUN, and LABEL instructions
   analyzer/compose.go - scans service environment variable values
   analyzer/image.go - scans variables and the build history
-  config/constants.go - reads MinSecretLength and MinEntropyForSecret
 */
 
 package rules

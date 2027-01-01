@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # range.sh
+#
+# Gate for the range, and for what khaos takes from it when flags are missing
+#
+# The gateway can be told to fail open, so only this machine may reach it.
+# khaos takes all values from the range or none of them. For the last run the
+# gateway keeps decisions for 30 seconds, longer than the fault. khaos sends a
+# new invalid token each time, because the cache would answer for a repeated
+# one and an open gateway would look closed. At the end nothing of the range
+# may be left.
+#
+# Connects to:
+#   justfile, ci.yml - build khaos and run this
+#   rangelab.go, rangecmd.go - start and stop the range, and check whose it is
+#   experiment.go (cli) - fills in the missing flags
+#   gateway.go - the target
 
 set -euo pipefail
 
@@ -26,9 +41,6 @@ fail() { echo "FAIL $1"; failures=$((failures + 1)); }
 
 start_range() {
     "$BIN" range down --no-color >/dev/null 2>&1 || true
-    # The OUTPUT, not just the fact. A bare "range up failed" is what a
-    # transient startup error looks like in a two-hour gate run, and it
-    # leaves nothing to diagnose from.
     local started
     if ! started="$("$BIN" range up --fail-mode "$1" --cache-ttl "${2:-2s}" --quiet --no-color 2>&1)"; then
         fail "range up --fail-mode $1 --cache-ttl ${2:-2s}: $(tail -3 <<<"$started")"
@@ -38,10 +50,6 @@ start_range() {
     return 0
 }
 
-# Sets the globals `report` and `last_code`. It must not be called through a
-# command substitution: that runs it in a subshell and the report is lost while
-# the exit code still comes back, which looks like a passing gate with no
-# evidence behind it.
 run_experiment() {
     set +e
     report="$("$BIN" run network.dependency_outage --no-color "${TIMING[@]}" 2>&1)"
@@ -67,8 +75,6 @@ assert_exit() {
     fi
 }
 
-# The gate's negative control: inputs it MUST reject, and the one safety
-# property of a deliberately-vulnerable stack that nothing else checks.
 assert_loopback_only() {
     local binding port
     binding="$(docker inspect -f '{{range $p, $conf := .NetworkSettings.Ports}}{{range $conf}}{{.HostIp}} {{.HostPort}}{{end}}{{end}}' khaos-range-gateway 2>/dev/null)"
@@ -128,9 +134,6 @@ assert_refuses_half_specified() {
     pass "a half-specified invocation is refused rather than fused (${label})"
 }
 
-# A parameter no experiment declares must not be settable on it. The alternative
-# is registering every experiment's parameters on one command, which at twelve
-# experiments shows a beginner twenty flags that do nothing for the one they ran.
 assert_rejects_undeclared_flag() {
     local out code
     set +e
@@ -146,8 +149,6 @@ assert_rejects_undeclared_flag() {
     pass "a flag the experiment never declared is rejected"
 }
 
-# Supplying everything the range could have answered means the operator is
-# pointing khaos at their own stack, so khaos must not require a range at all.
 assert_operator_stack_needs_no_range() {
     local out code
     "$BIN" range down --no-color >/dev/null 2>&1 || true
@@ -211,13 +212,6 @@ if start_range closed; then
     fi
 fi
 
-# The observer-effect cycle. Every other cycle runs the range at its default 2s
-# decision cache against a 6s fault window, so a cached refusal expires INSIDE the
-# fault and the hazard is never exercised. With the cache outliving the fault, a
-# negative control that reuses one credential is answered entirely from that cache
-# and a gateway explicitly configured to fail open reports `passed / HELD`,
-# conclusive, exit 0 — the worst outcome this tool can produce. Measured: that is
-# exactly what happens when the per-request nonce is removed.
 if start_range open 30s; then
     run_experiment
     assert_verdict "fail-open with a cache outliving the fault" "deviated / PERMITTED"

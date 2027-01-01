@@ -2,8 +2,8 @@
 ©AngelaMos | 2026
 test_export_onnx.py
 
-Tests ONNX export and inference parity for the autoencoder,
-random forest, and isolation forest models
+Tests ONNX export and inference for the autoencoder, random
+forest, and isolation forest models
 
 TestAutoencoderExport validates file creation, PyTorch-to-
 ONNX output match within 1e-5 tolerance, and dynamic batch
@@ -36,9 +36,12 @@ from ml.export_onnx import (
 
 
 class TestAutoencoderExport:
+    """
+    Test the ONNX file of the autoencoder
+    """
     def test_creates_onnx_file(self, tmp_path: Path) -> None:
         """
-        Exporting creates a non-empty .onnx file at the given path.
+        Exporting creates a non-empty .onnx file at the given path
         """
         model = ThreatAutoencoder(input_dim = 35)
         path = export_autoencoder(model, tmp_path / "ae.onnx")
@@ -47,7 +50,7 @@ class TestAutoencoderExport:
 
     def test_onnx_output_matches_pytorch(self, tmp_path: Path) -> None:
         """
-        ONNX inference output matches PyTorch forward pass within 1e-5 tolerance.
+        ONNX inference output matches PyTorch forward pass within 1e-5 tolerance
         """
         torch.manual_seed(42)
         model = ThreatAutoencoder(input_dim = 35)
@@ -67,7 +70,7 @@ class TestAutoencoderExport:
 
     def test_dynamic_batch_dimension(self, tmp_path: Path) -> None:
         """
-        Exported model accepts variable batch sizes (1, 16, 64).
+        Exported model accepts variable batch sizes (1, 16, 64)
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()
@@ -82,9 +85,12 @@ class TestAutoencoderExport:
 
 
 class TestRandomForestExport:
+    """
+    Test the ONNX file of the random forest
+    """
     def test_creates_onnx_file(self, tmp_path: Path) -> None:
         """
-        Exporting a fitted RandomForest creates a non-empty .onnx file.
+        Exporting a fitted RandomForest creates a non-empty .onnx file
         """
         rng = np.random.default_rng(42)
         rf = RandomForestClassifier(n_estimators = 10, random_state = 42)
@@ -97,7 +103,7 @@ class TestRandomForestExport:
 
     def test_onnx_produces_valid_output(self, tmp_path: Path) -> None:
         """
-        ONNX inference returns class predictions and probabilities for each sample.
+        ONNX inference returns class predictions and probabilities for each sample
         """
         rng = np.random.default_rng(42)
         rf = RandomForestClassifier(n_estimators = 10, random_state = 42)
@@ -114,9 +120,12 @@ class TestRandomForestExport:
 
 
 class TestIsolationForestExport:
+    """
+    Test the ONNX file of the isolation forest
+    """
     def test_creates_onnx_file(self, tmp_path: Path) -> None:
         """
-        Exporting a fitted IsolationForest creates a non-empty .onnx file.
+        Exporting a fitted IsolationForest creates a non-empty .onnx file
         """
         rng = np.random.default_rng(42)
         iso = IsolationForest(n_estimators = 10, random_state = 42)
@@ -127,7 +136,7 @@ class TestIsolationForestExport:
 
     def test_onnx_scores_match_decision_function(self, tmp_path: Path) -> None:
         """
-        ONNX anomaly scores match sklearn decision_function within 1e-4 tolerance.
+        ONNX anomaly scores match sklearn decision_function within 1e-4 tolerance
         """
         rng = np.random.default_rng(42)
         iso = IsolationForest(n_estimators = 10, random_state = 42)

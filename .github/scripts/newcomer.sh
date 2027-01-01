@@ -6,6 +6,10 @@
 # and tries the command in a new terminal and after a new login. Then it does
 # the same with the installer piped into bash, if that one clones a repository.
 #
+# An installer that cannot get everything names what is missing and still ends
+# well, so its words are read too. The clone comes from /repositories, which has
+# the version under test. The submodule in it comes from GitHub as usual.
+#
 #   newcomer.sh <installer> <command to try> [options of the installer]
 
 set -euo pipefail
@@ -32,7 +36,6 @@ fi
 echo "== in the folder"
 "./$INSTALLER" "$@" < /dev/null 2>&1 | tee ~/said \
     || { echo "FAILED: ./$INSTALLER $*"; exit 1; }
-# An installer names what it could not get, and ends well
 if grep -F "except for what is named above" ~/said; then
     echo "FAILED: something is missing"
     exit 1
@@ -42,7 +45,6 @@ try
 
 if [ -n "$(ls /repositories)" ]; then
     rm "$(bash -lic "command -v ${TRY%% *}")"
-    # Only that one. The submodule of this repository comes from GitHub
     name="$(basename /repositories/*.git .git)"
     printf '[url "file:///repositories/%s"]\n\tinsteadOf = https://github.com/CarterPerez-dev/%s\n[safe]\n\tdirectory = *\n' \
         "$name" "$name" > .gitconfig

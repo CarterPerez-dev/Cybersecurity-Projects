@@ -4,8 +4,9 @@ dashboard.py
 
 Pydantic schemas for dashboard query endpoints
 
-Minimal schemas for timeline and top-sources endpoints carrying only
-the window and limit parameters with sensible defaults from config.
+Minimal schemas for timeline and top-sources endpoints carrying the
+window and limit parameters with sensible defaults from config.
+TimelineParams also refuses a period that takes too many buckets.
 
 Key exports:
   TimelineParams - hours window and bucket size for timeline aggregation

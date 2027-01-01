@@ -1,6 +1,24 @@
 # ===================
 # ©AngelaMos | 2026
 # batch_chain.cr
+#
+# Check that the signed batches cover the audit log without a gap
+#
+# Each batch has to start right behind the one before it, the first one at seq
+# 1. Checking only the batches that are there would let somebody delete the one
+# that contradicts a changed entry. Entries behind the last batch are accepted,
+# they wait for the next one. The public keys have to be in the order in which
+# they were used: once a batch needs a later key, the earlier ones no longer
+# count, so a replaced key cannot sign new batches. Without a public key no
+# signature is checked, and a log that was never sealed passes.
+#
+# Key exports:
+#   BatchChain.check - the first problem, and the keys that still count
+#
+# Connects to:
+#   batch_sealer.cr - pack_message gives the bytes that a batch signs
+#   merkle.cr - computes each root again
+#   audit_log.cr, verify_bundle.cr - check the database or an exported bundle
 # ===================
 
 require "./batch_sealer"
@@ -10,17 +28,7 @@ require "../crypto/random"
 require "../persistence/repos"
 
 module CRE::Audit
-  # The signed batches have to cover a log from its first entry on, each one starting where the one
-  # before it ends. Checking only the batches that are there would let somebody delete the one that
-  # contradicts a changed entry.
   module BatchChain
-    # Returns the first problem, or nil when there is none, and the keys that may sign what comes
-    # after the batches. The block gets a range of seq and has to return the content hashes of the
-    # entries in it.
-    #
-    # The verifiers have to be in the order in which their keys were used. Once a batch needs a later
-    # key, the ones before it do not count any more, so that a replaced key cannot sign new batches.
-    # Without a verifier the signatures are not checked, and a log that was never sealed is accepted.
     def self.check(batches : Array(Persistence::AuditBatch), last_seq : Int64, verifiers : Array(Signing::Ed25519Verifier), & : Int64, Int64 -> Array(Bytes)) : {String?, Array(Signing::Ed25519Verifier)}
       keys = verifiers
       return {"no signed batch covers this log", keys} if batches.empty? && last_seq > 0 && !verifiers.empty?

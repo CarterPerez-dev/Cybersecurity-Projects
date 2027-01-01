@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// errors.go
+/*
+©AngelaMos | 2026
+errors.go
+
+Errors that carry the HTTP status and the code for their answer
+
+GetAppError finds an AppError in a chain of errors. Any other error becomes an
+internal one, so its text never gets to the client. Only response.go uses this
+file. The handlers of the token and admin packages have codes of their own.
+
+Key exports:
+  AppError, NewAppError - An error with a status, a code and a message
+  NotFoundError - One of five functions for the usual cases
+  GetAppError, IsAppError - Look for an AppError in a chain
+
+Connects to:
+  response.go - JSONError() turns the error into an answer
+*/
 
 package core
 

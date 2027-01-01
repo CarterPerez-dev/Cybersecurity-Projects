@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
 routes.py
+
+Routes for reports and their comments, under /v1/reports
+
+All of them need a signed-in user. Whether that is the researcher or the
+owner of the program is checked in the service. Admins edit reports
+through admin/routes.py.
+
+Key exports:
+  router - submitting, lists, triage, comments and statistics
+
+Connects to:
+  core/dependencies.py - CurrentUser, PageNumber and PageSize
+  dependencies.py - ReportService does the work
+  schemas.py - requests and responses
+  factory.py - mounts the router
 """
 
 from uuid import UUID

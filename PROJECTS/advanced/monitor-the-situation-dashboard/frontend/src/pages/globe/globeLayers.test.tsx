@@ -1,5 +1,21 @@
+// ===================
 // ©AngelaMos | 2026
 // globeLayers.test.tsx
+//
+// Tests for the points on the globe
+//
+// The first test also renders four panels, because they load the lists into the
+// stores. The backend is a fake, and the clock moves when the test moves it.
+//
+// Tests:
+//   Everything recent has a point on page load, and loses it when it is too old
+//   The points of a country do not hide each other
+//
+// Connects to:
+//   globeLayers.ts - useGlobePoints() is under test
+//   EarthquakePanel.tsx and three more panels - load the lists
+//   harness.tsx - fakes the backend, renders the page and moves the clock
+// ===================
 
 import { beforeEach, expect, it, vi } from 'vitest'
 import { BGPHijackPanel } from '@/pages/panels/BGPHijackPanel'

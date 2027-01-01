@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// lifetime_test.go
+/*
+©AngelaMos | 2026
+lifetime_test.go
+
+Tests for dns.ttl_zero and dns.ttl_long against khaos's own resolver
+
+nameCache is the DNS cache of the target. It keeps an answer for as long as it
+may, for 3 seconds, for an hour or not at all. A lookup asks for AAAA and A, as
+libc and Go do, and the resolver counts only the A query.
+
+Tests:
+  The report says what the target did with the lifetime that khaos served
+  A target without a cache makes the run unsupported
+  One that never asks again makes it void, and --fault-for is the advice
+  No other DNS experiment changes the lifetime before the fault
+
+Connects to:
+  lifetime.go, dnstier.go, verdict.go - the code under test
+  resolver.go, client.go (dnsrv) - the resolver, and how khaos controls it
+  clock_test.go - has the clock that the cache and the engine share
+  delivery_test.go, params_test.go - have authorityFault and fill()
+*/
 
 package experiment
 
@@ -41,7 +61,6 @@ func (c *nameCache) find() error {
 		return nil
 	}
 
-	// Both families, which is what one lookup of a libc or of Go asks for.
 	for _, family := range []uint16{dns.TypeAAAA, dns.TypeA} {
 		question := new(dns.Msg)
 		question.SetQuestion(namedDependency, family)

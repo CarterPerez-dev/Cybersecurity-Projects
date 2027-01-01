@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_api.py
+
+Tests for the HTTP API and for the settings behind it
+
+Most tests send a request through the whole application. A few need none:
+every wait for a database has to end, and settings that are unsafe or
+contradict each other have to be refused.
+
+Tests:
+  Accounts - registration, sessions, deactivation, rate limits
+  Failures - JSON errors, /health, databases that hang, unsafe SECRET_KEYs
+  Ingest - times, severity, reserved names, events that are refused
+  Reading - search, pivot, overview, timeline
+  Rules - conditions, updates, and the dry run
+
+Connects to:
+  config.py - Settings, and the limits the tests compare with
+  extensions.py, rate_limiting.py - the two Redis clients and their limits
+  dev.compose.yml - its public SECRET_KEY must not work in production
 """
 
 import json
@@ -31,9 +49,6 @@ from tests.conftest import PASSWORD
 
 
 UNKNOWN_ID = "0" * 24
-
-
-# Accounts
 
 
 def test_an_account_can_register_and_sign_in(client) -> None:
@@ -109,9 +124,6 @@ def test_clients_behind_the_proxy_have_separate_rate_limits(client) -> None:
     wait = refused.get_json()["retry_after"]
     assert 0 < wait <= 61
     assert abs(wait - int(refused.headers["Retry-After"])) <= 1
-
-
-# Failures
 
 
 def test_a_crash_never_logs_the_password(client, monkeypatch, capsys) -> None:
@@ -228,9 +240,6 @@ def test_production_refuses_a_key_that_is_public_or_short(key: str) -> None:
     with pytest.raises(ValidationError, match = "SECRET_KEY"):
         Settings(SECRET_KEY = key, DEBUG = False)
     Settings(SECRET_KEY = key, DEBUG = True)
-
-
-# Ingest
 
 
 @pytest.mark.parametrize(
@@ -423,9 +432,6 @@ def test_what_an_older_version_stored_does_not_break_the_list(
     assert event["metadata"] == {"values": [shown]}
 
 
-# Reading
-
-
 @pytest.mark.parametrize("text", ["CORP\\jsmith", "svc (backup)", "a.b"])
 def test_search_takes_text_literally(text: str, client, analyst, ingest) -> None:
     ingest(source_type = "auth", username = text)
@@ -536,8 +542,6 @@ def test_a_timeline_has_a_maximum_size(query: Any, client, analyst) -> None:
     )
     assert response.status_code == 422
 
-
-# Rules
 
 THRESHOLD = {
     "event_filter": {

@@ -1,7 +1,20 @@
-/**
- * AngelaMos | 2026
- * shell.tsx
- */
+// ===================
+// AngelaMos | 2026
+// shell.tsx
+//
+// Frame around the pages behind the login: sidebar, header and content
+//
+// Every account can own programs, so everybody sees the section Company. The
+// section Admin is for admins. A new page needs a title in getPageTitle, or the
+// header calls it Dashboard. A page that crashes shows its error in the frame.
+// The error stays when another page is opened, because nothing resets it.
+//
+// Connects to:
+//   routers.tsx - puts it around the pages
+//   shell.ui.store.ts - knows if the sidebar is open or collapsed
+//   auth.store.ts - the user, and whether it is an admin
+//   useAuth.ts - useLogout, for the button in the sidebar
+// ===================
 
 import { Suspense } from 'react'
 import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'

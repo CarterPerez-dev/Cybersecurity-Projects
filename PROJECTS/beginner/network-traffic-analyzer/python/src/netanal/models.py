@@ -15,7 +15,7 @@ Key exports:
   PacketInfo - Frozen dataclass for a single parsed packet
   EndpointStats - Per-IP counters with total_packets and total_bytes computed properties
   ConversationStats - Bidirectional traffic stats between two IPs
-  BandwidthSample - Point-in-time bandwidth measurement
+  BandwidthSample - Bandwidth of one sampling interval and the time at which it ends
   CaptureStatistics - Full session aggregate with top talkers, protocol percentages, and comparable bandwidth samples
   CaptureConfig - Frozen config for a capture session (interface, filter, count, timeout)
   ExportOptions - Flags controlling what to include in export output
@@ -28,7 +28,7 @@ Connects to:
   filters.py - imports Protocol for BPF mapping
   capture.py - imports CaptureConfig, CaptureStatistics, PacketInfo
   output.py - imports CaptureStatistics, PacketInfo, Protocol
-  export.py - imports CaptureStatistics, ExportOptions, PacketInfo, Protocol
+  export.py - imports all models but CaptureConfig
   visualization.py - imports CaptureStatistics, Protocol
   __init__.py - re-exports all models to the public API
 """
@@ -110,7 +110,7 @@ class ConversationStats:
 @dataclass(slots = True)
 class BandwidthSample:
     """
-    Bandwidth measurement at a point in time
+    Bandwidth of one sampling interval and the time at which it ends
     """
     timestamp: float
     bytes_per_second: float
@@ -169,8 +169,6 @@ class CaptureStatistics:
         """
         Return the bandwidth samples whose rates can be compared with each other
         """
-        # When a capture ends inside an interval, the last sample only says how much
-        # traffic there was at least. That can be the peak, but it does not show a drop
         samples = self.bandwidth_samples
         peak = max((s.bytes_per_second for s in samples), default = 0.0)
         is_cut_short = bool(samples) and samples[-1].timestamp > self.end_time
@@ -194,7 +192,6 @@ def _require(name: str, value: float | None, minimum: float) -> None:
     """
     Raise ValidationError for a value below its minimum, and for NaN
     """
-    # NaN is not smaller than anything, so "value < minimum" would accept it
     if value is not None and not value >= minimum:
         raise ValidationError(f"{name} must be at least {minimum}, got {value}")
 

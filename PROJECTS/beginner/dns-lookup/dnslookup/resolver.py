@@ -4,21 +4,16 @@ resolver.py
 
 Async DNS resolution with record type support
 
-Core DNS engine for the tool. Provides async functions for forward lookup,
-reverse lookup, and trace using dnspython. Forward lookups fire all
-record type queries concurrently via asyncio.gather. A server that only
-refers to others has not said whether a record exists, so that is an error
-and not a missing record. The trace function walks the DNS hierarchy starting
-from root servers, following NS referrals until it reaches an authoritative
-server with the final answer. It asks the next server of a zone when one
-fails, and only follows a referral that leads closer to the name, so a broken
-zone ends the trace instead of looping. A server that denies the name with the
-SOA record of another zone has failed too, because it does not know this one.
+Core DNS engine built on dnspython, with async lookups and a synchronous trace.
+Forward lookups fire all record type queries concurrently via asyncio.gather.
+The trace function walks the DNS hierarchy starting from root servers, following
+NS referrals until it reaches an authoritative server with the final answer.
 
 International names are encoded by IDNA 2008, as browsers and registries do.
 The older IDNA 2003 turns faß.de into fass.de, which is a domain of its own and
 can belong to someone else. It is only used for names that IDNA 2008 rejects,
-such as emoji, and never for a name with a character that it would replace.
+such as emoji, and never for a name with a character in IDNA_2003_REPLACED. It
+replaces others silently, so a name with a no-break space is sent with a space.
 
 Key exports:
   RecordType - StrEnum of supported record types (A, AAAA, MX, NS, TXT, CNAME, SOA, PTR)
@@ -27,17 +22,15 @@ Key exports:
   DNSResult - Full lookup result with records, errors, timing, and nameserver
   TraceHop - One server asked during a trace with zone, IP, and response summary
   TraceResult - Full trace path including all hops and the final resolved answer
-  name_text() - Formats a name without its final dot
   parse_name() - Turns a typed domain into the name that goes into a query
   is_record_type() - Tells whether a trace can ask for a record type
-  error_text() - Describes why a lookup failed
   lookup() - Async forward lookup for one domain across multiple record types
   reverse_lookup() - Async PTR record lookup for an IP address
   trace_dns() - Synchronous DNS trace from root servers to authoritative servers
   batch_lookup() - Async concurrent lookup for a list of domains
 
 Connects to:
-  cli.py - all public functions and constants imported here
+  cli.py - calls lookup(), reverse_lookup(), trace_dns(), batch_lookup(), is_record_type()
   output.py - DNSResult, TraceResult, RecordType imported for display formatting
   whois_lookup.py - parse_name() imported there
   rdap_lookup.py - name_text() and error_text() imported there
@@ -171,7 +164,7 @@ def name_text(name: dns.name.Name) -> str:
 
 def parse_name(domain: str) -> dns.name.Name:
     """
-    Parse a domain without ever turning an international name into a different one
+    Parse a domain by IDNA 2008, or else by IDNA 2003 if no character in it forbids that
     """
     try:
         return dns.name.from_text(domain, idna_codec = dns.name.IDNA_2008_Practical)
@@ -559,6 +552,9 @@ async def batch_lookup(
     slots = asyncio.Semaphore(max(1, MAX_CONCURRENT_QUERIES // queries_per_domain))
 
     async def lookup_in_turn(domain: str) -> DNSResult:
+        """
+        Look up one domain as soon as a slot is free
+        """
         async with slots:
             return await lookup(domain, record_types, nameserver, timeout)
 

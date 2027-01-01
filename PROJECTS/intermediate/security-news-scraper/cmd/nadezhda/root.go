@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// root.go
+/*
+©AngelaMos | 2026
+root.go
+
+The root command, its global flags, and the order in which settings win
+
+Every command except ai and version begins with loadConfig. It puts the settings
+together from the weakest to the strongest: the defaults, what the AI wizard
+saved, the config file, the two shell variables for the AI provider and the
+Ollama address, and the --db flag. The saved choice stays below the config file,
+so a file written by hand wins over an earlier run of the wizard.
+
+Connects to:
+  main.go - executes rootCmd
+  config.go - Default and Load have the defaults and the config file
+  credentials.go - Load returns what the wizard saved
+  paths.go - DatabasePath finds the database if no setting names one
+  ideate.go - asks isInteractive before it starts the wizard
+*/
 
 package main
 

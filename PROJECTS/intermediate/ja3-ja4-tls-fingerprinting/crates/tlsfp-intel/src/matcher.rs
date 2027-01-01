@@ -1,17 +1,27 @@
 // ©AngelaMos | 2026
 // matcher.rs
-
-//! Looking a fingerprint up against the store.
-//!
-//! Every kind supports an exact match. The JA4 client fingerprint also supports
-//! two partial tiers, because its value is three fields joined by underscores:
-//! a capability prefix, a hash of the cipher list, and a hash of the extension
-//! list. A client that gains or loses an extension between two versions keeps
-//! its first two fields, so a match on both still says what it probably is. A
-//! match on the cipher hash alone only says which TLS library is behind it, or
-//! whose cipher list was copied, and is shown but never judged. The three tiers
-//! query disjoint rows, so a hit is counted once at its true strength with no
-//! later de duplication.
+//
+// Looking a fingerprint up against the store
+//
+// Every kind supports an exact match. The JA4 client fingerprint also supports
+// two partial tiers, because its value is three fields joined by underscores:
+// a capability prefix, a hash of the cipher list, and a hash of the extension
+// list. A client that swaps one extension for another between two versions keeps
+// its first two fields, so a match on both still says what it probably is. A
+// match on the cipher hash alone only says which TLS library is behind it, or
+// whose cipher list was copied, and is shown but never judged. The three tiers
+// query disjoint rows, so a hit is counted once at its true strength with no
+// later de duplication.
+//
+// Key exports:
+//   match_one - looks for one value in every tier and scores the hits
+//   event_fingerprints - the fingerprints an event carries, two of them for a TLS hello
+//   search_catalog - rows with a text in value or label, for the search of the dashboard
+//
+// Connects to:
+//   lib.rs - calls all three for IntelStore, and splits a JA4 with ja4_parts
+//   detect.rs - looks up every event before it runs the rules
+//   model.rs - MatchReport::from_hits makes the verdict
 
 use rusqlite::{Connection, Params, Row, params};
 use tlsfp_core::{FingerprintEvent, StreamEvent};
@@ -23,7 +33,6 @@ const SELECT: &str = "SELECT f.fp_kind, f.value, f.label, f.category, s.name, f.
      FROM intel_fingerprint f
      JOIN intel_source s ON s.id = f.source_id";
 
-/// Looks one fingerprint up and scores every hit into a verdict.
 pub fn match_one(conn: &Connection, kind: FpKind, value: &str) -> anyhow::Result<MatchReport> {
     let value = value.trim().to_ascii_lowercase();
     let mut hits = Vec::new();
@@ -58,17 +67,6 @@ pub fn match_one(conn: &Connection, kind: FpKind, value: &str) -> anyhow::Result
     Ok(MatchReport::from_hits(kind, value, hits))
 }
 
-/// The values under which a feed may list an observed fingerprint.
-///
-/// The last section of a JA4H hashes cookie values, which belong to one user,
-/// and the one before it hashes cookie names. FoxIO publishes malware JA4H
-/// without the last one or without both.
-///
-/// A JA4T whose packet has no window scale ends in `00` in FoxIO's list and in
-/// its Wireshark plugin, and in `0` in its Rust tool. Taking the two for one value
-/// confuses nothing, because the option kinds in front say whether there was one.
-///
-/// Every other kind is published whole and in one way.
 fn published_forms(kind: FpKind, value: &str) -> Vec<String> {
     let mut forms = vec![value.to_owned()];
     match kind {
@@ -86,8 +84,6 @@ fn published_forms(kind: FpKind, value: &str) -> Vec<String> {
     forms
 }
 
-/// Rewrites the parts of a JA4T that are missing or zero: the option kinds as the
-/// first of these, and the segment size and the window scale as the second.
 fn spell_ja4t(value: &str, (no_options, no_value): (&str, &str)) -> String {
     let parts: Vec<&str> = value
         .split('_')
@@ -101,7 +97,6 @@ fn spell_ja4t(value: &str, (no_options, no_value): (&str, &str)) -> String {
     parts.join("_")
 }
 
-/// The fingerprints carried by one capture event, paired with their kind.
 pub fn event_fingerprints(event: &FingerprintEvent) -> Vec<(FpKind, String)> {
     match &event.event {
         StreamEvent::ClientHello { ja3, ja4, .. } => {
@@ -123,12 +118,6 @@ pub fn event_fingerprints(event: &FingerprintEvent) -> Vec<(FpKind, String)> {
     }
 }
 
-/// Searches the stored catalogue by a free text substring against fingerprint
-/// values and labels, optionally narrowed to one kind. This is the browse path
-/// the dashboard search box uses, distinct from matching an observed value: it
-/// returns rows that contain the query, not hits scored against it.
-/// LIKE metacharacters in the query are escaped so a literal percent or
-/// underscore searches for itself rather than acting as a wildcard.
 pub fn search_catalog(
     conn: &Connection,
     query: &str,
@@ -169,8 +158,6 @@ fn map_catalog_row(row: &Row) -> rusqlite::Result<CatalogEntry> {
     })
 }
 
-/// Escapes the LIKE metacharacters in user supplied search text so they match
-/// as literal characters. Pairs with the `ESCAPE '\'` clause in the query.
 fn escape_like(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
     for ch in input.chars() {

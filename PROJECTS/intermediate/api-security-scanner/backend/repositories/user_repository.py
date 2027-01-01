@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
+user_repository.py
+
 User repository for database operations
+
+create_user() raises IntegrityError for an address that is taken, and the
+caller has to roll back. No route leads to get_all_active(),
+update_active_status(), or delete(), so an account can only be turned off in
+the database or from a Python shell.
+
+Key exports:
+  UserRepository - find, create, list, turn off, and delete accounts
+
+Connects to:
+  User.py - the model
+  auth_service.py - sign-up and login
+  dependencies.py - loads the user of a token
+  config.py - DEFAULT_PAGINATION_LIMIT
 """
 
 from __future__ import annotations

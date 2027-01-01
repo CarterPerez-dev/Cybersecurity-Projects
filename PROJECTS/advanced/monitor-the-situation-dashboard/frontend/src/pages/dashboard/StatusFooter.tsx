@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // StatusFooter.tsx
+//
+// Line at the bottom of the page with the state of every feed
+//
+// A live feed is judged by the time since its last event, a polled one by the
+// state of its collector. The dot is green for live, amber for polled and gray
+// for stale. Beside it stands how long ago the last event or the last successful
+// poll was. The line is hidden in presentation mode.
+//
+// Connects to:
+//   freshness.ts - when the last event of each live feed arrived
+//   useCollectors.ts - states of the polled feeds, and which sources are in use
+//   StatusFooter.module.scss - leaves only failing feeds on phones in landscape
+//   Dashboard.tsx - renders the line
+// ===================
 
 import {
   type FeedStatus,

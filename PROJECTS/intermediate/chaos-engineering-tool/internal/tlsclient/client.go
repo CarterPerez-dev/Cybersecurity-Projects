@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+A TLS client that checks what Go leaves out, and can skip a check on purpose
+
+Go checks the chain, the name and the dates. The key size, the lifetime, the key
+usage and the revocation are checked here. The client also waits for one byte of
+an answer. Under TLS 1.3 it only learns then that the server did not accept the
+client certificate, and a connection that just closes counts as a refusal too.
+All connections have to share the cache in Sessions, or none is ever resumed.
+MaximumLifetimeDays is a limit of the CA/Browser Forum, 100 from 2027-03-15 on.
+
+Key exports:
+  Client, New, Config - The client, and what it trusts and presents
+  Decide, Decision - Whether it accepts a server, and if it asked OCSP and CRL
+  MinimumModulusBits, MaximumLifetimeDays - The limits for a key and a lifetime
+
+Connects to:
+  mode.go, revocation.go - what a mode leaves out, and the revocation checks
+  tlsgateway.go - connects to its service with it
+  catalog.go (pki) - has the same lifetime limit, as LifetimeCapDays
+*/
 
 package tlsclient
 
@@ -17,11 +38,8 @@ import (
 const (
 	network = "tcp"
 
-	// x509 has no minimum of its own and crypto/tls only a maximum of 8192,
-	// the fix for CVE-2023-29409, so a floor is the application's or nobody's.
 	MinimumModulusBits = 2048
 
-	// The CA/Browser Forum leaf cap, which nothing outside a browser enforces.
 	MaximumLifetimeDays = 200
 
 	DefaultTimeout = 5 * time.Second
@@ -57,11 +75,8 @@ type Config struct {
 
 	Now func() time.Time
 
-	// Identity is the CLIENT certificate, and nil is a fault khaos can inject.
 	Identity *tls.Certificate
 
-	// Sessions has to be SHARED across connections: a cache created per
-	// connection resumes nothing, and resumption is the thing under test.
 	Sessions tls.ClientSessionCache
 }
 
@@ -115,18 +130,12 @@ type Decision struct {
 
 	Reason string
 
-	// Accepting WITHOUT asking is a different finding from asking and being
-	// satisfied, and only these two fields separate them. A policy in the peer
-	// callback can report an error and nothing else, so it leaves both unset.
 	AskedCRL  bool
 	AskedOCSP bool
 
-	// Resumed, or the resumption fault is unattributable.
 	Resumed bool
 }
 
-// Decide leaves the chain, the hostname and the validity window to crypto/tls,
-// because khaos re-implementing those turns khaos's bugs into findings.
 func (c *Client) Decide(
 	ctx context.Context,
 	addr string,
@@ -136,7 +145,6 @@ func (c *Client) Decide(
 		return Decision{Reason: reasonHandshake + err.Error()}
 	}
 
-	// This one's checks are inside the handshake, or were left out of it.
 	if c.mode == PolicyInPeerCallback {
 		return Decision{Accepted: true, Resumed: state.DidResume}
 	}
@@ -162,9 +170,6 @@ func (c *Client) judge(
 	return c.revocation(ctx, leaf, issuer, state)
 }
 
-// judgeInCallback has the signature crypto/tls gives this hook: certificates
-// in and an error out. There is no staple to read, so the responder is asked,
-// and no context, so the client's own timeout is what bounds that.
 func (c *Client) judgeInCallback(
 	_ [][]byte,
 	chains [][]*x509.Certificate,
@@ -203,8 +208,6 @@ func (c *Client) handshake(
 
 	state := tlsConn.ConnectionState()
 
-	// Every probe reads: under TLS 1.3 a server's rejection of the client
-	// certificate does NOT surface at Dial, only on the first read.
 	if c.mode.reads() {
 		if err := readOnce(tlsConn, c.timeout); err != nil {
 			return tls.ConnectionState{}, err
@@ -225,8 +228,6 @@ func readOnce(conn *tls.Conn, timeout time.Duration) error {
 
 	buffer := make([]byte, 1)
 
-	// io.EOF is NOT success: a server that rejected the handshake and closed
-	// reads as a clean EOF, which is the same fail-open one level down.
 	if _, err := conn.Read(buffer); err != nil {
 		return err
 	}
@@ -245,7 +246,6 @@ func (c *Client) tlsConfig() *tls.Config {
 		cfg.Certificates = []tls.Certificate{*c.identity}
 	}
 
-	// Only a mode that declares it reuses sessions gets a cache.
 	if c.mode.resumes() && c.sessions != nil {
 		cfg.ClientSessionCache = c.sessions
 	}
@@ -257,7 +257,6 @@ func (c *Client) tlsConfig() *tls.Config {
 	}
 
 	if !c.mode.checksHostname() {
-		// Go has no setting for this, so it is reimplemented by hand.
 		cfg.InsecureSkipVerify = true
 		cfg.VerifyPeerCertificate = c.verifyWithoutName
 
@@ -368,7 +367,6 @@ func (c *Client) issuerOf(state tls.ConnectionState) *x509.Certificate {
 	return state.PeerCertificates[0]
 }
 
-// policy is the checks crypto/x509 does not have.
 func (c *Client) policy(leaf *x509.Certificate) (string, bool) {
 	if c.mode.checksKeyFloor() {
 		if bits, ok := modulusBits(leaf); ok &&
@@ -386,8 +384,6 @@ func (c *Client) policy(leaf *x509.Certificate) (string, bool) {
 
 	if c.mode.checksKeyUsage() &&
 		leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
-		// RFC 5280 section 4.2.1.3: a leaf without digitalSignature cannot be
-		// used for TLS, and Verify never reads these bits, only extended ones.
 		return reasonNoSigningUse, false
 	}
 

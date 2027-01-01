@@ -1,13 +1,25 @@
-// ©AngelaMos | 2026
-// outage.go
+/*
+©AngelaMos | 2026
+outage.go
+
+Internet outage as the dashboard stores, streams and lists it
+
+Two feeds report outages, and each fills in what it knows: Cloudflare Radar the
+cause and the ASNs, IODA the share of the country's networks that were down at
+the worst moment. EndDate is nil while the outage goes on. Browsers and alert
+rules get the JSON of this type, and the table keeps it as the payload.
+
+Connects to:
+  client.go (cfradar), signal.go (ioda) - make outages from what they read
+  tracker.go, repo.go - announce the outages and store them
+  subject.go - names the fields that an alert shows
+  geo.types.ts - describes the same JSON in the frontend
+*/
 
 package outage
 
 import "time"
 
-// Outage is an outage as the dashboard stores, streams and matches it in alert
-// rules. A source fills in what it knows: Cloudflare Radar the cause, IODA the
-// share of the country's networks that were down at the worst moment.
 type Outage struct {
 	ID              string     `json:"id"`
 	StartDate       time.Time  `json:"startDate"`

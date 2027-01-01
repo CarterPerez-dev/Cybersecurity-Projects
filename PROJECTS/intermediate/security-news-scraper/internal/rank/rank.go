@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// rank.go
+/*
+©AngelaMos | 2026
+rank.go
+
+Scores the stories and puts the most important first
+
+A score is the sum of seven signals between 0 and 1, each times its weight.
+ClusterAgeHours is the time from the first to the latest article, in spite of
+its name, and velocity divides the outlets by it. A term of the watchlist
+matches only where a word starts, so sap does not find WhatsApp.
+
+Key exports:
+  Rank, Scored - Sorts the stories, and a story with its score
+  Score, Signals - The formula, and what goes into it
+
+Connects to:
+  digest.go, ideate.go, tui.go, watch.go (cmd) - call Rank
+  store.go - has the stories with their articles and CVEs
+  config.go - has the weights, the half-life, and the velocity norm
+*/
 
 package rank
 

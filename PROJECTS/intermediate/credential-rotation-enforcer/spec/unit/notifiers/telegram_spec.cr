@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # telegram_spec.cr
+#
+# Tests for the Telegram client and for the notices to the chats
+#
+# sent_about has the subscriber wait an hour before it sends, so everything that
+# its block publishes goes out in one message when the subscriber stops.
+#
+# Tests:
+#   The client sends a message, reads updates and raises for an error
+#   Many notices share a message, urgent ones first, and the rest is counted
+#   A notice that is too long is cut
+#   A Telegram that is slow or silent holds up neither the bus nor the stop
+#   A failed rotation is sent, a completed one is not
+#
+# Connects to:
+#   telegram.cr, telegram_subscriber.cr - the code under test
+#   fake_telegram.cr - collects the messages
 # ===================
 
 require "../../spec_helper"
@@ -55,8 +71,6 @@ describe CRE::Notifiers::Telegram do
   end
 end
 
-# The pause must not end before the subscriber is stopped, or what the block publishes would end up in
-# more than one message.
 private def sent_about(& : CRE::Engine::EventBus ->) : Array(String)
   telegram = FakeTelegram.new
   bus = CRE::Engine::EventBus.new

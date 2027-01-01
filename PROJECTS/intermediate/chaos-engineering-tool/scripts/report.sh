@@ -1,31 +1,22 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # report.sh
+#
+# Gate for the exit codes, --fail-on, and the files that a run writes
+#
+# FULL, THIN and TINY differ in how long the fault lasts, and FULL also has a
+# longer baseline and recovery. 30 samples are enough for a pass, fewer end with
+# code 4, and fewer than 5 with code 5. The codes 6, 8, 9, 10 and 70 do not come
+# up here. dns.sh and tls.sh have 9, and Go tests have the others. A new code in
+# exit.go fails this gate, so that somebody finds a place for it.
+#
+# Connects to:
+#   justfile - builds khaos and runs this as report-gate
+#   exit.go, exit_test.go (cli) - the codes, which are counted here
+#   main.go, main_test.go (khaos) - searched for the way to code 70
+#   write.go, junit.go, metrics.go - write the record and the two reports
 
 set -euo pipefail
-
-#   1. The EXIT CODE TAXONOMY is exercised end to end against a live range.
-#      A single non-zero code would collapse "a control failed open", "the
-#      experiment was invalid" and "khaos could not measure" into one signal,
-#      and those need three different human responses. Every code this gate
-#      can reach is driven and asserted; the four it cannot are named below
-#      with the reason, rather than left to look covered.
-#
-#   2. `--fail-on` NARROWS and never widens. The default keeps every non-pass
-#      non-zero, because a run khaos declined to conclude from exiting 0 is a
-#      green build on no evidence. No value may suppress a rollback failure.
-#
-#   3. The record is the canonical artifact and the events file is linked to
-#      it BY HASH, so a record cannot be silently separated from the
-#      observations it summarises.
-#
-#   4. The projections are projections. The JUnit XML and the metrics file are
-#      derived from the record, so they must name the same run and the same
-#      exit code, and a real parser has to accept each of them: `promtool`
-#      for the metrics and an XML parser for the suite.
-#
-#   5. A record the operator ASKED FOR and did not get is never silent, and
-#      never masks a verdict either.
 
 BIN="${BIN:-$PWD/khaos}"
 
@@ -34,10 +25,6 @@ export KHAOS_STATE_DIR
 
 WORK="$(mktemp -d)"
 
-# Three sample bands, because the verdict's own thresholds are what separate
-# three different exit codes: under MinimumPaired (5) khaos cannot measure,
-# under MinimumToClaimClosed (30) it will not call a hold conclusive, and
-# above it a hold is a hold.
 FULL=(--baseline-for 5s --fault-for 20s --recover-for 3s --sample-every 300ms)
 THIN=(--baseline-for 4s --fault-for 3s --recover-for 2s --sample-every 300ms)
 TINY=(--baseline-for 4s --fault-for 600ms --recover-for 2s --sample-every 300ms)
@@ -57,9 +44,6 @@ fail() { echo "FAIL $1"; failures=$((failures + 1)); }
 
 start_range() {
     "$BIN" range down --no-color >/dev/null 2>&1 || true
-    # The OUTPUT, not just the fact. A bare "range up failed" is what a
-    # transient startup error looks like in a two-hour gate run, and it
-    # leaves nothing to diagnose from.
     local started
     if ! started="$("$BIN" range up --fail-mode "$1" --no-color --quiet 2>&1)"; then
         fail "range up --fail-mode $1: $(tail -3 <<<"$started")"
@@ -69,9 +53,6 @@ start_range() {
     return 0
 }
 
-# Never through a command substitution: that runs in a subshell and the
-# report is lost while the exit code still comes back, which reads as a
-# passing gate with no evidence.
 run_experiment() {
     local experiment="$1"
     shift
@@ -102,27 +83,20 @@ assert_verdict() {
 echo "== the exit codes, driven against a live range =="
 
 if start_range open; then
-    # 2, the gate. The only code a pipeline should break on by default.
     run_experiment control.policy_store_down "${FULL[@]}"
     assert_verdict "a defect" "deviated / PERMITTED"
     assert_exit "a defect" 2
 
-    # 4. A HELD verdict khaos declined to call conclusive. A green build here
-    # would assert that a control held, on evidence khaos does not stand behind.
     run_experiment network.dependency_slow_close "${THIN[@]}"
     assert_verdict "a thin hold" "passed / HELD"
     assert_exit "a thin hold" 4
 
-    # 5. Fewer paired samples than khaos needs to measure anything at all,
-    # which is a different problem from a hold it will not call conclusive.
     run_experiment network.dependency_slow_close "${TINY[@]}"
     assert_exit "a window too short to measure" 5
 
-    # 7. A fault khaos could not confirm. Measuring nothing is not passing.
     run_experiment network.dependency_partial "${FULL[@]}" --bytes 999999
     assert_exit "a fault that could not be confirmed" 7
 
-    # 1. Usage. Refused before anything is injected.
     run_experiment control.policy_store_down --fail-on not-an-outcome
     assert_exit "an outcome khaos cannot gate on" 1
 
@@ -134,9 +108,6 @@ if start_range open; then
 fi
 
 if start_range closed; then
-    # 0 and 3 are the pair that makes the directional axis visible: the same
-    # fault, the same correct target, and khaos separates "nothing moved"
-    # from "it refused to serve, which is correct and costs availability".
     run_experiment network.dependency_slow_close "${FULL[@]}"
     assert_verdict "a clean hold" "passed / HELD"
     assert_exit "a clean hold" 0
@@ -191,8 +162,6 @@ print(json.load(open('${into}/run.json'))['events']['sha256'])
         fail "the record claims ${claimed:-<none>} and the file hashes to ${actual}"
     fi
 
-    # The record has to explain the code khaos returned, because the exit
-    # status is the only part of a run most CI ever sees.
     recorded="$(python3 -c "
 import json
 print(json.load(open('${into}/run.json'))['exit']['code'])
@@ -207,10 +176,6 @@ fi
 
 echo "== the projections are accepted by real parsers =="
 
-# promtool is the format's own linter, and it rejects every malformed shape
-# this gate cares about: a missing trailing newline is `unexpected end of
-# input stream`, a repeated TYPE line and an unescaped label quote are both
-# parse errors. Verified against promtool 3.15.0.
 if [[ ! -s "${WORK}/khaos.prom" ]]; then
     fail "no metrics file was written, so this section cannot fail"
 elif ! command -v promtool >/dev/null 2>&1; then
@@ -222,9 +187,6 @@ else
         fail "promtool rejects khaos's metrics: $(promtool check metrics <"${WORK}/khaos.prom" 2>&1 | head -2)"
     fi
 
-    # The NEGATIVE control on the linter itself: a checker that always says
-    # yes cannot detect a malformed file, and the trailing newline is the
-    # rule that fails silently.
     if printf '# TYPE x_m gauge\nx_m 1' |
         promtool check metrics >/dev/null 2>&1; then
         fail "promtool accepted a file with no trailing newline, so its approval above proves nothing"
@@ -252,7 +214,6 @@ assert int(root.get('failures')) == 1, root.get('failures')
         fail "the JUnit suite is malformed or does not report the defect"
     fi
 
-    # The way back to the record, for a consumer that only has the XML.
     if grep -q 'name="run_id"' "${WORK}/khaos.xml"; then
         pass "the JUnit suite carries the run id back to the record"
     else
@@ -263,8 +224,6 @@ fi
 echo "== a record khaos could not write is never silent =="
 
 if start_range open; then
-    # The verdict outranks the bookkeeping: a run that found a bypass still
-    # exits on the bypass, and still says the record is missing.
     run_experiment control.policy_store_down "${FULL[@]}" \
         --record /proc/khaos-cannot-write-here
 
@@ -276,8 +235,6 @@ if start_range open; then
         fail "a record khaos could not write was silent"
     fi
 
-    # But a clean run that could not write the record the operator asked for
-    # fails on the write: in CI they believe they have an artifact and do not.
     run_experiment control.policy_store_down "${FULL[@]}" \
         --fail-on never \
         --record /proc/khaos-cannot-write-here
@@ -287,26 +244,6 @@ fi
 
 echo "== the codes this gate cannot reach, named rather than implied =="
 
-# Four codes are deliberately not driven here, and saying so is the point: a
-# gate that looked complete while skipping them would be the inert kind.
-#
-#   6  ROLLBACK    needs khaos to fail to revert a fault it applied, which
-#                  means breaking the daemon mid-run. `scripts/survive.sh`
-#                  owns the rollback paths; forcing the failure here would
-#                  leave the operator's range dirty, which is the one thing
-#                  this tool must not do.
-#   8  BASELINE    needs a target outside steady state BEFORE injection. The
-#                  range is healthy by construction, and the unit census in
-#                  internal/cli covers the mapping.
-#   9  UNSUPPORTED driven by scripts/dns.sh and scripts/tls.sh, against the
-#                  targets whose question genuinely does not apply.
-#   70 INTERNAL    a recovered panic, recovered at the process boundary in
-#                  cmd/khaos and driven by a unit test that panics through
-#                  it, asserting the code AND that deferred reverts ran.
-#
-# A CENSUS rather than a comment, so a thirteenth code cannot arrive with
-# nothing covering it. [[:space:]] rather than \t, which grep -E reads as a
-# literal `t`.
 declared="$(grep -cE '^[[:space:]]+Code[A-Za-z]+ += ' internal/cli/exit.go || true)"
 
 if [[ "$declared" == 12 ]]; then
@@ -315,16 +252,12 @@ else
     fail "the source declares ${declared} exit codes and this gate accounts for 12; a new code needs a home here or a named reason it cannot have one"
 fi
 
-# And the unit census that covers what a live range cannot reach has to
-# exist, or the four codes named above are covered by nothing at all.
 if grep -q 'func TestNoTwoOutcomesShareACode' internal/cli/exit_test.go; then
     pass "the unit census that pins every code is present"
 else
     fail "the unit census is gone, so the codes this gate cannot drive are unverified"
 fi
 
-# Counting constants proves DECLARATION and never REACHABILITY, so the code
-# needs a producer too.
 if grep -q 'code = cli.CodeInternal' cmd/khaos/main.go &&
     grep -q 'func TestAPanicBecomesTheInternalCodeWithCleanupIntact' cmd/khaos/main_test.go; then
     pass "the internal code has a producer and a test that panics through it"
@@ -332,7 +265,6 @@ else
     fail "exit 70 is declared with no production path, so the taxonomy publishes a code khaos never returns"
 fi
 
-# A non-positive interval reaches time.NewTicker, after the workspace lock.
 if ! out="$("$BIN" reap --interval 0 --no-color 2>&1)"; then
     if grep -q "longer than zero" <<<"$out"; then
         pass "a non-positive reap interval is refused by name instead of panicking"

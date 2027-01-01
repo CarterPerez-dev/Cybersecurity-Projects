@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // events.ts
+//
+// Helpers that turn what the server sends into what a row shows
+//
+// formatClock uses the time zone of the browser and leaves out the date, while
+// the clock in shell.tsx shows UTC.
+//
+// Key exports:
+//   fingerprintOf - The fingerprint to show, for a ClientHello its JA4
+//   worstVerdict - The worst verdict of several reports
+//   splitAddr - Host and port of an address, without the brackets of IPv6
+//   formatClock, formatCount - A time, and a number or a dash if there is none
+//
+// Connects to:
+//   live-stream.tsx - uses all of them but formatCount
+//   alert-feed.tsx, anomaly.tsx - show times with formatClock
+//   stat-cluster.tsx, search-panel.tsx - show numbers with formatCount
 // ===================
 
 import type { Verdict } from './common.types'
@@ -49,7 +65,6 @@ export function splitAddr(addr: string): { host: string; port: string } {
   return { host: addr.slice(0, colon), port: addr.slice(colon + 1) }
 }
 
-// A number the sensor has not reported yet is not a zero.
 export function formatCount(count?: number): string {
   return count?.toLocaleString() ?? '-'
 }

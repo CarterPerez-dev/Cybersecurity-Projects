@@ -1,6 +1,25 @@
 // ===================
 // ©AngelaMos | 2026
 // token.ts
+//
+// Schemas for a token, its type and its artifact, and for the request for one
+//
+// They describe what the backend has in dto.go, types.go and, for the artifact,
+// handler.go (ArtifactJSON), and have to change together with it. If a field of
+// the artifact is renamed there, nothing fails here, because all but kind are
+// optional. The form is checked with createTokenRequestSchema before it is
+// sent, except for metadata: the two schemas for that are not used.
+//
+// Key exports:
+//   createTokenRequestSchema, CreateTokenInput - What the form sends
+//   createTokenResponseSchema, CreateTokenResponse - The token and its artifact
+//   typeDescriptorListSchema, TypeDescriptor - The types to choose from
+//
+// Connects to:
+//   useCreateToken.ts, useTokenTypes.ts - check the answers
+//   form-state.ts - checks the request
+//   event.ts - builds the answer for the manage page on manageTokenViewSchema
+//   index.tsx (landing) - offers the recipes in envfileIncludeKeySchema
 // ===================
 
 import { z } from 'zod'

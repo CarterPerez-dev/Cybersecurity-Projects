@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// store_test.go
+/*
+©AngelaMos | 2026
+store_test.go
+
+Tests for opening and upgrading the database, and for storing feeds
+
+openTemp gives a test an empty store. upgradeFrom builds a database with an
+older schema and opens it, which runs the missing migrations.
+
+Tests:
+  Several connections open a new, an empty, or an old file at the same moment
+  A store of a newer build is refused, and any file name can be opened
+  A transaction may read first and write later
+  A feed is stored completely or not at all
+  A source loses its ETag only when its address changes
+  An upgrade turns publish times in the future into the fetch time
+  The same address is stored once
+
+Connects to:
+  store.go, migrate.go - the code under test
+  ai_notes_test.go, cve_test.go (store), digest_test.go and others - use openTemp
+*/
 
 package store
 

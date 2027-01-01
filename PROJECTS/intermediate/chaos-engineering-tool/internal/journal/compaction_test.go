@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// compaction_test.go
+/*
+©AngelaMos | 2026
+compaction_test.go
+
+Test that a journal which is open for writing survives a compaction
+
+Compact() replaces the file. A writer that kept the old one open would add its
+lines to a file that nobody reads any more.
+
+Tests:
+  TestCompactionPreservesOpenWriters - A revert that is written after it counts
+
+Connects to:
+  journal.go - has Compact() and refresh(), the code under test
+*/
 
 package journal
 

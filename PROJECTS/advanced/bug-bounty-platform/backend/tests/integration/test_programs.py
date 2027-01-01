@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_programs.py
+
+Tests for what the owner of a program can do with it
+
+They cover the program itself, its scope and its rewards. Who can see a
+program is in test_program_visibility.py, and what a deletion takes along
+in test_deletion.py.
+
+Tests:
+  A new program is a draft until its owner publishes it
+  Lists show the start of the description, and a slug can be taken once
+  Other users cannot change a program, nor an asset through their own program
+  A severity has one bounty range in USD, and saving replaces all of them
+
+Connects to:
+  program/routes.py - the routes under test
+  conftest.py - ProgramFactory, UserFactory and bearer
 """
 
 from typing import Any

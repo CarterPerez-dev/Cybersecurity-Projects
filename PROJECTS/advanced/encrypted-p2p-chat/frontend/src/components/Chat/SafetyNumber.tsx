@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // SafetyNumber.tsx
+//
+// Dialog with the safety number that two people compare
+//
+// Computes the number each time it is opened and shows its 12 groups of digits.
+// Two people read them to each other over a call or in person. If both see the
+// same ones, nobody sits in between. Before the first message there is no number
+// yet, and the dialog says so.
+//
+// Key components:
+//   SafetyNumber - Takes isOpen, onClose and room
+//
+// Connects to:
+//   crypto-service.ts - getSafetyNumber()
+//   rooms.store.ts, people.ts - who the other person is, and the name to show
+//   Modal.tsx - the dialog around it
+//   Chat.tsx - opens it from the button in ChatHeader.tsx
 // ===================
 
 import type { JSX } from 'solid-js'

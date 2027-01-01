@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// prompt_test.go
+/*
+©AngelaMos | 2026
+prompt_test.go
+
+Tests for the question to the model, and for reading its answer
+
+Tests:
+  The question names the headlines, the outlets, and the CVEs with their scores
+  The JSON is found between prose, code fences, and other braces
+  An answer that is cut off, or has no summary or no angles, is an error
+  Control characters are removed, and line breaks stay
+  An unknown format becomes blog
+
+Connects to:
+  prompt.go - the code under test
+*/
 
 package ai
 

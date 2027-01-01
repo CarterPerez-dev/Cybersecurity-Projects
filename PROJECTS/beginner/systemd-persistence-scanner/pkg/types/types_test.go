@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 types_test.go
+
+Tests for severities as a flag value and for counting findings
+
+TestTally has a different number of findings for each severity, so counters
+that are mixed up cannot go unnoticed.
+
+Tests:
+  Every severity name is accepted, in upper or lower case
+  Other text is an error and leaves the value as it was
+  Each finding is counted under its own severity
+
+Connects to:
+  types.go - the code under test
 */
 
 package types

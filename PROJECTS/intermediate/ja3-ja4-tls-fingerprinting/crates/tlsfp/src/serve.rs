@@ -1,24 +1,31 @@
 // ©AngelaMos | 2026
 // serve.rs
-
-//! The web dashboard and HTTP API.
-//!
-//! This is the one place in the tool that needs concurrent access to the
-//! intelligence store, and the one place the store's deliberate synchrony has
-//! to be reconciled with an async runtime. The reconciliation is small on
-//! purpose: the store stays a plain blocking handle, and every request that
-//! touches it does so inside [`tokio::task::spawn_blocking`], so a slow query
-//! parks a blocking thread rather than stalling the reactor. A single
-//! `Mutex` serialises access, which is the right shape for a dashboard whose
-//! queries are short and whose writers, when present, are one capture loop.
-//!
-//! The live stream is a `broadcast` channel. Whatever feeds the dashboard, a
-//! replayed capture, a live interface, or new alerts tailed from the database,
-//! publishes a pre-serialised line onto the channel, and every connected
-//! browser's Server-Sent Events response subscribes to it. The stream route is
-//! kept off the compression layer on purpose: a compressor buffers to find
-//! runs worth packing, and buffering is the one thing a live event stream
-//! cannot tolerate.
+//
+// The web dashboard and HTTP API
+//
+// This is the one place in the tool that needs concurrent access to the intelligence
+// store. The store stays a plain blocking handle, and every request that touches it does
+// so inside spawn_blocking, so a slow query parks a blocking thread rather than stalling
+// the reactor. A single Mutex serialises access, which is the right shape for a dashboard
+// whose queries are short. A replay or a live capture has a thread and a connection of its
+// own, which writes what it detects.
+//
+// The live stream is a broadcast channel. Whatever feeds the dashboard, a replayed
+// capture, a live interface, or new alerts tailed from the database, publishes a
+// pre-serialised line onto the channel, and every connected browser's Server-Sent Events
+// response subscribes to it. The stream route is kept off the compression layer on
+// purpose: a compressor buffers to find runs worth packing, and buffering is the one thing
+// a live event stream cannot tolerate. A silent stream sends a keep-alive every 15
+// seconds, because many proxies cut one that is quiet for a minute.
+//
+// Key exports:
+//   run - starts the server and returns when a signal ends it
+//   ServeConfig, Source - what to serve, and what feeds the live stream
+//
+// Connects to:
+//   cli.rs - builds the ServeConfig of tlsfp serve
+//   checks.rs, live.rs, shutdown.rs - the database, a live feed, and the end of the run
+//   stream.jsonl, stats.json - recorded answers that the tests here and in the frontend read
 
 use std::convert::Infallible;
 use std::future::ready;
@@ -51,35 +58,20 @@ use crate::checks::{Checks, open_to_read, open_to_write};
 use crate::live::{LiveConfig, LiveSource, StopHandle};
 use crate::shutdown::ShutdownRequests;
 
-/// How many serialised live lines the broadcast channel holds before the
-/// slowest subscriber starts missing the oldest. A browser that lags past this
-/// skips the gap rather than stalling every other client.
 const STREAM_BUFFER: usize = 1024;
 
-/// How often the keep-alive comment is sent on an idle stream, below the
-/// common sixty second proxy idle timeout so a quiet link stays open.
 const KEEPALIVE_SECS: u64 = 15;
 
-/// How often the database tail poller checks for alerts raised by an external
-/// sensor writing to the same store.
 const TAIL_POLL_MILLIS: u64 = 1000;
 
-/// The largest export or alert page served in one response, a guard against a
-/// query string asking the store for everything at once.
 const MAX_PAGE: i64 = 100_000;
 
-/// The default alert page when a request does not ask for a size.
 const DEFAULT_PAGE: i64 = 200;
 
-/// The largest batch the database tail drains per poll. It carries the last id
-/// forward between ticks, so a backlog catches up over several polls rather
-/// than blocking one task on a single huge read.
 const TAIL_PAGE: i64 = 256;
 
-/// The page every path of the dashboard starts from.
 const INDEX: &str = "index.html";
 
-/// What a page request gets when there is no dashboard to serve.
 const BUILD_THE_DASHBOARD: &str = "\
 Build it in the frontend folder of the repository, which needs Node.js and pnpm:
 
@@ -90,20 +82,13 @@ Then start tlsfp serve again, with --web and the path of the frontend/dist
 folder this creates. The API under /api works without it.
 ";
 
-/// Where the live events shown on the dashboard come from.
 pub enum Source {
-    /// Nothing in process; the stream tails the database for alerts an external
-    /// `tlsfp live --detect` writes to the same store.
     Tail,
-    /// Replay a capture file as a synthetic live feed, optionally looping, with
-    /// a pause between events so the stream is watchable.
     Replay {
         path: PathBuf,
         looping: bool,
         interval: Duration,
     },
-    /// Capture live from an interface in process, detecting and broadcasting as
-    /// it goes.
     Live {
         interface: String,
         filter: String,
@@ -111,7 +96,6 @@ pub enum Source {
     },
 }
 
-/// Everything the server needs to start.
 pub struct ServeConfig {
     pub bind: String,
     pub db: PathBuf,
@@ -119,17 +103,12 @@ pub struct ServeConfig {
     pub source: Source,
 }
 
-/// Shared state every handler reads through. The store is the read side of the
-/// database behind a mutex; the sender is the live channel handlers subscribe
-/// to.
 struct AppState {
     store: Mutex<IntelReader>,
     tx: broadcast::Sender<Arc<str>>,
 }
 
 impl AppState {
-    /// Locks the store, recovering the guard if a previous handler panicked
-    /// while holding it, since a poisoned read connection is still usable.
     fn ask<T>(&self, question: impl Fn(&IntelStore) -> Result<T>) -> Result<T> {
         let mut store = self
             .store
@@ -141,10 +120,6 @@ impl AppState {
 
 type Shared = Arc<AppState>;
 
-/// One message on the live stream: either a freshly fingerprinted flow with its
-/// intelligence and any alerts it raised, or a standalone alert the database
-/// tail surfaced. Serialised once by the producer and sent as an opaque line,
-/// so a thousand subscribers cost one serialisation, not a thousand.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum LiveMessage {
@@ -160,9 +135,6 @@ enum LiveMessage {
     },
 }
 
-/// Runs the dashboard until interrupted. Builds its own runtime so the rest of
-/// the program stays a synchronous command line tool, the same split the live
-/// capture path uses.
 pub fn run(config: ServeConfig) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -202,9 +174,6 @@ async fn serve(config: ServeConfig) -> Result<()> {
         );
     }
 
-    // Connections that are still open are cut when the runtime goes down.
-    // axum's graceful shutdown would wait for each of them to end, and the event
-    // stream of an open dashboard never does.
     let result = tokio::select! {
         result = axum::serve(listener, app) => result.context("serving the dashboard"),
         _ = shutdown.next() => {
@@ -216,15 +185,10 @@ async fn serve(config: ServeConfig) -> Result<()> {
     result
 }
 
-/// Whether a folder holds the dashboard. The program is installed without it,
-/// so there may be none.
 fn is_built(web: &Path) -> bool {
     web.join(INDEX).is_file()
 }
 
-/// Builds the route table. The data API and the static files are compressed;
-/// the event stream is merged in afterwards so the compression layer never
-/// touches it.
 fn router(web: &Path, state: Shared) -> Router {
     let data_api = Router::new()
         .route("/stats", get(stats))
@@ -254,17 +218,12 @@ fn router(web: &Path, state: Shared) -> Router {
     routes.layer(TraceLayer::new_for_http())
 }
 
-/// A count of alerts attributed to one rule, the shape the distribution chart
-/// reads.
 #[derive(Serialize)]
 struct RuleCount {
     rule: Rule,
     count: i64,
 }
 
-/// The summary the dashboard header and distribution chart draw from: what the
-/// intelligence store holds, and how the alerts raised so far break down by
-/// rule.
 #[derive(Serialize)]
 struct StatsResponse {
     intel: Stats,
@@ -307,7 +266,6 @@ async fn alerts(
     Ok(Json(alerts))
 }
 
-/// Reads a comma separated list of rules. An empty one means every rule.
 fn parse_rules(list: &str) -> Result<Vec<Rule>, ApiError> {
     list.split(',')
         .filter(|token| !token.is_empty())
@@ -397,9 +355,6 @@ async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
-/// The Server-Sent Events stream. Subscribes to the broadcast channel and
-/// forwards every line as an event, dropping the gap when a lagging client
-/// falls behind rather than tearing its connection down.
 async fn stream(
     State(state): State<Shared>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -415,8 +370,6 @@ async fn stream(
     )
 }
 
-/// Clamps a requested page size into a sane range, defaulting an absent or
-/// non-positive request to a readable page.
 fn page_size(requested: Option<i64>) -> i64 {
     match requested {
         Some(value) if value > 0 => value.min(MAX_PAGE),
@@ -424,8 +377,6 @@ fn page_size(requested: Option<i64>) -> i64 {
     }
 }
 
-/// Renders alerts as CSV, quoting through the csv writer so a comma or newline
-/// inside a detail string can never break the row structure.
 fn alerts_to_csv(alerts: &[Alert]) -> Result<Vec<u8>> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record([
@@ -450,11 +401,6 @@ fn alerts_to_csv(alerts: &[Alert]) -> Result<Vec<u8>> {
     writer.into_inner().context("finishing the CSV export")
 }
 
-/// A handle to whatever is feeding the live stream, so the server can stop it
-/// on shutdown. Both producers watch the shared flag. A replay also has to be
-/// woken from the pause between two events, and a live capture from its blocking
-/// read, which is what the stop handle does. The database tail has no thread and
-/// ends with the runtime.
 struct Capture {
     shutdown: Arc<AtomicBool>,
     live_stop: Option<StopHandle>,
@@ -474,11 +420,6 @@ impl Capture {
     }
 }
 
-/// Starts whatever produces the live stream for this run and returns a handle
-/// to stop it. The replay and live producers each own a private write
-/// connection to the same database, so detection persists while the API reads
-/// through its own connection; SQLite's write-ahead log lets the two coexist. A
-/// tail starts after `last_alert`.
 fn spawn_source(
     config: &ServeConfig,
     tx: broadcast::Sender<Arc<str>>,
@@ -544,8 +485,6 @@ fn spawn_source(
     }
 }
 
-/// Replays a capture file as a synthetic live feed, pausing between events so
-/// the stream reads at a human pace and looping when asked.
 fn replay_loop(
     path: &Path,
     mut checks: Checks,
@@ -586,9 +525,6 @@ fn replay_loop(
     }
 }
 
-/// Drives a live capture through the same pipeline the file path uses, on this
-/// dedicated thread, detecting and broadcasting until the stop handle wakes the
-/// blocking read.
 fn live_loop(
     mut source: LiveSource,
     mut checks: Checks,
@@ -607,10 +543,6 @@ fn live_loop(
     }
 }
 
-/// Tails the database for alerts written by an external sensor and broadcasts
-/// each new one. Used when nothing is captured in process: a `tlsfp live
-/// --detect` writing to the same store shows up on the dashboard without the
-/// server holding a capture socket of its own.
 fn spawn_tail(state: Shared, tx: broadcast::Sender<Arc<str>>, mut last_id: i64) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(TAIL_POLL_MILLIS));
@@ -634,17 +566,12 @@ fn spawn_tail(state: Shared, tx: broadcast::Sender<Arc<str>>, mut last_id: i64) 
     });
 }
 
-/// Sends one message to every open dashboard as a single line. A serialisation
-/// failure is dropped rather than allowed to end the capture, since one bad line
-/// is not worth a dark stream.
 fn publish(tx: &broadcast::Sender<Arc<str>>, message: &LiveMessage) {
     if let Ok(line) = serde_json::to_string(message) {
         let _ = tx.send(Arc::from(line));
     }
 }
 
-/// Enriches one event, runs the detection rules over it, and publishes the
-/// result.
 fn broadcast_flow(checks: &mut Checks, tx: &broadcast::Sender<Arc<str>>, event: FingerprintEvent) {
     let (intel, alerts) = checks.run(&event);
     publish(
@@ -657,8 +584,6 @@ fn broadcast_flow(checks: &mut Checks, tx: &broadcast::Sender<Arc<str>>, event: 
     );
 }
 
-/// The error type every handler returns. Failures become a 500 with a JSON
-/// body; a bad request is the one client-caused case that is reported as a 400.
 struct ApiError {
     status: StatusCode,
     message: String,
@@ -737,8 +662,6 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap())
     }
 
-    /// One Cobalt Strike server, then more hosts with a new fingerprint than the
-    /// dashboard asks for alerts.
     #[tokio::test]
     async fn alerts_can_be_narrowed_to_chosen_rules() {
         let dir = TempDir::new().unwrap();
@@ -799,9 +722,6 @@ mod tests {
         frame
     }
 
-    /// What an open dashboard receives for a vendored capture, then for a hello
-    /// from an implant that names no server, for a request with no headers and
-    /// one with, and from the database tail.
     fn stream_lines() -> String {
         let mut bare_hello = vec![0x16, 3, 1, 0, 45, 1, 0, 0, 41, 3, 3];
         bare_hello.extend_from_slice(&[0; 32]);
@@ -850,8 +770,6 @@ mod tests {
         lines
     }
 
-    /// The dashboard's own tests read these recordings, so a change to what the
-    /// server sends has to pass through both sides.
     #[test]
     fn the_recordings_the_dashboard_is_tested_with_are_what_the_server_sends() {
         let recorded = |name: &str| {

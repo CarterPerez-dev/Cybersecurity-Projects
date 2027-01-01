@@ -1,6 +1,18 @@
 """
 ⒸAngelaMos | 2025
 RefreshToken.py
+
+Database model of a refresh token
+
+A login starts a family, and every token that a refresh creates stays in
+it, so a session can be ended as a whole. Only the hash of a token is
+stored. device_id and device_name are for clients that identify
+themselves, no route fills them yet.
+
+Connects to:
+  User.py - the owner, whose tokens are deleted with the account
+  repository.py - finds, creates and revokes tokens
+  service.py - asks was_just_revoked and is_expired at a refresh
 """
 
 from __future__ import annotations

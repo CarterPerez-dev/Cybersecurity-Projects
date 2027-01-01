@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// mmdb_test.go
+/*
+©AngelaMos | 2026
+mmdb_test.go
+
+Makes small databases in the format of MaxMind for the tests
+
+mmdb returns a file with the same record for every address. The format is
+described at https://maxmind.github.io/MaxMind-DB/. Only the types that the
+tests need can be written: text, maps, lists, and numbers of 16 and 32 bits.
+
+Connects to:
+  update_test.go - makes the city and the ASN files with mmdb()
+*/
 
 package geoip
 
@@ -20,8 +31,6 @@ const (
 	mmdbSeparatorBytes = 16
 )
 
-// mmdb returns a database that answers every address with the same record, in
-// the format described at https://maxmind.github.io/MaxMind-DB/
 func mmdb(databaseType string, record map[string]any) []byte {
 	const nodeCount = 1
 	toRecord := []byte{0, 0, nodeCount + mmdbSeparatorBytes}

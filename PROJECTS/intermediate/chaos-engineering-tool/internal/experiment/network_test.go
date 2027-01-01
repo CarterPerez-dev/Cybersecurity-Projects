@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// network_test.go
+/*
+©AngelaMos | 2026
+network_test.go
+
+Tests for --proxy-probe, which says what khaos sends to confirm a proxy fault
+
+Only the operator knows which protocol the dependency speaks, so every
+experiment that goes through khaos's proxy takes the flag and is tested here.
+
+Tests:
+  http, resp and raw bytes with escapes such as \x00 become the right request
+  The default is HTTP, and a Redis PING for control.ratelimit_store_down
+  An empty value or a broken escape is refused, and the error names the flag
+
+Connects to:
+  network.go, control.go, identity.go - the code under test
+  proxy.go - has ProbeHTTP and ProbeRESP
+  registry.go - NeedsProxy() picks the experiments
+  params_test.go - has fill()
+*/
 
 package experiment
 
@@ -11,8 +29,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/inject/proxy"
 )
 
-// khaos confirms a fault in front of a dependency by talking to it, and which
-// protocol that takes is something only the operator knows.
 func TestEveryFaultOnTheWayToADependencyCanSpeakItsProtocol(t *testing.T) {
 	proxied := 0
 

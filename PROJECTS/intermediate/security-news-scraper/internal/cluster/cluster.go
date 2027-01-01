@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// cluster.go
+/*
+©AngelaMos | 2026
+cluster.go
+
+Groups the articles that tell the same story
+
+Two articles that are close in time belong together if they share more than half
+of the CVEs that each of them names, or if two outlets give them matching
+headlines. Links add up: what matches one article of a cluster joins it, so one
+wrong link merges two whole stories. Compute looks at every pair, so ten times
+the articles take about a hundred times as long.
+
+Key exports:
+  Compute - Turns articles into clusters, the oldest first
+  Item, Cluster - An article, and a group of them
+
+Connects to:
+  headline.go - sameStory compares two headlines
+  rebuild.go - calls Compute with the articles of the store
+*/
 
 package cluster
 

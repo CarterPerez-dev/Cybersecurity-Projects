@@ -1,11 +1,21 @@
 // ©AngelaMos | 2026
 // history.rs
-
-//! How much detection keeps of what it has seen.
-//!
-//! A sensor and the looping demo both run for months next to a database nobody
-//! looks at, and a client chooses most of what is written to it. So the size of
-//! the tables is checked here, in the file, and not through the alerts.
+//
+// How much detection keeps of what it has seen
+//
+// A sensor and the looping demo both run for months next to a database nobody
+// looks at, and a client chooses most of what is written to it. So the size of
+// the tables is checked here, in the file, and not through the alerts.
+//
+// Tests:
+//   a capture that plays in a loop - adds no row after the first time
+//   max_rows - every table stops at that size, and the oldest observations go first
+//   a fingerprint - stays known after its connections are forgotten
+//   one request - takes up little, however long its headers are
+//
+// Connects to:
+//   src/history.rs - the observations and sightings, and keep_newest
+//   src/detect.rs - DetectConfig, and the alerts
 
 use std::path::PathBuf;
 
@@ -18,10 +28,8 @@ use tlsfp_intel::{DetectConfig, IntelStore, Rule};
 const SECOND: u64 = 1_000_000_000;
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
-/// The tables detection writes to.
 const HISTORY: [&str; 3] = ["observation", "sighting", "alert"];
 
-/// A store in a file, so that its tables can be read from outside.
 struct Db {
     file: PathBuf,
     store: IntelStore,
@@ -85,8 +93,6 @@ fn request(at: u64, port: u16, host: &str, user_agent: &str) -> FingerprintEvent
     event(at, port, request)
 }
 
-/// One connection of each kind, with an operating system that does not fit the
-/// User-Agent.
 fn capture() -> [FingerprintEvent; 4] {
     [
         syn(SECOND, 40_000, "64240_2-4-8-1-3_1460_7"),
@@ -113,8 +119,6 @@ fn a_capture_that_plays_in_a_loop_adds_nothing_after_the_first_time() {
     assert_eq!(once[0], 4, "every connection of it is on record");
 }
 
-/// Every event here is a connection, a fingerprint, and an alert that was not
-/// there before, which is the most one event can add.
 #[test]
 fn the_history_has_a_largest_size() {
     let mut db = Db::new();
@@ -132,7 +136,6 @@ fn the_history_has_a_largest_size() {
     assert_eq!(db.number(&newest), 400, "the oldest ones go first");
 }
 
-/// Forgetting one connection must not make a fingerprint new again.
 #[test]
 fn a_fingerprint_stays_known_after_its_connections_are_forgotten() {
     let mut db = Db::new();
@@ -149,7 +152,6 @@ fn a_fingerprint_stays_known_after_its_connections_are_forgotten() {
     assert_eq!(first_seen, 1);
 }
 
-/// A header can be as long as the client likes, and it can send any number.
 #[test]
 fn a_client_does_not_choose_how_much_one_request_takes_up() {
     let mut db = Db::new();

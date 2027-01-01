@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// secretfault.go
+/*
+©AngelaMos | 2026
+secretfault.go
+
+The faults that break the secret file of a service
+
+A short-lived container of khaos does the work inside the mount. Docker's own
+copy call would put a new file there, and a service that keeps the old one open
+would never notice. A secret is also often mounted read-only in the target,
+while a helper can mount the same volume for writing. Plan notes size and mode
+in env.SecretPlan, because Confirm looks for a change in the target itself.
+
+Key exports:
+  SecretPlan - The file, its mount, and what it was like before the fault
+  SecretKind, NeedsSecret - The kind of such a fault, and whether a kind is one
+  ErrSecretUnreachable - The secret itself is the mount, so a copy has no room
+
+Connects to:
+  secretfile.go - breaks and restores the file inside the helper
+  secretcmd.go - has to know each flag that mutateArgs() passes to the helper
+  mutator.go - starts a helper, and removes those that a crash left behind
+  refuse_fault.go - finds who else reads the secret, and who ignores its mode
+*/
 
 package inject
 
@@ -36,7 +57,6 @@ const (
 	mutateVerb  = "secret-mutate"
 	bytesFormat = "%d"
 
-	// The three read bits, and the mode mask the daemon reports.
 	readableBits = 0o444
 	modeBits     = 0o777
 
@@ -51,16 +71,12 @@ var ErrSecretUnreachable = errors.New(
 	"that secret cannot be broken reversibly where it lives",
 )
 
-// SecretPlan is everything the mutation and its revert need, and it carries no
-// secret: the original stays beside the file inside the target's own mount.
 type SecretPlan struct {
 	Mutation secretfile.Mutation `json:"mutation"`
 	Mount    dockerx.Mount       `json:"mount"`
 	Nonce    string              `json:"nonce"`
 	Owner    string              `json:"owner,omitempty"`
 
-	// Before is the size the target had, so a truncation can be confirmed as a
-	// CHANGE rather than against a threshold.
 	Before int64 `json:"before"`
 }
 
@@ -68,12 +84,6 @@ func SecretKind(kind secretfile.Kind) string {
 	return KindSecretPrefix + string(kind)
 }
 
-// secretMutator's authority is a short-lived container rather than a goroutine,
-// for two measured reasons. The archive API unlinks and re-creates, so a target
-// holding an open file descriptor never experiences the fault; and read-only is
-// a property of the TARGET's mount rather than of the volume, so a helper
-// mounting the same volume read-write is the only route to a `:ro` secret -
-// which is how secrets are conventionally delivered.
 type secretMutator struct {
 	kind secretfile.Kind
 }
@@ -101,9 +111,6 @@ func (m secretMutator) Describe(env Env, _ dockerx.Target) string {
 	)
 }
 
-// Plan refuses the shape this tier cannot undo, the target that would not
-// notice, and the neighbour that never consented. It records the size the target
-// had, so the confirmation is a difference rather than a threshold.
 func (m secretMutator) Plan(
 	ctx context.Context,
 	env Env,
@@ -177,8 +184,6 @@ func (m secretMutator) Plan(
 		)
 	}
 
-	// Written back through the pointer as well as journaled: the confirmation
-	// is a DIFFERENCE and has to know what the target had.
 	plan.Before = stat.Size
 	mode := stat.Mode & modeBits
 	plan.Mutation.OriginalMode = &mode
@@ -209,10 +214,6 @@ func (m secretMutator) Apply(
 	return err
 }
 
-// Confirm reads the TARGET's own filesystem rather than the helper's. The
-// helper exits before this runs, so a read-back there would be a read of a
-// container that no longer exists, and the question is what the container under
-// test now has.
 func (m secretMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -277,16 +278,11 @@ func (m secretMutator) Confirm(
 	}
 }
 
-// sameMode is half of what makes a short file the fault. A mode that moved with
-// it can lock the service out, and then it meets an error instead of the file.
 func (p SecretPlan) sameMode(stat dockerx.SecretStat) bool {
 	return stat.Exists && p.Mutation.OriginalMode != nil &&
 		stat.Mode&modeBits == *p.Mutation.OriginalMode
 }
 
-// Revert runs a SECOND helper, which is also what a cold start does: the
-// original is beside the secret inside the target's own mount, so the journal
-// needs no copy of it and khaos needs nothing it was holding in memory.
 func (m secretMutator) Revert(
 	ctx context.Context,
 	env Env,
@@ -314,8 +310,6 @@ func (m secretMutator) Revert(
 		)
 	}
 
-	// One left by a khaos that was killed keeps the target's volume in use, and
-	// while it runs it can break the secret again after this restore.
 	if err := env.Docker.RemoveMutators(ctx, plan.Owner); err != nil {
 		return err
 	}
@@ -363,8 +357,6 @@ func mutateArgs(plan SecretPlan, restore bool) []string {
 	return args
 }
 
-// NeedsSecret tells the run this mutation acts on a file inside the target,
-// derived from the registry rather than from the kind's spelling.
 func NeedsSecret(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -376,5 +368,4 @@ func NeedsSecret(kind string) bool {
 	return isSecret
 }
 
-// Prefix declares this tier's kinds to the registry.
 func (secretMutator) Prefix() string { return KindSecretPrefix }

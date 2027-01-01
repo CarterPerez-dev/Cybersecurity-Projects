@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 links.py
+
+Finds the addresses in a text and the host that each of them names
+
+Clients disagree about where an address starts and ends, so a text is read as
+written, as HTML, and as Markdown, and the hosts of all three are reported. The
+egress layer decides which hosts are allowed.
+
+Key exports:
+  authorities() - every Authority in prose or in a tool argument
+  Authority - the host part as it is written, and as a browser decodes it
+  as_read(), leads_elsewhere() - decode a part, tell if it could change the host
+
+Connects to:
+  egress.py - compares the written host with the allowed ones
+  unicode.py - drops invisible characters and folds compatibility forms
+  config.py - the patterns for addresses, hosts, and escapes
 """
 
 import html
@@ -173,6 +189,9 @@ def _hosts(found: re.Match[str], run: str) -> Iterator[str]:
 
 
 def _authorities(text: str) -> Iterator[Authority]:
+    """
+    Every address in one view of a text
+    """
     position = stop = 0
     while (found := _START.search(text, position)) is not None:
         position = found.end("lead")

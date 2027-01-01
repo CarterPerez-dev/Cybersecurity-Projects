@@ -6,8 +6,6 @@
 @use 'styles/index' as *;
 @use 'styles/reset';
 
-// The instrument faces, self hosted so the dossier loads on a dark, offline
-// link with no third party fetch. Loaded once, here.
 @font-face {
   font-family: 'Space Grotesk';
   font-style: normal;
@@ -67,8 +65,6 @@ body {
   font-size: $font-size-sm;
   letter-spacing: 0.01em;
 
-  // A breath of grain over the whole field so the black reads as a printed
-  // surface, not a switched-off screen.
   background-image:
     radial-gradient(
       ellipse 120% 80% at 50% -10%,
@@ -125,14 +121,10 @@ body {
   flex-direction: column;
 }
 
-// A small utility for screen-reader-only labels, used by the icon controls.
 .visually-hidden {
   @include sr-only;
 }
 
-// The accent channel. A component tags an element with what a value means and
-// reads the colour back as one custom property, so the whole console agrees on
-// what red, orange, and blue stand for from a single place.
 [data-sev='info'] {
   --accent: #{$sev-info};
 }

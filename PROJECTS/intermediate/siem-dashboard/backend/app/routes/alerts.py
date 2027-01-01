@@ -4,7 +4,7 @@ alerts.py
 
 Route handlers for the alerts API (/v1/alerts)
 
-Mounts GET /, GET /stream (SSE), GET /<alert_id>, and
+Mounts GET on the prefix itself, GET /stream (SSE), GET /<alert_id>, and
 PATCH /<alert_id>/status.
 
 Connects to:

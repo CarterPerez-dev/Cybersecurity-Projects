@@ -6,11 +6,11 @@
 // main starts the web server, or analyzes a single upload
 // when the server has started this binary again with
 // worker::COMMAND, or checks a running server when it gets
-// the --healthcheck flag. serve bootstraps the Axum HTTP
-// server with clap-driven CLI configuration, tracing
-// subscriber initialization with EnvFilter, PostgreSQL
-// connection pool (max 20 connections) via SQLx
-// PgPoolOptions, and automatic database migrations. A
+// the --healthcheck flag. main also reads the clap-driven
+// CLI configuration and initializes the tracing subscriber
+// with EnvFilter. serve bootstraps the Axum HTTP server with
+// a PostgreSQL connection pool (max 20 connections) via SQLx
+// PgPoolOptions and automatic database migrations. A
 // connection would keep its buffers at the size of the
 // largest result it has carried, so after_release shrinks
 // them. serve assembles AppState from the pool, the config,

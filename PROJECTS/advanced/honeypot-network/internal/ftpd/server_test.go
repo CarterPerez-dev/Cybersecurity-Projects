@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 server_test.go
+
+Tests for the FTP honeypot, with commands that are sent line by line
+
+startFTP sets an empty range of data ports, so the system picks a free one.
+The test with a stranger connects from 127.0.0.2, and is skipped on a system
+without that address.
+
+Tests:
+  Endless lines, deep paths and large uploads are cut off at their limits
+  Data ports stay in the configured range, and only the client can use them
+  An upload is kept with its hashes, and marked if it was cut short
+  Silent and idle clients are dropped, and a stop waits for no transfer
+  A client that hangs up loses no command, unless it has flooded the sensor
+
+Connects to:
+  server.go, handler.go, upload.go - the code under test
+  service.go (testkit) - NewHarness() has all that the service needs
 */
 
 package ftpd

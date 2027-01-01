@@ -4,16 +4,15 @@ constants.py
 
 Centralized constants and configuration values for network traffic analyzer
 
-Groups all magic numbers and strings into named classes to avoid hardcoded
+Groups magic numbers and strings into named classes to avoid hardcoded
 values scattered throughout the codebase. Covers ports, IP protocol numbers,
 capture file layouts, byte units, chart sizing, protocol colors, and
-platform-specific paths. All values use Final annotations.
+platform-specific paths. All values outside the two enums use Final annotations.
 
 Key exports:
   Ports - Standard port numbers (HTTP=80, HTTPS=443, DNS=53)
   IPProtocols - IP protocol numbers that identify what an IP packet carries
-  PcapLayout - Magic numbers and record header fields of pcap files
-  PcapngLayout - Magic numbers and block header fields of pcapng files
+  PcapLayout, PcapngLayout - Magic numbers and header fields of pcap and pcapng files
   GZIP_MAGIC - First bytes of a gzip-compressed file
   TimeConstants - Seconds per minute and hour for duration formatting
   ByteUnits - Byte conversion factor and size unit labels
@@ -24,8 +23,7 @@ Key exports:
   ProtocolColors - Rich console colors and matplotlib hex colors per protocol
   DefaultIPs - Fallback IP for unknown packet endpoints
   PortRange - Valid port range boundaries (0-65535)
-  NPCAP_MISSING - What to tell a Windows user without Npcap
-  NpcapPaths - Windows DLL paths for Npcap installation checks
+  NPCAP_MISSING, NpcapPaths - What to tell a Windows user without Npcap, and its DLL paths
 
 Connects to:
   main.py - imports CaptureDefaults, OptionLimits
@@ -153,7 +151,7 @@ class ChartDefaults:
 
 class ProtocolColors:
     """
-    Unified color scheme for both Rich console and matplotlib charts
+    Color of every protocol, by name for the Rich console and in hex for the charts
     """
     RICH: Final[dict[str,
                      str]] = {

@@ -3,6 +3,16 @@
 matrix.go
 
 QR module geometry from ISO/IEC 18004: function map, format info, masks, placement, rendering
+
+placementOrder lists the data modules in the order of the codewords, and leaves
+out what functionModules has marked. renderPNG draws a module 8 pixels wide.
+readGrid expects exactly that, so a code that was scaled or photographed cannot
+be revealed. One that was saved again as a JPEG can, but only because pdfcpu
+brings a JPEG decoder into the program.
+
+Connects to:
+  qr.go - goes through these steps in Hide and Reveal
+  blocks.go - has the symbol sizes and the number of codewords
 */
 
 package qr

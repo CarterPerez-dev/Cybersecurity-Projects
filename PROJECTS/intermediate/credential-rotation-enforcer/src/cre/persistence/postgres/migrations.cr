@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # migrations.cr
+#
+# The schema of the Postgres database, step by step
+#
+# Each step runs once, in one transaction with its number. run looks first and
+# writes only if a step is missing, so a role that may not change the schema
+# can still open a database that is up to date. Step 5 stores the audit payload
+# as json, because content_hash covers its exact text and jsonb reorders keys.
+# Indexes spell a state as RotationState#to_s does: Postgres compares by case.
+#
+# Key exports:
+#   MIGRATIONS - all steps in order
+#   run - applies the missing ones, or raises SchemaError without the rights
+#
+# Connects to:
+#   postgres_persistence.cr - migrate! calls run
+#   persistence.cr - has SchemaError
 # ===================
 
 require "db"
@@ -119,7 +135,6 @@ module CRE::Persistence::Postgres
             WHERE state NOT IN ('completed','failed','aborted','inconsistent')
           SQL
       ]),
-      # States are stored as RotationState#to_s spells them, and Postgres compares text by case.
       Step.new(4, [
         "DROP INDEX IF EXISTS rotations_in_flight",
         "DROP INDEX IF EXISTS rotations_one_in_flight_per_cred",
@@ -134,9 +149,6 @@ module CRE::Persistence::Postgres
             WHERE state NOT IN ('Completed','Failed','Aborted','Inconsistent')
           SQL
       ]),
-      # content_hash covers the text of the payload, so the column has to give back the exact text.
-      # json does; jsonb reorders keys and adds spaces. The function puts a jsonb record back into
-      # the key order and escaping it was hashed with.
       Step.new(5, [
         <<-'SQL',
           CREATE FUNCTION audit_record_text(record jsonb) RETURNS text LANGUAGE sql AS $$
@@ -177,8 +189,6 @@ module CRE::Persistence::Postgres
 
     INSUFFICIENT_PRIVILEGE = "42501"
 
-    # Reads before it writes, so a role that may not change the schema can still open a database
-    # that is up to date.
     def self.run(db : DB::Database) : Nil
       applied = applied_versions(db)
       pending = MIGRATIONS.reject { |step| applied.includes?(step.version) }

@@ -1,6 +1,8 @@
 // ===========================
-// RegisterPage.tsx
 // ©AngelaMos | 2025
+// RegisterPage.tsx
+//
+// Page at /register, with the sign-up form in the middle
 // ===========================
 
 import { RegisterForm } from '@/components/auth/RegisterForm'

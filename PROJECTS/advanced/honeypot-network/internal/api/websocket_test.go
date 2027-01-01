@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 websocket_test.go
+
+Tests for who may open the live feed, and for how it is left
+
+openFeed writes the upgrade request by hand, because each test needs a Host
+and an Origin of its own.
+
+Tests:
+  Pages from the same address or a configured origin connect, others do not
+  A dashboard that hangs up is no longer subscribed to the feed
+
+Connects to:
+  websocket.go - the code under test
+  router.go - New() builds the server
+  bus.go - SubscriberCount() shows who is still connected
 */
 
 package api

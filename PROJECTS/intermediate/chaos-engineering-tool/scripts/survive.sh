@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # survive.sh
+#
+# Gate for reverting a fault however khaos ends, on a real container
+#
+# khaos gets a SIGTERM or a SIGKILL while it holds a fault. After that khaos
+# itself, `khaos reclaim`, or `khaos reap` at the end of the lease has to undo
+# it. A network alias has to come back too. If somebody has changed the
+# endpoint in the meantime, khaos must leave it alone and keep the fault on its
+# list. The decoy is a second container with consent, and nothing may touch it.
+#
+# Connects to:
+#   justfile, ci.yml - build khaos and run this
+#   inject.go, reclaim.go (cli) - the commands under test
+#   session.go, reclaim.go (run) - revert, and go through the journal
+#   registry.go - pauses and disconnects, and checks the endpoint afterwards
 
 set -euo pipefail
 

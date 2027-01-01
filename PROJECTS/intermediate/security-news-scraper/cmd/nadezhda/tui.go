@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// tui.go
+/*
+©AngelaMos | 2026
+tui.go
+
+The tui command: gives the terminal UI its stories and its AI provider
+
+The UI gets two functions and never opens the database itself. loadStories reads
+the ranked stories, the details of their CVEs, and the latest note of each.
+storyIdeator asks the provider for ideas about one story and saves the answer.
+If AI is turned on and the key of its provider is missing, the UI does not start.
+
+Connects to:
+  model.go - Run starts the UI with both functions
+  store.go - DigestClusters and GetCVE read the stories
+  rank.go - Rank puts them in order
+  provider.go - Factory and RequestFromCluster prepare the question
+  ideate.go - saveNote stores the answer
+*/
 
 package main
 

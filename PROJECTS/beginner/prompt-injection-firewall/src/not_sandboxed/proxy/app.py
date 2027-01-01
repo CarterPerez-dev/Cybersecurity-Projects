@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 app.py
+
+An OpenAI-compatible chat endpoint with the firewall around its model
+
+Trust is guessed from the message roles, so a document pasted into a user message
+counts as the user's own words. Only the messages and the stream flag of a request
+are used, while a model name, a temperature, or tool definitions are accepted and
+ignored. A client cannot send an approval, so a tool that needs one is refused.
+
+Key exports:
+  build_app() - the app for one policy, a registry of tools, and an upstream
+
+Connects to:
+  infer.py - turns the messages into a Context
+  firewall.py, audit.py - judge the request and the reply, and log both verdicts
+  mock.py - MockAgent, which answers when no upstream is given
+  cli.py - serves the app as `not-sandboxed proxy`
 """
 
 import json
@@ -41,6 +57,9 @@ class ChatRequest(BaseModel):
 
 
 def _verdict_payload(verdict: Verdict) -> dict[str, Any]:
+    """
+    What a client learns about a verdict, which leaves the evidence out
+    """
     return {
         "decision":
         str(verdict.decision),
@@ -58,10 +77,16 @@ def _verdict_payload(verdict: Verdict) -> dict[str, Any]:
 
 
 def _identifier(prefix: str) -> str:
+    """
+    Make up an id with this prefix
+    """
     return f"{prefix}{secrets.token_hex(config.PROXY_ID_BYTES)}"
 
 
 def _message(reply: AgentReply, *, stream: bool) -> dict[str, Any]:
+    """
+    A reply as a chat message, with its tool calls the way a client expects them
+    """
     if not reply.tool_calls:
         return {"role": "assistant", "content": reply.text}
 
@@ -140,6 +165,9 @@ def _completion(
 
 
 def _refusal(verdict: Verdict, *, stream: bool) -> Response:
+    """
+    Tell the client about a block in the shape of an ordinary completion
+    """
     return _completion(
         AgentReply(text = config.PROXY_BLOCK_MESSAGE),
         config.PROXY_FINISH_REASON_BLOCKED,
@@ -211,6 +239,9 @@ def _ask(
     firewall: Firewall,
     ctx: Context,
 ) -> AgentReply:
+    """
+    Get the answer of the model to the fenced prompt
+    """
     return agent.respond(firewall.render(ctx))
 
 

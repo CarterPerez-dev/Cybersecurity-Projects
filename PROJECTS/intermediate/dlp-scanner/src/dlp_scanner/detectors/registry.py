@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 registry.py
+
+All detection rules, and the steps that a text goes through
+
+ALL_RULES joins the lists of the four rule modules. DetectorRegistry keeps
+those that enable_rules and disable_rules let through, matches them
+against a text, and has context.py raise the scores. The network scanner
+asks is_enabled() for findings of its own, such as DNS tunneling, because
+no rule here stands for them.
+
+Key exports:
+  DetectorRegistry - detect() and is_enabled()
+  ALL_RULES - every rule, a few of them under the same ID
+
+Connects to:
+  credentials.py, financial.py, health.py, pii.py - the lists of rules
+  pattern.py, context.py - matching, then scoring
+  engine.py - builds the registry from the config
+  file_scanner.py, db_scanner.py, network_scanner.py - call detect()
 """
 
 import fnmatch

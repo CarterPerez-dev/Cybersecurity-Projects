@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// resolvercmd.go
+/*
+©AngelaMos | 2026
+resolvercmd.go
+
+The resolver commands, and serve-resolver, which khaos runs in a container
+
+`resolver up` starts khaos's own binary in a container on the target's network,
+with serve-resolver as its command. It checks the zone first, because nobody
+sees an error in there. The nonce that arms a fault comes from the environment
+and never from a flag, because every user of the host can read the command
+line of a process in a container.
+
+Key exports:
+  FlagNetwork, FlagZone, FlagControl - names of the flags
+  ErrNoNetwork, ErrNoZone, ErrZoneFormat - returned for a missing or bad flag
+
+Connects to:
+  root.go - adds both commands
+  resolver.go (dockerx) - runs, finds and removes the container
+  resolver.go, control.go (dnsrv) - the DNS server and its control surface
+  client.go (dnsrv) - asks whether the resolver is ready
+  rangecmd.go, experiment.go - make their secrets with newNonce()
+*/
 
 package cli
 
@@ -49,7 +70,6 @@ container's own address.`
 	resolverNamePrefix = "khaos-resolver-"
 	nonceBytes         = dnsrv.NonceBytes
 
-	// A one-file image has nothing to initialise, so this covers scheduling.
 	readyTimeout  = 15 * time.Second
 	readyInterval = 100 * time.Millisecond
 
@@ -91,8 +111,6 @@ var ErrNoZone = errors.New("a chaos resolver needs at least one zone entry")
 
 var ErrNoNetwork = errors.New("a chaos resolver needs a network to serve")
 
-// newServeResolverCmd is hidden because it runs inside the container khaos
-// builds from its own binary, and on the host it could not bind port 53.
 func newServeResolverCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    dockerx.ResolverCommand,
@@ -120,8 +138,6 @@ func runServeResolver(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	// Not a flag: /proc/<pid>/cmdline is world-readable, and this nonce is the
-	// only authorisation for arming and disarming a DNS fault.
 	nonce := os.Getenv(dockerx.EnvResolverNonce)
 
 	control, err := cmd.Flags().GetString(FlagControl)
@@ -147,8 +163,6 @@ func runServeResolver(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	// The container is the fault's lifetime, so there is nothing to roll back;
-	// this only makes `docker stop` a clean shutdown rather than a kill.
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
@@ -236,7 +250,6 @@ func runResolverUp(cmd *cobra.Command, _ []string) error {
 		zone[control] = dnsrv.ControlAddress
 	}
 
-	// The container refuses the same things, and there nobody sees it do that.
 	if _, err := dnsrv.New(dnsrv.Config{
 		Zone: zone, Control: control,
 	}); err != nil {

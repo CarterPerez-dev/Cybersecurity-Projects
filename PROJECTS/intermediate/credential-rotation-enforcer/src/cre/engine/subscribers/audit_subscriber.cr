@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # audit_subscriber.cr
+#
+# Writes rotations, violations, alerts and sealed batches to the audit log
+#
+# It subscribes with Overflow::Wait: rather than lose an event, the whole bus
+# stands still until the database has caught up. A write that fails ends the
+# process with exit code 2. With CRE_AUDIT_FAILURE_MODE=warn it goes on instead
+# and raises one alert per outage. That alert comes from a fiber of its own,
+# because the bus may be waiting for the fiber that writes.
+#
+# Key exports:
+#   AuditSubscriber - await_drain waits until ShutdownRequested comes through
+#
+# Connects to:
+#   event_bus.cr - hands over every event
+#   audit_log.cr - appends the entries
+#   engine.cr - starts it before the bus and waits for await_drain
 # ===================
 
 require "../event_bus"
@@ -43,9 +59,6 @@ module CRE::Engine::Subscribers
       @ch.try(&.close)
     end
 
-    # Block until either the subscriber receives ShutdownRequested (i.e.
-    # has drained everything published before the shutdown signal) or the
-    # timeout elapses.
     def await_drain(timeout_span : Time::Span) : Bool
       select
       when @drain_ready.receive
@@ -109,9 +122,6 @@ module CRE::Engine::Subscribers
       alert_once(failure)
     end
 
-    # Only once until a write works again, because the alert is itself an event to be written here.
-    # And never from this fiber: the bus waits for this fiber, so waiting for the bus would end in
-    # a deadlock.
     private def alert_once(message : String) : Nil
       return if @failing
       @failing = true

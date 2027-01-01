@@ -1,6 +1,24 @@
 // ===================
 // ©AngelaMos | 2026
 // stream.types.ts
+//
+// Schemas for the messages of the live stream
+//
+// They describe what event.rs and serve.rs send, and have to change together
+// with them. A flow is one event, such as a ClientHello, with what the lookups
+// and the rules made of it. The server only sends flows when it replays a
+// capture or listens by itself. When it follows the database of another sensor,
+// all messages are alerts.
+//
+// Key exports:
+//   liveMessageSchema, LiveMessage, isLiveMessage - A message, and its check
+//   streamEventSchema, StreamEvent - The event in a flow, with its fingerprints
+//   NamedFingerprint - One fingerprint together with its kind
+//
+// Connects to:
+//   index.ts (hooks) - checks every message with isLiveMessage
+//   events.ts - picks the fingerprint to show
+//   recorded.test.ts - checks the schemas against a recording
 // ===================
 
 import { z } from 'zod'

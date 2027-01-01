@@ -13,7 +13,7 @@ redirect receives. test_terminal.py covers the rest.
 
 Tests:
   TestEncodeCommand - base64, hex, base32, url, form, empty input, non-UTF-8 argument
-  TestDecodeCommand - base64, base64url, hex, form, exact bytes, invalid input is an error
+  TestDecodeCommand - base64, base64url, hex, form, exact bytes, invalid base64 is an error
   TestDetectCommand - base64, hex, output lines, no-match message, score breakdown
   TestPeelCommand - layers, exact bytes, no layers, format it left, depth, score breakdown
   TestInputSources - argument, file, and stdin are equal, carriage returns, text that is
@@ -114,7 +114,7 @@ class TestEncodeCommand:
 
     def test_encode_form(self) -> None:
         """
-        Checks that --form turns spaces into plus signs and escapes everything else
+        Checks that --form turns spaces into plus signs and still escapes an ampersand
         """
         result = runner.invoke(
             app,
@@ -214,7 +214,7 @@ class TestDecodeCommand:
 
     def test_decode_invalid_base64(self) -> None:
         """
-        Checks that decoding garbage input is an error and leaves stdout empty
+        Checks that decoding invalid base64 is an error and leaves stdout empty
         """
         result = runner.invoke(
             app,

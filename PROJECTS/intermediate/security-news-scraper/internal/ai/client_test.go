@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the clients of OpenAI and Anthropic, each with a server of its own
+
+Both have to read the same result from ideationJSON, although the two APIs wrap
+it differently.
+
+Tests:
+  The key goes into the right header, and without a key none is sent
+  The text of an answer becomes a result
+  An answer without choices is an error
+  A refused request quotes the provider, without control characters
+  A refusal by Anthropic is ErrRefused
+
+Connects to:
+  openai.go, anthropic.go, http.go (ai) - the code under test
+*/
 
 package ai
 

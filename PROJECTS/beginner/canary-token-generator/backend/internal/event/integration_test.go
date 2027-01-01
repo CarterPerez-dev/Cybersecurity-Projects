@@ -1,7 +1,26 @@
-// ©AngelaMos | 2026
-// integration_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+integration_test.go
+
+Tests for a hit on its way from the request to the alert
+
+setupIntgStack connects the real services without main.go, on a Postgres in a
+container and miniredis, and capturingSender collects the alerts. No trusted
+proxies are set, so CF-Connecting-IP counts as the address of the client.
+
+Tests:
+  Every hit is stored, but only the first of an address in a window alerts
+  The manage page shows the hits and counts the silenced sources
+  Deleting a token deletes its events, and the retention loop prunes them
+  A location is stored with the hit, or NULL if nothing is known
+
+Connects to:
+  service.go, repository.go - the code under test
+  handler.go (token) - answers the requests
+  postgres.go - NewTestDB() starts the container
+*/
 
 package event_test
 

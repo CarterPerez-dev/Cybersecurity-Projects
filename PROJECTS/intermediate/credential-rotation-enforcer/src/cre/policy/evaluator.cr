@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # evaluator.cr
+#
+# Compares all credentials with the policies on every tick
+#
+# An overdue credential whose policy says rotate_immediately is scheduled on
+# every tick, because that is what tries a failed rotation again. A finding is
+# reported when it is new, and then once a day. An evaluation that fails is only
+# logged: an alert would go to the audit log, and if the database is what
+# failed, that write ends the daemon.
+#
+# Key exports:
+#   Evaluator - start and stop, and evaluate_all for a single round
+#
+# Connects to:
+#   finding.cr - does the comparing
+#   scheduler.cr - publishes the ticks
+#   rotation_worker.cr - takes the requests to rotate
+#   daemon.cr, tier_1.cr - run it
 # ===================
 
 require "log"
@@ -32,7 +49,6 @@ module CRE::Policy
       @reported = {} of {UUID, Finding::Kind} => Time
     end
 
-    # One tick can wait here while the one before is still being worked on. More would only repeat it.
     def start : Nil
       ticks = @bus.subscribe(buffer: 1, overflow: Engine::EventBus::Overflow::Drop, &.is_a?(Events::SchedulerTick))
       @ch = ticks
@@ -44,8 +60,6 @@ module CRE::Policy
       end
     end
 
-    # Returns once nothing more is published. An evaluation that is running ends at the credential it
-    # has reached, and the next start finds the others again.
     def stop : Nil
       @stopped = true
       @ch.try do |ch|
@@ -63,8 +77,6 @@ module CRE::Policy
       end
     end
 
-    # A rotation is scheduled on every tick for as long as it is due, because that is what tries it
-    # again. Only the report waits for the reminder interval.
     private def act_on(finding : Finding, now : Time) : Nil
       report(finding) if due_for_report?(finding, now)
       return unless finding.kind.overdue?
@@ -109,10 +121,7 @@ module CRE::Policy
     private def evaluate_on_tick : Nil
       evaluate_all
     rescue Engine::EventBus::Closed
-      # cre is stopping, and its next start evaluates every credential again.
     rescue ex
-      # Only logged: an alert would be written to the audit log, and when the database is what
-      # failed, that write stops the daemon.
       Log.error(exception: ex) { "policy evaluation failed; the next tick tries again" }
     end
   end

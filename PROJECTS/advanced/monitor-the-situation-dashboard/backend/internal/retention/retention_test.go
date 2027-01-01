@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// retention_test.go
+/*
+©AngelaMos | 2026
+retention_test.go
+
+Tests for the deletion of old rows, with Postgres in a container
+
+Each table gets three rows, and only the oldest of them has to go.
+
+Tests:
+  Refresh tokens are deleted a day after they expire
+  The other tables keep their rows for 90 days
+  Run ends when its context is cancelled
+
+Connects to:
+  retention.go - the code under test
+  testdb.go - starts Postgres
+*/
 
 package retention_test
 

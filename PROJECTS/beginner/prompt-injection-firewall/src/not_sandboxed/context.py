@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 context.py
+
+The prompt as a list of spans, each tagged with who wrote it
+
+A caller adds text with system(), user(), or data(), and each call returns a new
+Context with the same nonce. Taint is read off the spans, so nobody has to set
+it and no method can clear it.
+
+Key exports:
+  Context - the spans, the nonce, and tainted_by, the origins of untrusted text
+  Span, Origin, Trust - one piece of text, its source, and its level of trust
+
+Connects to:
+  firewall.py - render() writes the spans out and fences the untrusted ones
+  toolauth.py - refuses tools with NO_UNTRUSTED_INFLUENCE once there is any taint
+  infer.py - builds a Context from the roles of chat messages
 """
 
 import secrets
@@ -47,6 +62,9 @@ class Span(BaseModel):
 
     @model_validator(mode = "after")
     def _origin_matches_trust(self) -> Self:
+        """
+        Refuse a document without an origin, and an origin on anything else
+        """
         if self.trust is Trust.DATA and self.origin is None:
             raise ValueError("a DATA span must declare its origin")
         if self.trust is not Trust.DATA and self.origin is not None:
@@ -66,6 +84,9 @@ class Span(BaseModel):
 
 
 def _new_nonce() -> str:
+    """
+    Draw the random nonce of one context
+    """
     return secrets.token_hex(config.NONCE_BYTES)
 
 
@@ -93,6 +114,9 @@ class Context(BaseModel):
         )
 
     def _extend(self, span: Span) -> Self:
+        """
+        Copy this context and add one span to the copy
+        """
         return type(self)(spans = (*self.spans, span), nonce = self.nonce)
 
     def system(self, text: str) -> Self:

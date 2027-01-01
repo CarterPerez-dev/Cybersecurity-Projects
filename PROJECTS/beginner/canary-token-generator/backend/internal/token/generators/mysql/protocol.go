@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// protocol.go
+/*
+©AngelaMos | 2026
+protocol.go
+
+The three packets of a MySQL login that is refused
+
+BuildHandshakeV10 is the greeting of a MySQL 5.7.40, but it does not offer TLS:
+the flag 0x0800 is missing in capabilityFlagsLower. With it, a client would ask
+for TLS before it sends a user name, and no hit could be recorded.
+ReadClientAuth reads the login, up to 64 KB. BuildAccessDeniedErr is the
+refusal, error 1045 with the text that MySQL uses.
+
+Key exports:
+  BuildHandshakeV10, ReadClientAuth, BuildAccessDeniedErr - One for each packet
+  ClientAuth - User name, flags, charset, and whether a password was sent
+  NewRandomAuthData - Random challenge for the password hash
+
+Connects to:
+  handler.go - sends and reads the packets in this order
+  generator.go - returns ErrHTTPTriggerNotSupported
+*/
 
 package mysql
 

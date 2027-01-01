@@ -1,5 +1,26 @@
-// AngelaMos | 2026
-// security.go
+/*
+AngelaMos | 2026
+security.go
+
+Hashes passwords with Argon2id, and makes and hashes random tokens
+
+A password hash contains its salt and its parameters. If those are not the
+current ones, VerifyPasswordWithRehash also returns a new hash to store.
+VerifyPasswordTimingSafe does the same work when there is no account, so that
+the time of the answer does not tell whether an address is registered. Only four
+hashes are made at a time, because each takes 64 MiB and a burst of logins would
+need more memory than the backend has.
+
+Key exports:
+  HashPassword, VerifyPassword - Make a hash, or compare a password with one
+  VerifyPasswordWithRehash, VerifyPasswordTimingSafe - The two checks above
+  GenerateSecureToken, GenerateRefreshToken - Random bytes in base64
+  HashToken, CompareTokenHash - SHA-256 of a token, checked in constant time
+
+Connects to:
+  service.go (auth), service.go (user) - hash and check the passwords
+  jwt.go - makes and hashes the refresh tokens
+*/
 
 package core
 
@@ -25,8 +46,6 @@ const (
 	maxParallelHashes = 4
 )
 
-// Every hash takes 64 MiB, for an unknown address too. Without a limit, a few
-// people who log in at the same moment need more memory than the backend has.
 var hashSlots = make(chan struct{}, maxParallelHashes)
 
 func argonKey(password string, salt []byte, params argonParams) []byte {

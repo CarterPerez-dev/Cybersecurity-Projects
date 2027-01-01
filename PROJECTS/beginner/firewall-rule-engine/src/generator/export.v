@@ -4,19 +4,21 @@ export.v
 
 Conversion of a parsed Ruleset into iptables or nftables text
 
-export_ruleset either writes a ruleset that matches the same packets or
-returns an error that names every line it cannot convert. It never writes
-a rule with a condition missing, because that rule would match more
-traffic than the original. A rule that stays in its own format is written
-from its original text. A rule that changes format goes through
-rule_to_iptables or rule_to_nftables. Chains come from
-Ruleset.all_chains, so a chain without rules keeps its policy, and each
-one keeps the hook, type and priority it was declared with. One nftables
-rule can need several iptables rules, which Rule.iptables_rules returns.
-An iptables file covers IPv4 only and has no place for tables that filter
-a bridge or ARP, so export_notes tells the caller what an nftables
-ruleset loses on the way there. A dormant table is refused, because in
-iptables its rules would apply.
+export_ruleset returns an error that names every line it cannot convert.
+It never writes a rule with a condition missing, because that rule would
+match more traffic than the original. A rule that stays in its own format
+is written from its original text. A rule that changes format goes
+through rule_to_iptables or rule_to_nftables. Chains come from
+Ruleset.all_chains, so a chain without rules keeps its policy, and in an
+nftables file each one keeps the hook, type and priority it was declared
+with. One nftables rule can need several iptables rules, which
+Rule.iptables_rules returns. An iptables file covers IPv4 only and has no
+place for tables that filter a bridge or ARP, so export_notes tells the
+caller what an nftables ruleset loses on the way there. The priority of a
+chain gets lost as well, and neither an error nor a note says so:
+iptables has a fixed one for each built-in chain, so a chain can end up
+on the other side of NAT, where a DROP may miss packets it caught before.
+A dormant table is refused, because in iptables its rules would apply.
 
 Key exports:
   export_ruleset - Converts a Ruleset to iptables or nftables string output

@@ -1,7 +1,28 @@
-// ©AngelaMos | 2026
-// integration_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+integration_test.go
+
+Tests for the whole backend, as intruders and the operator use it
+
+bootStack connects the parts with the functions of main.go, on a Postgres in a
+container, miniredis and a stub of the Telegram API. The GeoIP loop gets a
+context that has already ended, so that it stops at once and no test downloads a
+database.
+
+Tests:
+  A hit counts with any bytes, method or path, even if the client hangs up
+  A forged or broken forwarding header does not hide the client's address
+  Unstorable values and unusable webhook URLs are refused with a 400
+  The link in an alert cannot delete, and a disabled token alerts nobody
+  Rate limits count per client network, and health checks are not traced
+  A shutdown still delivers and stores what is under way
+
+Connects to:
+  main.go - the code under test
+  postgres.go - NewTestDB() starts the container
+*/
 
 package main
 
@@ -184,8 +205,6 @@ func bootStack(t *testing.T, tweak func(*config.Config)) *intgStack {
 
 	tokenRepo := token.NewRepository(db.DB)
 	eventRepo := event.NewRepository(db.DB)
-	// The loop that downloads databases ends at once if its context is over, so
-	// these tests stay off the network
 	var updates sync.WaitGroup
 	over, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -897,8 +916,6 @@ func TestIntegration_RateLimitRefillsOverTheConfiguredWindow(t *testing.T) {
 }
 
 func TestIntegration_EveryRequestButHealthChecksIsTraced(t *testing.T) {
-	// Booted first, because the client that starts the test database traces its
-	// own calls to Docker
 	s := bootStack(t, nil)
 	previous := otel.GetTracerProvider()
 	t.Cleanup(func() { otel.SetTracerProvider(previous) })

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// root.go
+/*
+©AngelaMos | 2026
+root.go
+
+The khaos command tree, with the version and banner commands
+
+NewRoot builds a new tree on every call. The console needs one for each line,
+because cobra keeps the flags of the last run in the tree. --no-color wraps
+the writer of one command, so the next one in the console has color again.
+
+Key exports:
+  NewRoot - returns the root command with every subcommand added
+  FlagNoColor - name of the flag that turns color off
+
+Connects to:
+  main.go (khaos), shell.go - build a tree for one command or for the console
+  experiment.go, configuration.go, history.go - commands around a run
+  inject.go, reclaim.go - commands for a single fault and its revert
+  doctor.go, targets.go, rangecmd.go, resolvercmd.go, secretcmd.go - the rest
+*/
 
 package cli
 
@@ -67,8 +85,6 @@ func NewRoot() *cobra.Command {
 	return root
 }
 
-// honorNoColor takes the color out of one command's output. The writer below it
-// is left as it is, because the console gives the same one to every command.
 func honorNoColor(cmd *cobra.Command, _ []string) error {
 	plain, err := cmd.Flags().GetBool(FlagNoColor)
 	if err != nil {

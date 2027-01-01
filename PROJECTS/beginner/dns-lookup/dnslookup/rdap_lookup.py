@@ -11,34 +11,15 @@ reply. That is why it is asked first. WHOIS follows for an ending without an
 RDAP server, and if the server gives no usable answer. It does not follow for
 a domain that the server has no record of, because that is an answer. It does
 not mean that the domain is free. Another organization can run a part of an
-ending, as for ac.uk, so the error names the server that has no record. If the
-404 comes with a web page, there is no RDAP at this address, and WHOIS follows.
+ending, as for ac.uk, so the error names the server that has no record.
 
 Every address has to start with https://, and so does the one that a redirect
 leads to. It is not enough that the client has no part for plain HTTP, because
 urllib would hand such an address to a proxy that is reached over HTTPS itself.
-A redirect can lead to the server of another company, so an error always names
-the server that was asked last.
 
-IANA lists the server of each ending (RFC 9224) and asks clients not to load
-the list for every lookup. A copy is used until the time in the Expires header,
-and after that only if no new one can be loaded. The copy is all that this tool
-keeps between two runs, and a cache folder that cannot be used costs a request
-and nothing else.
-
-A record is matched against the form that each part should have. A part with
-another form counts as missing, because servers leave things out, rename them,
-and make mistakes, and the rest of the record is still worth showing. A text
-without a visible character counts as missing too, because some servers hide a
-name by sending a space.
-
-A link does not have to say what it leads to (RFC 9083, section 4.2), so the one
-to the registrar can come without a type. A website can be linked in the same
-way. So a link without a type is only followed if no other one names JSON.
-
-A result reads like a WHOIS reply in the format of ICANN, which most registries
-use. So statuses have their WHOIS names (RFC 8056), with a link to ICANN's page
-for those that it explains, and times are in whole seconds.
+A copy of IANA's list of servers is used until the time in the Expires header,
+as RFC 9224 asks, and after that only if no new one can be loaded. The registry
+of .org answers urllib's own User-Agent with 403, so each request names another.
 
 Key exports:
   SERVER_LIST_URL - Address of IANA's list of RDAP servers

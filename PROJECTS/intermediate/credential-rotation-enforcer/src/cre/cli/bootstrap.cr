@@ -1,6 +1,25 @@
 # ===================
 # ©AngelaMos | 2026
 # bootstrap.cr
+#
+# Turns options and environment variables into what the commands work with
+#
+# A required key that is missing, or any key that is malformed, raises
+# ConfigError. with_existing_database refuses a name that leads to no cre
+# database: SQLite would create the file, and a typo would look like an empty
+# database. cli_actor takes the account from getuid, because whoever runs cre
+# can set USER and SUDO_USER. SUDO_USER is only added behind it.
+#
+# Key exports:
+#   require_hmac_key, require_envelope, signer - the three keys of cre
+#   build_persistence, with_existing_database - open SQLite or Postgres
+#   register_rotators, wire_telegram - the integrations that are configured
+#   LogBackend - drops a log line that it cannot write instead of raising
+#
+# Connects to:
+#   daemon.cr and most of commands/ - take keys, database and log from here
+#   cli.cr - turns ConfigError into exit code 78
+#   sqlite_persistence.cr, postgres_persistence.cr - the two databases
 # ===================
 
 require "log"
@@ -54,7 +73,6 @@ module CRE::Cli::Bootstrap
     decode_key(hex, HMAC_KEY_VAR)
   end
 
-  # The order matters to AuditLog#verify_hmac_ratchet: oldest first.
   def self.previous_hmac_keys : Array(Bytes)
     decode_keys(ENV[OLD_HMAC_KEYS_VAR]? || "", OLD_HMAC_KEYS_VAR)
   end
@@ -74,16 +92,12 @@ module CRE::Cli::Bootstrap
     (ENV[KEK_VERSION_VAR]? || "1").to_i
   end
 
-  # Returns an Ed25519 signer when CRE_SIGNING_KEY_HEX is set, nil otherwise.
-  # When nil, batch sealing is disabled and 'cre audit verify' will skip the
-  # Merkle layer.
   def self.signer : Audit::Signing::Ed25519Signer?
     hex = ENV[SIGNING_KEY_VAR]?.presence
     return if hex.nil?
     Audit::Signing::Ed25519Signer.new(decode_key(hex, SIGNING_KEY_VAR))
   end
 
-  # The order matters to Audit::BatchChain: oldest first.
   def self.audit_verifiers(path : String?) : Array(Audit::Signing::Ed25519Verifier)
     if path
       raise ConfigError.new("public key file not found: #{path}") unless File.exists?(path)
@@ -104,8 +118,6 @@ module CRE::Cli::Bootstrap
     (ENV[TICK_VAR]? || "60").to_i
   end
 
-  # Drops a line that it cannot write. A full disk, or a reader that is gone, must not end the fiber
-  # that logs: that may be the one that rotates.
   class LogBackend < ::Log::IOBackend
     def write(entry : ::Log::Entry) : Nil
       super
@@ -117,7 +129,6 @@ module CRE::Cli::Bootstrap
     ::Log.setup(:info, LogBackend.new(io, dispatcher: mode))
   end
 
-  # For commands whose stdout another program reads, because Log writes there by default.
   def self.log_to_stderr : Nil
     log_to(STDERR)
   end
@@ -127,8 +138,6 @@ module CRE::Cli::Bootstrap
     target.matches?(/\A[a-z][a-z0-9+.\-]*:/i) ? target : "sqlite:#{target}"
   end
 
-  # For every command that works on what a daemon has already written. SQLite creates a missing file
-  # and migrate! missing tables, so without these checks a wrong name looks like an empty database.
   def self.with_existing_database(flag : String?, & : Persistence::Persistence -> T) : T forall T
     url = database_url(flag)
     path = url.lchop?("sqlite:")
@@ -216,9 +225,6 @@ module CRE::Cli::Bootstrap
     names.empty? ? "none compiled in, so nothing will be enforced (see policies/)" : names.join(", ")
   end
 
-  # Only the account of the process can be relied on, because whoever runs cre can set USER and
-  # SUDO_USER. The latter is added, because it tells who is behind a shared account, but it must never
-  # take the place of the account.
   def self.cli_actor : String
     uid = LibC.getuid.to_s
     account = System::User.find_by?(id: uid).try(&.username) || uid

@@ -15,16 +15,12 @@ Tests:
   The author stays right when the clock of a committer was wrong
   Depth, since, and branch select commits, and the oldest one is sent in full
   Depth selects the same commits as git does when branches were merged
-  A commit whose parents were not selected is sent without its author, who may
-    not have written what is in it
+  A commit whose parents were not selected is sent without its author
   A date that is not in the form YYYY-MM-DD is an error
   Shallow clones are scanned up to the last commit they have, and what came
     before is named as not scanned, unless the user did not ask for it
   A scan of a shallow clone that names nothing got the same as a scan of the
-    complete repository, whatever its depth and date, also after a merge, as
-    long as no clock was wrong. It names nothing if the clone has every commit,
-    even if git lists one as the end of the clone whose parents are there by way
-    of another branch
+    complete repository, as long as no clock was wrong
   Staged mode sends what differs from HEAD, and ignores the working tree and
     files that were only announced with --intent-to-add
   Submodules are named and not scanned, in a staged scan only if they changed,

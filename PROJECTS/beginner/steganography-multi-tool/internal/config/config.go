@@ -3,6 +3,15 @@
 config.go
 
 Name, version, environment variable, and descriptions shared by the CLI and the wizard
+
+The wizard needs only the name and the variable, the command line uses all of
+them. A release has to raise Version here by hand, because no git tag and no
+build flag sets it.
+
+Connects to:
+  root.go - builds the command and its help from these constants
+  report.go - prints the name and the version
+  passphrase.go, model.go - read the variable that EnvPassphrase names
 */
 
 package config

@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_normalize.py
+
+Tests for NormalizeLayer at the size limit of a document
+
+A document over the limit is reported as too large and not worked on
+further. The same goes for one that outgrows the limit while it is
+normalized, because one character can stand for many: U+FDFA is spelled out
+in eighteen. test_unicode.py and test_unwrap.py cover the transforms.
+
+Connects to:
+  normalize.py - NormalizeLayer, the class under test
+  config.py - MAX_NORMALIZE_BYTES, the limit, and the rule names
+  context.py, policy.py - the document, and the policy that every layer is given
 """
 
 import pytest
@@ -17,6 +29,9 @@ TAGGED = chr(config.TAG_BLOCK_START + ord("A"))
 
 
 def _rules(text: str) -> list[str]:
+    """
+    Name the rules that fire on a document with this text
+    """
     ctx = Context().data(text, origin = TICKET)
     return [finding.rule for finding in NormalizeLayer().inspect(ctx, Policy())]
 

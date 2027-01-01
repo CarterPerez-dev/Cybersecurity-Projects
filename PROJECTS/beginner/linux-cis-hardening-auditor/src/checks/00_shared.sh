@@ -13,8 +13,9 @@
 #
 # _check_module_disabled (1.1.x filesystems, 3.4.x protocols) fails a
 # kernel module that is loaded, whatever modprobe.d says about it, and
-# otherwise looks for a directive that disables it. Directives count
-# only as whole lines, so a comment or a longer module name does not.
+# otherwise looks for a directive that disables it. In modprobe.d,
+# directives count only as whole lines, so a comment or a longer module
+# name does not. Without one, modprobe -n -v decides on a live system.
 # _check_file_permissions (1.4.2, 5.1.2-5.1.4, 5.2.1, 6.1.x) compares
 # owner, group, and mode of a file or directory. It skips in test mode:
 # a copied tree carries the owner and modes of whoever made the copy.

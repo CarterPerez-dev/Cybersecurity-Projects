@@ -7,7 +7,7 @@ Tests for engine/pipeline.go
 Tests:
   Directory scan finds AWS key written to a temp file
   Clean file produces no findings
-  Multiple secrets in one file are all detected
+  At least two of three secrets in one file are detected
   Pre-cancelled context returns an error
   A secret repeated in a file is one finding, at the first line that has it
   So is a secret in a UTF-16 file, and none of its letters is missing, even one

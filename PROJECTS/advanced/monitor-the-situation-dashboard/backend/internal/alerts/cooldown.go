@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// cooldown.go
+/*
+©AngelaMos | 2026
+cooldown.go
+
+Cooldowns that keep the same alert from going out again and again
+
+Each cooldown is a Redis key that expires. TryAcquire starts the cooldowns of
+a whole batch in one round trip and returns the keys that had none running. If
+Redis fails or does not answer within two seconds, the cooldowns are kept in
+memory. Alerts still go out then, but not at every event that matches.
+
+Key exports:
+  CooldownStore - What the engine needs: TryAcquire() and Shorten()
+  RedisCooldown - CooldownStore on Redis with the fallback in memory
+
+Connects to:
+  engine.go - acquires cooldowns before a send and shortens them if it fails
+  main.go - creates the store with the Redis client
+*/
 
 package alerts
 
@@ -16,8 +33,6 @@ import (
 
 const answerTimeout = 2 * time.Second
 
-// CooldownStore takes the keys of a whole batch, so that a slow store delays a
-// batch only once.
 type CooldownStore interface {
 	TryAcquire(
 		ctx context.Context,
@@ -27,8 +42,6 @@ type CooldownStore interface {
 	Shorten(ctx context.Context, keys []string, ttl time.Duration)
 }
 
-// While Redis does not answer, the cooldowns are kept in memory: an alert has
-// to go out then, but not once for every price tick that matches.
 type RedisCooldown struct {
 	rdb *redis.Client
 
@@ -48,8 +61,6 @@ func (c *RedisCooldown) TryAcquire(
 	if ttl <= 0 {
 		return keys
 	}
-	// Without WithoutCancel, a server that stops would look like a Redis that
-	// failed, and every alert on cooldown would count as due.
 	ctx, cancel := context.WithTimeout(
 		context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()

@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// helpers_test.go
+/*
+©AngelaMos | 2026
+helpers_test.go
+
+Helpers that start the resolver, and a server for the names it does not have
+
+startResolver() listens on free loopback ports, so no test needs port 53 or
+Docker. testUpstreamServer() knows one name and answers NXDOMAIN for all others.
+trapFor() makes a fault of any kind that can be armed. deliverableKinds() lists
+these kinds, so the tests that go through it also cover a new one.
+
+Connects to:
+  observe_test.go, resolver_test.go, control_test.go - arm faults on it
+  rotate_test.go, lifetime_test.go, concurrent_rotation_test.go - use it as well
+  resolver.go, client.go - what is started
+*/
 
 package dnsrv
 
@@ -19,15 +33,9 @@ const (
 	testUpAddr   = "10.88.88.8"
 	loopbackAny  = "127.0.0.1:0"
 
-	// Distinct from DefaultWrongAddress so the oracle census can tell an armed
-	// rotation from an armed redirect.
 	testRotatedAddress = "10.99.99.9"
 )
 
-// testUpstreamServer is a resolver khaos is NOT authoritative for, so the
-// forwarding path can be exercised without reaching anything real. It answers
-// exactly one name, which is what makes "khaos forwarded this" distinguishable
-// from "khaos invented an answer".
 func testUpstreamServer(t *testing.T) string {
 	t.Helper()
 
@@ -78,12 +86,6 @@ func testUpstreamServer(t *testing.T) string {
 	return conn.LocalAddr().String()
 }
 
-// startResolver brings up a resolver and its control surface on loopback high
-// ports and returns a client pointed at both.
-//
-// Nothing here needs port 53 or a container, which is the property that makes
-// the whole tier testable: the container exists because khaos cannot BIND 53,
-// not because the resolver needs one.
 func startResolver(t *testing.T) (*Resolver, *Client) {
 	t.Helper()
 
@@ -120,17 +122,11 @@ func startResolver(t *testing.T) (*Resolver, *Client) {
 		testControl,
 	)
 
-	// The zone SNAPSHOT, taken before any fault, exactly as the CLI takes it
-	// when it attaches to a running resolver. Without it the oracle has no
-	// record of what a name answered before khaos touched it, which the
-	// rotation's confirmation needs and wrong-address's observable prints.
 	client.Zone = resolver.Zone()
 
 	return resolver, client
 }
 
-// ask is the test's own exchange, used where a test needs to see the raw reply
-// rather than the oracle's verdict.
 func ask(t *testing.T, client *Client, name, proto string) answer {
 	t.Helper()
 	return client.ask(name, proto)
@@ -144,8 +140,6 @@ func mustArm(t *testing.T, client *Client, trap Trap) {
 	}
 }
 
-// deliverableKinds is every fault khaos actually serves. Tests iterate it so a
-// new kind cannot be added without the controls below covering it.
 func deliverableKinds() []Kind {
 	out := make([]Kind, 0, len(Kinds()))
 	for _, name := range Kinds() {
@@ -157,21 +151,14 @@ func deliverableKinds() []Kind {
 	return out
 }
 
-// trapFor builds a minimal valid trap for a kind, so a table-driven control can
-// cover every kind without restating magnitudes.
 func trapFor(kind Kind) Trap {
 	trap := Trap{Kind: kind, Host: testHost}
 
-	// A rotation needs a destination, and a DIFFERENT one from wrong-address's
-	// default: asking the wrong-address oracle about an armed rotation has to
-	// REFUTE, and it cannot if both move the name to the same place.
 	if kind == AddressRotated {
 		trap.Address = testRotatedAddress
 	}
 
 	if kind == SlowResponse {
-		// Well above the oracle's differential margin and well under the
-		// embedded resolver's ceiling, so the control is not deciding on noise.
 		trap.Delay = slowMargin * 2
 	}
 

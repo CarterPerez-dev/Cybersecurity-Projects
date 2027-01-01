@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// complete_test.go
+/*
+©AngelaMos | 2026
+complete_test.go
+
+Tests for the filter of incomplete entries
+
+Tests:
+  Incomplete entries are left out
+  An empty list is fine, a missing one is an error
+  If all entries are incomplete, the error quotes the beginning of the first
+
+Connects to:
+  complete.go - the code under test
+*/
 
 package httpx_test
 

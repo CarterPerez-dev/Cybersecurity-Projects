@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// fetch_test.go
+/*
+©AngelaMos | 2026
+fetch_test.go
+
+Tests for conditional requests, retries, and robots.txt
+
+synctest moves the clock where a test waits for a break, so a minute takes no
+time.
+
+Tests:
+  The ETag of an answer is returned, and a 304 keeps it
+  A 429, a server error, and a body that breaks off are asked for again
+  A client error and a timeout are not
+  Retry-After is read as seconds or as a date, and kept up to a minute
+  Nobody waits for the rest of an error page
+  Fetch never reads robots.txt, and Allowed obeys it
+
+Connects to:
+  fetch.go, robots.go - the code under test
+*/
 
 package fetch
 

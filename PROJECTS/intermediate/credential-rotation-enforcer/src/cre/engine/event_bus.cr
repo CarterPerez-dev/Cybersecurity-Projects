@@ -1,6 +1,25 @@
 # ===================
 # ©AngelaMos | 2026
 # event_bus.cr
+#
+# Hands every published event to the subscribers that want it
+#
+# One fiber reads the inbox and sends each event into the channels of the
+# subscribers. When such a channel is full, Drop loses the event at once and
+# Block after 5 seconds. Wait loses nothing, but the whole bus stands still
+# until there is room. A subscriber with Block or Wait must not publish from the
+# fiber that empties its channel: once both buffers are full, it waits for the
+# bus while the bus waits for it.
+#
+# Key exports:
+#   EventBus - run and stop, publish, and subscribe with a block as a filter
+#   EventBus::Overflow - what happens when a subscriber cannot keep up
+#   EventBus::Closed - raised by publish once the bus has been stopped
+#
+# Connects to:
+#   event.cr - base class of all events
+#   engine.cr - creates the bus and runs it
+#   audit_subscriber.cr - the only subscriber with Wait
 # ===================
 
 require "log"
@@ -40,18 +59,12 @@ module CRE::Engine
       subscribe(buffer, overflow) { true }
     end
 
-    # The block says which events the subscriber gets. One that handles only some of them should ask
-    # for those, or the rest fills its buffer.
     def subscribe(buffer : Int32 = 64, overflow : Overflow = Overflow::Block, &wants : Events::Event -> Bool) : Channel(Events::Event)
       ch = Channel(Events::Event).new(capacity: buffer)
       @subs_mutex.synchronize { @subs << Subscription.new(ch, overflow, wants) }
       ch
     end
 
-    # Gives way after every event. Reading a file or SQLite never does, so a fiber that rotates one
-    # credential after the other would keep every signal and every timer waiting until it is done.
-    #
-    # Raises Closed once the bus has been stopped, also in a fiber that was waiting for room on it.
     def publish(event : Events::Event) : Nil
       @inbox.send(event)
       Fiber.yield
@@ -85,21 +98,6 @@ module CRE::Engine
       @inbox.closed?
     end
 
-    # Dispatch isolates each subscriber so a slow one cannot block the bus
-    # for everyone else (head-of-line blocking).
-    #
-    # Drop overflow uses a non-blocking select+default; rejections are
-    # logged. Block overflow uses a select with a timeout; if the
-    # subscriber's buffer stays full beyond the timeout, the event is
-    # logged as dropped and the bus moves on rather than freezing the
-    # entire pipeline.
-    #
-    # Wait overflow is the exception, for the audit log: it never drops, so
-    # everything stands still until the subscriber has room again.
-    #
-    # A subscriber with Wait or Block must not publish from the fiber that
-    # empties its channel. As soon as both buffers are full, it would wait
-    # for the bus while the bus waits for it.
     private def dispatch(sub : Subscription, ev : Events::Event) : Nil
       return unless sub.wants.call(ev)
 
@@ -109,20 +107,17 @@ module CRE::Engine
       in Overflow::Block
         select
         when sub.channel.send(ev)
-          # delivered
         when timeout(@block_send_timeout)
           Log.warn { "subscriber stalled past #{@block_send_timeout.total_seconds}s; dropped: #{ev.class.name}" }
         end
       in Overflow::Drop
         select
         when sub.channel.send(ev)
-          # delivered
         else
           Log.warn { "subscriber drop: #{ev.class.name}" }
         end
       end
     rescue Channel::ClosedError
-      # subscriber gone; remove from list lazily on next dispatch
     end
   end
 end

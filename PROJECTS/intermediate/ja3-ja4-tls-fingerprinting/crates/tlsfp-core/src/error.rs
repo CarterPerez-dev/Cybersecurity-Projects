@@ -1,15 +1,25 @@
 // ©AngelaMos | 2026
 // error.rs
+//
+// Error type of all parsers in this crate
+//
+// ParseError says why bytes could not be read as a TLS record, a handshake
+// message, a certificate, or a QUIC Initial. No variant owns heap memory, and
+// that should stay so: every UDP datagram that is not QUIC ends as one of these
+// errors, and a busy link would pay for an allocation each time. Trailing,
+// OversizedHandshake, and BadExtension exist as well, but no code returns them.
+//
+// Key exports:
+//   ParseError - one variant for each way a parse can fail
+//   Result - Result with ParseError as its error
+//
+// Connects to:
+//   der.rs, ja4x.rs, quic.rs, reader.rs, record.rs - return these errors
+//   tls.rs - waits when a record is Truncated and gives up on any other error
+//   pipeline/mod.rs - counts UnsupportedQuicVersion
 
 use thiserror::Error;
 
-/// Errors produced while parsing TLS records, handshake messages, or QUIC
-/// initial packets.
-///
-/// Every variant is stack only. No variant carries a heap allocation, so the
-/// malformed packet path never touches the allocator. This matters because a
-/// fingerprinting engine spends most of its time rejecting traffic that is not
-/// a clean handshake, and allocating on each rejection adds jitter at line rate.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParseError {

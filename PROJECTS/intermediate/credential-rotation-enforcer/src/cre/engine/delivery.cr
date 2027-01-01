@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # delivery.cr
+#
+# Hands a new secret to its consumer by replacing a file
+#
+# The file is the one in the deliver_to tag. It has to exist already, because
+# its owner, group and mode decide who can read the new secret. The rename has
+# to stay the last step: when deliver raises, the orchestrator withdraws the
+# new secret, and a consumer that has read it by then would be locked out.
+#
+# Key exports:
+#   Delivery - deliver does nothing without the tag, TAG is its name
+#   Delivery::Error - names the file that could not be replaced
+#
+# Connects to:
+#   staged_file.cr - writes the new version next to the live file
+#   rotation_orchestrator.cr - delivers between verify and commit
+#   rotation_worker.cr, rotate.cr - check whether a credential has the tag
 # ===================
 
 require "../domain/credential"
@@ -8,9 +24,6 @@ require "../domain/new_secret"
 require "../rotators/staged_file"
 
 module CRE::Engine
-  # The file that the deliver_to tag names has to exist already: its mode and group are what lets the
-  # consumer read it, and a secret in a file the consumer cannot open would lock it out once the old
-  # one is revoked.
   module Delivery
     TAG = "deliver_to"
 
@@ -21,7 +34,6 @@ module CRE::Engine
       replace(path, secret.ciphertext) if path
     end
 
-    # The rename has to stay the last step: the caller withdraws the new secret when this raises.
     private def self.replace(path : String, content : Bytes) : Nil
       live = File.info?(path, follow_symlinks: false)
       raise Error.new("#{TAG} file #{path} does not exist; create it with the group and mode its reader needs") if live.nil?

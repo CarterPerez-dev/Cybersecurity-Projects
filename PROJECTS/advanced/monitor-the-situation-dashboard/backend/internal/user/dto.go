@@ -1,5 +1,24 @@
-// AngelaMos | 2026
-// dto.go
+/*
+AngelaMos | 2026
+dto.go
+
+Bodies of the requests and responses of the user API
+
+A field that a request can leave out is a pointer. nil keeps the value of an
+account, and gives a new one the default. Normalize corrects a page below 1 to
+1 and a page size below 1 to 20, and allows 100 accounts a page at most.
+
+Key exports:
+  UpdateUserRequest, UpdateEmailRequest - Changes to the own account
+  AdminCreateUserRequest, AdminUpdateUserRequest - What an admin can send
+  UserResponse, ToUserResponse - An account without its password hash
+  ListUsersParams - Page and filters of the list of accounts
+
+Connects to:
+  handler.go - decodes the requests and checks their validate tags
+  service.go - applies the requests
+  repository.go - List() reads ListUsersParams
+*/
 
 package user
 

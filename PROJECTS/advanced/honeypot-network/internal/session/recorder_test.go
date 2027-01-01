@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 recorder_test.go
+
+Tests for the recordings of SSH sessions in the asciicast format
+
+Most of them read Bytes(), which nothing but these tests calls. Of a file from
+Save() only the header is checked here. server_test.go (sshd) reads whole files.
+
+Tests:
+  A recording has a header, and one frame for each output, input and new size
+  The header has the size at the start, and later ones are frames
+  A recording stops at its limit, and its last frame says so
+  The times of the frames never go back
+
+Connects to:
+  recorder.go - the code under test
+  constants.go - DefaultMaxRecordingSize is the limit
 */
 
 package session

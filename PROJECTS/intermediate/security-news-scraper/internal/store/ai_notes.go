@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// ai_notes.go
+/*
+©AngelaMos | 2026
+ai_notes.go
+
+Stores the ideas that an AI provider had about a story
+
+A note belongs to an article and finds its story through it, because every
+scrape replaces the clusters. There is one per article and provider, and it goes
+to the last stored article of the story. So asking a provider again replaces its
+note unless the story has grown. Then both stay, and the TUI shows the latest.
+
+Key exports:
+  AINote - One answer, with its angles as JSON
+  InsertAINote - Saves or replaces a note
+
+Connects to:
+  ideate.go - saveNote picks the article and calls InsertAINote
+  store.go - digest attaches the notes to their stories, oldest first
+*/
 
 package store
 

@@ -12,7 +12,8 @@ Detector.Detect and look at what comes out.
 tokenShapes and assignedShapes describe what each provider issues, written
 from the providers' documentation and not from the patterns. A shape such as
 <ghp_{alnum:36}> expands to random values, and the part between < and > is the
-secret the rule has to report. A new rule needs a shape here.
+secret the rule has to report, unless its entropy is too low for the rule. A new
+rule needs a shape here.
 
 Tests:
   Every built-in rule reports the tokens its provider issues, in full

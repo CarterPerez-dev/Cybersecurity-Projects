@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
+test_result_repository.py
+
 TestResult repository for database operations
+
+ScanService calls create_test_result() with commit=False, so that a scan and
+its results are stored in one transaction. It is the only method in use: the
+others have no caller outside this file yet, and results are read through
+ScanRepository together with their scan.
+
+Key exports:
+  TestResultRepository - create, read, and delete results
+
+Connects to:
+  TestResult.py - the model
+  enums.py - types of the arguments
+  scan_service.py - stores the outcome of every test
 """
 
 from __future__ import annotations
@@ -36,7 +51,7 @@ class TestResultRepository:
         commit: bool = True,
     ) -> TestResult:
         """
-        Create a new test result.
+        Create a new test result
 
         Args:
             db: Database session

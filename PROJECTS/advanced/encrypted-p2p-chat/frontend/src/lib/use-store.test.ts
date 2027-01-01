@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // use-store.test.ts
+//
+// Tests for stores that are shown on the screen
+//
+// Opens two chats in turn, the way the chat page does, and then checks that each
+// room in the store still has its own person.
+//
+// Tests:
+//   Every chat keeps its own person, whichever is on the screen
+//   A component that is gone has let go of its store
+//
+// Connects to:
+//   use-store.ts - under test
+//   rooms.store.ts - the two rooms, and which one is open
 // ===================
 
 import { createRoot } from 'solid-js'

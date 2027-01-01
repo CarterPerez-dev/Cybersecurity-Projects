@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_deployment.py
+
+Tests for the files that set up, build and run the platform
+
+They read the compose files, the Dockerfiles and the nginx configuration,
+and run setup.sh on a copy. No container is started.
+
+Tests:
+  setup.sh generates missing secrets and keeps every value that is set with =
+  No stack starts without its secrets, and all parts agree on the passwords
+  Production publishes nginx alone, and every port is on 127.0.0.1
+  Connection pools and password hashes of all workers fit into their limits
+  nginx forwards the real address, sends its headers and limits the body
+
+Connects to:
+  config.py, security.py - Settings, limits of a report and DUMMY_HASH
+  setup.sh, justfile, .env.example - copied into a folder of the test
+  compose.yml, dev.compose.yml, cloudflared.compose.yml - under test
 """
 
 import os
@@ -102,6 +119,9 @@ def interpolate(text: str, values: dict[str, str]) -> str:
         LookupError: If a ${NAME:?message} variable is missing or blank
     """
     def substitute(match: re.Match[str]) -> str:
+        """
+        Return the value of a variable, or the default written behind its name
+        """
         name, operator, argument = match.groups()
         value = values.get(name, "")
         if value or operator is None:

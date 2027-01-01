@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// readloop.go
+/*
+©AngelaMos | 2026
+readloop.go
+
+Loop that reads a connection and hands every frame to a handler
+
+A gap in the sequence numbers is logged and nothing more, because the next
+ticker message carries the whole price again. ReadLoop runs until the context,
+the connection or the handler ends it, and returns the reason as an error.
+
+Connects to:
+  collector.go - runs it for every connection
+  client.go - ReadFrame() returns the frames
+  sequencer.go - Observe() notices a gap
+*/
 
 package coinbase
 

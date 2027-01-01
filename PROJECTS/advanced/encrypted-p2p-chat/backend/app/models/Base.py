@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 Base.py
+
+The connection to PostgreSQL, and the base class of its tables
+
+Every table gets created_at and updated_at from BaseDBModel, both in UTC. The
+engine is created on import, but a connection is only opened when something
+needs the database. Routes take a session from get_session(). Sockets open one
+with async_session_maker for a single lookup.
+
+Key exports:
+  BaseDBModel - Base class of all tables
+  engine, async_session_maker - The pool of connections and sessions on it
+  get_session - Dependency with one session per request
+  is_database_healthy - Whether PostgreSQL answers, for /health
+
+Connects to:
+  User.py, Credential.py, IdentityKey.py, SignedPrekey.py, OneTimePrekey.py - the tables
+  factory.py - asks for the health and closes the pool on shutdown
 """
 
 from datetime import UTC, datetime

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// token.go
+/*
+©AngelaMos | 2026
+token.go
+
+Reads and writes tokens in the compact form of a JWS
+
+A Token keeps the bytes that were signed, because the same JSON could look
+different when it is written again. The times in Claims are pointers, so that a
+claim can be missing. LooksLikeJWS() looks only at the number of parts and at
+the header, so a verifier refuses a JWT with broken claims as one, and does not
+ask about it as if it were opaque.
+
+Key exports:
+  Token, Parse, ErrNotAJWS - A token in its parts, and the error for all others
+  Header, Claims, Audience - What stands in a token
+  Retarget, Retyped, WithoutExpiry - Change one thing, for tests of a verifier
+
+Connects to:
+  mint.go - puts every token together with assemble()
+  observe.go, verifier.go (verifier) - read tokens with Parse()
+  verifier_test.go, cache_test.go - present the changed ones
+*/
 
 package idp
 
@@ -27,24 +47,16 @@ const (
 
 var ErrNotAJWS = errors.New("that is not a JWS compact serialization")
 
-// Header carries the fields a correct provider never sets, and `alg` is a
-// plain string so khaos can emit a value it does not itself support.
 type Header struct {
 	Alg string `json:"alg"`
 	Typ string `json:"typ,omitempty"`
 	Kid string `json:"kid,omitempty"`
 
-	// JWK is RFC 7515's in-token key. A verifier that resolves a key from here
-	// rather than from the trusted set has violated RFC 8725 rule 4.
 	JWK *JWK `json:"jwk,omitempty"`
 
-	// JKU is the in-token key-set URL, and khaos does not set it. The field
-	// stays so non-following can be expressed without reshaping the header.
 	JKU string `json:"jku,omitempty"`
 }
 
-// Audience is RFC 7519 section 4.1.3's `aud`: an array of case-sensitive
-// strings, which MAY be a single string when there is one audience.
 type Audience []string
 
 func (a *Audience) UnmarshalJSON(raw []byte) error {
@@ -84,8 +96,6 @@ func (a Audience) String() string {
 	return strings.Join(a, ", ")
 }
 
-// Claims keeps every time field as a pointer, so khaos can emit a claim that
-// is genuinely ABSENT rather than present and zero.
 type Claims struct {
 	Issuer    string   `json:"iss,omitempty"`
 	Subject   string   `json:"sub,omitempty"`
@@ -97,7 +107,6 @@ type Claims struct {
 	Scope     string   `json:"scope,omitempty"`
 }
 
-// Token keeps its segments verbatim: a signature is over the bytes as sent.
 type Token struct {
 	Raw          string
 	SigningInput []byte
@@ -167,8 +176,6 @@ func Parse(raw string) (Token, error) {
 	return out, nil
 }
 
-// Strict base64url with no padding, per RFC 7515 section 2: a lenient decoder
-// would read a token a verifier rejects for a different reason.
 func decodeSegment(encoded string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(encoded)
 }
@@ -182,7 +189,6 @@ func unix(t time.Time) *int64 {
 	return &seconds
 }
 
-// Retarget rewrites only the `kid`, so the intact signature stops verifying.
 func Retarget(token Token, kid string) string {
 	header := token.Header
 	header.Kid = kid
@@ -195,9 +201,6 @@ func Retarget(token Token, kid string) string {
 	return assemble(headerJSON, token.ClaimsJSON, token.Signature)
 }
 
-// LooksLikeJWS tests the SHAPE, because choosing on "did my parser succeed"
-// makes a verifier whose `aud` field is a plain string reject a legal array one
-// and then introspect it as though it were opaque.
 func LooksLikeJWS(credential string) bool {
 	parts := strings.Split(credential, segmentSep)
 	if len(parts) != jwsSegments {

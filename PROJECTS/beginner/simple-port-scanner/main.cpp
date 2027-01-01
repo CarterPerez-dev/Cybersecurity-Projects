@@ -1,3 +1,18 @@
+/*
+main.cpp
+
+Command line entry point of simplePortScanner
+
+Parses the options with boost::program_options, hands them to a
+PortScanner and runs one scan. The target may be given with or without
+its -i flag. Any exception, from a mistyped option to a host that does
+not resolve, ends as one line on stderr and exit status 1.
+
+Connects to:
+  PortScanner.hpp - PortScanner, which checks the values and scans
+  test_port_scanner.cpp - runs the built program and tries the examples in --help
+*/
+
 #include "src/PortScanner.hpp"
 #include <boost/program_options.hpp>
 #include <cstdlib>

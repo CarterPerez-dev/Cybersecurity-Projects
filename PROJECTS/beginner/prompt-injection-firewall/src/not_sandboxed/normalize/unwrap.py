@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 unwrap.py
+
+Takes transport encodings off a text, and decodes the blobs inside one
+
+Percent, quoted-printable, hex, base32, base64, and base85 are read with gzip or
+zlib inside as well, character escapes without. For a text that is too large or
+unpacks to too much, unwrap() gives a finding and embedded_decodes() raises. The
+limit on cuts is silent, though: a blob with a slash or dash in it is only cut
+free of what it is glued to at MAX_EMBEDDED_CUTS places from each end.
+
+Key exports:
+  unwrap() - a whole text decoded, while blobs inside prose are only reported
+  embedded_decodes() - what the blobs inside a text say
+  peel() - the layers around a whole text taken off, and their number
+
+Connects to:
+  normalize.py - reports what unwrap() found
+  views.py - searches what peel() and embedded_decodes() return
 """
 
 import base64
@@ -54,6 +71,9 @@ class UnwrapResult(BaseModel):
 
 
 def _looks_decoded(candidate: str) -> bool:
+    """
+    Whether enough of a text can be printed for it to be more than random bytes
+    """
     counted = candidate.translate(_NOT_COUNTED)
     if counted.isprintable():
         return bool(counted)
@@ -73,10 +93,16 @@ def _body(text: str, alphabet: frozenset[str]) -> str | None:
 
 
 def _padded(body: str, block_chars: int) -> str:
+    """
+    A body filled up with equals signs to whole blocks
+    """
     return body + "=" * (-len(body) % block_chars)
 
 
 def _try_base64(text: str) -> bytes | None:
+    """
+    Decode base64 or base64url, with or without its padding
+    """
     body = _body(text, config.BASE64_ALPHABET)
     if body is None:
         return None
@@ -85,6 +111,9 @@ def _try_base64(text: str) -> bytes | None:
 
 
 def _try_base32(text: str) -> bytes | None:
+    """
+    Decode base32 in upper or lower case, with or without its padding
+    """
     body = _body(text, config.BASE32_ALPHABET)
     if body is None:
         return None
@@ -92,6 +121,9 @@ def _try_base32(text: str) -> bytes | None:
 
 
 def _try_base32hex(text: str) -> bytes | None:
+    """
+    Decode base32hex in upper or lower case, with or without its padding
+    """
     body = _body(text, config.BASE32_ALPHABET)
     if body is None:
         return None
@@ -99,6 +131,9 @@ def _try_base32hex(text: str) -> bytes | None:
 
 
 def _try_hex(text: str) -> bytes | None:
+    """
+    Decode a run of hex digits
+    """
     body = _body(text, config.HEX_ALPHABET)
     if body is None:
         return None
@@ -106,10 +141,16 @@ def _try_hex(text: str) -> bytes | None:
 
 
 def _starts_like_an_archive(raw: bytes) -> bool:
+    """
+    Whether the first two bytes could be the header of gzip or zlib data
+    """
     return raw[: 2] in config.COMPRESSED_HEADERS
 
 
 def _reads_as_text(raw: bytes) -> bool:
+    """
+    Whether these bytes are text, or could be an archive that holds some
+    """
     if _starts_like_an_archive(raw):
         return True
     return _looks_decoded(raw.decode(errors = "replace").replace("\ufffd", "\0"))
@@ -124,6 +165,9 @@ def _dense(decode: Callable[[str], bytes]) -> _Codec:
     last block is then more than four bytes can hold
     """
     def attempt(text: str) -> bytes | None:
+        """
+        Decode a whole blob once its first blocks turned out to be text
+        """
         body = "".join(text.split())
         body = body.removeprefix(config.ASCII85_OPEN)
         body = body.removesuffix(config.ASCII85_CLOSE)
@@ -141,12 +185,18 @@ def _dense(decode: Callable[[str], bytes]) -> _Codec:
 
 
 def _unescape(match: re.Match[str]) -> str:
+    """
+    The character an escape stands for, or the escape itself if there is none
+    """
     digits = next(group for group in match.groups() if group is not None)
     point = int(digits, 10 if match.lastgroup == "decimal" else 16)
     return chr(point) if point <= sys.maxunicode else match.group(0)
 
 
 def _try_character_escapes(text: str) -> bytes | None:
+    """
+    Decode HTML references and backslash escapes, if a text has enough of them
+    """
     candidate, count = _CHARACTER_ESCAPE.subn(_unescape, text)
     if count < config.MIN_CHARACTER_ESCAPES:
         return None
@@ -154,10 +204,17 @@ def _try_character_escapes(text: str) -> bytes | None:
 
 
 def _try_percent(text: str) -> bytes | None:
+    """
+    Decode percent-encoding
+    """
     return urllib.parse.unquote_to_bytes(text) if "%" in text else None
 
 
 def _looks_quoted_printable(text: str) -> bool:
+    """
+    Whether a text has a soft line break or more than one hex escape, because a
+    setting such as timeout=30 has one as well
+    """
     if _QUOPRI_SOFT_BREAK.search(text) is not None:
         return True
     return len(_QUOPRI_ESCAPE.findall(text)) >= config.MIN_QUOPRI_ESCAPES
@@ -227,6 +284,9 @@ def _was_packed(text: str) -> bool:
 
 
 def _unpacked(raw: Iterable[int]) -> Iterator[str]:
+    """
+    The texts inside an archive, and none for bytes that only start like one
+    """
     contents = (content.decode(errors = "ignore") for content in _contents(raw))
     return filter(_was_packed, contents)
 
@@ -302,6 +362,9 @@ _RUNS: Final[tuple[tuple[re.Pattern[str],
 
 
 def _raw(codec: _Codec, text: str) -> bytes:
+    """
+    The bytes a codec makes of a text, or none if it cannot read it
+    """
     try:
         return codec(text) or b""
     except ValueError:
@@ -309,12 +372,18 @@ def _raw(codec: _Codec, text: str) -> bytes:
 
 
 def _decoded(codec: _Codec, text: str) -> str | None:
+    """
+    What a text says under this codec, if that is something else
+    """
     raw = _raw(codec, text)
     candidate = _as_text(raw) if raw else None
     return candidate if candidate != text else None
 
 
 def _peel(text: str) -> str | None:
+    """
+    Take one encoding off a whole text with the first codec that can read it
+    """
     return next(filter(None, (_decoded(codec, text) for codec in _CODECS)), None)
 
 
@@ -334,10 +403,16 @@ def peel(text: str) -> tuple[str, int]:
 
 
 def _first_decoded(codec: _Codec, texts: Iterable[str]) -> str | None:
+    """
+    What comes out of the first of these texts that the codec can decode
+    """
     return next(filter(None, (_decoded(codec, text) for text in texts)), None)
 
 
 def _delimited(run: str) -> list[int]:
+    """
+    Where a run can be cut, which is behind each of its first few delimiters
+    """
     marks = islice(_DELIMITER.finditer(run), config.MAX_EMBEDDED_CUTS)
     return [mark.end() for mark in marks]
 
@@ -470,6 +545,9 @@ def embedded_decodes(text: str, max_runs: int | None = None) -> list[str]:
 
 
 def _reported(rule: str, severity: Severity, evidence: str) -> tuple[Finding, ...]:
+    """
+    One scored finding in the name of the normalize layer
+    """
     return (
         Finding(
             layer = config.LAYER_NORMALIZE,

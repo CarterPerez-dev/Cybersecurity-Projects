@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // message-store.test.ts
+//
+// Tests for what has to hold when messages are stored in IndexedDB
+//
+// Every test opens an account of its own in an in-memory IndexedDB, so none of
+// them finds what another one has stored.
+//
+// Tests:
+//   A received message is not written over another one, and nothing else is saved
+//   A message moves to a new id, but not to one that is taken
+//   Five changes at the same moment all count
+//   An unknown message or a declined change does nothing
+//
+// Connects to:
+//   message-store.ts - under test
+//   database.ts - opens the accounts
+//   key-store.ts - shows whether the contact was saved
 // ===================
 
 import 'fake-indexeddb/auto'

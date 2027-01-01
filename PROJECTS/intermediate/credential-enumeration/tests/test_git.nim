@@ -3,8 +3,8 @@
 #
 # Git credential files, credential helpers and tokens in Git config
 #
-# Covers both files git-credential-store reads, every way a config can
-# name the store helper, helpers that follow or replace it, helper
+# Covers both files git-credential-store reads, the usual ways a config
+# names the store helper, helpers that follow or replace it, helper
 # commands that contain a secret, and the GitHub and GitLab token
 # prefixes.
 #

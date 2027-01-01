@@ -1,11 +1,16 @@
 // ©AngelaMos | 2026
 // terminal.rs
-
-//! What strangers can write to the operator's terminal, which is nothing.
-//!
-//! The client of a connection picks its server name and its User-Agent, and the
-//! author of a feed picks the labels. Here all of them try to clear the screen
-//! and to forge a line of output, in every command that prints them.
+//
+// What strangers can write to the operator's terminal, which is nothing
+//
+// The client of a connection picks its server name and its User-Agent, and the author
+// of a feed picks the labels. Here all of them try to clear the screen and to forge a
+// line of output, in what pcap, its report, intel alerts, and intel lookup print. The
+// JSON has to keep the text as it was sent.
+//
+// Connects to:
+//   common/mod.rs - runs tlsfp and writes the hostile capture
+//   printable.rs - escapes the text before it is printed
 
 mod common;
 
@@ -13,21 +18,15 @@ use common::{json, path_str, text, write_pcap};
 use etherparse::PacketBuilder;
 use tempfile::TempDir;
 
-/// Clears the screen, hides itself in a window title, turns the direction of the
-/// text around, and writes over its own line.
 const HOSTILE: &str = "\u{1b}[2J\u{1b}]0;gone\u{7}\u{202e}\rFORGED";
 
-/// Starts a line of its own. A line feed ends a header, so this one can only come
-/// from a server name or a feed.
 const FORGED_LINE: &str = "\nFORGED";
 
-/// What the first of these looks like when it is shown and not obeyed.
 const HARMLESS: &str = r"\u{1b}[2J";
 
 const CLIENT: [u8; 4] = [10, 0, 0, 8];
 const SERVER: [u8; 4] = [198, 51, 100, 40];
 
-/// The JA4 of the hello below, which the hostile feed has a label for.
 const HELLO_JA4: &str = "t12d010200_0f2cb44170f4_a8f3e973773c";
 
 fn vector(prefix: usize, data: &[u8]) -> Vec<u8> {
@@ -35,7 +34,6 @@ fn vector(prefix: usize, data: &[u8]) -> Vec<u8> {
     [&length[length.len() - prefix..], data].concat()
 }
 
-/// A ClientHello with one cipher suite that asks for this server name.
 fn hello(name: &str) -> Vec<u8> {
     let entry = [&[0], vector(2, name.as_bytes()).as_slice()].concat();
     let server_name = [&[0, 0], vector(2, &vector(2, &entry)).as_slice()].concat();

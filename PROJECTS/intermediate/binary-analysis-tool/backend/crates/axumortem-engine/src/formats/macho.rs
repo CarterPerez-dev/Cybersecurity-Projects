@@ -3,39 +3,27 @@
 //
 // Mach-O binary format parser
 //
-// Parses Mach-O binaries via goblin::mach into a
-// FormatResult. open_image returns the executable to
-// analyze: the file itself, or the first slice of a
-// universal (fat) binary that parses. Offsets inside a slice
-// count from the start of the slice, so the image is parsed
-// on its own bytes and its base is added to every offset
-// that later passes use on the whole file. Extracts CPU type
-// (x86/x86_64/ARM/ARM64), bitness, endianness, entry point,
-// symbol presence (stripped detection), __DWARF segment
-// (debug info), and MH_PIE flag. build_sections walks
-// segments and their sections, mapping VM_PROT_* initprot
-// flags to SectionPermissions with per-section SHA-256
-// hashes; zero-fill sections, and the emptied ones in a dSYM
-// file, have no bytes in the file. All sections of an object
-// file share one segment that allows everything, so
-// permissions_once_linked derives theirs from what is in
-// them and from the segment the linker will put them in.
-// build_macho_info scans load commands for CodeSignature,
-// FunctionStarts, VersionMinMacosx, VersionMinIphoneos,
-// BuildVersion, and dylib references. cpu_subtype_name
-// decodes x86, ARM, and ARM64 subtypes. symbols() reads no
-// more entries than the file has room for. Function hints
-// are collected from non-stab N_SECT symbols for disassembly
-// seeding.
+// Parses Mach-O binaries via goblin::mach into a FormatResult. open_image returns the executable to
+// analyze: the file itself, or the first slice of a universal (fat) binary that parses. Offsets
+// inside a slice count from the start of the slice, so the image is parsed on its own bytes and its
+// base is added to every offset that later passes use on the whole file. Extracts CPU type
+// (x86/x86_64/ARM/ARM64), bitness, endianness, entry point, symbol presence (stripped detection),
+// __DWARF segment (debug info), and MH_PIE flag. build_sections walks segments and their sections,
+// mapping VM_PROT_* initprot flags to SectionPermissions with per-section SHA-256 hashes; zero-fill
+// sections, and the emptied ones in a dSYM file, have no bytes in the file. All sections of an
+// object file share one segment that allows everything, so permissions_once_linked derives theirs
+// from what is in them and from the segment the linker will put them in. build_macho_info scans
+// load commands for CodeSignature, FunctionStarts, VersionMinMacosx, VersionMinIphoneos,
+// BuildVersion, and dylib references. cpu_subtype_name decodes x86, ARM, and ARM64 subtypes.
+// symbols() reads no more entries than the file has room for. Function hints are collected from
+// non-stab N_SECT symbols for disassembly seeding.
 //
 // Connects to:
-//   formats/mod.rs    - FormatResult, MachOInfo, SectionInfo,
-//                        SegmentInfo, detect_common_anomalies,
+//   formats/mod.rs    - FormatResult, MachOInfo, SectionInfo, SegmentInfo, detect_common_anomalies,
 //                        SectionHasher, stored_text
 //   formats/dyld.rs   - symbols
 //   passes/imports.rs - open_image
-//   types.rs          - Architecture, BinaryFormat,
-//                        Endianness, SectionPermissions
+//   types.rs          - Architecture, BinaryFormat, Endianness, SectionPermissions
 
 use goblin::mach::constants::{
     S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS, S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL,

@@ -9,11 +9,11 @@
 # options noexec/nosuid/nodev (1.2.2-1.2.4), ASLR enabled status
 # (1.5.1), and core dump restrictions (1.5.2). Each test calls the
 # corresponding check function against a fixture SYSROOT and asserts
-# both the expected status and key evidence substrings. Edited copies
-# of the passing fixture cover loaded modules, commented and lookalike
-# modprobe and fstab lines, a mount table that disagrees with fstab,
-# package repositories and their keys (1.3.1, 1.3.2), GRUB passwords
-# (1.4.1), rescue unit overrides (1.4.3), and prelink (1.5.3).
+# the expected status, most of them also key evidence substrings. Edited
+# copies of the passing fixture cover loaded modules, commented and
+# lookalike modprobe and fstab lines, a mount table that disagrees with
+# fstab, package repositories and their keys (1.3.1, 1.3.2), GRUB
+# passwords (1.4.1), rescue unit overrides (1.4.3), and prelink (1.5.3).
 #
 # Connects to:
 #   checks/01_initial_setup.sh - check functions under test

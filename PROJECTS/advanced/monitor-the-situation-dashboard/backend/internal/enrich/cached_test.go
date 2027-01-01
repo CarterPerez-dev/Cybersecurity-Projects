@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// cached_test.go
+/*
+©AngelaMos | 2026
+cached_test.go
+
+Tests for the cache in front of a service, with a Redis in a container
+
+Tests:
+  The service is asked once per address, also if it does not know the address
+  An error is not remembered, so the next lookup asks again
+  The service still answers when Redis is gone
+  Every answer is kept for a week
+
+Connects to:
+  cached.go - the code under test
+  testdb.go - starts Redis
+*/
 
 package enrich_test
 

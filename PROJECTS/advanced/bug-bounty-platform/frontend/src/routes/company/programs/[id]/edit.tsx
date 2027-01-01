@@ -1,7 +1,25 @@
-/**
- * AngelaMos | 2026
- * edit.tsx
- */
+// ===================
+// AngelaMos | 2026
+// edit.tsx
+//
+// Page for editing a program: its details, its scope and its rewards
+//
+// Each section saves on its own. The details send only what was changed, so a
+// status that an admin has set in the meantime stays. Saving the rewards
+// replaces all tiers on the server. They are whole dollars here, and a severity
+// with a maximum of 0 gets no tier. The address has the slug of the program,
+// although the folder is called [id].
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//   ProgramDetails, AssetsSection, RewardsSection - its three sections
+//
+// Connects to:
+//   usePrograms.ts - loads the program and sends the changes
+//   changed.fields.ts - finds the details that were edited
+//   program.types.ts - types, values and labels
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'

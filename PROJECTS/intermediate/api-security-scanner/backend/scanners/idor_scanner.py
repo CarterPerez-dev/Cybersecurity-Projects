@@ -1,8 +1,23 @@
 """
 ©AngelaMos | 2025
+idor_scanner.py
+
 IDOR/BOLA vulnerability scanner
 
 Based on OWASP API1:2023 - Broken Object Level Authorization
+
+Collects the IDs in an answer of the target, then asks for a fixed list of
+IDs, which includes their neighbors only by chance. One answered with status
+200 is a finding, and so are consecutive numbers as the first two IDs. Without
+an ID in the answer there is nothing to try, and the result is "safe".
+
+Key exports:
+  IDORScanner - the test behind TestType.IDOR
+
+Connects to:
+  base_scanner.py - BaseScanner sends the requests
+  payloads.py - IDORPayloads has the IDs to try
+  scan_service.py - runs the scanner
 """
 
 from __future__ import annotations
@@ -27,8 +42,8 @@ class IDORScanner(BaseScanner):
     Ranked #1 in OWASP API Security Top 10 2023.
 
     Detects:
-    - Sequential ID enumeration
-    - UUID exposure and access
+    - Sequential IDs
+    - Guessable string IDs in place of UUIDs
     - Missing authorization checks on object access
 
     Maps to OWASP API Security Top 10 2023: API1:2023
@@ -108,7 +123,7 @@ class IDORScanner(BaseScanner):
         """
         Test for ID enumeration vulnerabilities
 
-        Attempts to access resources with modified IDs to detect
+        Attempts to access resources with IDs from a fixed list to detect
         missing authorization checks.
 
         Args:
@@ -141,7 +156,7 @@ class IDORScanner(BaseScanner):
         """
         Extract potential IDs from API response
 
-        Looks for numeric IDs, UUIDs, and other identifier patterns.
+        Looks for UUIDs, and for numbers in fields named "id".
 
         Returns:
             list[Any]: List of extracted IDs

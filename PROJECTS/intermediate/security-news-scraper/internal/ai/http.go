@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// http.go
+/*
+©AngelaMos | 2026
+http.go
+
+Sends a JSON request to an AI provider and decodes the answer
+
+Every client uses postJSON. If a provider refuses a request, the error quotes
+its answer, which says what is wrong with the key or the model. The quote ends
+up on the terminal, so it is cleaned and cut to 300 bytes.
+
+Connects to:
+  openai.go, anthropic.go - call postJSON
+  normalize.go - CleanText removes control characters
+*/
 
 package ai
 

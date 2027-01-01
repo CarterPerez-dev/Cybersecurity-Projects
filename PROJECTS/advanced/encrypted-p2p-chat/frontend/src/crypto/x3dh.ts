@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // x3dh.ts
+//
+// X3DH, the key agreement that starts a session
+//
+// The sender combines own keys with the published ones of the recipient, who may
+// be offline, and sends along a handshake that names them. With it, the recipient
+// computes the same secret. The associated data is made of both identities, both
+// usernames and the handshake as it was written, so a changed copy opens nothing.
+//
+// Key exports:
+//   initiateX3DH, receiveX3DH - The side of the sender and that of the recipient
+//   generateIdentityKeyPair - The two key pairs of an account
+//   generateSignedPreKey, generateOneTimePreKeys - Keys to publish in advance
+//   verifySignedPreKey - Checks a prekey against the signing key of its bundle
+//
+// Connects to:
+//   crypto-service.ts - starts and answers sessions with it
+//   primitives.ts - X25519, Ed25519 and HKDF
+//   identity.ts - identityBytes() for the associated data
+//   encryption.ts - PreKeyBundle, X3DHHeader and how long a prekey lasts
 // ===================
 import type {
   IdentityKeyPair,
@@ -108,16 +127,6 @@ export async function verifySignedPreKey(
   }
 }
 
-/**
- * Different public keys can lead to the same secrets, and every key can be
- * spelled in several ways. The handshake is part of the associated data as it
- * was written, so a copy with any other spelling opens nothing, and one with
- * the same spelling is recognized by its ephemeral key.
- *
- * The usernames are what both people see. The server says which keys go with
- * a name, and because the names are included, words that were meant for one
- * person open for nobody else
- */
 async function deriveSecret(
   dhResults: Uint8Array[],
   handshake: X3DHHeader,

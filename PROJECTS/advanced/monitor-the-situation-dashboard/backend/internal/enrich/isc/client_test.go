@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the client of the Internet Storm Center, against a local server
+
+Tests:
+  The country of the network is returned
+  An address without a network is unknown
+  An answer without a country is an error, but not ErrUnknownIP
+  A lookup gives up soon while the server only answers with a 503
+
+Connects to:
+  client.go - the code under test
+*/
 
 package isc_test
 

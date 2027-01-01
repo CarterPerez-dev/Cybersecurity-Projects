@@ -8,11 +8,12 @@ Tests:
   TestRun_ExitCodes - 0, 1, and 2 for the outcomes the README lists
   TestRun_FilesWithoutDocker - only the default changes with --file
   TestRun_ReportsItsVersion - SARIF names the build that wrote it
-  TestModuleVersion - go install knows the release, go build does not
-  TestCommands_RejectUnusedArguments - stray words are never ignored
+  TestModuleVersion - the release Go recorded, or dev when there is none
+  TestCommands_RejectUnusedArguments - a stray word after scan, version, or
+benchmark list is an error
   TestScan_EmptyValueNamesItsFlag - what an unset variable leads to
   TestScan_HelpShowsOnlyRealDefaults - an empty list is not one
-  TestReadme_CommandsWork - every docksec command in the README runs
+  TestReadme_CommandsWork - every docksec command in a README code block runs
   TestDocs_MergeCommand - README, lessons, and error messages name the same
 one, which leaves variables and relative paths alone
 

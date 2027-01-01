@@ -1,5 +1,15 @@
+// ===================
 // ©AngelaMos | 2026
 // pagination.tsx
+//
+// Buttons PREV and NEXT for a table, and the numbers of the rows it shows
+//
+// offset, limit and total are numbers of rows. onChange gets the offset of the
+// part that was asked for. The page keeps it and loads the rows.
+//
+// Connects to:
+//   pages - every table there has it below
+// ===================
 
 import styles from './pagination.module.scss'
 

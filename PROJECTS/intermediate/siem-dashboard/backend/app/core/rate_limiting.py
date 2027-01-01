@@ -7,7 +7,7 @@ Flask-Limiter setup with Redis storage
 Creates the module-level limiter instance keyed by remote address
 and backed by Redis. init_limiter attaches it to the Flask app and
 registers a JSON 429 handler. The limiter is imported directly by
-route files that apply tighter per-endpoint limits.
+route files that apply per-endpoint limits.
 
 Key exports:
   limiter - Flask-Limiter instance applied as a decorator in routes
@@ -18,6 +18,7 @@ Connects to:
   extensions.py - calls redis_options
   __init__.py - calls init_limiter
   routes/auth.py - imports limiter for stricter auth rate limits
+  routes/logs.py - imports limiter for the ingest limit
 """
 
 import time

@@ -1,3 +1,19 @@
+/*
+view.cpp
+
+Implements View: header, five tables, the bandwidth graph and the footer
+
+hflow puts as many panels next to each other as the terminal has room for, and
+the rest below. A row is never narrower than the widest panel, because FTXUI
+cuts off what does not fit. Viewport shows the part of the panels that the
+ScrollPosition points at, while header and footer stay in place. The graph
+shows the last 50 smoothed samples of the bandwidth, scaled to the highest.
+
+Connects to:
+  view.hpp - declares View, CaptureState and ScrollPosition
+  protocolStats.hpp - StatsSnapshot, BYTES_PER_KB and BYTES_PER_MB
+*/
+
 #include "../../include/TUI/view.hpp"
 #include "ftxui/dom/node.hpp"
 #include "ftxui/dom/table.hpp"
@@ -15,12 +31,6 @@ constexpr int COLUMNS_PER_KEY = 10;
 constexpr int SCROLL_INDICATOR_WIDTH = 1;
 constexpr const char *KEYS = "Arrow and page keys scroll, press 'q' or Esc to exit.";
 
-/**
- * Shows the part of a larger element that starts at the scroll position.
- *
- * SetBox() runs several times before a frame is drawn, and the first sizes are preliminary. So the
- * position may only be corrected in Render(), or one of them would throw the user back to the top.
- */
 class Viewport : public Node {
   public:
 	Viewport(Element content, int content_width, ScrollPosition *position)
@@ -72,13 +82,6 @@ void ScrollPosition::move(const Event &key) {
 	}
 }
 
-/**
- * @brief Renders the whole screen.
- *
- * Header and footer are always visible. The panels between them flow like words in a text: as many
- * next to each other as the terminal is wide, the others below. A panel is never narrowed, because
- * FTXUI would cut off the ends of its numbers.
- */
 ftxui::Element View::render(const StatsSnapshot &data, const std::string &source, const std::string &filter,
 							const CaptureState &state, ScrollPosition &position) {
 	const Elements panels{
@@ -106,15 +109,6 @@ ftxui::Element View::render(const StatsSnapshot &data, const std::string &source
 		render_footer(state),
 	});
 }
-/**
- * @brief Renders top header section.
- *
- * Displays:
- *  - Application title
- *  - Active interface or capture file
- *  - Active filter
- *  - Traffic summary
- */
 ftxui::Element View::render_header(const StatsSnapshot &data, const std::string &source, const std::string &filter) {
 	return hbox({
 			   vbox({
@@ -157,12 +151,6 @@ ftxui::Element View::render_table(const std::string &title, const std::vector<st
 
 	return vbox({text("=== " + title + " ===") | bold, table.Render()}) | border;
 }
-/**
- * @brief Renders bandwidth graph.
- *
- * Displays last 50 samples, smoothed.
- * Scales dynamically based on the highest of them.
- */
 
 ftxui::Element View::render_bandwidth(const StatsSnapshot &data) {
 

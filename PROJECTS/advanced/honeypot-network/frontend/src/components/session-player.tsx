@@ -1,5 +1,21 @@
+// ===================
 // ©AngelaMos | 2026
 // session-player.tsx
+//
+// Terminal that replays the recording of an SSH session
+//
+// castData is an asciicast v2 file. Its first line has the size of the
+// terminal, and each of the others is a frame with a time, a kind and text.
+// Frames of the kind o are written, and r changes the size. i is skipped. It
+// holds a line that was typed, and the output has the echo of that already.
+// Pauses last as long as they did, divided by the speed. The bar and the
+// counter count frames, also the skipped ones.
+//
+// Connects to:
+//   detail.tsx (sessions) - loads the recording and shows the player
+//   recorder.go - writes the recording
+//   main.tsx - loads the font
+// ===================
 
 import { Terminal } from '@xterm/xterm'
 import { useEffect, useMemo, useRef, useState } from 'react'

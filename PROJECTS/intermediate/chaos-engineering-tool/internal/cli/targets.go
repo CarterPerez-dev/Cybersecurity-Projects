@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// targets.go
+/*
+©AngelaMos | 2026
+targets.go
+
+The targets command, which lists the containers that khaos may act on
+
+Every container with a khaos.target label goes through the same checks as the
+target of a run. The refused ones are only counted, until --all shows them with
+the reason and the fix. The columns for name and project grow with what is in
+them, because people copy both into the next command.
+
+Connects to:
+  root.go - adds the command
+  discover.go, refuse.go - find the containers, and say why one is refused
+  rangecmd.go - lays out `range status` with the same table
+  inject.go, experiment.go - take the --project flag from here
+  print.go - fixLine() prints the fix
+*/
 
 package cli
 
@@ -128,7 +144,6 @@ func runTargets(
 	return nil
 }
 
-// printNoTargets is its own answer because an empty table carries no fix.
 func printNoTargets(out io.Writer) {
 	fmt.Fprintf(
 		out,
@@ -145,8 +160,6 @@ func printNoTargets(out io.Writer) {
 	fmt.Fprintln(out)
 }
 
-// targetTable is wide enough for every name and project in it, because those are
-// what --target and --project take.
 type targetTable struct{ name, project int }
 
 func tableOf(targets []dockerx.Target) targetTable {
@@ -186,7 +199,6 @@ func (t targetTable) row(
 	)
 }
 
-// printTargetTable returns how many targets were REFUSED.
 func printTargetTable(
 	out io.Writer,
 	targets []dockerx.Target,

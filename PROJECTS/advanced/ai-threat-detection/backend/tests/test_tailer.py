@@ -544,6 +544,9 @@ async def test_file_that_is_lost_for_good_is_given_up(
     pread = os.pread
 
     def fail_for_the_lost_file(file: int, size: int, offset: int) -> bytes:
+        """
+        Fail for the lost file the way a network volume does, and read any other
+        """
         if os.fstat(file).st_ino == lost:
             raise OSError(errno.ESTALE, os.strerror(errno.ESTALE))
         return pread(file, size, offset)

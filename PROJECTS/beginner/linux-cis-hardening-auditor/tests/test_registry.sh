@@ -52,8 +52,6 @@ test_cis_numbers_are_shared_only_by_the_three_chain_policies() {
 
 test_x11_forwarding_does_not_stand_for_disable_forwarding() {
     CURRENT_TEST="test_x11_forwarding_does_not_stand_for_disable_forwarding"
-    # CIS 5.1.8 asks for DisableForwarding. X11Forwarding no, which 5.2.5
-    # checks, leaves TCP and agent forwarding on.
     assert_equals "controls mapped to CIS 5.1.8" "0" \
         "$(printf '%s\n' "${CTRL_CIS_ID[@]}" | grep -cx "5\.1\.8" || true)"
 }

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// authority.go
+/*
+©AngelaMos | 2026
+authority.go
+
+khaos's own certificate authority, which has one thing wrong at a time
+
+Arm mints a chain once and serves it until the next change, because the CRL
+names its serial number. It also closes idle connections and makes old session
+tickets useless, so every client has to look at the new certificate.
+
+Key exports:
+  Authority, New, Config - The authority, and what some experiments change
+  Arm, Disarm - Make one thing wrong, or everything right again
+  Handshakes, CRLFetches, OCSPQueries - What clients did since the last change
+
+Connects to:
+  defect.go, mutual.go - make the chain and the client certificate
+  server.go, routes.go - serve them, and count
+  pkifault.go, tlstier.go - arm it, and create it for an experiment
+*/
 
 package pki
 
@@ -37,13 +55,10 @@ const (
 )
 
 var (
-	// ErrNothingArmed is a request for the served chain while behaving correctly.
 	ErrNothingArmed = errors.New(
 		"khaos's certificate authority has no fault armed",
 	)
 
-	// ErrTrapNotObserved aborts the run: a measurement under a fault that may
-	// not have landed is no evidence.
 	ErrTrapNotObserved = errors.New(
 		"khaos could not confirm its own certificate fault landed",
 	)
@@ -52,28 +67,19 @@ var (
 type Config struct {
 	Host string
 
-	// KeepSessions lets a TLS session outlive an arming. A resumed session is
-	// never shown the certificate again, so this is for the one experiment that
-	// asks what happens then.
 	KeepSessions bool
 
-	// Unstapled serves the honest certificate without an OCSP staple. khaos
-	// counts who asks its responder and cannot see who reads a staple, so with
-	// one a client that checks looks the same as one that does not.
 	Unstapled bool
 
 	Now func() time.Time
 }
 
-// contact is what the TARGET did with the chain being served, so it starts
-// again at zero with every arming. khaos's own probes are left out of it.
 type contact struct {
 	handshakes  atomic.Int64
 	crlFetches  atomic.Int64
 	ocspQueries atomic.Int64
 }
 
-// Authority is a CA deliberately willing to be wrong, one named way at a time.
 type Authority struct {
 	mu sync.RWMutex
 
@@ -92,10 +98,8 @@ type Authority struct {
 	clientID *pair
 	mutual   bool
 
-	// BUILT state: UntrustedCA and CASwap build the identical chain.
 	swapped bool
 
-	// A session ticket is good for as long as the key it was sealed with.
 	keepSessions bool
 	ticketKey    [32]byte
 
@@ -104,7 +108,6 @@ type Authority struct {
 	met       *contact
 	metBefore *contact
 
-	// The only way to hand the confirmation oracle an input it MUST reject.
 	inert atomic.Bool
 
 	listener  listenerState
@@ -112,9 +115,6 @@ type Authority struct {
 	closed    chan struct{}
 }
 
-// New builds the two hierarchies a target can trust. An issuer that one trap is
-// about is minted when that trap is armed, like the leaf below it, and the
-// leaf's key is why Trap.Validate refuses a size crypto/rsa would reject.
 func New(cfg Config) (*Authority, error) {
 	a := &Authority{
 		clock:        cfg.Now,
@@ -192,7 +192,6 @@ func (a *Authority) Host() string {
 	return a.host
 }
 
-// TrustedRoot is the anchor the TARGET holds, and CASwap is what moves it.
 func (a *Authority) TrustedRoot() *x509.Certificate {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -211,15 +210,11 @@ func (a *Authority) TrustedPool() *x509.CertPool {
 	return pool
 }
 
-// Arm applies a trap and mints the chain HERE rather than per handshake, so a
-// leaf is not re-minted with a new serial while revocation names the old one.
 func (a *Authority) Arm(trap Trap) error {
 	if err := trap.Validate(); err != nil {
 		return fmt.Errorf(errArmTrap, ErrInvalidTrap, err)
 	}
 
-	// An inert authority RECORDS the trap and builds nothing, so the oracle
-	// still reaches its observable.
 	if a.inert.Load() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -244,9 +239,6 @@ func (a *Authority) Arm(trap Trap) error {
 	return nil
 }
 
-// serve swaps in a chain and makes everybody handshake again. A connection that
-// is kept open and a session that is resumed never ask for the certificate, so
-// a target on either would be judged by one it was not shown.
 func (a *Authority) serve(trap Trap, chain *Chain, identity *pair) {
 	a.mu.Lock()
 	a.trap = trap
@@ -268,8 +260,6 @@ func newTicketKey() [32]byte {
 	return sha256.Sum256([]byte(rand.Text()))
 }
 
-// Disarm re-mints an honest chain, so recovery is measured through a working
-// authority.
 func (a *Authority) Disarm() error {
 	honest, err := a.build(Trap{Kind: PassThrough, Host: a.host})
 	if err != nil {
@@ -311,8 +301,6 @@ func (a *Authority) Served() (*Chain, error) {
 	return a.armed, nil
 }
 
-// Handshakes, CRLFetches and OCSPQueries are the target's own, counted from the
-// last time the served chain changed.
 func (a *Authority) Handshakes() int64 {
 	return a.contact().handshakes.Load()
 }
@@ -325,8 +313,6 @@ func (a *Authority) OCSPQueries() int64 {
 	return a.contact().ocspQueries.Load()
 }
 
-// CRLFetchesBefore and OCSPQueriesBefore are the same counts for the chain that
-// was served before this one.
 func (a *Authority) CRLFetchesBefore() int64 {
 	return a.contactBefore().crlFetches.Load()
 }

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // netutil.zig
+//
+// Command line values, network interfaces and the clock
+//
+// Helpers that many other files use. getFlag() takes --name value and --name=value
+// alike. linkNamed() accepts an interface only if it is up and is Ethernet or
+// loopback, because a raw frame starts with an Ethernet header.
+//
+// Key exports:
+//   getFlag, hasFlag - find an option among the arguments
+//   parseIpv4, parseIpv6, parseMac, parsePorts - turn text into values
+//   linkNamed, Link, LinkProblem - an interface, or why it cannot be used
+//   RealClock - monotonic time and sleep
+//
+// Connects to:
+//   options.zig - checks values with the parse functions
+//   nexthop.zig - interface and source address of a scan
 
 const std = @import("std");
 const linux = std.os.linux;

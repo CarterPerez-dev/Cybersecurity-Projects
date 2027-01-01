@@ -9,8 +9,12 @@ comments and shell commands, joins lines that a configuration format
 continues with a backslash, and adds a checksum to findings that are
 about a whole file. That is what lets a baseline diff notice a later
 edit, since nothing else in such a finding changes with the content. The
-modification time would not do, because anybody who can edit a file can
-also set its time back.
+modification time would not do, because the owner of a file and root can
+set it back.
+
+A shell is noticed by its path: /bin/sh, /bin/bash, or /bin/zsh, also
+below /usr. A bare name, dash, ksh, and env bash go unnoticed, unless the
+command matches a pattern.
 
 Unit files and autostart entries hold key=value lines, and systemd reads
 both with the same parser. It leaves out comment lines, even in the

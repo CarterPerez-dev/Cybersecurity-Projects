@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 test_surreal_manager.py
+
+Tests for the queries of SurrealDBManager and for its message feed
+
+The queries run on the engine that is built into the SDK, or on a server if
+SURREAL_URL names one. The built-in engine has no live queries, so the feed reads
+from a scripted connection.
+
+Tests:
+  A failed statement raises an error and is not mistaken for an empty result
+  A room is created with both seats or not at all, and only once for two people
+  The history has no gaps or repeats between two pages
+  A message that is sent again is stored once
+  Only the recipient can mark a message as read, and only once
+  Deleting a room takes its messages and seats with it
+  The feed replays what it missed, and ends when the connection drops
+
+Connects to:
+  surreal_manager.py - the class under test
+  conftest.py - surreal, which opens an empty database for each test
 """
 
 import asyncio
@@ -30,6 +49,9 @@ async def _message(
     recipient: str,
     temp_id: str | None = None,
 ) -> MessageResponse:
+    """
+    Store a message in a room
+    """
     return await surreal_db.create_message(
         sender,
         "sender",
@@ -189,12 +211,18 @@ class ScriptedConnection:
         self.recv_task = asyncio.ensure_future(asyncio.Event().wait())
 
     async def query_raw(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        """
+        Answer a live query with an id, and any other with the stored rows
+        """
         result: Any = self.stored
         if "LIVE" in sql:
             result = "live-id"
         return {"result": [{"status": "OK", "result": result}]}
 
     async def subscribe_live(self, live_id: str) -> AsyncGenerator[dict[str, Any]]:
+        """
+        The feed, which yields whatever a test puts into live
+        """
         async def _stream() -> AsyncGenerator[dict[str, Any]]:
             while True:
                 yield await self.live.get()
@@ -203,6 +231,9 @@ class ScriptedConnection:
 
 
 def _row(number: int) -> dict[str, Any]:
+    """
+    A message record that is dated number seconds from now
+    """
     return {
         "id": f"messages:m{number}",
         "temp_id": f"temp-{number}",

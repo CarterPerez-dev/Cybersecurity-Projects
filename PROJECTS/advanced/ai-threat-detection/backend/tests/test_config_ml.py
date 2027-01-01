@@ -30,7 +30,7 @@ from app.core.detection.ensemble import DEFAULT_ENSEMBLE_WEIGHTS
 
 def test_default_ensemble_weights_sum_to_one() -> None:
     """
-    AE + RF + IF ensemble weights sum to exactly 1.0.
+    AE + RF + IF ensemble weights sum to exactly 1.0
     """
     assert abs(sum(settings.ensemble_weights.values()) - 1.0) < 1e-6
     assert settings.ensemble_weights == DEFAULT_ENSEMBLE_WEIGHTS
@@ -63,14 +63,14 @@ def test_env_file_may_hold_variables_for_other_containers(tmp_path: Path) -> Non
 
 def test_default_model_dir() -> None:
     """
-    Default model artifact directory is data/models.
+    Default model artifact directory is data/models
     """
     assert settings.model_dir == "data/models"
 
 
 def test_default_ae_threshold_percentile() -> None:
     """
-    Default autoencoder threshold percentile is 99.5.
+    Default autoencoder threshold percentile is 99.5
     """
     assert settings.ae_threshold_percentile == 99.5
 
@@ -78,6 +78,6 @@ def test_default_ae_threshold_percentile() -> None:
 def test_default_mlflow_tracking_uri() -> None:
     """
     Default MLflow tracking URI uses a local SQLite store, next to the files
-    of the runs.
+    of the runs
     """
     assert settings.mlflow_tracking_uri == "sqlite:///mlruns/mlflow.db"

@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # tui_spec.cr
+#
+# Test that the screen survives an error
+#
+# Terminal is a terminal in memory that can refuse to be written to.
+#
+# Tests:
+#   After the error it goes on, with events and without any
+#   The error is logged once, although every frame runs into it
+#
+# Connects to:
+#   tui.cr - the code under test
+#   event_bus.cr - brings the events
+#   daemon.cr (support) - wait_until waits for a frame
 # ===================
 
 require "log/spec"

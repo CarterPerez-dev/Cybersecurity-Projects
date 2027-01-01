@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 serve_test.go
+
+Tests for the accept loop that the raw TCP honeypots share
+
+Tests:
+  A silent connection is closed
+  A panic ends only its own connection and is logged
+  The end of the context closes everything, and Serve waits for the handlers
+  A failed write ends the context of a handler, which can still read the rest
+  One address holds ten connections at most, until it closes one of them
+  A failing Accept is retried after a growing delay, a closed listener is not
+
+Connects to:
+  serve.go, conn.go - the code under test
+  constants.go - DefaultMaxConnections is the limit for one address
 */
 
 package netutil

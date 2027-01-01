@@ -1,6 +1,17 @@
 /*
 ©AngelaMos | 2026
 fingerprint_test.go
+
+Tests for recognizing a tool by its SSH version or its user agent
+
+Tests:
+  SSH clients, SSH libraries and web scanners get the family of their name
+  A brute force tool wins over the library that it is built on
+  Upper and lower case make no difference, and an unknown client has no family
+  Hydra and sqlmap are attack tools, and OpenSSH is none
+
+Connects to:
+  fingerprint.go - the code under test
 */
 
 package intel

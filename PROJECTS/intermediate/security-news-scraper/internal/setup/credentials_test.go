@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// credentials_test.go
+/*
+©AngelaMos | 2026
+credentials_test.go
+
+Tests for what the credentials file keeps, and what of it reaches the program
+
+Tests:
+  A second save keeps the values of the first
+  The file has mode 0600 and its folder 0700, also if the file was open to others
+  A save that fails leaves no copy of the keys behind
+  A variable of the shell wins over the file, even an empty one
+  The provider and the Ollama address are returned and not exported
+  Names like LD_PRELOAD, comments, and broken lines are skipped
+  Load works without a config directory, and Save does not
+
+Connects to:
+  credentials.go - the code under test
+  paths.go - has the folder and the path
+*/
 
 package setup
 

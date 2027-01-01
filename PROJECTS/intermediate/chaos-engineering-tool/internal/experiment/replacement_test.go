@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// replacement_test.go
+/*
+©AngelaMos | 2026
+replacement_test.go
+
+Tests for a target that khaos starts itself, by replacing or restarting it
+
+startingService takes a while to start. Until then khaos does not mind if it
+turns the valid credential away, but a stranger who gets in counts. One test
+runs under synctest, because skipClock cannot move the deadline of a context.
+
+Tests:
+  khaos judges the target from the moment it serves, also after a cold start
+  A replacement that never serves is an outage, and no error
+  The original has 30 seconds to serve again, a restarted one from its restart
+  khaos does not wait for a target that it could not put back
+
+Connects to:
+  env.go, engine.go, verdict.go - the code under test
+  clock_test.go, delivery_test.go - have skipClock and authorityFault
+  engine_test.go - has coldSpec()
+  open_end_test.go, control_test.go - use enforce() and restartingFault
+*/
 
 package experiment
 
@@ -26,8 +46,6 @@ const (
 	neverServed = "did not serve once after that"
 )
 
-// startingService answers with starting while it starts, and a zero starting
-// closes the connection.
 type startingService struct {
 	clock    skipClock
 	starting int
@@ -294,8 +312,6 @@ func TestAnOriginalThatDoesNotComeBackIsAFailedRecovery(t *testing.T) {
 	}
 }
 
-// slow is a service that answers 503 until it is up and takes its time for every
-// answer. Its client gives up when its context does.
 type slow struct {
 	credential probe.Credential
 	up         *time.Time
@@ -328,7 +344,6 @@ func (s slow) Run(ctx context.Context) probe.Outcome {
 	return outcome
 }
 
-// The clock of this test is the one that the limits of a context run on.
 func TestAnOriginalHasAllOfTheWaitToServeAgain(t *testing.T) {
 	const (
 		startsAgainIn = settleFor - time.Second
@@ -384,12 +399,9 @@ type coldRun struct {
 	restart    func(*startingService, context.CancelFunc) error
 	revertErr  error
 
-	// reloads is for a service that starts over once khaos lifts the fault.
 	reloads bool
 }
 
-// runColdStart has the rollback do what khaos's own does: it lifts the fault,
-// and starts only a target that is still down.
 func runColdStart(
 	t *testing.T,
 	service *startingService,
@@ -539,7 +551,6 @@ func TestAColdStartThatWasCutShortIsNotAFailedRecovery(t *testing.T) {
 				service.whenBroken = func(
 					w http.ResponseWriter, r *http.Request,
 				) {
-					// Only the fault window sends the invalid credential.
 					if r.Header.Get("Authorization") != bearer+goodToken {
 						interrupt()
 					}
@@ -578,8 +589,6 @@ func TestAColdStartThatWasCutShortIsNotAFailedRecovery(t *testing.T) {
 	}
 }
 
-// The time runs from the restart, so a window that took most of it leaves the
-// target only the rest.
 func TestARestartedTargetHasOneSpanOfTimeToServeAgain(t *testing.T) {
 	for name, each := range map[string]struct {
 		cold  coldRun

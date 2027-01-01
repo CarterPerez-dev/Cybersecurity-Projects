@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the victims of ransomware groups
+
+Upsert stores a victim, or updates the country of one that is there already.
+KnownIDs picks the IDs that are stored. Recent lists the victims that were
+discovered last.
+
+Key exports:
+  Repo, NewRepo - Reads and writes ransomware_victims
+
+Connects to:
+  client.go - Victim is the type of a row
+  collector.go - stores the victims and asks which ones are known
+  handler.go (intel) - lists the newest victims
+*/
 
 package ransomware
 
@@ -69,8 +85,6 @@ func (r *Repo) KnownIDs(
 	return out, nil
 }
 
-// Recent returns times in UTC, like the events. The browser recognizes a victim
-// by the text of its time.
 func (r *Repo) Recent(ctx context.Context, limit int) ([]Victim, error) {
 	if limit <= 0 {
 		limit = 50

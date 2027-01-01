@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// recreate.go
+/*
+©AngelaMos | 2026
+recreate.go
+
+Puts a copy with another environment in the place of a container
+
+The original is stopped, renamed and kept. The copy has its image, its volumes,
+and the aliases, pinned address and MAC of every network, because other services
+find it by them. Stop() sends no timeout, since that would replace the one that
+the container was given. Remove() deletes anonymous volumes too, so it is only
+for containers that khaos has made.
+
+Key exports:
+  Spec, Capture, Recreate - What a copy needs, and starting one
+  Stop, Rename, Start, Remove, Identify - The steps around that
+  EnvValue, ShadowedEmpty, WithoutVariable and others - Read or edit variables
+
+Connects to:
+  envfault.go - replaces a target, and puts the original back
+  registry.go, session.go (run) - stop a target and start it again
+  mutator.go, resolver.go - make their containers with create()
+  actions.go - has complete() and classify()
+*/
 
 package dockerx
 
@@ -20,17 +41,8 @@ import (
 )
 
 const (
-	// HeldSuffix is where the ORIGINAL container goes while a replacement runs
-	// under its name. khaos never destroys it: a container recreated from an
-	// inspection has neither the earlier log lines nor the container id the
-	// journal knows the target by. A rename keeps both and makes the revert a
-	// rename back.
 	HeldSuffix = "-khaos-held"
 
-	// HeldVarPrefix carries a variable's original value inside the container
-	// while khaos is pretending it is absent, so the value never reaches
-	// khaos's journal or its state directory. Same rule as the secret tier's
-	// aside copy.
 	HeldVarPrefix = "KHAOS_HELD_"
 
 	envAssign     = "="
@@ -62,24 +74,15 @@ var ErrImageDefinesVariable = errors.New(
 	"the image defines that variable, so removing the container's copy changes nothing",
 )
 
-// Spec is everything needed to recreate one container. It is captured from the
-// daemon rather than assembled, so nothing khaos forgot to copy can go missing.
 type Spec struct {
 	Name string
 
-	// ImageID is the image the container is RUNNING, which Config.Image does
-	// not say: that is a tag, and a tag moves when somebody rebuilds.
 	ImageID    string
 	Config     *container.Config
 	HostConfig *container.HostConfig
 	Networks   map[string]*network.EndpointSettings
 }
 
-// Capture reads a container back. The per-network EndpointSettings travel whole
-// and are cleaned of the daemon's own identifiers: reconnecting with only a
-// network NAME silently drops the static address, the MAC and every alias, and
-// on a compose project the service name lives in the aliases, so every peer
-// addressing it by name would get NXDOMAIN forever.
 func (c *Client) Capture(
 	ctx context.Context,
 	containerID string,
@@ -124,10 +127,6 @@ func (c *Client) Capture(
 			continue
 		}
 
-		// Deep-copied through the API's own helper, then cleaned of the
-		// daemon's operational fields. IPAMConfig, Aliases and MacAddress are
-		// kept: those are what the replacement has to be created WITH, and
-		// reconnecting with only a network name drops all three.
 		copied := settings.Copy()
 		copied.EndpointID = ""
 		copied.NetworkID = ""
@@ -138,7 +137,6 @@ func (c *Client) Capture(
 		copied.IPPrefixLen = 0
 		copied.GlobalIPv6PrefixLen = 0
 
-		// The short id is in here and it is about to change.
 		copied.DNSNames = nil
 
 		spec.Networks[name] = copied
@@ -147,9 +145,6 @@ func (c *Client) Capture(
 	return spec, nil
 }
 
-// onItsVolumes asks by name for the volumes that only the daemon has a name
-// for. A path without one gets a new and empty volume in every container made
-// from it, and a replacement has to find the data the original left there.
 func onItsVolumes(
 	host *container.HostConfig,
 	mounted []container.MountPoint,
@@ -175,12 +170,10 @@ func onItsVolumes(
 			continue
 		}
 		out.Mounts = append(out.Mounts, mount.Mount{
-			Type:     mount.TypeVolume,
-			Source:   each.Name,
-			Target:   each.Destination,
-			ReadOnly: !each.RW,
-			// The daemon copies the image's own files into a volume that is
-			// empty, and here empty is how the original left it.
+			Type:          mount.TypeVolume,
+			Source:        each.Name,
+			Target:        each.Destination,
+			ReadOnly:      !each.RW,
 			VolumeOptions: &mount.VolumeOptions{NoCopy: true},
 		})
 	}
@@ -188,10 +181,6 @@ func onItsVolumes(
 	return &out
 }
 
-// Identify resolves a name to the IMMUTABLE container id behind it, or
-// ErrContainerGone when nothing answers to it. A name is a label the daemon
-// lets any container hold, and the environment tier hands one container's
-// name to another on purpose, so anything destructive resolves first.
 func (c *Client) Identify(ctx context.Context, ref string) (string, error) {
 	result, err := c.api.ContainerInspect(
 		ctx,
@@ -205,8 +194,6 @@ func (c *Client) Identify(ctx context.Context, ref string) (string, error) {
 	return result.Container.ID, nil
 }
 
-// Rename is how the original is kept. The replacement takes the name, so every
-// peer addressing the service by name reaches the replacement.
 func (c *Client) Rename(ctx context.Context, containerID, name string) error {
 	if err := complete(ctx, changePatience, func(ctx context.Context) error {
 		_, err := c.api.ContainerRename(
@@ -227,9 +214,6 @@ func (c *Client) Rename(ctx context.Context, containerID, name string) error {
 	return nil
 }
 
-// Recreate creates and starts a container from a captured spec with a replaced
-// environment, and returns its id. The caller has already renamed the original
-// aside, so this is additive: nothing has been destroyed when it fails.
 func (c *Client) Recreate(
 	ctx context.Context,
 	spec Spec,
@@ -262,8 +246,6 @@ func (c *Client) Recreate(
 	return id, nil
 }
 
-// create returns the id of what the daemon made even when the caller has given
-// up in the meantime, because the caller is then the only one who can remove it.
 func (c *Client) create(
 	ctx context.Context,
 	options client.ContainerCreateOptions,
@@ -279,10 +261,6 @@ func (c *Client) create(
 	return created.ID, err
 }
 
-// ImageEnv is what the IMAGE bakes in, which is not the same question as what
-// the container carries. The daemon merges the image's environment into any key
-// a create request omits, so a variable defined in both places cannot be taken
-// away by omission.
 func (c *Client) ImageEnv(ctx context.Context, image string) ([]string, error) {
 	result, err := c.api.ImageInspect(ctx, image)
 	if err != nil {
@@ -296,11 +274,6 @@ func (c *Client) ImageEnv(ctx context.Context, image string) ([]string, error) {
 	return result.Config.Env, nil
 }
 
-// EnvValue reads one variable out of a captured environment, taking the LAST
-// occurrence. Docker deduplicates on the whole `KEY=VALUE` string rather than
-// on the key, so a shadowed variable appears twice and the last one is what the
-// process sees - khaos has to read it the same way or it mis-reports its own
-// fault.
 func EnvValue(environ []string, name string) (string, bool) {
 	value := ""
 	found := false
@@ -318,8 +291,6 @@ func EnvValue(environ []string, name string) (string, bool) {
 	return value, found
 }
 
-// WithoutVariable removes every occurrence of a key, which is what an unset
-// needs: leaving one behind would shadow the removal.
 func WithoutVariable(environ []string, name string) []string {
 	out := make([]string, 0, len(environ))
 
@@ -334,34 +305,24 @@ func WithoutVariable(environ []string, name string) []string {
 	return out
 }
 
-// ShadowedEmpty appends `NAME=` rather than replacing the original entry, which
-// is what makes the fault reversible without khaos holding the value: the
-// revert removes the LAST occurrence and the original is still underneath.
 func ShadowedEmpty(environ []string, name string) []string {
 	return append(slices.Clone(environ), name+envAssign)
 }
 
-// HeldFor is where an unset keeps the original value: inside the replacement's
-// own environment, under a name the target does not read.
 func HeldFor(name string) string {
 	return HeldVarPrefix + name
 }
 
-// ImageDefines reports whether the image bakes this variable in, which is the
-// one precondition `env_unset` cannot work around.
 func ImageDefines(imageEnv []string, name string) bool {
 	_, found := EnvValue(imageEnv, name)
 
 	return found
 }
 
-// HeldName is the name the original container is renamed to.
 func HeldName(name string) string {
 	return name + HeldSuffix
 }
 
-// Variables is every key a captured environment carries, for a refusal that
-// names what IS there rather than only what is not.
 func Variables(environ []string) []string {
 	seen := map[string]bool{}
 
@@ -374,13 +335,6 @@ func Variables(environ []string) []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// Stop stops a container before it is renamed aside, because two containers
-// cannot both hold a network's static address and a service's aliases. A
-// container that is already stopped is success.
-//
-// No timeout is sent: one would replace the grace period the operator gave the
-// container. khaos reads that period instead, to know how long the daemon may
-// still be working on a stop nobody is waiting for any more.
 func (c *Client) Stop(ctx context.Context, containerID string) error {
 	grace, err := c.stopGrace(ctx, containerID)
 	if err == nil {
@@ -407,11 +361,8 @@ func (c *Client) Stop(ctx context.Context, containerID string) error {
 }
 
 const (
-	// daemonStopGrace is what the daemon uses for a container that names none.
 	daemonStopGrace = 10 * time.Second
 
-	// killPatience covers what follows the grace period: the kill, and the
-	// daemon's own wait for the process to be gone.
 	killPatience = 20 * time.Second
 )
 
@@ -436,7 +387,6 @@ func (c *Client) stopGrace(
 	return time.Duration(*config.StopTimeout) * time.Second, nil
 }
 
-// Start brings the original back after a revert has renamed it into place.
 func (c *Client) Start(ctx context.Context, containerID string) error {
 	if _, err := c.api.ContainerStart(
 		ctx,
@@ -453,10 +403,6 @@ func (c *Client) Start(ctx context.Context, containerID string) error {
 	return nil
 }
 
-// Remove removes a container khaos CREATED, a replacement or a helper, with any
-// volume the daemon made for it. A volume it was given by name stays, and that
-// is every one it shares with the target. A container that is already gone is
-// success, because a revert runs again after a reclaim.
 func (c *Client) Remove(ctx context.Context, containerID string) error {
 	_, err := c.api.ContainerRemove(
 		ctx,

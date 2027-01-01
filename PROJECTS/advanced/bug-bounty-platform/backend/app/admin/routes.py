@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2026
 routes.py
+
+Routes of the admin panel, under /v1/admin
+
+Each route has to declare AdminOnly itself, because the router has no
+check of its own. AdminService handles lists, statistics, programs and
+reports, UserService handles single accounts.
+
+Key exports:
+  router - statistics, programs, reports and users
+
+Connects to:
+  core/dependencies.py - RequireRole, PageNumber and PageSize
+  dependencies.py, user/dependencies.py - the two services
+  schemas.py, user/schemas.py - requests and responses
+  factory.py - mounts the router
 """
 
 from uuid import UUID

@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// queue.go
+/*
+©AngelaMos | 2026
+queue.go
+
+Runs the jobs of each user in order, and independent of all other users
+
+A user with waiting jobs has a goroutine of their own, which ends with the last
+job. submit never waits for a job. When 256 of a user are waiting, it refuses
+the next one.
+
+Connects to:
+  engine.go - submits the rules of a user as a job for every event
+  outbox.go - has the same limit for waiting alerts
+*/
 
 package alerts
 

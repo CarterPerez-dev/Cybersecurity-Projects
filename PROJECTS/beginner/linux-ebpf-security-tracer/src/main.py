@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 main.py
+
+Command line of the tracer, which ties the other modules together
+
+The rules see every event that the loaded probes report, also those that the
+filters drop, because the reverse shell rule builds its history from them. The
+option -t loads only the probes of its category, so the rule needs -t all to see
+both the connection and the start of the shell. An event that is shown goes to
+the file given with -o first, in case the terminal or the program behind the
+pipe is gone. Status messages go to stderr, which leaves stdout to the events.
+
+Key exports:
+  app - The Typer application behind the ebpf-tracer command
+
+Connects to:
+  loader.py - checks root and kernel, then calls on_event() for each record
+  processor.py - parses, filters and enriches the event
+  detector.py - DetectionEngine evaluates it
+  renderer.py - prints it and writes the file
 """
 from __future__ import annotations
 
@@ -135,6 +153,9 @@ def trace(
     file_renderer = _open_log(output) if output is not None else None
 
     def on_event(ctx: Any, data: Any, size: int) -> None:
+        """
+        Evaluate one record, then save and show it if it passes the filters
+        """
         event = detector.evaluate(parse_raw_event(ctx, data, size))
 
         if not should_include(

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// feeds_test.go
+/*
+©AngelaMos | 2026
+feeds_test.go
+
+Tests for all feeds at once, from the answers of the providers to the API
+
+Each test starts the real server with a Postgres and a Redis in containers.
+detour sends every request for another machine to one local server, where
+providers has an answer for each address. The answers can be as old as a test
+wants, or have other names for some of their fields.
+
+Tests:
+  Without any key, every feed works and the API has what the providers sent
+  With the keys, Radar, AbuseIPDB and GreyNoise are used, and prices can be off
+  A feed that only repeats answers from 40 days ago fails
+  A feed without a field that it needs fails, and the API lists nothing of it
+
+Connects to:
+  main.go - run() starts the server
+  main_test.go - has setEnvironment() and startServer()
+  testdata - files of the collectors, which answer for seven of the addresses
+*/
 
 package main
 
@@ -41,8 +61,6 @@ const (
 	noiseKey   = "noise-key"
 )
 
-// detour sends every request for another machine to a local server, which still
-// sees the host it was meant for.
 type detour struct {
 	next   http.RoundTripper
 	server string
@@ -58,7 +76,6 @@ func (d detour) RoundTrip(req *http.Request) (*http.Response, error) {
 	return d.next.RoundTrip(local)
 }
 
-// providers takes the place of all providers.
 type providers struct {
 	*http.ServeMux
 	now     time.Time
@@ -206,7 +223,6 @@ func (p providers) serveWikipedia(page string) {
 		})
 }
 
-// serveIODA has one outage, in Paraguay for the last five hours.
 func (p providers) serveIODA() {
 	const host, step = "api.ioda.inetintel.cc.gatech.edu", 600
 	began := p.now.Add(-5 * time.Hour).Unix()
@@ -289,7 +305,6 @@ func load[T any](t require.TestingT, address string) T {
 	return body.Data
 }
 
-// working lists the collectors whose last poll was a success.
 func working(t require.TestingT, base string) []string {
 	names := []string{}
 	for _, status := range load[[]state.Status](t, base+"/v1/collectors") {

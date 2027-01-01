@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// wizard_test.go
+/*
+©AngelaMos | 2026
+wizard_test.go
+
+Tests for the setup wizard, with prepared answers and its output in a buffer
+
+installOnly puts stubs on an otherwise empty PATH, so a test decides whether
+Docker or Ollama is installed.
+
+Tests:
+  The wizard reads one key and nothing after it, saves it, and never prints it
+  It saves the address where Ollama runs, or will run once it is started
+  A compose file that the user changed is kept
+  An unknown choice is an error
+  readLine accepts both line endings, and a last line without one
+
+Connects to:
+  wizard.go - the code under test
+  ollama_test.go - has runningOllama, setPorts, and closedPort
+  credentials.go - readCredentials shows what was saved
+*/
 
 package setup
 

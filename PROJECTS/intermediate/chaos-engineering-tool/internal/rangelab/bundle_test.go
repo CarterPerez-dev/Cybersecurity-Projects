@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// bundle_test.go
+/*
+©AngelaMos | 2026
+bundle_test.go
+
+Tests for which compose.yml khaos runs
+
+It runs with the user's access to Docker, so a folder that happens to be nearby
+must never provide it.
+
+Tests:
+  khaos unpacks its own files into the cache, also without a checkout
+  A range folder in the working directory or above it is not used
+  KHAOS_RANGE_DIR is used, and refused if it belongs to another project
+
+Connects to:
+  rangelab.go - has Locate() and VerifyOwned(), the code under test
+  bundle.go - unpacks the files
+  rangelab_test.go - has writeCompose()
+*/
 
 package rangelab
 
@@ -29,8 +46,6 @@ func TestLocateExtractsRangeOutsideACheckout(t *testing.T) {
 	}
 }
 
-// khaos runs these files with the operator's Docker access, so a directory that
-// happens to be above theirs must not be able to provide them.
 func TestARangeAboveTheWorkingDirectoryIsNotRun(t *testing.T) {
 	planted := t.TempDir()
 	if err := errors.Join(

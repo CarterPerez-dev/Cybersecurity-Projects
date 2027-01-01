@@ -1,6 +1,25 @@
 # ===================
 # ©AngelaMos | 2026
 # rotation_orchestrator.cr
+#
+# Runs one rotation: generate, apply, verify, hand over, commit
+#
+# While the old secret still works, the new one is stored encrypted, if there is
+# a KEK, and then delivered. Delivery has to stay the last step before commit,
+# because every failure up to there withdraws the new secret. A commit that
+# fails cannot always be undone, so it ends as Inconsistent with a critical
+# alert. A rotation whose process died stays open until the next run for that
+# credential, which closes it once it is 15 minutes old and starts over.
+#
+# Key exports:
+#   RotationOrchestrator - run, and abandoned_rotations for those cut off
+#   RotationInFlight - the credential is already being rotated
+#   VerifyFailed - the new secret did not pass verify
+#
+# Connects to:
+#   rotator.cr - has the four steps, rollback_apply and next_tags
+#   secret_store.cr, delivery.cr - store and deliver the new secret
+#   rotation_worker.cr, rotate.cr - start the rotations
 # ===================
 
 require "log"
@@ -21,21 +40,6 @@ module CRE::Engine
 
   class RotationInFlight < Exception; end
 
-  # The orchestrator drives a credential through the four-step rotation
-  # contract (generate -> apply -> verify -> commit). Between verify and
-  # commit, while the old secret still works, it hands the new one over:
-  #   1. seals it with the optional Envelope into a credential_versions row,
-  #   2. writes it to the file the credential's deliver_to tag names.
-  # On success it bumps the credential's last_rotated_at and current/previous
-  # version pointers so the policy evaluator no longer sees it as overdue.
-  #
-  # Failures before commit call rotator.rollback_apply and leave the old
-  # secret in use. Commit failures mark the rotation as Inconsistent because
-  # partial cloud-side stage transitions cannot always be undone client-side.
-  # A secret that was handed over stays in use even then, and the old ones
-  # that could not be revoked are left for the next rotation.
-  #
-  # Raises RotationInFlight while another process is rotating the credential.
   class RotationOrchestrator
     Log = ::Log.for("cre.rotator")
 
@@ -87,8 +91,6 @@ module CRE::Engine
         raise VerifyFailed.new("verify returned false") unless ok
         @bus.publish Events::RotationStepCompleted.new(c.id, rotation_id, :verify, origin)
 
-        # Delivery comes last here: once the consumer has the new secret, nothing may fail before
-        # commit, because a failure withdraws that secret.
         current_step = :deliver
         version_id = @envelope.try { |envelope| SecretStore.new(@persistence, envelope).store(c, new_secret) }
         @persistence.rotations.update_state(rotation_id, Persistence::RotationState::Committing)
@@ -110,8 +112,6 @@ module CRE::Engine
       end
     end
 
-    # The rotations of the credential that were cut off and never closed. Raises RotationInFlight while
-    # one of them may still be running.
     def abandoned_rotations(c : Domain::Credential) : Array(Persistence::RotationRecord)
       open = @persistence.rotations.in_flight.select(&.credential_id.==(c.id))
       open.each do |rotation|
@@ -122,8 +122,6 @@ module CRE::Engine
       open
     end
 
-    # Nothing else ends a rotation whose process died, so without this its credential would count
-    # as being rotated for ever.
     private def settle_earlier_rotation(c : Domain::Credential, origin : Events::Origin) : Nil
       abandoned_rotations(c).each do |earlier|
         reason = "interrupted while #{earlier.state}"
@@ -144,8 +142,6 @@ module CRE::Engine
       Log.error(exception: error) { "could not withdraw the new secret of credential #{c.id}, which stays valid: #{secret.metadata}" }
     end
 
-    # The consumer has a secret that was handed over, whatever became of the old one. Left
-    # unrecorded, it would be replaced on the next tick and stay valid with nobody knowing its id.
     private def keep(c : Domain::Credential, rotator : Rotators::Rotator, secret : Domain::NewSecret, version_id : UUID?) : Nil
       bump_credential(c.id, version_id, rotator.next_tags(secret, committed: false))
     rescue error
@@ -192,8 +188,6 @@ module CRE::Engine
       terminal_state
     end
 
-    # Starts from the stored row and not from the one the rotation was started with, because an
-    # operator may have edited name or tags since.
     private def bump_credential(id : UUID, new_version_id : UUID?, next_tags : Hash(String, String)) : Nil
       c = @persistence.credentials.find(id)
       return if c.nil?

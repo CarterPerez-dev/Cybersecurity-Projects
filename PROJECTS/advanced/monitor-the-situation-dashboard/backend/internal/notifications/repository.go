@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// repository.go
+/*
+©AngelaMos | 2026
+repository.go
+
+SQL for the Slack and Discord channels and the Telegram bots
+
+A user can have any number of channels but only one bot. Registering another
+one replaces it, and the new one has no chat until somebody sends its link
+code. LinkTelegramChat deletes that code, so it works once.
+
+Key exports:
+  Repository, NewRepository - Interface of the store and its Postgres version
+
+Connects to:
+  service.go - stores, reads and marks the channels
+  bridge.go - loads the channels of a user for the alert engine
+  entity.go - Channel and TelegramWebhook
+  database.go - DBTX runs the statements
+*/
 
 package notifications
 
@@ -225,7 +242,6 @@ func (r *repository) UpsertTelegramWebhook(
 	return nil
 }
 
-// A link code must not work a second time.
 func (r *repository) LinkTelegramChat(
 	ctx context.Context,
 	uuid, linkCode string,

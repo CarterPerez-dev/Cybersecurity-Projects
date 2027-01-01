@@ -1,6 +1,18 @@
 /*
 ©AngelaMos | 2026
 tracker_test.go
+
+Tests for the sessions that are open, and for what is counted in them
+
+Tests:
+  A session is found by its ID until it ends, and an unknown ID gives nil
+  Active() and Count() have only the open sessions
+  Commands and the login are kept with their session
+  The callbacks get a session when it starts and when it ends
+  Fifty goroutines start and end sessions at the same time
+
+Connects to:
+  tracker.go - the code under test
 */
 
 package session

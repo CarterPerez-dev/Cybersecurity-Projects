@@ -1,7 +1,17 @@
-/**
- * User settings store with persistence
- * Stores user preferences in localStorage
- */
+// ===================
+// © AngelaMos | 2026
+// settings.store.ts
+//
+// User settings store with persistence
+//
+// Stores user preferences in localStorage. Nothing reads them yet, so turning off
+// read receipts or typing indicators here changes nothing in the app.
+//
+// Key exports:
+//   $settings - All settings, with the defaults for those that were never changed
+//   setTheme, setFontSize and eight more - Change one setting each
+//   getSettings, resetSettings - Read all of them, and go back to the defaults
+// ===================
 
 import { persistentMap } from '@nanostores/persistent'
 import { computed } from 'nanostores'

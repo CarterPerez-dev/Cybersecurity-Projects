@@ -59,7 +59,6 @@ RULE_FIELDS = (
 )
 SEARCH_FIELDS = ("event_type", "source_ip", "dest_ip", "username", "hostname")
 
-# MongoDB counts $dateTrunc bins from here, so bucket edges line up with it
 DATE_TRUNC_ORIGIN = datetime(2000, 1, 1, tzinfo = UTC)
 
 

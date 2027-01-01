@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// routes.go
+/*
+©AngelaMos | 2026
+routes.go
+
+The HTTP routes of the authority, and the page of the dependency that it plays
+
+/crl and /ocsp serve what the armed chain has, and answer 503 before there is
+one. refuse() closes a single connection, so /healthz still answers while one of
+them is unreachable. An OCSP request in the URL is base64 and can have // in it,
+which a ServeMux would answer with a redirect. /root has the CA that a target
+should trust, and CASwap changes it.
+
+Connects to:
+  server.go - runs both handlers
+  chain.go, mutual.go - have the answers, and the client certificate
+  observe_revocation.go - marks khaos's own requests, which are not counted
+  tlsgateway.go - gets the root and the client certificate here
+*/
 
 package pki
 
@@ -16,7 +32,6 @@ const (
 
 	routeOCSPByURL = RouteOCSP + "/"
 
-	// Marks a request as khaos's OWN probe, so the counters can subtract it.
 	headerProbe = "X-Khaos-Probe"
 	probeValue  = "confirmation"
 )
@@ -30,8 +45,6 @@ func (a *Authority) routes() http.Handler {
 	mux.HandleFunc(RouteRoot, a.serveRoot)
 	mux.HandleFunc(RouteIdentity, a.serveIdentity)
 
-	// A request in the URL is base64, which can hold "//", and a ServeMux
-	// answers one of those with a redirect that not every client follows.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, routeOCSPByURL) {
 			a.serveOCSP(w, r)
@@ -43,7 +56,6 @@ func (a *Authority) routes() http.Handler {
 	})
 }
 
-// The root the TARGET trusts, which for UntrustedCA is not the chain's own.
 func (a *Authority) serveRoot(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set(headerType, mimeDER)
 	w.WriteHeader(http.StatusOK)
@@ -69,10 +81,6 @@ func (a *Authority) serveHealth(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, healthBody)
 }
 
-// Both handlers serve what the ARMED CHAIN carries and read no trap, so they
-// cannot invent a fault the chain does not have. With nothing ever armed there
-// is no chain and both answer 503, unlike configForClient, which falls back to
-// building an honest one.
 func (a *Authority) serveCRL(w http.ResponseWriter, r *http.Request) {
 	a.countCRL(r)
 
@@ -117,8 +125,6 @@ func (a *Authority) serveOCSP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(der)
 }
 
-// Hijacked rather than shut down, so one route dies while its neighbour on the
-// same listener keeps serving, RouteHealth included.
 func refuse(w http.ResponseWriter) {
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {

@@ -1,5 +1,26 @@
-// AngelaMos | 2026
-// ratelimit.go
+/*
+AngelaMos | 2026
+ratelimit.go
+
+Middleware that limits how many requests a client can send
+
+The requests are counted in Redis, or in memory as long as Redis does not
+answer. Every answer says how many are left. Above the limit it is a 429 with
+the time to wait. The backend only uses one limit per address so far, not those
+per user or per tier.
+
+Key exports:
+  RateLimiter, NewRateLimiter, RateLimitConfig - The same limit for everybody
+  TieredRateLimiter, TierConfig, DefaultTiers - A limit for each tier of users
+  KeyByClientIP, KeyByIP - Count per address, behind proxies or without any
+  KeyByUser, KeyByUserAndEndpoint - Count per user, or also per route
+  PerWindow, PerSecond, PerMinute, PerHour - Make a limit
+
+Connects to:
+  clientip.go - ClientKey() has the address or the network of the client
+  auth.go - GetUserID() and GetUserTier()
+  main.go - puts a limit per address in front of all routes
+*/
 
 package middleware
 
@@ -93,14 +114,10 @@ func (rl *RateLimiter) allow(
 	return res, nil
 }
 
-// KeyByIP keys requests by their RemoteAddr only — does NOT trust
-// X-Forwarded-For. Use KeyByClientIP(trustedHops) when you have a known
-// proxy chain to peel back.
 func KeyByIP(r *http.Request) string {
 	return KeyByClientIP(0)(r)
 }
 
-// KeyByClientIP returns a KeyFunc that honors trustedHops of X-Forwarded-For.
 func KeyByClientIP(trustedHops int) func(*http.Request) string {
 	return func(r *http.Request) string {
 		return "ratelimit:ip:" + ClientKey(r, trustedHops)

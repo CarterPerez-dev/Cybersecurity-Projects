@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_db_sqlite.py
+
+Tests for scans of SQLite files
+
+A scan must leave a database as it is, also in WAL mode, or when a crashed
+program left a journal behind. SQLite accepts nearly any name, any text in
+any column, and text that is not UTF-8, and none of that may hide a value.
+
+Tests:
+  DatabaseScanner - URIs, read-only access, names, types, and numbers
+
+Connects to:
+  db_scanner.py - DatabaseScanner
+  config.py, registry.py - ScanConfig and DetectorRegistry
 """
 
 import os

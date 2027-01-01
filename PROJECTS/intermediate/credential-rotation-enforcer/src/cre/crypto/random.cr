@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # random.cr
+#
+# Random bytes from the system, and a comparison in constant time
+#
+# If both slices have the same size, constant_time_equal? looks at every byte
+# even after it has found a difference. So the time it takes does not tell how
+# much of a hash was right.
+#
+# Connects to:
+#   envelope.cr, aws_secrets.cr, env_file.cr - get keys and secrets from here
+#   hash_chain.cr, hmac_ratchet.cr, batch_chain.cr - compare hashes
 # ===================
 
 require "random/secure"

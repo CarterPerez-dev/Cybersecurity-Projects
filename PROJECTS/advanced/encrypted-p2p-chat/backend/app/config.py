@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 config.py
+
+Settings from the environment, and the fixed limits of the backend
+
+Settings reads environment variables and the .env file of the project, and puts
+the three database URLs together when they are not given. In production the app
+does not start with a missing, short or example password for PostgreSQL or
+SurrealDB, with DEBUG on, or with a passkey origin that browsers would refuse.
+The constants above the class cannot be changed from the environment.
+
+Key exports:
+  settings - The one instance that the rest of the app imports
+  Settings - All fields with their defaults, and the check for production
+
+Connects to:
+  Base.py, surreal_manager.py, redis_manager.py - connect with the URLs
+  test_config.py - tests the check for production
 """
 
 from datetime import timedelta
@@ -22,7 +38,6 @@ from pydantic_settings import (
 )
 
 
-# User field lengths
 USERNAME_MIN_LENGTH = 3
 USERNAME_MAX_LENGTH = 50
 USERNAME_PATTERN = r"^[A-Za-z0-9_-]+$"
@@ -31,19 +46,16 @@ DISPLAY_NAME_MAX_LENGTH = 100
 DISPLAY_NAME_PATTERN = r"^[\p{L}\p{M}\p{N} '._-]+$"
 DEVICE_NAME_MAX_LENGTH = 100
 
-# User search
 USER_SEARCH_MIN_LENGTH = 2
 USER_SEARCH_DEFAULT_LIMIT = 10
 USER_SEARCH_MAX_LIMIT = 50
 
-# Credential field lengths
 CREDENTIAL_ID_MAX_LENGTH = 512
 PUBLIC_KEY_MAX_LENGTH = 1024
 AAGUID_MAX_LENGTH = 64
 ATTESTATION_TYPE_MAX_LENGTH = 50
 TRANSPORT_MAX_LENGTH = 200
 
-# Message field lengths
 MESSAGE_ID_MAX_LENGTH = 64
 ROOM_ID_MAX_LENGTH = 64
 TEMP_ID_MAX_LENGTH = 64
@@ -51,11 +63,9 @@ NONCE_MAX_LENGTH = 32
 HEADER_MAX_LENGTH = 2048
 ENCRYPTED_CONTENT_MAX_LENGTH = 50000
 
-# Pagination defaults
 DEFAULT_MESSAGE_LIMIT = 50
 MAX_MESSAGE_LIMIT = 200
 
-# WebSocket message types
 WS_MESSAGE_TYPE_ENCRYPTED = "encrypted_message"
 WS_MESSAGE_TYPE_TYPING = "typing"
 WS_MESSAGE_TYPE_PRESENCE = "presence"
@@ -63,54 +73,41 @@ WS_MESSAGE_TYPE_RECEIPT = "receipt"
 WS_MESSAGE_TYPE_HEARTBEAT = "heartbeat"
 WS_MESSAGE_TYPE_ERROR = "error"
 
-# WebSocket close codes, where 4000 and up belong to the application
 WS_CLOSE_NORMAL = 1000
 WS_CLOSE_UNAUTHENTICATED = 4401
 WS_CLOSE_FORBIDDEN_ORIGIN = 4403
 
-# Longest a message may wait to leave before its socket is given up,
-# counted from when it was queued so that a slow reader cannot build a backlog
 WS_SEND_TIMEOUT_SECONDS = 30.0
 
-# How fast one socket may talk to the server before it is made to wait
 WS_BURST = 100
 WS_MESSAGES_PER_SECOND = 20.0
 
-# Public key max base64 lengths stored server-side
 IDENTITY_KEY_LENGTH = 64
 SIGNED_PREKEY_LENGTH = 64
 ONE_TIME_PREKEY_LENGTH = 64
 SIGNATURE_LENGTH = 128
 ONE_TIME_PREKEYS_PER_UPLOAD = 200
 
-# How the message feed picks up again after losing SurrealDB
 SURREAL_RECONNECT_SECONDS = 2.0
 SURREAL_REPLAY_OVERLAP = timedelta(seconds = 5)
 SURREAL_REPLAY_MEMORY = 1000
 
-# Redis connection pool
 REDIS_MAX_CONNECTIONS = 50
 
-# Client signed prekey rotation cadence
 SIGNED_PREKEY_ROTATION_HOURS = 48
 
-# Server defaults
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8000
 
-# WebAuthn challenge settings
 WEBAUTHN_CHALLENGE_TTL_SECONDS = 600
 WEBAUTHN_CHALLENGE_BYTES = 32
 
-# Session settings
 SESSION_TTL_SECONDS = 60 * 60 * 24
 SESSION_COOKIE_NAME = "chat_session"
 SESSION_TOKEN_BYTES = 32
 
-# WebAuthn user handle
 WEBAUTHN_USER_HANDLE_BYTES = 64
 
-# Rate limit defaults (used by slowapi)
 RATE_LIMIT_REGISTER_BEGIN = "5/minute"
 RATE_LIMIT_AUTH_BEGIN = "10/minute"
 RATE_LIMIT_AUTH_COMPLETE = "10/minute"
@@ -118,16 +115,13 @@ RATE_LIMIT_USER_SEARCH = "30/minute"
 RATE_LIMIT_PREKEY_BUNDLE = "30/minute"
 RATE_LIMIT_WINDOW_SECONDS = 60.0
 
-# Values that ship in .env.example and must never reach production
 EXAMPLE_SECRET_MARKER = "change-this"
 MIN_PRODUCTION_SECRET_LENGTH = 16
 
-# Application metadata
 APP_VERSION = "1.0.0"
 APP_STATUS = "running"
 APP_DESCRIPTION = "End to end encrypted P2P chat with Double Ratchet and WebAuthn"
 
-# Middleware settings
 GZIP_MINIMUM_SIZE = 1000
 
 
@@ -255,6 +249,9 @@ class Settings(BaseSettings):
         return self
 
     def _secrets(self) -> dict[str, str]:
+        """
+        The passwords of PostgreSQL and SurrealDB, the first as its URL has it
+        """
         postgres = self.DATABASE_URL.hosts()[0] if self.DATABASE_URL else None
         return {
             "POSTGRES_PASSWORD": (postgres and postgres["password"]) or "",
@@ -293,6 +290,5 @@ def get_settings() -> Settings:
 
 settings = get_settings()
 
-# Export settings fields as module-level constants for imports
 WS_HEARTBEAT_INTERVAL = settings.WS_HEARTBEAT_INTERVAL
 WS_MAX_CONNECTIONS_PER_USER = settings.WS_MAX_CONNECTIONS_PER_USER

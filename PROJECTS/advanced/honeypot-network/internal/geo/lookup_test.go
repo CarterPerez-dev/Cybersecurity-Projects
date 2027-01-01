@@ -1,6 +1,22 @@
 /*
 ©AngelaMos | 2026
 lookup_test.go
+
+Tests for looking up an address, and for which databases are used for it
+
+The files in testdata are test databases of MaxMind. Those of testkit stand in
+for DB-IP. They know other addresses, so an answer shows which of them was
+asked. sourceList takes the place of the table with the sources.
+
+Tests:
+  Location and network come from a database each, and either can be blank
+  A file of MaxMind is preferred, and one that cannot be read is an error
+  The source of a database is recorded, or the database is not used
+
+Connects to:
+  lookup.go - the code under test
+  download_test.go - has the website for downloads, and uses helpers from here
+  geoip.go (testkit) - has the databases that stand in for DB-IP
 */
 
 package geo

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_entropy.py
+
+Tests for measuring entropy, and for EntropyDetector
+
+Random bytes have to be reported, and plain text must not be. Two tests of
+EntropyDetector guard the window size, which belongs to the default
+threshold. All of 300 random windows have to reach it, and a longer run has
+to be one region. With a window of 256 bytes instead of 512, both fail.
+
+Tests:
+  shannon_entropy(), shannon_entropy_str() - equal and random bytes, and text
+  detect_high_entropy_regions() - random data, text, and a short input
+  EntropyDetector - base85, text, and random windows
+
+Connects to:
+  entropy.py - all of these, and WINDOW_SIZE
 """
 
 import os

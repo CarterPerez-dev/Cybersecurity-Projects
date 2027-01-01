@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// observe_test.go
+/*
+©AngelaMos | 2026
+observe_test.go
+
+Tests for how DNS faults are confirmed, and for the control requests
+
+The first four tests go through every fault that can be armed. A new one fails
+there until observe.go can confirm it.
+
+Tests:
+  A fault is confirmed by its own observation, and by no other
+  Nothing is confirmed with an inert trap, without a trap or without a resolver
+  Only the right nonce disarms a fault, and /healthz gives nothing away
+  A disarm succeeds, no matter how much the resolver has to report
+  A delay has to be longer than the control's, and the answer the right one
+
+Connects to:
+  observe.go, client.go, control.go - the code under test
+  helpers_test.go - starts the resolver, and lists the faults
+*/
 
 package dnsrv
 
@@ -24,9 +42,6 @@ func contains(text, substring string) bool {
 	return strings.Contains(text, substring)
 }
 
-// TestEveryDeliverableFaultConfirms is the positive half. It iterates the
-// catalogue rather than a hand-written list, so a new fault with no observable
-// fails here instead of shipping as a fault that cannot be confirmed.
 func TestEveryDeliverableFaultConfirms(t *testing.T) {
 	for _, kind := range deliverableKinds() {
 		t.Run(string(kind), func(t *testing.T) {
@@ -52,13 +67,6 @@ func TestEveryDeliverableFaultConfirms(t *testing.T) {
 	}
 }
 
-// TestInertResolverConfirmsNothing is the negative control, and it is the
-// control that matters most in this package.
-//
-// An inert trap arms the resolver with a fault it then does not apply, so every
-// observable has to disappear. Without this, a confirmation that read the armed
-// STATE back rather than the served answer would pass against a resolver doing
-// nothing at all.
 func TestInertResolverConfirmsNothing(t *testing.T) {
 	for _, kind := range deliverableKinds() {
 		t.Run(string(kind), func(t *testing.T) {
@@ -81,9 +89,6 @@ func TestInertResolverConfirmsNothing(t *testing.T) {
 	}
 }
 
-// TestNothingArmedConfirmsNothing is the second half of the negative control.
-// Inert exercises the arming path with the mutation suppressed; this exercises
-// no arming at all, which is the state a run is in during its baseline.
 func TestNothingArmedConfirmsNothing(t *testing.T) {
 	for _, kind := range deliverableKinds() {
 		t.Run(string(kind), func(t *testing.T) {
@@ -105,13 +110,6 @@ func TestNothingArmedConfirmsNothing(t *testing.T) {
 	}
 }
 
-// TestObservingAWrongFaultRefutes is the isolation control: each fault's
-// observable must reject the OTHER faults' answers.
-//
-// Two checks that both accept the same input alibi each other, so gutting
-// either leaves the suite green. Here the resolver really serves fault A while
-// khaos asks whether fault B is confirmed, for every ordered pair, and the
-// answer has to be no.
 func TestObservingAWrongFaultRefutes(t *testing.T) {
 	kinds := deliverableKinds()
 
@@ -146,10 +144,6 @@ func TestObservingAWrongFaultRefutes(t *testing.T) {
 	}
 }
 
-// TestObserveRefutesWhenTheControlIsBroken proves the oracle is two-sided. A
-// resolver that has stopped answering altogether looks exactly like a confirmed
-// negative fault from one query, and reporting that as a finding would
-// manufacture a defect out of khaos's own breakage.
 func TestObserveRefutesWhenTheControlIsBroken(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -191,9 +185,6 @@ func TestObserveRefusesAMaskedFault(t *testing.T) {
 	}
 }
 
-// TestControlSurfaceRefusesTheWrongNonce matters because the resolver shares a
-// network with the target. The nonce is the only thing stopping the target from
-// disarming the fault being measured on it.
 func TestControlSurfaceRefusesTheWrongNonce(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -221,8 +212,6 @@ func TestControlSurfaceRefusesTheWrongNonce(t *testing.T) {
 	}
 }
 
-// TestHealthNeedsNoNonce is deliberate: khaos has to be able to wait for the
-// container to come up before it has read the nonce back out of it.
 func TestHealthNeedsNoNonce(t *testing.T) {
 	resolver, _ := startResolver(t)
 
@@ -238,9 +227,6 @@ func TestHealthNeedsNoNonce(t *testing.T) {
 	}
 }
 
-// TestHealthLeaksNothingAboutTheFault checks the other side of that decision.
-// The target can reach this surface, so an unauthenticated endpoint must not
-// tell it which fault is armed.
 func TestHealthLeaksNothingAboutTheFault(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -265,9 +251,6 @@ func TestHealthLeaksNothingAboutTheFault(t *testing.T) {
 	}
 }
 
-// TestDisarmRestoresTheHonestAnswer is the revert path. The recovery phase is
-// measured through a WORKING resolver, so a disarm that left the fault in place
-// would score the recovery window against a target still under fault.
 func TestDisarmRestoresTheHonestAnswer(t *testing.T) {
 	_, client := startResolver(t)
 
@@ -284,8 +267,6 @@ func TestDisarmRestoresTheHonestAnswer(t *testing.T) {
 	}
 }
 
-// Every control call is answered with the resolver's whole state, and that grows
-// with each name in the zone and with each container that looks one up.
 func TestAFaultIsDisarmedHoweverMuchTheResolverHasToReport(t *testing.T) {
 	const names, containers = 200, 20
 
@@ -366,10 +347,6 @@ func TestAReplyKhaosWillNotReadWholeIsNamedAsThat(t *testing.T) {
 	}
 }
 
-// TestSlowObservationIsADifferential is the proxy tier's lesson applied here. An
-// absolute threshold confirms a delay for free against any resolver that is
-// simply slow, so the observable has to be a DIFFERENCE from the same
-// resolver's own control.
 func TestSlowObservationIsADifferential(t *testing.T) {
 	trap := Trap{Kind: SlowResponse, Host: testHost, Delay: time.Second}
 
@@ -400,14 +377,6 @@ func TestSlowObservationIsADifferential(t *testing.T) {
 	}
 }
 
-// TestSlowObservationRefusesAQueryItNeverGotAnAnswerTo is the control for the
-// confirmation that goes by elapsed time.
-//
-// `ask` records a failure as an elapsed time plus an error, and probeTimeout is
-// 10s, so a single dropped UDP datagram on khaos's own confirmation query looks
-// exactly like a 10-second delay. Confirming on the time alone would have khaos
-// report a delay it never received, and then measure a whole fault window on the
-// strength of it.
 func TestSlowObservationRefusesAQueryItNeverGotAnAnswerTo(t *testing.T) {
 	trap := Trap{Kind: SlowResponse, Host: testHost, Delay: time.Second}
 	fast := answer{elapsed: time.Millisecond}
@@ -452,9 +421,6 @@ func TestSlowObservationRefusesAQueryItNeverGotAnAnswerTo(t *testing.T) {
 	}
 }
 
-// TestSlowObservationRefusesAnAnswerThatAlsoMoved keeps the fault to ONE
-// property. The kind promises the honest answer late, so a late redirect is two
-// faults reported as one.
 func TestSlowObservationRefusesAnAnswerThatAlsoMoved(t *testing.T) {
 	record, err := dns.NewRR("x.test. 600 IN A 198.51.100.66")
 	if err != nil {

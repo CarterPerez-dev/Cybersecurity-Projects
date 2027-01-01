@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # telegram_bot_spec.cr
+#
+# Tests for the Telegram bot and its commands
+#
+# Chat 100 is a viewer and chat 200 an operator.
+#
+# Tests:
+#   A viewer cannot use /rotate, and an unknown chat cannot use anything
+#   /rotate schedules a rotation, or says why the credential is not rotated
+#   /history and /alerts give the last ten entries, whatever came in between
+#   Commands for other bots of a group are left alone
+#   The help, the guide and the bot have the same commands
+#   A command that fails gets an answer, and the next one is handled
+#
+# Connects to:
+#   telegram_bot.cr - the code under test
+#   fake_telegram.cr - has the commands and the answers
 # ===================
 
 require "../../spec_helper"

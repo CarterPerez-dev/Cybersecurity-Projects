@@ -3,6 +3,19 @@
 limits_test.go
 
 Tests for the size and cost limits that hold no matter what an envelope asks for
+
+envelopeInflatingTo builds a small envelope that inflates to a chosen size.
+
+Tests:
+  Unpack inflates 256 MiB but no more, and does not use the memory for the rest
+  A payload that is too long for the length field is refused
+  Pack does not compress what Unpack would refuse to inflate
+  Deriving a key takes 16 passes and 2 GiB at most
+  An empty passphrase is an error and never leads to plaintext
+
+Connects to:
+  payload.go, envelope.go, compress.go, crypto.go - the code under test
+  envelope_test.go - has the secret, and uses paramsOffset from here
 */
 
 package payload

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the answers of NVD and FIRST to rows and events
+
+NVD and FIRST are stubs, the rows are in a Postgres in a container. Like the
+real one, the stub of NVD refuses to answer for more than 120 days.
+
+Tests:
+  An event has the score and the KEV flag of the stored row
+  Neither a failed poll, a failed write nor a break of months loses a CVE
+  A day without a change at NVD is an error
+  New CVEs, new CVSS scores and a rise to the 95th percentile go out once
+  Without scores the CVEs are stored all the same, but the poll has failed
+  Recent scores are refreshed, and a refresh that fails counts until one works
+
+Connects to:
+  collector.go - the code under test
+  repo_test.go - has store(), addToKEV() and scores()
+  testdb.go - starts Postgres
+*/
 
 package cve_test
 
@@ -448,7 +468,6 @@ func TestCollector_AnnouncesARiseOnceIfPollAndRefreshSeeIt(t *testing.T) {
 	nvd.Publish("CVE-2026-0001", yesterday, yesterday, 5.0)
 	emitter, state := &stubEmitter{}, &stubState{}
 
-	// A statement that waits for this row has already read the old score.
 	row, err := db.Beginx()
 	require.NoError(t, err)
 	_, err = row.Exec(`SELECT FROM cve_events FOR UPDATE`)

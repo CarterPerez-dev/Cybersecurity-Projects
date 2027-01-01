@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// registry_test.go
+/*
+©AngelaMos | 2026
+registry_test.go
+
+Tests for what holds for every fault in the registry, and for the restart
+
+Tests:
+  Every fault can describe itself before it has a plan
+  A restart can be looked up for a revert, but `khaos inject` does not offer it
+
+Connects to:
+  registry.go - the code under test
+*/
 
 package inject
 
@@ -21,10 +32,6 @@ func TestEveryMutatorCanDescribeWithoutAPlan(t *testing.T) {
 	}
 }
 
-// An obligation kind is khaos's own bookkeeping: a reclaim has to be able to
-// resolve it, and `khaos inject` must never offer it. Both halves matter --
-// unresolvable means a target stays down after a failed restart, and offered
-// means the CLI advertises a command that is not a fault anyone asked for.
 func TestAnObligationKindIsResolvableButNeverOffered(t *testing.T) {
 	if _, err := Lookup(KindRestart); err != nil {
 		t.Fatalf(

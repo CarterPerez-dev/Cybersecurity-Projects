@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// watch.go
+/*
+©AngelaMos | 2026
+watch.go
+
+What watch remembers between two cycles: its start, and the state of every alert
+
+An alert belongs to an article. One that waits for the webhook stays on the last
+stored article of its story, which is the last to leave the clustering window.
+One that was sent is copied to every article that joins the story, so the story
+is not sent again when its first article ages out. A waiting alert whose article
+is in no cluster any more has expired.
+
+Key exports:
+  Alert - Whether it still waits, and whether it was sent as a KEV story
+  WatchingSince - The earliest start of watch with a webhook
+  NewlyFetchedClusters - Stories with an article fetched since a given time
+  Alerts, SaveAlerts, DropExpiredAlerts - Read, write, and clean up the alerts
+
+Connects to:
+  watch.go (cmd) - calls all of them
+  store.go - ReplaceClusters passes the alerts on to the new clusters
+*/
 
 package store
 

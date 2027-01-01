@@ -3,7 +3,7 @@
 //
 // Database module exports and migration runner
 //
-// Re-exports the models and queries submodules.
+// Declares the models and queries submodules.
 // run_migrations executes embedded SQLx migrations from
 // the ./migrations directory against the provided PgPool.
 //

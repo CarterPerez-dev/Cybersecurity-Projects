@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Page of one program, with its scope, rewards and rules
+//
+// The rewards are sorted from critical to informational here, because the
+// API returns them in no fixed order. The link to the report form is there
+// for every program, also for one that is paused or belongs to the reader.
+// The API refuses such a report.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   usePrograms.ts - useProgram loads the program behind the slug
+//   program.types.ts - ProgramDetail, and the labels that are shown
+//   submit.tsx - the report form, opened by the link
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { Link, useParams } from 'react-router-dom'
 import { useProgram } from '@/api/hooks'

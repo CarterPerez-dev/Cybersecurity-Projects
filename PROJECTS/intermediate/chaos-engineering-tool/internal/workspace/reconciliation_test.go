@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// reconciliation_test.go
+/*
+©AngelaMos | 2026
+reconciliation_test.go
+
+Test for when a workspace allows the next fault
+
+The workspace has a journal and no Docker client, so nothing is reverted here.
+
+Tests:
+  Damage in the journal and a fault that is still outstanding block the next one
+  An empty journal does not, and neither does one whose fault was reverted
+
+Connects to:
+  workspace.go - has RequireClean(), the code under test
+  journal.go - stores the records of the test
+*/
 
 package workspace
 

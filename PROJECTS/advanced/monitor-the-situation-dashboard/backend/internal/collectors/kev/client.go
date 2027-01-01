@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for KEV, the catalog of CISA with the CVEs that are being exploited
+
+FetchCatalog downloads the whole catalog. An entry without an ID, a vendor, a
+product or a readable date is left out. If no entry is left, or the catalog had
+none, that is an error.
+
+Key exports:
+  Client, NewClient, ClientConfig - Fetches the catalog
+  Catalog - The entries, and when CISA released them
+  Vulnerability - An entry, and the payload of its event
+
+Connects to:
+  collector.go - calls FetchCatalog() through Fetcher
+  client.go (httpx) - limits and repeats the requests
+  complete.go (httpx) - Complete() leaves out the incomplete entries
+*/
 
 package kev
 

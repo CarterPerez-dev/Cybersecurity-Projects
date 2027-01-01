@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// migrate.go
+/*
+©AngelaMos | 2026
+migrate.go
+
+Brings the schema of a database up to date when it is opened
+
+All missing migrations run in one transaction. It reads the schema version again
+once it has the write lock, because another process may have upgraded the
+database in the meantime. A database from a newer build is refused.
+
+To change the schema, add a file with the next number to migrations. A database
+skips every number up to its own version, so an edit to an old file only reaches
+new databases.
+
+Connects to:
+  store.go - Open calls migrate
+  migrations - has the numbered SQL files
+*/
 
 package store
 

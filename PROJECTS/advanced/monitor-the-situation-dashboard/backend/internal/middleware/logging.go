@@ -1,5 +1,24 @@
-// AngelaMos | 2026
-// logging.go
+/*
+AngelaMos | 2026
+logging.go
+
+Middleware that logs every request when it is done
+
+A line has the method, the path, the status, the size of the answer and the
+time it took. From status 400 on it is a warning, from 500 on an error. The
+writer that counts the bytes has Unwrap, because the WebSocket upgrade has to
+reach the real one. The IDs of a trace are added if the request has a span, but
+the backend does not start any yet.
+
+Key exports:
+  Logger - The middleware
+  GetLogger - Returns the logger of a request, which nothing uses yet
+
+Connects to:
+  request_id.go - GetRequestID() has the ID of the request
+  handler.go (ws) - upgrades connections through Unwrap()
+  main.go - puts it in front of all routes
+*/
 
 package middleware
 

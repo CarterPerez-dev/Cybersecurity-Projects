@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 envfile_test.go
+
+Tests for finding the environment files that units name
+
+assertEnvironmentFiles plants LD_PRELOAD in files that fit and in files that
+do not. The paths of the findings then show which ones were read.
+
+Tests:
+  Wildcards and specifiers lead to the files that fit, and to no others
+  A directory specifier is tried for the system and for the homes
+  An unknown directory, or a unit with over 100 names, is recorded as skipped
+  No comment, backslash or carriage return hides a setting
+  A file that is named a thousand times is read once
+
+Connects to:
+  envfile.go, systemd.go - the code under test
+  root_test.go - has assertSkipped() and scanBeforeDeadline()
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

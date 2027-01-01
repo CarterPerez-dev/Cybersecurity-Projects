@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// observe.go
+/*
+©AngelaMos | 2026
+observe.go
+
+Confirms a fault by asking the dependency directly and through the proxy
+
+The two answers have to differ in the way that this fault causes, because a
+dependency can be slow or silent by itself. A connection that is refused is not
+taken for a reset, because a proxy that is gone refuses as well. A delay counts
+from nine tenths of its length on, because a busy machine distorts both
+measurements.
+
+Key exports:
+  Observe - Returns what it measured, and whether that is the armed fault
+  ErrDependencyUnreachable - khaos has nothing to compare with
+  ErrDependencySilent, ErrDependencyStaysOpen, ErrAnswerTooShort - The probe
+    does not fit this dependency, or this fault
+
+Connects to:
+  proxy.go - has the Proxy, its probe, and the texts of the results
+  proxyfault.go - calls Observe() to confirm a fault
+*/
 
 package proxy
 
@@ -19,8 +39,6 @@ const (
 
 	observeDelayFactor = 4
 
-	// Slack on the measured magnitude: the thresholds are lower bounds, and CPU
-	// contention routinely shaves a few percent off a sleep.
 	observeSlackNumerator   = 9
 	observeSlackDenominator = 10
 
@@ -54,7 +72,6 @@ var ErrFaultNotObserved = errors.New(
 	"the armed fault did not produce its own observable",
 )
 
-// reading is what khaos's confirmation probe measured on one path.
 type reading struct {
 	connected bool
 	firstByte time.Duration
@@ -62,9 +79,6 @@ type reading struct {
 	closed    time.Duration
 }
 
-// armedFor checks closed FIRST, because close reverts to pass-through: reading
-// the fault before that would report "nothing armed" for a proxy that is gone,
-// and a dial to a dead listener is ECONNREFUSED, which reset must not accept.
 func (p *Proxy) armedFor(expected Kind) (Fault, error) {
 	select {
 	case <-p.closed:
@@ -90,9 +104,6 @@ func (p *Proxy) armedFor(expected Kind) (Fault, error) {
 	return fault, nil
 }
 
-// Observe measures the dependency on TWO paths and requires them to disagree:
-// once directly, bypassing the proxy, and once through it. The differential is
-// what separates khaos's fault from a merely slow dependency.
 func (p *Proxy) Observe(
 	ctx context.Context,
 	expected Kind,
@@ -115,12 +126,10 @@ func (p *Proxy) Observe(
 
 	switch fault.Kind {
 	case Hang:
-		// The dependency answered on the control path and answered nothing here.
 		if through.total == 0 && isTimeout(throughErr) {
 			return observedHang, true, nil
 		}
 	case Reset:
-		// ECONNREFUSED is deliberately NOT accepted; see isReset.
 		if isReset(throughErr) {
 			return observedReset, true, nil
 		}
@@ -156,16 +165,11 @@ func (p *Proxy) Observe(
 		}
 
 	default:
-		// PassThrough has no observable, so it falls to the unconfirmed return.
 	}
 
 	return "", false, nil
 }
 
-// control measures the dependency without the proxy, because what khaos sees
-// through it is its own fault only where the dependency does otherwise by
-// itself. The test is the absence of BYTES, not an error: a complete answer
-// always ends in one.
 func (p *Proxy) control(ctx context.Context, fault Fault) (reading, error) {
 	direct, err := p.measure(ctx, p.upstream, observeGrace)
 
@@ -193,8 +197,6 @@ func slack(delay time.Duration) time.Duration {
 	return delay * observeSlackNumerator / observeSlackDenominator
 }
 
-// measure records when the first byte arrived, how much arrived, and when the
-// peer closed.
 func (p *Proxy) measure(
 	ctx context.Context,
 	addr string,
@@ -238,8 +240,6 @@ func (p *Proxy) measure(
 	}
 }
 
-// isReset accepts ECONNRESET and NOT ECONNREFUSED: a gone listener produces
-// refused, which would let a CLOSED proxy confirm the fault it died holding.
 func isReset(err error) bool {
 	return errors.Is(err, syscall.ECONNRESET)
 }

@@ -1,6 +1,16 @@
-/**
- * 404 Not Found page
- */
+// ===================
+// © AngelaMos | 2025
+// NotFound.tsx
+//
+// 404 Not Found page
+//
+// Shown for every path that has no route, with a button that leads to the home
+// page.
+//
+// Connects to:
+//   App.tsx - the route *
+//   Button.tsx - the button
+// ===================
 
 import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'

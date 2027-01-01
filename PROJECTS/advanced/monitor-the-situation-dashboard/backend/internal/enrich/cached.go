@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// cached.go
+/*
+©AngelaMos | 2026
+cached.go
+
+Keeps in Redis for a week what a service says about an IP address
+
+Lookup only asks the service if there is no answer yet. The same addresses come
+up every hour, and a free account at GreyNoise has only 50 lookups a week. An
+address that the service does not know is remembered as well, an error is not.
+If Redis does not work, every lookup asks the service.
+
+Key exports:
+  Cached, NewCached - Lookup() with the cache in front of a service
+  LookupFunc - The function that asks the service
+
+Connects to:
+  cached.go - in abuseipdb, greynoise and isc, puts it in front of a client
+*/
 
 package enrich
 
@@ -13,8 +29,6 @@ import (
 )
 
 const (
-	// A free GreyNoise account has 50 lookups a week, and the same addresses
-	// come up again every hour.
 	answerTTL   = 7 * 24 * time.Hour
 	unknownMark = "unknown"
 )
@@ -28,8 +42,6 @@ type Cached[V any] struct {
 	errUnknown error
 }
 
-// An address that the service does not know has to be cached too, so errUnknown
-// must be the error that lookup returns for it.
 func NewCached[V any](
 	rdb *redis.Client,
 	prefix string,

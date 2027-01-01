@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # rotations_repo.cr
+#
+# The rotations table in Postgres, with one rotation in flight per credential
+#
+# insert returns false while the credential has a rotation in flight. The unique
+# index rotations_one_in_flight_per_cred refuses the second row, so this holds
+# for two processes that start at the same moment as well. update_state keeps
+# the failure_reason that is there unless it gets a new one.
+#
+# Connects to:
+#   repos.cr - RotationsRepo, and the states that end a rotation
+#   migrations.cr (postgres) - creates that index
+#   postgres_persistence.cr - creates it
+#   rotation_orchestrator.cr - inserts a rotation and updates its state
 # ===================
 
 require "db"
@@ -14,7 +27,6 @@ module CRE::Persistence::Postgres
     def initialize(@db : DB::Database)
     end
 
-    # The conflict is with the index rotations_one_in_flight_per_cred.
     def insert(rotation : RotationRecord) : Bool
       @db.exec(
         "INSERT INTO rotations (id, credential_id, rotator_kind, state, started_at, completed_at, failure_reason) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",

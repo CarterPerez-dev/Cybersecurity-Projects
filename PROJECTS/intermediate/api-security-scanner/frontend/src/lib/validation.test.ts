@@ -1,6 +1,19 @@
 // ===========================
 // ©AngelaMos | 2026
 // validation.test.ts
+//
+// Tests for the longest password, and for the test types of a scan
+//
+// The second group loads validation.ts again with one more test type in the
+// constants. With the real ones alone, a second list in the schema would pass.
+//
+// Tests:
+//   registerSchema - 72 bytes are the maximum, however many characters they are
+//   scanSchema - accepts a test type as soon as constants.ts has it
+//
+// Connects to:
+//   validation.ts - the schemas under test
+//   constants.ts - replaced by a copy with one more test type
 // ===========================
 
 import { afterEach, describe, expect, it, vi } from 'vitest'

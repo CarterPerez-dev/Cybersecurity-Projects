@@ -10,10 +10,11 @@ wrap color.New(...).SprintFunc() so they work as drop-in string formatters.
 color.NoColor disables everything when --no-color is passed.
 
 Connects to:
-  reporter/terminal.go - uses most color functions for finding display
+  reporter/terminal.go - uses color functions for findings and the summary
   ui/banner.go - uses Red, Blue, White, WhiteItalic for banner rendering
   ui/spinner.go - uses CyanBold, HiMagenta for spinner animation
-  cli/root.go, cli/scan.go, cli/git.go, cli/config.go - use Red, Cyan, etc.
+  cli/root.go, cli/init.go, cli/config.go - use Red, CyanBold, HiGreen, etc.
+  engine/pipeline.go - uses Dim for the file list of verbose mode
 */
 
 package ui

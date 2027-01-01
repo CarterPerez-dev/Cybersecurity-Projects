@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the GDELT client, against a local server in place of the project
+
+serve answers with the archives that a test gives it. pack makes an honest
+one, and declare makes one whose header claims another size.
+
+Tests:
+  The newest file is found in the list, and a list without one is an error
+  The articles of a recorded file are counted, in all and about each theme
+  A row with megabytes of links does not cost the articles after it
+  An article of 45,000 characters counts like any other
+  A file that is missing is told apart from one that is broken
+  An archive that is damaged, too large or lies about its size is refused
+
+Connects to:
+  client.go - the code under test
+  baseline_test.go - has terror()
+  collector_test.go - uses pack() as well
+*/
 
 package gdelt_test
 
@@ -29,7 +49,6 @@ const (
 
 var recordedFile = time.Date(2026, 12, 26, 15, 30, 0, 0, time.UTC)
 
-// serve answers with one body for each path below /gdeltv2/.
 func serve(t *testing.T, answers map[string][]byte) *gdelt.Client {
 	t.Helper()
 	srv := httptest.NewServer(
@@ -59,7 +78,6 @@ func pack(t *testing.T, name string, content []byte) []byte {
 	return archive.Bytes()
 }
 
-// declare packs content under a header that claims another size.
 func declare(
 	t *testing.T,
 	name string,

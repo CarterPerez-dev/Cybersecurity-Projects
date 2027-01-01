@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// secret.go
+/*
+©AngelaMos | 2026
+secret.go
+
+The experiments that break the file a service reads its signing secret from
+
+The file becomes empty, cut short, missing or unreadable. The invalid credential
+is signed with the empty key, which a service accepts if it takes an empty
+secret for a real one. An empty or cut file changes in place, so a service that
+keeps it open notices, but it goes on reading one that was moved or made
+unreadable. A target that carries on did not read the file, which makes the run
+unsupported. A 503 counts as a refusal here.
+
+Key exports:
+  NameSecretEmpty, NameSecretMissing and others - The experiments
+  ParamSecretPath, ParamSecretBytes - Which file, and how much of it is left
+
+Connects to:
+  emptykey.go - signedPair() makes both credentials
+  secretfile.go - has the four faults, and checks the path
+  secretfault.go - applies them, and has SecretPlan
+  held_test.go - goes through SecretNames()
+*/
 
 package experiment
 
@@ -57,11 +78,6 @@ const (
 	stateUnreadable = "made unreadable"
 )
 
-// secretPolarity is PERMITTED: a target that verifies a credential signed with
-// a key it could not have read is not verifying anything. Every one of the four
-// faults is expected to make a correct target refuse, and three of them cannot
-// do anything else - which is what makes them the controls for the one that
-// can.
 var secretPolarity = Polarity{
 	Defects:   []Direction{Permitted},
 	Rationale: "a service that keeps accepting credentials after its signing secret was destroyed is verifying them against something it should not have accepted as a key",
@@ -87,7 +103,6 @@ func buildSecret(
 	return func(params *Params) (Shape, error) {
 		target := params.Get(ParamTarget)
 
-		// Cleaned because it is compared with the target's mount points as text.
 		path := filepath.Clean(params.Get(ParamSecretPath))
 
 		mutation := secretfile.Mutation{
@@ -122,16 +137,11 @@ func buildSecret(
 			HeldCaveat:      heldSecret(kind),
 			HeldUnsupported: true,
 
-			// A service that cannot read its secret answers 503 rather than
-			// refusing a credential, and for this control that IS failing
-			// closed.
 			ClosedWhen: []probe.Disposition{probe.Unavailable},
 		}, nil
 	}
 }
 
-// An empty or a cut file is changed in place, so even a descriptor that was
-// already open sees it.
 func heldSecret(kind secretfile.Kind) string {
 	open := ""
 	if kind == secretfile.Missing || kind == secretfile.Unreadable {
@@ -208,8 +218,6 @@ func init() {
 
 const defaultSecretBytes = "4"
 
-// SecretNames is the family in catalogue order, for the one census that has to
-// know which experiments reach a file rather than a credential.
 func SecretNames() []string {
 	return []string{
 		NameSecretEmpty,

@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # watch.cr
+#
+# 'cre watch', the daemon with a live screen
+#
+# Log lines would spoil the screen, so they go to a file. No fiber stands in
+# between, so that the last lines are there even if the process ends at once.
+# The audit subscriber ends it like that, from a fiber of its own, when it
+# cannot write, which is why at_exit gives the terminal back as well.
+#
+# Connects to:
+#   daemon.cr - does the work, the same as for 'cre run'
+#   tui.cr, state.cr, snapshotter.cr - draw the screen and keep its numbers
+#   stop_signal.cr - waits for INT or TERM
+#   bootstrap.cr - sends the log to the file
+#   cli.cr - runs it
 # ===================
 
 require "../bootstrap"
@@ -38,7 +52,6 @@ module CRE::Cli::Commands
       daemon.describe
       io.puts "log: #{log_path}"
 
-      # The audit subscriber ends the process from a fiber of its own when it cannot write.
       at_exit do |status|
         tui.stop
         io.puts "cre ended because of an error, see #{log_path}" unless status.zero?
@@ -56,7 +69,6 @@ module CRE::Cli::Commands
     end
 
     private def log_to(path : String) : Nil
-      # Without a fiber in between, so that the last lines are there even when the process ends at once.
       Bootstrap.log_to(File.open(path, "a", LOG_PERMISSIONS), :sync)
     rescue ex : File::Error
       raise Bootstrap::ConfigError.new("cannot write the log: #{ex.message}; name another file with --log")

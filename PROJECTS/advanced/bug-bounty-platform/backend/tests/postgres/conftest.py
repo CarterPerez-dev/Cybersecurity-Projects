@@ -3,6 +3,21 @@
 conftest.py
 
 Fixtures for behavior that only a real PostgreSQL server shows
+
+Each test gets a database of its own on the server in TEST_DATABASE_URL,
+and is skipped if that is not set. The user in the URL has to be allowed to
+create databases. In this folder app replaces the fixture on SQLite, so
+client from the other conftest.py talks to PostgreSQL.
+
+Key exports:
+  Migrations - upgrade, downgrade and check of Alembic
+  finish_or_block - lets a task run until it is done or waits for a lock
+  database_url, app_database - the database, empty or migrated for the app
+
+Connects to:
+  env.py - Alembic runs it on the database of the test
+  database.py - sessionmanager is connected to that database
+  test_migrations.py, test_session_races.py, test_write_races.py - import it
 """
 
 import asyncio
@@ -60,12 +75,21 @@ class Migrations:
         self.config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
 
     async def upgrade(self, revision: str = "head") -> None:
+        """
+        Migrate up to a revision, or to the latest one
+        """
         await asyncio.to_thread(command.upgrade, self.config, revision)
 
     async def downgrade(self, revision: str) -> None:
+        """
+        Migrate back down to a revision
+        """
         await asyncio.to_thread(command.downgrade, self.config, revision)
 
     async def check(self) -> None:
+        """
+        Fail if the models ask for a change that no migration makes
+        """
         await asyncio.to_thread(command.check, self.config)
 
 

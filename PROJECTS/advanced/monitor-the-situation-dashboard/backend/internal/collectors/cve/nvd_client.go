@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// nvd_client.go
+/*
+©AngelaMos | 2026
+nvd_client.go
+
+Client for the CVE API of NVD
+
+Fetch returns every CVE that was changed between two times, however many pages
+that takes. NVD allows 50 requests in 30 seconds with an API key and 5 without
+one, which is where the two rates come from. An answer that lacks what the
+dashboard shows, such as the dates of a CVE, is an error. PrimarySeverity picks
+one of the ratings of a CVE.
+
+Key exports:
+  NVDClient, NewNVDClient, NVDClientConfig - Sends the requests
+  NVDResponse, NVDVulnRoot - An answer, and a CVE in it with PrimarySeverity()
+  NVDTime - Time that NVD writes without a zone, read as UTC
+
+Connects to:
+  collector.go - fetches what has changed since the last poll
+  client.go (httpx) - limits and repeats the requests
+  complete.go (httpx) - Complete() fails if no rating has its score
+*/
 
 package cve
 
@@ -27,7 +47,6 @@ const (
 	nvdResultsPerPage    = 2000
 	severityNone         = "NONE"
 
-	// NVD allows 50 requests in 30 seconds with an API key and 5 without.
 	nvdRate         = 600 * time.Millisecond
 	nvdBurst        = 5
 	nvdKeylessRate  = 6 * time.Second
@@ -125,10 +144,6 @@ type NVDCVSSData struct {
 	BaseSeverity string  `json:"baseSeverity"`
 }
 
-// Fetch returns every NVD CVE updated in [start, end], paging through the
-// API as needed. NVD caps a single response at 2000 vulns; without
-// pagination, big-disclosure days (Patch Tuesday) silently drop everything
-// past the first page.
 func (c *NVDClient) Fetch(
 	ctx context.Context,
 	start, end time.Time,
@@ -177,8 +192,6 @@ func (c *NVDClient) Fetch(
 	return combined, nil
 }
 
-// PrimarySeverity takes the CVSS 4.0 rating only if there is no CVSS 3 one,
-// so that a threshold means the same for every CVE that has a CVSS 3 rating.
 func (v NVDVulnRoot) PrimarySeverity() (float64, string) {
 	rating, _ := v.rating()
 	if !rating.isComplete() {

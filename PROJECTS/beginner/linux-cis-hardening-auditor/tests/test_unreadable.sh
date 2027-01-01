@@ -15,7 +15,7 @@
 #
 # Connects to:
 #   lib/utils.sh          - unreadable_path
-#   checks/*.sh           - every check that reads or looks for a file
+#   checks/*.sh           - checks that read or look for a file
 #   tests/test_helpers.sh - setup_test_root, write_root_file,
 #                            stub_command, assert_control,
 #                            assert_evidence_contains, assert_equals

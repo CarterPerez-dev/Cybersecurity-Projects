@@ -10,8 +10,9 @@ divider character string of the given width.
 
 Connects to:
   reporter/terminal.go - uses Arrow, Diamond, Warning, Check, Shield
-  ui/banner.go - uses HRule and HiWhite for divider lines
-  cli/root.go, cli/scan.go, cli/git.go - use symbols in status output
+  ui/banner.go - uses HRule for divider lines
+  cli/root.go, cli/scan.go, cli/init.go, cli/config.go - use symbols in status
+    output
 */
 
 package ui

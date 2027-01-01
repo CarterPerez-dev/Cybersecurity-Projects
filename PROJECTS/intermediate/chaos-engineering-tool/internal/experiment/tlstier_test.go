@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// tlstier_test.go
+/*
+©AngelaMos | 2026
+tlstier_test.go
+
+Tests for the defaults of --cert-window, --cert-bits and --cert-days
+
+The authority has a default of its own for a fault without a magnitude, and both
+have to be the same. The window is spelled out as "24h" in tlstier.go, because
+the help would show a Duration as 24h0m0s.
+
+Tests:
+  The authority accepts a fault with the default bits or days
+  The default window is the one that the authority falls back to
+
+Connects to:
+  tlstier.go - has the three parameters
+  catalog.go (pki), trap.go (pki) - have the constants, and Validate()
+*/
 
 package experiment
 
@@ -11,12 +27,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/pki"
 )
 
-// The CLI's advertised default and the authority's own fallback are two copies
-// of the same magnitude, and only one of them is validated at arm time. Two of
-// the three are derived from the pki constant; cert-window cannot be, because a
-// time.Duration renders as "24h0m0s" and the help text should read "24h". This
-// asserts the invariant instead, so a drift fails here rather than in front of
-// an operator.
 func TestCertDefaultsSurviveTheAuthoritysOwnValidation(t *testing.T) {
 	cases := []struct {
 		param Param

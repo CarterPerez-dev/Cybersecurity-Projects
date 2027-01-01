@@ -5,14 +5,14 @@
 # ANSI terminal report renderer
 #
 # Builds a rich terminal report through emit_terminal_report by
-# composing four sections: an ASCII art banner with version/hostname/
+# composing five sections: an ASCII art banner with version/hostname/
 # timestamp, a bordered summary card showing overall score and
 # pass/fail/warn/skip totals, a section breakdown table with inline
-# progress bars and color-coded percentages, and detailed per-control
+# progress bars and color-coded percentages, detailed per-control
 # results grouped by section with status symbols, CIS numbers, evidence
 # lines for everything that did not pass, and remediation hints for
-# failures. All color output uses the ANSI escape sequences from
-# constants.sh.
+# failures, and a footer with the Level 1, Level 2, and overall scores.
+# All color output uses the ANSI escape sequences from constants.sh.
 #
 # Connects to:
 #   lib/constants.sh - ANSI colors, VERSION, CIS_BENCHMARK, STATUS_*

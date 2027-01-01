@@ -42,6 +42,9 @@ def printed(capsys, monkeypatch):
     Print something in a terminal of the given width and return the text
     """
     def run(columns, show, *arguments):
+        """
+        Call a print function at that width and return the text of both streams
+        """
         monkeypatch.setenv("COLUMNS", str(columns))
         show(*arguments)
         captured = capsys.readouterr()

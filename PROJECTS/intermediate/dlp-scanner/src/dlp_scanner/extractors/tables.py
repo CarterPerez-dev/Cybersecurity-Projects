@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 tables.py
+
+Puts the column heading in front of every cell of a table
+
+A column of 9-digit numbers means nothing without its heading, and that
+stands only at the top. label_rows() repeats it in every row, so that it
+counts as context for each cell. The headings can be in any of the first
+20 rows, because many spreadsheets start with a title. chunk_rows() keeps
+count of the lines in the file, with the line breaks inside of cells.
+
+Key exports:
+  label_rows() - text of each row, with the headings in it
+  chunk_rows() - groups that text into TextChunks
+
+Connects to:
+  structured.py - CSV and TSV files
+  office.py - sheets and Word tables
+  plaintext.py - batch_lines() sizes the chunks
 """
 
 import re
@@ -22,7 +39,7 @@ def label_rows(rows: Iterable[Sequence[str]]) -> Iterator[str]:
     Join the cells of each row, naming every cell after its column heading
 
     The headings are not always in the first row, since many spreadsheets
-    start with a title or a few lines about the report.
+    start with a title or a few lines about the report
     """
     headings: list[str] = []
 
@@ -59,7 +76,7 @@ def _pick_headings(headings: list[str], cells: Sequence[str]) -> list[str]:
 
     A row with a value below a heading is data. Only cells that read like a
     name are taken, because a file without headings starts with data, which
-    must not be repeated on every row.
+    must not be repeated on every row
     """
     words = [" ".join(cell.split()) for cell in cells]
     names = [word if HEADING.fullmatch(word) else "" for word in words]

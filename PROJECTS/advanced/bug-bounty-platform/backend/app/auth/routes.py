@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
 routes.py
+
+Routes for signing in and out, under /v1/auth
+
+The access token is in the body of the response, the refresh token in an
+HttpOnly cookie. Login takes a form with username and password, as OAuth2
+defines it. Login and password changes have the stricter rate limit,
+which counts a login by address and a password change by account.
+
+Key exports:
+  router - login, refresh, logout, current user and password change
+
+Connects to:
+  dependencies.py, user/dependencies.py - AuthService and UserService
+  security.py - sets and clears the cookie
+  rate_limit.py - limiter for the two stricter routes
+  factory.py - mounts the router
 """
 
 from typing import Annotated

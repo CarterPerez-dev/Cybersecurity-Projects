@@ -12,11 +12,11 @@
 # HIGH, and escalate raises any key that other users can read.
 # scanConfig counts the host entries of ssh_config and looks for the
 # settings in SshWeakSettings. A setting that is repeated for several
-# hosts is one finding with its number. parseOption reads a line in any
-# of the forms ssh accepts, with blanks or an equals sign and with quotes.
-# scanAuthorizedKeys counts non-comment public key entries.
-# scanKnownHosts counts known host entries. Also reports a .ssh
-# directory that is open to more users than its owner.
+# hosts is one finding with its number. parseOption reads a line in the
+# forms ssh accepts, with blanks or an equals sign and with quotes around
+# a word, but not inside one. scanAuthorizedKeys counts non-comment
+# public key entries. scanKnownHosts counts known host entries. Also
+# reports a .ssh directory that is open to more users than its owner.
 #
 # Connects to:
 #   collectors/base.nim - expandHome, safeDirExists, walkEntries,

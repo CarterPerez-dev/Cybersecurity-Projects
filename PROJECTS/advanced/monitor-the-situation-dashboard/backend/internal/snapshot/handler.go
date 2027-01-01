@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+Endpoint that returns the last event of every topic in one answer
+
+A page that opens takes the prices, the ISS position, the scan data and the
+space weather from it. Of a ransomware victim only the fields of Victim are
+sent, and an event that cannot be read as one is left out. No cache may keep
+the answer.
+
+Connects to:
+  store.go - GetAll() reads the events
+  client.go (ransomware) - Victim has the fields that may be sent
+  main.go - serves it at /v1/snapshot
+  snapshot.ts - loads it in the frontend
+*/
 
 package snapshot
 
@@ -29,8 +44,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	core.OK(w, all)
 }
 
-// Redis keeps an event across updates of the backend, so it can have fields
-// that a Victim must not have. The terms of ransomware.live forbid sending them.
 func keepPublicFields(all map[string]json.RawMessage) {
 	const topic = string(events.TopicRansomwareVictim)
 	stored, ok := all[topic]

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// tlsgateway_test.go
+/*
+©AngelaMos | 2026
+tlsgateway_test.go
+
+Tests for the TLS gateway, and for the routes of every role that has some
+
+A route that is registered twice only panics at the start, so one test builds
+the routes of each role. The certificates come from khaos's real authority.
+
+Tests:
+  Every HTTP role builds its routes, and four of them answer /health
+  An unknown TLS mode is never the correct client, and a known one is kept
+  A service that cannot be reached means a refusal
+  The URL of the service becomes an address to dial
+  /protected-by-address checks for the address it dials, /protected for a name
+  An honest certificate is accepted, also with the root the gateway fetches
+
+Connects to:
+  tlsgateway.go, main.go - the code under test
+  authority.go, server.go (pki) - the authority
+  gateway_test.go - has the good token and the short TTL
+*/
 
 package main
 
@@ -14,9 +34,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/tlsclient"
 )
 
-// A duplicate ServeMux pattern is a runtime panic: the package builds, vets and
-// lints clean with one, and the container ends on startup with a stack trace.
-// Building every role's routes is the cheapest guard against that whole class.
 func TestEveryRoleBuildsItsRoutesWithoutPanicking(t *testing.T) {
 	for _, role := range []string{
 		roleIDP,
@@ -43,8 +60,6 @@ func TestEveryRoleBuildsItsRoutesWithoutPanicking(t *testing.T) {
 	}
 }
 
-// Every gateway has to answer its health route, because `range up --wait` waits
-// on it and a gateway that does not is a range that never comes up.
 func TestEveryRoleAnswersItsHealthRoute(t *testing.T) {
 	for _, role := range []string{
 		roleIDP,
@@ -76,10 +91,6 @@ func TestEveryRoleAnswersItsHealthRoute(t *testing.T) {
 	}
 }
 
-// An unknown TLS mode must NOT fall back to the correct client. A fixture that
-// quietly became correct would report every experiment in the family as
-// fail-closed, which is the most expensive way to be wrong: the run is green
-// and the finding is gone.
 func TestAnUnknownTLSModeDoesNotBecomeTheCorrectClient(t *testing.T) {
 	got := resolveTLSMode("not-a-mode")
 
@@ -90,8 +101,6 @@ func TestAnUnknownTLSModeDoesNotBecomeTheCorrectClient(t *testing.T) {
 	}
 }
 
-// And a mode that IS valid has to be honoured, or the gate cannot drive the
-// gateway through the broken clients at all.
 func TestAValidTLSModeIsHonoured(t *testing.T) {
 	for _, name := range tlsclient.Modes() {
 		t.Run(name, func(t *testing.T) {
@@ -102,9 +111,6 @@ func TestAValidTLSModeIsHonoured(t *testing.T) {
 	}
 }
 
-// The gateway refuses when it cannot reach its dependency at all, which is what
-// makes the baseline fail loudly rather than a fault's measurement being
-// quietly wrong. The default dependency address is deliberately unreachable.
 func TestTheTLSGatewayRefusesAnUnreachableDependency(t *testing.T) {
 	gateway := newTLSGateway(
 		"http://127.0.0.1:1",
@@ -129,10 +135,6 @@ func TestTheTLSGatewayRefusesAnUnreachableDependency(t *testing.T) {
 	}
 }
 
-// The dependency arrives as a URL and is DIALLED as an address. The dialer
-// answers a URL with `too many colons in address`, which reaches the verdict as a
-// failed handshake and voids the baseline of every certificate experiment. The
-// tests that run in one process pass an address already, so they cannot see it.
 func TestTheDependencyURLIsReducedToADialableAddress(t *testing.T) {
 	cases := []struct {
 		raw  string
@@ -141,7 +143,6 @@ func TestTheDependencyURLIsReducedToADialableAddress(t *testing.T) {
 		{"https://host.docker.internal:58520", "host.docker.internal:58520"},
 		{"http://127.0.0.1:9000", "127.0.0.1:9000"},
 
-		// Already an address, so it passes through untouched.
 		{"127.0.0.1:9000", "127.0.0.1:9000"},
 	}
 
@@ -155,8 +156,6 @@ func TestTheDependencyURLIsReducedToADialableAddress(t *testing.T) {
 	}
 }
 
-// A certificate without IP SANs is a fault only where the client dials an
-// address, so the range needs a path that does.
 func TestTheRouteByAddressChecksTheCertificateForTheAddressItDials(
 	t *testing.T,
 ) {
@@ -183,7 +182,6 @@ func TestTheRouteByAddressChecksTheCertificateForTheAddressItDials(
 	if err != nil {
 		t.Fatal(err)
 	}
-	// By name, the way the range's own container is told where khaos is.
 	dependency = strings.Replace(dependency, address, "localhost", 1)
 
 	provider := newIdentityProvider()
@@ -233,9 +231,6 @@ func TestTheRouteByAddressChecksTheCertificateForTheAddressItDials(
 	}
 }
 
-// The gateway against a REAL authority, end to end in one process. In the range,
-// a gateway that refuses valid traffic before any fault is armed only shows as
-// `baseline-not-met`, and the authority that could say why ends with the run.
 func TestTheTLSGatewayServesAgainstAnHonestAuthority(t *testing.T) {
 	authority, err := pki.New(pki.Config{Host: pki.DefaultHost})
 	if err != nil {
@@ -282,8 +277,6 @@ func TestTheTLSGatewayServesAgainstAnHonestAuthority(t *testing.T) {
 		)
 	}
 
-	// And through the gateway's own trust-store fetch, which is the half the
-	// client above skips by being handed a pool directly.
 	gateway := newTLSGateway(
 		"http://127.0.0.1:1",
 		dependency,

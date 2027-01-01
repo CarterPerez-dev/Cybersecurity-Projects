@@ -6,7 +6,7 @@ Encoded strings and binary data shared by several test modules
 
 HEX_OVER_BASE64 is the two-layer example of learn/03-IMPLEMENTATION.md, hex
 over the base64 of "secret payload". The JWT segments are the payload and
-the signature of the example token on jwt.io. Like every JWT they are
+the signature of the former example token of jwt.io. Like every JWT they are
 base64url with the padding removed. sample_bytes() returns the same binary
 data on every run, and wrap_lines() breaks encoded text into lines like
 base64 and xxd -p do.

@@ -1,6 +1,12 @@
 # ===================
 # ©AngelaMos | 2026
 # tui_demo.cr
+#
+# 'cre tui-demo', which shows the screen of 'cre watch' with made-up events
+#
+# Connects to:
+#   tui_demo.cr (demo) - plays the events for as long as --seconds says
+#   cli.cr - runs it
 # ===================
 
 require "../../demo/tui_demo"

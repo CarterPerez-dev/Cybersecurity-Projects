@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// delivery_test.go
+/*
+©AngelaMos | 2026
+delivery_test.go
+
+Tests for a fault that a target never met, and free ports for all other tests
+
+A target that answers from its cache did not meet the fault, so its hold proves
+nothing. freeAddress stays below port 30000. From there on Kubernetes can take
+the connections to a node port although the port binds, and from 32768 on Linux
+gives ports to outgoing connections. A test run keeps the first port of its
+range open, so a second run on the same machine takes the next range.
+
+Tests:
+  A key cache or decision cache that outlives the fault makes the run void
+  Two test runs at the same time use different ports
+
+Connects to:
+  keys.go, introspection.go, verdict.go - the code under test
+  verifier.go (verifier) - checks tokens for the target with the key cache
+  provider.go (idp) - the identity provider of the experiments
+  control_test.go, tls_delivery_test.go and others - use freeAddress()
+  emptykey_test.go, lifetime_test.go and others - use authorityFault
+*/
 
 package experiment
 
@@ -51,18 +72,11 @@ func (f authorityFault) Restart(context.Context) error { return nil }
 const (
 	firstPort = 20000
 
-	// From here up a port can be somebody else's although it binds. First come
-	// the node ports of a Kubernetes on this machine, which takes every
-	// connection to one to its own service, and then the ports Linux gives to
-	// outgoing connections between freeAddress and the caller's own bind.
 	portsEnd = 30000
 
-	// More than one run of these tests takes.
 	portsPerRun = 200
 )
 
-// portRange belongs to one run of these tests for as long as it holds the first
-// port. Another run on the same machine finds that one taken and goes on.
 type portRange struct {
 	held  net.Listener
 	first int

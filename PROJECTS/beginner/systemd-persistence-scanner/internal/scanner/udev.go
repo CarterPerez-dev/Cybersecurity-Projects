@@ -6,10 +6,10 @@ Scans udev rules for persistence through device event triggers
 
 Parses udev rule files for the keys that execute commands on hardware
 events: RUN, PROGRAM, and IMPORT{program}. Flags rules pointing to
-suspicious paths or containing shell interpreters and network tools. A
-rule can hold several commands and is reported once, for the worst.
-Stock rules often start a shell in PROGRAM and IMPORT{program}, so for
-those two a shell alone does not count.
+suspicious paths or containing network tools or a shell named by its
+usual path, such as /bin/sh. A rule can hold several commands and is
+reported once, for the worst. Stock rules often start a shell in PROGRAM
+and IMPORT{program}, so for those two a shell alone does not count.
 
 The value of one key can contain the name of another, so all keys of a
 rule are read in order and the others are dropped afterwards. udev skips

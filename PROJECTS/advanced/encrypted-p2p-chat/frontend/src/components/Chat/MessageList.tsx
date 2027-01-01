@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // MessageList.tsx
+//
+// Scrollable history of the open chat, grouped by day
+//
+// Stays at the newest message as long as the reader is there. Near the top it
+// asks for older ones, and when they arrive the reader keeps the place. The
+// name of the other person stands above the first of several messages in a row.
+// What it shows is the active room of the store, and roomId is not used.
+//
+// Key components:
+//   MessageList - Takes roomId, hasMore, loading, onLoadMore and onRetry
+//
+// Connects to:
+//   Chat.tsx - loads older messages and sends failed ones again
+//   messages.store.ts - $activeRoomMessages and $activeRoomCatchingUp
+//   auth.store.ts - $userId, to tell own messages apart
+//   MessageBubble.tsx, TypingIndicator.tsx - one message, and who is typing
 // ===================
 
 import type { JSX } from 'solid-js'

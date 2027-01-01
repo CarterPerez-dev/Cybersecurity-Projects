@@ -10,10 +10,10 @@
 # inet_interfaces (2.2.15). Each test asserts the expected status
 # and evidence substrings against both compliant and non-compliant
 # fixture filesystems. Every service control is also run against each
-# file that gives the service away, against files that other packages
-# install without it, and against the answers of dpkg-query. Further
-# tests of 2.2.15 cover Exim's dc_local_interfaces and listeners on
-# port 25 as reported by a stand-in for ss.
+# file that gives the service away and against the answers of
+# dpkg-query, and some of them against files that come without the
+# service. Further tests of 2.2.15 cover Exim's dc_local_interfaces and
+# listeners on port 25 as reported by a stand-in for ss.
 #
 # Connects to:
 #   checks/02_services.sh - check functions under test
@@ -194,7 +194,6 @@ test_mta_verdict_needs_a_way_to_check() {
     write_root_file "/usr/sbin/sendmail" ""
     assert_control "2.2.15" "WARN" "its configuration is not checked"
 
-    # The machine that runs the tests may have a mail server of its own.
     # shellcheck disable=SC2317,SC2329 # called by the check under test
     read_file() { return 1; }
     # shellcheck disable=SC2317,SC2329 # called by the check under test

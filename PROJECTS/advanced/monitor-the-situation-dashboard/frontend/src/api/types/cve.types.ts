@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // cve.types.ts
+//
+// Schemas and types for CVEs and for the entries of the KEV catalog
+//
+// The same schema checks the rows from REST and the events of the WebSocket.
+// shortDescription and requiredAction of a KEV entry are optional, because only
+// the events have them. The EPSS fields of a CVE are null until it has a score.
+//
+// Key exports:
+//   CveEvent, KevEntry - A CVE, and an entry of the catalog
+//   isValidCveEvent, isValidKevEntry - Check one and the other
+//   cveVelocitySchema - Checks the number of CVEs per hour
+//
+// Connects to:
+//   useCveData.ts, useKevData.ts, useCveVelocity.ts - check what they load
+//   lifecycle.ts - checks the events
+//   cve.ts, kev.ts - keep the CVEs and the entries
+// ===================
 
 import { z } from 'zod'
 

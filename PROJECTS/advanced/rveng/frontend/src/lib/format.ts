@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // format.ts
+//
+// Turns the numbers from the API into text for the page
+//
+// An address gets at least 6 hex digits and a file offset 8, both behind 0x.
+// The names for the type and the machine of an ELF file are not used yet,
+// because no tab shows the ELF header.
+//
+// Key exports:
+//   formatAddr(), formatOffset(), toHex() - numbers in hex
+//   formatBytes() - a size in B or KiB
+//   elfTypeName(), elfMachineName() - names such as EXEC and x86-64
+//
+// Connects to:
+//   DisasmPane.tsx, CfgPane.tsx, SectionMap.tsx - show addresses
+//   HexViewer.tsx, StringsPane.tsx, SectionMap.tsx - show offsets
+//   MissionPanel.tsx - shows the size of the binary
 // ===================
 
 export function toHex(value: number, pad = 0): string {

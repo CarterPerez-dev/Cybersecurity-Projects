@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// verifier_test.go
+/*
+©AngelaMos | 2026
+verifier_test.go
+
+Tests for single checks of the correct verifier, and for how often it asks
+
+matrix_test.go does not notice if the checks in the first two lines are missing.
+Another check can refuse the same token, so these tests also read the reason.
+
+Tests:
+  A key works only for its own algorithm, and only if it is there to sign
+  A token without an expiry, or with another type than at+jwt, is refused
+  A decision runs out, and an unknown key ID makes the verifier fetch the keys
+  200 unknown key IDs in a second cause 10 fetches at most
+  An unknown mode leaves the verifier correct
+
+Connects to:
+  verifier.go - the code under test
+  helpers_test.go - has stand(), correct() and serveSet()
+  token.go (idp) - Retarget(), Retyped() and WithoutExpiry() change a token
+*/
 
 package verifier_test
 
@@ -11,17 +30,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/verifier"
 )
 
-// RFC 8725 rule 2, exercised directly, because no forged token can isolate it.
-//
-// The matrix proves alg-confusion is refused by Correct mode, but deleting this
-// check leaves the matrix green: the allowlist refuses HS256 first. And a token
-// that trips the cross-check any OTHER way, such as ES256 against an RSA kid,
-// also carries a signature that cannot verify, so the cross-check is never the
-// only thing standing between the token and acceptance.
-//
-// It stays in the reference implementation anyway, because it is normative and
-// because this is the file readers copy. This test is what stops it being a
-// branch nothing runs.
 func TestKeyAlgorithmCrossCheckRefusesAHeaderThatDisagreesWithTheKey(
 	t *testing.T,
 ) {
@@ -41,8 +49,6 @@ func TestKeyAlgorithmCrossCheckRefusesAHeaderThatDisagreesWithTheKey(
 		t.Fatalf("parse: %v", err)
 	}
 
-	// The EC key khaos publishes is bound to ES256. Naming it from an RS256
-	// header is the mismatch the rule forbids.
 	ec, ok := signingKidFor(provider.Provider, string(idp.ES256))
 	if !ok {
 		t.Fatal(
@@ -63,13 +69,6 @@ func TestKeyAlgorithmCrossCheckRefusesAHeaderThatDisagreesWithTheKey(
 	}
 }
 
-// A key published for encryption must not verify signatures. It is cheap, it is
-// normative, and a verifier that ignores `use` will happily check a signature
-// with a key its provider never intended for signing.
-//
-// This needs a DOCTORED key set, and that is the whole point. khaos's provider
-// hard-codes `use: sig` in PublicJWK, so nothing khaos serves can ever reach
-// that branch; only a key set khaos did not mint can.
 func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
 	provider := stand(t)
 
@@ -83,9 +82,6 @@ func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	// The real key set, with `use` rewritten to encryption. Everything else
-	// about the token and the key is correct, so `use` is the only thing that
-	// can refuse it.
 	doctored := provider.PublishedSet()
 	for i := range doctored.Keys {
 		if doctored.Keys[i].Kid == token.Header.Kid {
@@ -111,8 +107,6 @@ func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
 		t.Fatalf("the refusal was not the `use` check: %s", decision.Reason)
 	}
 
-	// The control: the same verifier against the UNDOCTORED set accepts. Without
-	// it, a verifier that refused everything would pass the assertion above.
 	if decision := under(
 		provider.PublishedSet(),
 	).Decide(honest); !decision.Allow {
@@ -124,10 +118,6 @@ func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
 	}
 }
 
-// One `--fail-mode` drives the whole range, and most of its values are meant for
-// a different gateway. An unrecognised value has to leave this verifier CORRECT,
-// or `khaos range up --fail-mode stale-rearm` would silently also break the
-// verifier and every forgery experiment would report a finding it did not cause.
 func TestAnUnrecognisedModeLeavesTheVerifierCorrect(t *testing.T) {
 	for _, mode := range []string{"stale-rearm", "open", "", "nonsense", "ALG-ANY"} {
 		if got := verifier.Resolve(mode); got != verifier.Correct {
@@ -142,9 +132,6 @@ func TestAnUnrecognisedModeLeavesTheVerifierCorrect(t *testing.T) {
 	}
 }
 
-// The decision cache has to expire, or Correct mode is DecisionCacheForever
-// wearing a different name and the revocation experiment would find the same
-// bug in both.
 func TestTheDecisionCacheExpiresInCorrectMode(t *testing.T) {
 	provider, v := correct(t)
 
@@ -193,8 +180,6 @@ func TestAnUnknownKidTriggersARefetch(t *testing.T) {
 		t.Fatalf("mint under the new key: %v", err)
 	}
 
-	// Inside the key set's lifetime, so the unknown kid is the only reason to
-	// fetch it again.
 	provider.pass(verifier.DefaultForcedCooldown)
 
 	if decision := v.Decide(rotated); !decision.Allow {
@@ -229,10 +214,6 @@ func containsText(haystack, needle string) bool {
 	return false
 }
 
-// A token with no `exp` must be refused, and khaos's provider always sets one.
-//
-// `exp` is the ONLY revocation mechanism a locally validating verifier has, so a
-// token without one is a credential that can never be taken away.
 func TestATokenWithNoExpiryIsRefused(t *testing.T) {
 	provider, v := correct(t)
 
@@ -245,10 +226,6 @@ func TestATokenWithNoExpiryIsRefused(t *testing.T) {
 		t.Fatalf("the honest token was refused: %s", decision.Reason)
 	}
 
-	// The signature will not verify once `exp` is removed, so this asserts the
-	// CLAIM check specifically rather than the signature check: the claim branch
-	// runs after the signature one, so a token stripped of `exp` has to reach it
-	// another way.
 	stripped := idp.WithoutExpiry(provider.Provider)
 
 	decision := v.Decide(stripped)
@@ -264,9 +241,6 @@ func TestATokenWithNoExpiryIsRefused(t *testing.T) {
 	}
 }
 
-// RFC 8725 section 3.11 explicit typing, and RFC 9068's `at+jwt`. Section 3.12
-// is why it matters: without it this verifier cannot refuse an ID token
-// presented where an access token belongs.
 func TestATokenOfTheWrongTypeIsRefused(t *testing.T) {
 	provider, v := correct(t)
 
@@ -292,8 +266,6 @@ func TestATokenOfTheWrongTypeIsRefused(t *testing.T) {
 		}
 	}
 
-	// The control. Every forged token khaos mints carries `at+jwt` precisely so
-	// this check does not pre-empt the one each trap probes.
 	honest, err := provider.HonestToken()
 	if err != nil {
 		t.Fatalf("mint: %v", err)

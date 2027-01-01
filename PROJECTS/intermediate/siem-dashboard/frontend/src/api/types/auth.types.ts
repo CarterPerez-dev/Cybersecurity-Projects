@@ -2,7 +2,7 @@
 // ©AngelaMos | 2026
 // auth.types.ts
 //
-// Zod schemas, types, validation helpers, and error classes for the auth API
+// Zod schemas, types, validation helpers, and an error class for the auth API
 //
 // Covers login, registration, and profile update flows. Includes both request
 // and response schemas with field-level validation rules, runtime type guards,
@@ -12,12 +12,13 @@
 // Key exports:
 //   userResponseSchema, tokenResponseSchema - response validators
 //   loginRequestSchema, registerRequestSchema - form validation schemas
-//   updateProfileRequestSchema - cross-field validation for profile form
+//   updateProfileRequestSchema - current password plus at least one change
 //   AuthResponseError - typed error class for auth hook failures
 //   AUTH_ERROR_MESSAGES, AUTH_SUCCESS_MESSAGES - toast message constants
 //
 // Connects to:
-//   useAuth.ts - consumes schemas and error class
+//   useAuth.ts - consumes type guards, messages, and error class
+//   login/index.tsx, register/index.tsx - check their forms with the schemas
 //   admin.types.ts - imports userResponseSchema
 // ===================
 

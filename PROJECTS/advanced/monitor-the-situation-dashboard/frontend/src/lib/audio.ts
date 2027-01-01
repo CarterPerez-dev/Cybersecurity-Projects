@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // audio.ts
+//
+// Plays a short sound from a file that the user picks
+//
+// loadChime decodes the file. Browsers stay silent until the user has clicked or
+// touched something, so unlockOnFirstGesture waits for that. playChime returns
+// false as long as one of the two is missing. Nothing calls these functions yet.
+//
+// Key exports:
+//   loadChime, unlockOnFirstGesture, playChime - The three steps, in this order
+//
+// Connects to:
+//   audio.ts (stores) - keeps the audio context, the sound and the permission
+// ===================
 
 import { useAudioStore } from '@/stores/audio'
 

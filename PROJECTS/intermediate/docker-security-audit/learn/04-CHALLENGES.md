@@ -494,7 +494,7 @@ func hasCapability(mask uint64, number int) bool {
 1. Add a target named `runtime`, the same way as in Challenge 2.1
 2. List the running containers with `ListContainers(ctx, false)`. A stopped one has no processes
 3. Make sure a process belongs to the container: `/proc/<pid>/cgroup` contains the container ID
-4. Report capabilities that the container was not started with. The others are findings of the container analyzer already. Every entry in `internal/rules/capabilities.go` has the number of its capability in the comment above it
+4. Report capabilities that the container was not started with. The others are findings of the container analyzer already. The kernel numbers the capabilities in `linux/capability.h`, and the entries in `internal/rules/capabilities.go` stand in the same order, from `CAP_CHOWN` with 0 to `CAP_CHECKPOINT_RESTORE` with 40
 5. Read the user from the `Uid:` line of `/proc/<pid>/status`
 
 **Try it:**

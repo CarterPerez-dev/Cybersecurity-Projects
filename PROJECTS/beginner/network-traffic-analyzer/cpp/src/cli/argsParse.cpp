@@ -1,3 +1,18 @@
+/*
+argsParse.cpp
+
+Defines the command line options, their defaults and the help text
+
+Values that make no sense are refused right here. not_negative() checks the
+numbers, and the two operator>> read --sort and --order for Boost and know
+only the words that the help names. Boost skips a word without an option in
+front of it, so the constructor looks for such a word itself and throws.
+
+Connects to:
+  argsParse.hpp - declares argsParser
+  protocolStats.hpp - SortField and SortOrder, the types of --sort and --order
+*/
+
 #include "../../include/cli/argsParse.hpp"
 #include "../../include/stats/protocolStats.hpp"
 #include <algorithm>
@@ -6,7 +21,6 @@
 #include <string>
 #include <vector>
 
-/* boost reads --sort and --order with these two, and rejects a value that sets the failbit */
 static std::istream &operator>>(std::istream &in, SortField &field) {
 	std::string name;
 	in >> name;
@@ -77,7 +91,6 @@ argsParser::argsParser(int argc, char **argv) {
 	option("csv", po::value<std::string>(), "Export analysis results to CSV file");
 	option("json", po::value<std::string>(), "Export analysis results to JSON file");
 
-	/* store() skips a word without an option and does not say so */
 	const po::parsed_options parsed = po::parse_command_line(argc, argv, desc);
 	const auto word =
 		std::ranges::find_if(parsed.options, [](const po::option &found) { return found.position_key != -1; });

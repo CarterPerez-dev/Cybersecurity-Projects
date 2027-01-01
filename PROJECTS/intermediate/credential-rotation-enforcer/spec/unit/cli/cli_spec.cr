@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # cli_spec.cr
+#
+# Tests for the command line as a whole: exit codes, help and errors
+#
+# Tests:
+#   Usage, help, version and an unknown subcommand give their exit codes
+#   So do an empty list of policies, an unknown policy and an empty inventory
+#   A database that cannot be opened is named, and its password is not
+#   Every command that opens a database explains --db in its help
+#
+# Connects to:
+#   cli.cr (src) - dispatch is the code under test
+#   cli.cr (support) - runs a command in an empty folder
+#   builder.cr - builds the policy that check needs
 # ===================
 
 require "../../spec_helper"

@@ -5,9 +5,10 @@ correlation.py
 Rule evaluation logic and the correlation engine
 
 Implements three rule types (threshold, sequence, aggregation) on top
-of a sliding window per rule and group. Time is always the event's own
-timestamp, never the clock, so replaying yesterday's events through a
-rule gives the same alerts the engine would have raised.
+of a sliding window per rule and group. Time is the event's own
+timestamp, not the clock, so replaying yesterday's events through a
+rule gives the same alerts the engine would have raised. The one
+exception is when to forget a quiet group, which goes by the clock.
 
 The windows live in the memory of one process. That is why the engine
 is its own process: with two of them, each would see only part of the
@@ -188,7 +189,7 @@ class CorrelationState:
 
     def forget_quiet_groups(self) -> None:
         """
-        Drop windows and cooldowns that can no longer influence a rule
+        Drop windows and cooldowns that only a late event could still need
 
         Every address that ever sent an event would otherwise keep its
         own entry for as long as the engine runs. This goes by when an

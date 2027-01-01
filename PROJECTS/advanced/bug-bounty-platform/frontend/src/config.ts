@@ -1,7 +1,27 @@
 // ===================
 // © AngelaMos | 2026
 // config.ts
+//
+// Addresses, cache keys, limits and other fixed values of the frontend
+//
+// The limits for passwords, reports and assets are copies of constants.py in
+// the backend, and no test compares them. api.config.ts puts its base address
+// in front of the API addresses. Invalidating a cache key reaches all longer
+// ones that begin with it. routers.tsx repeats the page addresses with a slug
+// or an ID as patterns, and has no page for COMPANY.DASHBOARD and USER_DETAIL.
+//
+// Key exports:
+//   API_ENDPOINTS, QUERY_KEYS, ROUTES - API addresses, cache keys, pages
+//   QUERY_CONFIG, PAGINATION - lifetime of loaded data, size of a list page
+//   PASSWORD_CONSTRAINTS, REPORT_CONSTRAINTS, ASSET_CONSTRAINTS - limits
+//
+// Connects to:
+//   useAdmin.ts, useAuth.ts and the other hooks - API addresses and cache keys
+//   api.config.ts, query.config.ts - set up the client and the cache
+//   auth.types.ts, report.types.ts - build the limits into their schemas
+//   routers.tsx, protected-route.tsx, shell.tsx - addresses of the pages
 // ===================
+
 const API_VERSION = 'v1'
 
 export const API_ENDPOINTS = {

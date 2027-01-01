@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// clientip_test.go
+/*
+©AngelaMos | 2026
+clientip_test.go
+
+Tests for the address of a client, with and without proxies
+
+Tests:
+  Without trusted proxies both headers are ignored
+  With trusted proxies the address is counted from the right of the header
+  With more proxies than addresses the first address counts
+  Without X-Forwarded-For it comes from X-Real-IP or from the connection
+  All addresses of an IPv6 /64 network count as one client
+  An IPv4 address in IPv6 form is the same client as without it
+
+Connects to:
+  clientip.go - the code under test
+  ratelimit.go - KeyByClientIP() makes the keys that are compared
+*/
 
 package middleware_test
 

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// proxyfault.go
+/*
+©AngelaMos | 2026
+proxyfault.go
+
+The network faults that khaos's own proxy causes in front of a dependency
+
+Arming swaps one value in the proxy, so a fault is never applied or reverted
+halfway. Confirm returns what a connection through the proxy showed, because
+its counters only say what it tried to do. If khaos was killed, the proxy is
+gone as well, and nothing is left to revert.
+
+Key exports:
+  ProxyKind - The kind of such a fault
+  ErrNoProxy, ErrProxyFaultMismatch - This run has no proxy, or another fault
+
+Connects to:
+  proxy.go, observe.go (proxy) - arm, lift and confirm the fault
+  network.go, identity.go, control.go (experiment) - use these faults
+  experiment.go (cli) - opens the proxy and puts it into Env
+*/
 
 package inject
 
@@ -33,14 +51,10 @@ var ErrProxyFaultMismatch = errors.New(
 	"the armed proxy fault does not match the mutation being applied",
 )
 
-// ProxyKind is one-to-one with the proxy fault kinds, so the catalogue names
-// the actual fault rather than a generic "proxy" entry.
 func ProxyKind(kind proxy.Kind) string {
 	return KindProxyPrefix + string(kind)
 }
 
-// proxyMutator's whole mutation is a single atomic pointer swap, which is why
-// this tier cannot half-apply and its rollback cannot partially fail.
 type proxyMutator struct {
 	kind proxy.Kind
 }
@@ -52,8 +66,6 @@ func init() {
 	}
 }
 
-// Describe carries the actual magnitude; the kind alone prints a zero where the
-// magnitude belongs and understates what it asks permission for.
 func (m proxyMutator) Describe(env Env, target dockerx.Target) string {
 	fault := env.ProxyFault
 	if fault.Kind != m.kind {
@@ -63,8 +75,6 @@ func (m proxyMutator) Describe(env Env, target dockerx.Target) string {
 	return fmt.Sprintf(describeProxy, fault.Describe(target.Name))
 }
 
-// Plan's payload is also the only durable record of what the run did, since
-// the proxy itself dies with the process.
 func (m proxyMutator) Plan(
 	_ context.Context,
 	env Env,
@@ -108,8 +118,6 @@ func (m proxyMutator) Apply(
 	return env.Proxy.Arm(fault)
 }
 
-// Revert on a cold start has no proxy to disarm, and that is RESOLVED rather
-// than failed: the proxy died with the process, so the fault went with it.
 func (m proxyMutator) Revert(
 	_ context.Context,
 	env Env,
@@ -124,9 +132,6 @@ func (m proxyMutator) Revert(
 	return nil
 }
 
-// Confirm returns what the proxy's socket-level read-back measured, never a
-// counter: a counter records which branch the dispatcher chose, so it would
-// confirm a severing fault while the dependency is fully reachable.
 func (m proxyMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -139,6 +144,4 @@ func (m proxyMutator) Confirm(
 	return env.Proxy.Observe(ctx, m.kind)
 }
 
-// Prefix declares this tier's kinds to the registry, which is how `khaos
-// inject` knows not to offer a fault that only exists inside a run.
 func (proxyMutator) Prefix() string { return KindProxyPrefix }

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Fixtures that run the tracer without root and without BCC
+
+run_tracer calls the real command line, with FakeBPF as the bcc module and a
+geteuid() that says root. probes fires the C code, which is compiled once per
+run with cc. Where cc is missing, the tests that need it are skipped.
+
+Key exports:
+  make_event - Builds a TracerEvent from the fields that matter to a test
+  probes - NativeProbes with a clean process context
+  fake_bcc, run_tracer - FakeBPF, and the command line tool on top of it
+  rename_process - Gives this process another name until the test ends
+
+Connects to:
+  main.py, processor.py - app and TracerEvent
+  fake_bcc.py, native_probes.py - what the fixtures are made of
 """
 from __future__ import annotations
 
@@ -46,6 +62,9 @@ def make_event():
         flags: int = 0,
         severity: str = "LOW",
     ) -> TracerEvent:
+        """
+        Build an event from these fields
+        """
         return TracerEvent(
             timestamp = datetime.now(tz = timezone.utc),
             event_type = event_type,
@@ -121,6 +140,9 @@ def run_tracer(fake_bcc, monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 0)
 
     def _run(args, *submitted, charset = "utf-8"):
+        """
+        Run the tool with these options over these records
+        """
         fake_bcc.submitted.extend(submitted)
         runner = CliRunner(charset = charset, env = {"COLUMNS": "80"})
         return runner.invoke(app, args)

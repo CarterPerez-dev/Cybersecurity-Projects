@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_probes.py
+
+Tests what each C probe reports for a system call
+
+The probes run as functions of a shared library, with kernel_stub.h as their
+kernel. EVENT_TYPES lists the traced syscalls by hand, so the event type of a
+new probe is checked only after it is added there.
+
+Tests:
+  TestRingBuffer, TestSelfFilter, TestTimestamps - What all probes share
+  TestSyscallCoverage - Event type of every syscall, flags and swapped files
+  TestSocketAddresses, TestIdentityChanges, TestTruncation - Other arguments
+  TestPaths - Relative names, mounts, long and unreadable names
+
+Connects to:
+  conftest.py - probes, which is a NativeProbes
+  native_probes.py - STUB_OPEN_FD
+  config.py, processor.py - sizes that the C code has to agree with
 """
 from __future__ import annotations
 

@@ -1,5 +1,27 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the feed to rows, events and requests
+
+The rows are in a Postgres in a container, and the test for restarts has a Redis
+as well. TestMain sets another time zone than UTC, so a time that the code does
+not convert is noticed.
+
+Tests:
+  A victim is announced once, and a country that is added later is stored
+  The newest victim is announced last
+  An event has the same text as the stored victim
+  A poll fails if the feed fails or stands still, or if a victim is not stored
+  There is one poll every 30 minutes, also if the feed or Redis fails
+  After a restart the feed is not asked again, whatever the answer was
+
+Connects to:
+  collector.go, repo.go - the code under test
+  client_test.go - has feed(), entry() and victimPage()
+  slot.go - reserves the requests in the test for restarts
+  testdb.go - starts Postgres and Redis
+*/
 
 package ransomware_test
 
@@ -24,7 +46,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-// The backend can run in any time zone.
 func TestMain(m *testing.M) {
 	time.Local = time.FixedZone("UTC-5", -5*60*60)
 	os.Exit(m.Run())

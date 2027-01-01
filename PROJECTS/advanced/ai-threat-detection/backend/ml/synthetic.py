@@ -11,19 +11,20 @@ generate_xss_requests (21 XSS vectors), generate_
 traversal_requests (15 path traversal payloads),
 generate_log4shell_requests (10 JNDI lookup variants),
 generate_ssrf_requests (11 cloud metadata and internal
-service targets), and generate_scanner_requests (11
-vulnerability scanner user-agents). generate_normal_
+service targets), and generate_scanner_requests (requests
+without a payload, which get one of 11 vulnerability scanner
+user-agents in generate_mixed_dataset). generate_normal_
 requests produces benign traffic from browsers and API
 clients, including the encoded searches, tokens, and hashed
 file names that make ordinary URLs look unusual. Payloads
 are written the way nginx logs them, mostly percent-encoded,
 and are sent to ordinary pages as well as to admin pages, so
-that no path gives an attack away. The generators only decide
-what is requested. generate_mixed_dataset orchestrates them,
-lets as_sessions add clients, times, and answers, and returns
-(X, y) numpy arrays of 35-dim feature vectors.
-complete_with_synthetic adds such a dataset to the vectors of
-live requests
+that an ordinary path is no sign of a harmless request. The
+generators only decide what is requested.
+generate_mixed_dataset orchestrates them, lets as_sessions add
+clients, times, and answers, and returns (X, y) numpy arrays
+of 35-dim feature vectors. complete_with_synthetic adds such a
+dataset to the vectors of live requests
 
 Connects to:
   core/ingestion/parsers  - ParsedLogEntry
@@ -312,7 +313,7 @@ def _fill(template: str) -> str:
 
 def _log_escaped(text: str) -> str:
     """
-    Escape the characters nginx escapes when it writes a request to the log
+    Escape quotes and backslashes the way nginx does when it writes the log
     """
     return text.replace("\\", "\\x5C").replace('"', "\\x22")
 

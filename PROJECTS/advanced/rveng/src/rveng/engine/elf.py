@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 elf.py
+
+Reads the header, the sections, and the symbols of an ELF64 file
+
+Every field is read with struct from its fixed offset and without an ELF
+library, so that the lessons can show where it lies. The processor is not
+checked. A file for ARM64 is accepted as well, and disasm.py then decodes its
+code as if it were x86-64. The symbols come from .symtab only, so a stripped
+file has none, and the names of imported functions are left to plt.py.
+
+Key exports:
+  ElfImage - a whole file, with lookups by the name of a section or symbol
+  ElfHeader, Section, Symbol - the header, and one entry of each table
+  NotAnElfError - the file is not ELF64, or its section table is broken
+  read_int() - reads one integer at an offset
+
+Connects to:
+  disasm.py, discover.py, plt.py, strings.py - work on an ElfImage
+  routes.py - parses the targets, and answers 422 to a NotAnElfError
 """
 
 import struct
@@ -84,6 +102,9 @@ def read_int(layout: str, data: bytes, offset: int) -> int:
 
 
 def _cstring(blob: bytes, offset: int) -> str:
+    """
+    Read the text from offset up to the next zero byte
+    """
     end = blob.find(b"\x00", offset)
     if end == -1:
         end = len(blob)
@@ -125,14 +146,23 @@ class Section:
 
     @property
     def type_name(self) -> str:
+        """
+        The name of the type, or its number in hex if it is not in the list
+        """
         return SECTION_TYPES.get(self.type, f"0x{self.type:x}")
 
     @property
     def is_nobits(self) -> bool:
+        """
+        Whether the section takes up memory but no space in the file, like .bss
+        """
         return self.type == SHT_NOBITS
 
     @property
     def flag_str(self) -> str:
+        """
+        The flags as letters: W for writable, A for loaded into memory, X for code
+        """
         out = ""
         if self.flags & SHF_WRITE:
             out += "W"
@@ -143,6 +173,9 @@ class Section:
         return out
 
     def file_bytes(self, image: bytes) -> bytes:
+        """
+        Return what the file stores of the section, which is nothing for .bss
+        """
         if self.is_nobits:
             return b""
         return image[self.offset : self.offset + self.size]
@@ -163,10 +196,16 @@ class Symbol:
 
     @property
     def type_name(self) -> str:
+        """
+        The name of the type, or its number in hex if it is not in the list
+        """
         return SYMBOL_TYPES.get(self.type, f"0x{self.type:x}")
 
     @property
     def bind_name(self) -> str:
+        """
+        The name of the binding, or its number in hex if it is not in the list
+        """
         return SYMBOL_BINDS.get(self.bind, f"0x{self.bind:x}")
 
 
@@ -181,21 +220,33 @@ class ElfImage:
         self.symbols = parse_symbols(data, self.sections, self.header.endian)
 
     def section(self, name: str) -> Section | None:
+        """
+        Return the first section with this name, or None
+        """
         for sec in self.sections:
             if sec.name == name:
                 return sec
         return None
 
     def symbol(self, name: str) -> Symbol | None:
+        """
+        Return the first symbol with this name, or None
+        """
         for sym in self.symbols:
             if sym.name == name:
                 return sym
         return None
 
     def functions(self) -> list[Symbol]:
+        """
+        Return the symbols that stand for functions
+        """
         return [s for s in self.symbols if s.type == STT_FUNC]
 
     def is_fixed_address(self, value: int) -> bool:
+        """
+        Whether a number is an address in a section that is loaded at a fixed place
+        """
         return self.header.e_type == ET_EXEC and any(
             s.flags & SHF_ALLOC and s.addr <= value < s.addr + s.size
             for s in self.sections
@@ -245,6 +296,9 @@ def parse_header(data: bytes) -> ElfHeader:
 
 
 def _validate_section_table(data: bytes, hdr: ElfHeader) -> None:
+    """
+    Refuse a file whose section table is broken or lies outside of it
+    """
     if hdr.e_shnum == 0:
         return
     if hdr.e_shentsize < SHDR_SIZE:
@@ -257,6 +311,9 @@ def _validate_section_table(data: bytes, hdr: ElfHeader) -> None:
 
 
 def _raw_sections(data: bytes, hdr: ElfHeader) -> list[dict[str, int]]:
+    """
+    Read the fields of every section header, the name still as an offset
+    """
     en = hdr.endian
     rows = []
     for i in range(hdr.e_shnum):

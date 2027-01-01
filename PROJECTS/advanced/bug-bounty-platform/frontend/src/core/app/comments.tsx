@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // comments.tsx
+//
+// Comments on a report, with the form for a new one
+//
+// The API sends the newest comments first. Each page is turned around, so that
+// the latest one is next to the form. If the API refuses a comment,
+// useAddComment shows the reason and the text stays in the form, so the catch
+// block has nothing to do. canWriteNotes only offers the checkbox for internal
+// notes, the server decides who may write and read them.
+//
+// Key components:
+//   Comments - the list with its pages and the form, for one report
+//
+// Connects to:
+//   useReports.ts - useComments loads a page, useAddComment sends a comment
+//   pagination.tsx - the buttons Newer and Older
+//   reports/[id]/index.tsx, company/reports/[id].tsx - show it below a report
 // ===================
 
 import { useState } from 'react'
@@ -70,9 +86,7 @@ function CommentForm({
       setContent('')
       setIsInternal(false)
       onPosted()
-    } catch {
-      // Error handled by mutation
-    }
+    } catch {}
   }
 
   return (
@@ -113,8 +127,6 @@ interface CommentsProps {
   canWriteNotes?: boolean
 }
 
-// The server sends the newest comments first. A page reads from top to bottom, so that
-// the last thing that was said is next to the form
 export function Comments({
   report,
   canWriteNotes = false,

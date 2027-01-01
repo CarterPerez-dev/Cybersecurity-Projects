@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # postgres_persistence_spec.cr
+#
+# Tests for the Postgres adapter, with rotations and the audit log on it
+#
+# These tests share the database in DATABASE_URL and empty it before each one.
+#
+# Tests:
+#   Only a database whose name ends in _test counts as one for tests
+#   Credentials, versions and the seeds of CONFIGURATION.md can be stored
+#   Rows that cannot be read are listed apart from the others
+#   The audit tables refuse changes, and lists of entries begin with the newest
+#   A credential has one open rotation, however many processes ask for one
+#   The log survives two writers, a locked table and a lost connection
+#
+# Connects to:
+#   postgres_persistence.cr - the adapter under test
+#   postgres.cr, seed_examples.cr (support) - the test database, the seeds
 # ===================
 
 require "file_utils"

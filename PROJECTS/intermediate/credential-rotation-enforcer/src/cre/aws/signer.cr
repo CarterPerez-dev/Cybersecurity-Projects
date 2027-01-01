@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # signer.cr
+#
+# Signs AWS requests with Signature Version 4
+#
+# sign adds Host, the date, the hash of the body, the session token if there is
+# one, and Authorization to the headers. It covers every header that is there by
+# then, so none of them may change afterwards. The path is encoded once more
+# than in the URL, which is what every AWS service but S3 expects.
+#
+# Key exports:
+#   SigV4 - for one service in one region, sign changes the headers in place
+#
+# Connects to:
+#   secrets_client.cr - signs every request with it
+#   signer_aws_vector_spec.cr - pins the exact signature of one request
 # ===================
 
 require "openssl/digest"
@@ -11,8 +25,6 @@ require "http/headers"
 module CRE::Aws
   class SignerError < Exception; end
 
-  # SigV4 signer per AWS reference:
-  # https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html
   class SigV4
     ALGORITHM = "AWS4-HMAC-SHA256"
 
@@ -27,9 +39,6 @@ module CRE::Aws
 
     record SignedRequest, headers : HTTP::Headers, body : String
 
-    # Returns the signed Authorization header value plus modified headers.
-    # Mutates the headers map in-place to add 'X-Amz-Date', 'Host',
-    # 'X-Amz-Content-SHA256', 'X-Amz-Security-Token' (if any), 'Authorization'.
     def sign(method : String, uri : URI, headers : HTTP::Headers, body : String, now : Time = Time.utc) : Nil
       amz_date = now.to_s("%Y%m%dT%H%M%SZ")
       date_stamp = now.to_s("%Y%m%d")
@@ -74,7 +83,6 @@ module CRE::Aws
     end
 
     private def canonical_path(path : String) : String
-      # AWS: encode each path segment per RFC 3986; '/' kept literal; double-encode for non-S3 services
       path.split('/', remove_empty: false).map { |seg| URI.encode_path_segment(seg) }.join('/')
     end
 

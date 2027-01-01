@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // KEVPanel.tsx
+//
+// Panel with the newest entries of the CISA KEV catalog
+//
+// Lists the six CVEs that CISA added last, with vendor, product and the day on
+// which each was added.
+//
+// Connects to:
+//   useKevData.ts - the entries, newest first
+//   useCollectors.ts - age of the last successful poll
+//   Panel.tsx - frame around the table
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useCollectorStatus, useKevData } from '@/api/hooks'
 import styles from './KEVPanel.module.scss'

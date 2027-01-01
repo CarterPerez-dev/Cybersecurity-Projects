@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // source.rs
+//
+// Where captured frames come from, and the reader for capture files
+//
+// A PacketSource hands out one frame at a time, borrowed until the next call,
+// so a file and a live interface look the same to the pipeline. PcapFileSource
+// reads pcap and pcapng and tells them apart by itself. In pcapng each
+// interface has its own link type and time resolution, and a new section starts
+// a new list of them. A file that stops in the middle of a packet ends without
+// an error, and truncated() says so. A block above 64 MiB is an error.
+//
+// Key exports:
+//   PacketSource, RawFrame - the trait, and a frame with its time and link type
+//   PcapFileSource - the frames of a capture file
+//   SourceError - why a source cannot go on
+//
+// Connects to:
+//   pipeline/mod.rs - Pipeline::run drains a source
+//   live.rs - LiveSource, the source for an interface
+//   cli.rs, serve.rs - open capture files
 
 use std::fs::File;
 use std::io::Read;
@@ -9,28 +28,15 @@ use pcap_parser::traits::PcapReaderIterator;
 use pcap_parser::{Block, PcapBlockOwned, PcapError, PcapHeader, create_reader};
 use thiserror::Error;
 
-/// How many bytes of buffer the file reader starts with.
-///
-/// A single capture block must fit in the buffer. Offload features such as TSO
-/// can put frames far larger than an MTU into a capture, so the buffer starts
-/// generous and can still grow up to [`MAX_BUFFER_CAPACITY`] if a bigger block
-/// appears.
 const INITIAL_BUFFER_CAPACITY: usize = 1024 * 1024;
 
-/// The ceiling for buffer growth. A block larger than this is treated as a
-/// malformed capture rather than a reason to exhaust memory.
 const MAX_BUFFER_CAPACITY: usize = 64 * 1024 * 1024;
 
-/// Timestamp units per second when a capture does not say otherwise.
-///
-/// Both the legacy pcap format and the pcapng default are microsecond
-/// resolution.
 const DEFAULT_UNITS_PER_SECOND: u64 = 1_000_000;
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const NANOS_PER_MICRO: u64 = 1_000;
 
-/// Errors produced while reading frames from a capture source.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SourceError {
@@ -50,30 +56,17 @@ pub enum SourceError {
     Capture(String),
 }
 
-/// One link layer frame as captured, with the metadata needed to decode it.
 #[derive(Debug, Clone, Copy)]
 pub struct RawFrame<'src> {
-    /// Capture timestamp in nanoseconds since the epoch. Zero when the capture
-    /// format carries no timestamp for this frame.
     pub ts_nanos: u64,
-    /// The link layer type, using the tcpdump LINKTYPE registry numbers.
     pub link_type: i32,
     pub data: &'src [u8],
 }
 
-/// A source of captured frames.
-///
-/// The trait is a lending iterator: each frame borrows from the source and is
-/// only valid until the next call. That shape fits both file readers, which
-/// hand out windows into an internal buffer, and live captures, which hand out
-/// the kernel's buffer. A consumer that needs to keep a frame longer copies
-/// it, and that decision stays visible at the call site.
 pub trait PacketSource {
-    /// Returns the next frame, or `None` when the source is exhausted.
     fn next_frame(&mut self) -> Result<Option<RawFrame<'_>>, SourceError>;
 }
 
-/// Per interface metadata from a pcapng interface description block.
 #[derive(Debug, Clone, Copy)]
 struct InterfaceInfo {
     link_type: i32,
@@ -81,9 +74,6 @@ struct InterfaceInfo {
     ts_offset_seconds: i64,
 }
 
-/// Everything in the source except the parser, split out so the borrow of the
-/// parser's buffer held by a block and the mutable borrow needed to stage a
-/// frame land on different fields.
 #[derive(Default)]
 struct SourceState {
     interfaces: Vec<InterfaceInfo>,
@@ -95,8 +85,6 @@ struct SourceState {
 }
 
 impl SourceState {
-    /// Copies a frame out of the parser's buffer so the borrow on the parser
-    /// can end before the block is consumed.
     fn stage(&mut self, ts_nanos: u64, link_type: i32, data: &[u8]) {
         self.frame.clear();
         self.frame.extend_from_slice(data);
@@ -113,7 +101,6 @@ impl SourceState {
         self.legacy_nanos = header.is_nanosecond_precision();
     }
 
-    /// Stages a packet block. Returns false for metadata blocks.
     fn handle_block(&mut self, block: &PcapBlockOwned<'_>) -> bool {
         match block {
             PcapBlockOwned::LegacyHeader(header) => {
@@ -171,15 +158,6 @@ impl SourceState {
     }
 }
 
-/// Reads frames from a pcap or pcapng file.
-///
-/// The two formats are probed automatically. pcapng is handled with its full
-/// generality: every interface carries its own link type and timestamp
-/// resolution, multiple sections reset the interface list, and metadata blocks
-/// such as name resolution and decryption secrets are skipped rather than
-/// treated as packets. A truncated final packet, the signature of a capture
-/// that was stopped rather than closed, ends iteration cleanly and is reported
-/// through [`PcapFileSource::truncated`] instead of failing the whole file.
 pub struct PcapFileSource {
     reader: Box<dyn PcapReaderIterator>,
     state: SourceState,
@@ -189,12 +167,10 @@ pub struct PcapFileSource {
 }
 
 impl PcapFileSource {
-    /// Opens a capture file from a path.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SourceError> {
         Self::from_reader(File::open(path)?)
     }
 
-    /// Builds a source from any byte reader holding pcap or pcapng data.
     pub fn from_reader(reader: impl Read + 'static) -> Result<Self, SourceError> {
         let reader = create_reader(INITIAL_BUFFER_CAPACITY, reader).map_err(|e| match e {
             PcapError::HeaderNotRecognized | PcapError::Eof => SourceError::NotACapture,
@@ -210,7 +186,6 @@ impl PcapFileSource {
         })
     }
 
-    /// Returns true when the file ended in the middle of a block.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -276,11 +251,6 @@ impl PacketSource for PcapFileSource {
     }
 }
 
-/// Converts a timestamp in interface units to nanoseconds since the epoch.
-///
-/// The arithmetic runs in 128 bits so the conversion stays exact for every
-/// resolution pcapng can express, including nanosecond counts that already
-/// fill most of a u64.
 fn scale_to_nanos(units: u64, units_per_second: u64, offset_seconds: i64) -> u64 {
     if units_per_second == 0 {
         return 0;

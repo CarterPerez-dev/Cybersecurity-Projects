@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// terminate_test.go
+/*
+©AngelaMos | 2026
+terminate_test.go
+
+Tests for ending the sessions of a role on MySQL and MariaDB
+
+sessionsOfARole stands in for the driver. It lists three sessions, and answers
+each KILL with the error that the test has set for it.
+
+Tests:
+  A session that ended by itself is no failure, and is not counted
+  One that the database refuses to end is a failure, and the others still end
+
+Connects to:
+  dbx.go - has Terminate(), the code under test
+*/
 
 package dbx
 

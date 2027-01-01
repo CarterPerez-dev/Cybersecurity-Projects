@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # colors.sh
+#
+# Checks where khaos must not print color, and that its banner stays whole
+#
+# khaos prints no color into a pipe by itself, so most of these checks force it
+# first and then take it away again. If forcing it does nothing, they prove
+# nothing, so that is a failure as well. The color variables of the caller are
+# cleared, because they would decide the result.
+#
+# Connects to:
+#   justfile, ci.yml - build khaos and run this
+#   gates_test.go - runs this with a stand-in for khaos
+#   khaos.ascii - has as many full blocks as the banner has to show
+#   root.go (cli), profile.go (theme) - take the color out
 
 set -euo pipefail
 
 BIN="${BIN:-./khaos}"
 ART="${ART:-internal/banner/khaos.ascii}"
 
-# What the caller exports must not decide the result.
 unset NO_COLOR CLICOLOR CLICOLOR_FORCE COLORTERM
 
-# khaos prints no color into a pipe on its own, so a check of what takes the
-# color out has to ask for it first.
 FORCED="CLICOLOR_FORCE=1 TERM=xterm-256color"
 
 failures=0

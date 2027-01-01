@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 disasm.py
+
+Decodes x86-64 code with capstone and notes what each instruction refers to
+
+capstone stops at the first bytes that it cannot decode, so a listing may end
+before the code does, without an error. It also writes prefixes into the
+mnemonic, as in notrack jmp, so what an instruction does is read from
+Instruction.operation. A number in the code counts as an address only if it lies
+in a loaded section of a file with fixed addresses.
+
+Key exports:
+  Instruction - one instruction with its constant and its targets
+  disassemble(), disassemble_text() - decode a piece of code, or all of .text
+  disassemble_symbol(), disassemble_at() - a function by symbol or by address
+  find_gate() - the first comparison with a constant, used only by the tests
+
+Connects to:
+  elf.py - ElfImage, Section, and Symbol
+  cfg.py, xref.py, discover.py - work on the decoded instructions
+  routes.py - returns listings
 """
 
 from dataclasses import dataclass
@@ -53,21 +72,36 @@ class Instruction:
 
     @property
     def is_compare(self) -> bool:
+        """
+        Whether it is a cmp or a test
+        """
         return self.operation in COMPARISONS
 
     @property
     def is_conditional_branch(self) -> bool:
+        """
+        Whether it either jumps to its target or goes on with what follows
+        """
         return self.branch_target is not None and self.operation not in CALL_JUMP
 
     @property
     def is_flow(self) -> bool:
+        """
+        Whether it is a call or a jump of any kind
+        """
         return self.is_conditional_branch or self.operation in CALL_JUMP
 
     def render(self) -> str:
+        """
+        Write the address and the instruction as one line
+        """
         return f"{self.address:x}: {self.mnemonic} {self.op_str}".rstrip()
 
 
 def _new_engine() -> Cs:
+    """
+    Set capstone up for 64-bit code, Intel syntax, and details on operands
+    """
     md = Cs(CS_ARCH_X86, CS_MODE_64)
     md.syntax = CS_OPT_SYNTAX_INTEL
     md.detail = True
@@ -75,6 +109,9 @@ def _new_engine() -> Cs:
 
 
 def _immediate(ins: CsInsn) -> int | None:
+    """
+    Return the constant among the operands, the last one if there are several
+    """
     value: int | None = None
     for operand in ins.operands:
         if operand.type == X86_OP_IMM:
@@ -83,6 +120,9 @@ def _immediate(ins: CsInsn) -> int | None:
 
 
 def _rip_target(ins: CsInsn) -> int | None:
+    """
+    Work out the address that an operand relative to rip stands for
+    """
     for operand in ins.operands:
         if operand.type == X86_OP_MEM and operand.mem.base == X86_REG_RIP:
             target: int = ins.address + ins.size + operand.mem.disp
@@ -91,6 +131,9 @@ def _rip_target(ins: CsInsn) -> int | None:
 
 
 def _absolute_targets(ins: CsInsn, image: ElfImage | None) -> tuple[int, ...]:
+    """
+    Pick out the operands that are whole addresses in this image
+    """
     if image is None:
         return ()
     values = []
@@ -143,6 +186,9 @@ def disassemble_text(image: ElfImage) -> list[Instruction]:
 
 
 def _section_at(image: ElfImage, vaddr: int) -> Section | None:
+    """
+    Find the section that holds an address and has bytes in the file
+    """
     for section in image.sections:
         if section.addr == 0 or section.is_nobits:
             continue

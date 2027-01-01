@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 cfg.py
+
+Splits a function into basic blocks and connects them
+
+A block ends with a jump or a ret, or right before an instruction that a jump
+leads to. A call does not end one, because execution comes back from it. No edge
+leads out of the function, and none to a target that is not in the instruction,
+as in the jmp rax of a switch. The kinds of edges are also the names of classes
+in CfgPane.module.scss, and no test compares the two.
+
+Key exports:
+  build_cfg() - the graph of one function, from its instructions
+  ControlFlowGraph, BasicBlock, Edge - the graph and what it is made of
+  EDGE_TAKEN, EDGE_FALLTHROUGH, EDGE_JUMP - the kinds of edges
+
+Connects to:
+  disasm.py - Instruction
+  routes.py - returns the graph
+  CfgPane.module.scss - a style for each kind of edge
 """
 
 from dataclasses import dataclass
@@ -46,10 +64,16 @@ class ControlFlowGraph:
 
 
 def _is_terminator(ins: Instruction) -> bool:
+    """
+    Whether a basic block ends with this instruction
+    """
     return ins.is_conditional_branch or ins.operation in {JMP, RET}
 
 
 def _leaders(instructions: list[Instruction], within: set[int]) -> list[int]:
+    """
+    Find the address of every instruction that begins a basic block
+    """
     addrs = [i.address for i in instructions]
     leaders = {addrs[0]}
     for idx, ins in enumerate(instructions):

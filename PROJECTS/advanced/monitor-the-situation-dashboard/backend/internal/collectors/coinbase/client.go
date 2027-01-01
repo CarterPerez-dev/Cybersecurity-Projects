@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+WebSocket client for the prices of Coinbase Advanced Trade
+
+Dial subscribes to the ticker of each product and to the heartbeats. ReadFrame
+decodes one message. A ticker without a product, a price or a volume is an
+error, and so is one that is more than five minutes old.
+
+Key exports:
+  Dialer, WSDialer - Interface that opens a connection, and its real version
+  Conn - An open connection, with ReadFrame() and Close()
+  Frame, FrameType, TickerEntry - A decoded message, its kind and its prices
+  ErrFrameUnusable - Error for a message that cannot be used
+
+Connects to:
+  reconnect.go - dials and closes the connections
+  readloop.go - reads the frames
+  collector.go - creates the WSDialer, reports an unusable frame as a failure
+*/
 
 package coinbase
 

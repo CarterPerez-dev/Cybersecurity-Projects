@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// reclaim.go
+/*
+©AngelaMos | 2026
+reclaim.go
+
+The reclaim and reap commands, which revert faults that nobody reverted
+
+reclaim goes through the journal once. reap stays and reverts each fault whose
+lease runs out. It takes no lock, so it can run beside another khaos. --forget
+settles a fault without undoing it and says what stays behind. warnLeftBehind
+writes without color, because `khaos run` sends it to stderr and nothing takes
+color out there.
+
+Key exports:
+  ErrIntervalNotPositive - returned for a reap interval of zero or less
+
+Connects to:
+  root.go - adds both commands
+  reclaim.go (run) - Reclaim(), Forget() and SetAside() work on the journal
+  leftbehind.go - LeftBehind() says what a forgotten fault leaves
+  workspace.go - reverts expired faults when a command opens it exclusively
+  inject.go, rangecmd.go, experiment.go - call warnLeftBehind()
+*/
 
 package cli
 
@@ -81,8 +101,6 @@ every other fault on the machine.`
 	errIntervalUsage = "%w: %s"
 )
 
-// A non-positive interval reaches time.NewTicker, which panics. Refused by
-// name instead, before the workspace is opened and its lock taken.
 var ErrIntervalNotPositive = errors.New(
 	"the reap interval has to be longer than zero, or there is no tick to check the journal on",
 )
@@ -103,8 +121,6 @@ func newReclaimCmd() *cobra.Command {
 				return err
 			}
 
-			// Whether it was GIVEN, because an empty shell variable must not
-			// turn into a reclaim of everything.
 			if cmd.Flags().Changed(flagForget) {
 				return runForget(cmd.Context(), cmd.OutOrStdout(), mutation)
 			}
@@ -155,8 +171,6 @@ func runReclaim(ctx context.Context, out io.Writer, expiredOnly bool) error {
 		time.Now().UTC(),
 		expiredOnly,
 	)
-	// Opening the workspace has already reverted what had expired. What it
-	// could not revert is still outstanding, so this sweep tried it again.
 	sweep.Results = append(work.Reconciled.Reverted(), sweep.Results...)
 	report(out, sweep)
 
@@ -183,8 +197,6 @@ func runReclaim(ctx context.Context, out io.Writer, expiredOnly bool) error {
 	return damage
 }
 
-// runForget opens the workspace the way every command does, so an expired fault
-// has been tried once more before khaos gives up on it.
 func runForget(ctx context.Context, out io.Writer, mutation string) error {
 	work, err := workspace.OpenExclusive(ctx)
 	if err != nil {
@@ -214,7 +226,6 @@ func runForget(ctx context.Context, out io.Writer, mutation string) error {
 	return nil
 }
 
-// warnLeftBehind writes plain text, because nothing strips color from stderr.
 func warnLeftBehind(out io.Writer, work *workspace.Workspace) {
 	for _, reverted := range work.Reconciled.Reverted() {
 		record := reverted.Record
@@ -236,8 +247,6 @@ func warnLeftBehind(out io.Writer, work *workspace.Workspace) {
 }
 
 func runReap(ctx context.Context, out io.Writer, interval time.Duration) error {
-	// Before the workspace: a refusal that already took the lock cost the
-	// operator something.
 	if interval <= 0 {
 		return fmt.Errorf(errIntervalUsage, ErrIntervalNotPositive, interval)
 	}

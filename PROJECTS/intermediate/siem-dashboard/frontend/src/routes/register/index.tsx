@@ -6,8 +6,8 @@
 //
 // Extends registerRequestSchema locally with a confirmPassword field and a
 // refine check that both passwords match. On success, useRegister stores the
-// token and user profile then redirects to the dashboard. Both password
-// fields have independent visibility toggles.
+// token and user profile, and this page redirects to the dashboard. Both
+// password fields have independent visibility toggles.
 //
 // Key components:
 //   Component - lazy-loaded register page; displayName "Register"

@@ -1,21 +1,26 @@
 // ©AngelaMos | 2026
 // shutdown.rs
-
-//! How the commands that run until somebody ends them hear about it.
+//
+// How the commands that run until somebody ends them hear about it
+//
+// The two signals are ctrl-c in a terminal and SIGTERM, which docker stop, systemd,
+// and a plain kill send. Until listen has run, either one kills the process on the
+// spot, and the first process of a container does not get them at all. So listen has
+// to come before a command says that it is up. next returns the exit code a shell
+// reports for a process that the signal killed, for a caller that exits at once.
+//
+// Key exports:
+//   ShutdownRequests - listen() starts listening, next() waits for one request
+//
+// Connects to:
+//   cli.rs - the first request drains a live capture, a second one exits
+//   serve.rs - one request ends the dashboard
 
 use anyhow::{Context, Result};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-/// What a shell adds to the number of the signal that ended a process.
 const KILLED_BY: i32 = 128;
 
-/// The two signals that ask the program to end: ctrl-c in a terminal, and the
-/// one that `docker stop`, systemd, and a plain `kill` send.
-///
-/// Until something listens for them, either one kills the process on the spot.
-/// The first process of a container does not even get them, and Docker kills it
-/// after ten seconds. So this has to exist before the program says that it is
-/// running.
 pub struct ShutdownRequests {
     interrupt: Signal,
     terminate: Signal,
@@ -30,8 +35,6 @@ impl ShutdownRequests {
         })
     }
 
-    /// Waits for the next request, and returns the exit code of a process that
-    /// was killed by it.
     pub async fn next(&mut self) -> i32 {
         let kind = tokio::select! {
             _ = self.interrupt.recv() => SignalKind::interrupt(),

@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 structured.py
+
+Reads CSV, JSON, XML, YAML, Parquet, and Avro files
+
+A value is written behind the name of its column, key, or element,
+because a number means little without one. JSON, XML, and YAML that does
+not parse is read as plain text instead. The XML and YAML parsers drop
+comments, so a secret in one is not found. The libraries for Parquet and
+Avro load large blocks at once, so each is measured before that.
+
+Key exports:
+  CsvExtractor, JsonExtractor, XmlExtractor - .csv, .tsv, .json, and .xml
+  YamlExtractor - .yaml and .yml
+  ParquetExtractor, AvroExtractor - .parquet and .avro
+
+Connects to:
+  file_scanner.py - creates the extractors
+  tables.py, values.py - put the names in front of the values
+  plaintext.py - encodings, and the way to read what does not parse
+  limits.py - ExpansionLimit, a separate one for each JSON and YAML file
 """
 
 import bz2
@@ -155,7 +174,7 @@ class ParquetExtractor:
         Read a Parquet file column by column, except for dates and flags
 
         A text that many rows have in common is stored once. The library only
-        keeps it that way if it is told to read the column as a dictionary.
+        keeps it that way if it is told to read the column as a dictionary
         """
         import pyarrow.parquet as pq
 
@@ -221,7 +240,7 @@ def _check_row_group(table: Any, number: int, expansion: ExpansionLimit) -> None
     Values of a fixed length are written out for every row, also if they are
     all the same. How many items a list has is not known before it is loaded.
     The metadata of a column would tell, but reading that of a damaged file
-    makes the library end the whole process.
+    makes the library end the whole process
     """
     group = table.metadata.row_group(number)
     rows = min(group.num_rows, PARQUET_BATCH_ROWS)
@@ -234,7 +253,7 @@ def _read_records(source: Source) -> Iterator[Any]:
     """
     Read the records of an Avro file, one block after the other
 
-    The library expands a block as a whole, so each is measured before that.
+    The library expands a block as a whole, so each is measured before that
     """
     from fastavro import block_reader
 
@@ -256,7 +275,7 @@ def _check_block(source: Source, decompressor: Any) -> None:
 
     It starts with the number of its records, and its data comes next. That is
     decompressed piece by piece, and nothing of it is kept. zlib hands back
-    what it has not used yet, while the other two keep it to themselves.
+    what it has not used yet, while the others keep it to themselves
     """
     from fastavro import schemaless_reader
 
@@ -280,7 +299,7 @@ def _values_or_text(
     """
     Yield the parsed values of a file, or its plain text if it does not parse
 
-    JSON Lines, template tags and broken markup are all readable as text.
+    JSON Lines, template tags and broken markup are all readable as text
     """
     try:
         values = read_values(source.file.read())
@@ -308,7 +327,7 @@ def _read_yaml(content: bytes) -> Iterator[str]:
     Parse every document of a YAML file and list the values
 
     The base loader keeps scalars as they are written. An SSN that starts
-    with a zero would lose it as a number.
+    with a zero would lose it as a number
     """
     from ruamel.yaml import YAML
 

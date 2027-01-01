@@ -9,13 +9,14 @@ nginx writes the request line still percent-encoded, and
 escapes quotes, backslashes, and non-printable bytes as \\xHH.
 request_uri undoes the escaping, which gives the URI as the
 client sent it. matching_rules matches each rule against that
-text and against up to MAX_DECODE_ROUNDS URL-decoded versions,
-so encoding a payload once or twice does not hide it. Decoding
-as Latin-1 keeps every byte, including the 0xA0 that MySQL
-accepts as a space. Rules flagged for headers also see the
-User-Agent and Referer. MAX_INSPECTED_CHARS is the longest
-request line nginx accepts by default, 8 KB, with every byte
-logged as an escape of four characters
+text, and those flagged as decoded also against up to
+MAX_DECODE_ROUNDS URL-decoded versions, so encoding a payload
+once or twice does not hide it. Decoding as Latin-1 keeps
+every byte, including the 0xA0 that MySQL accepts as a space.
+Rules flagged for headers also see the User-Agent and Referer.
+MAX_INSPECTED_CHARS is the longest request line nginx accepts
+by default, 8 KB, with every byte logged as an escape of four
+characters
 
 Every run of whitespace is reduced to one character before
 matching, a newline if the run holds a line break and a space

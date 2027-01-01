@@ -1,6 +1,25 @@
 {-
 ©AngelaMos | 2026
 Harness.hs
+
+Puts the proxy between backends that record requests and clients that send raw bytes
+
+A backend answers with a Reply, which writes to the socket itself and so can also stall
+or hang up. The clients check nothing, so a test can send what an HTTP library would
+refuse. withRefusingPort keeps its port bound, or another test could take it meanwhile.
+Linux lets one client into a listen queue of length 0, so withFullQueue first connects
+one of its own. capturingStderr redirects the whole process, so tests that use it must
+not overlap, and it also catches what other tests log at the same time.
+
+Key exports:
+  withBackend, received - a backend on a free port, and the requests it has got so far
+  withProxy, through - the proxy over plain HTTP, for a config or just for one backend
+  withListener - the proxy as startProxy runs it, for listeners with TLS
+  http1, http2 - one request each, and everything that comes back
+
+Connects to:
+  Proxy.hs - initProxyState, listenerApp and startProxy
+  Spec.hs, ProxySpec.hs, TunnelSpec.hs, CommandSpec.hs - the tests that use it
 -}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -287,12 +306,10 @@ withBackendOn host reply action = bracket (boundTo host) close $ \listener -> do
   where
     bracketed = if ':' `elem` host then "[" <> host <> "]" else host
 
--- A port that is merely free can be taken by a test that runs at the same time.
 withRefusingPort :: (Port -> IO a) -> IO a
 withRefusingPort action = bracket (boundTo loopbackHost) close $ \sock ->
   socketPort sock >>= action . fromIntegral
 
--- Linux lets one client into a queue of length 0, and every other one waits.
 withFullQueue :: (Port -> IO a) -> IO a
 withFullQueue action = bracket (boundTo loopbackHost) close $ \listener -> do
   listen listener 0
@@ -458,7 +475,6 @@ collect source reply table = next
       payload <- fromMaybe BS.empty <$> readExactly (payloadLength header) source
       pure (kind, header, payload))
 
-    -- A field block that does not fit into one frame goes on in the next one
     fieldBlock header payload
       | testEndHeader (flags header) = pure payload
       | otherwise = frame >>= maybe (pure payload) (\(_, following, rest) ->

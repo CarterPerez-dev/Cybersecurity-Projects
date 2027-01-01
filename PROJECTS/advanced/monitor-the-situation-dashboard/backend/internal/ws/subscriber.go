@@ -1,5 +1,12 @@
-// ©AngelaMos | 2026
-// subscriber.go
+/*
+©AngelaMos | 2026
+subscriber.go
+
+What the hub knows about a connection: its topics, its buffer, how to close it
+
+Connects to:
+  hub.go - makes one for each connection and puts the messages into its buffer
+*/
 
 package ws
 

@@ -1,6 +1,20 @@
 # ===================
 # ©AngelaMos | 2026
 # bootstrap_spec.cr
+#
+# Tests for what bootstrap.cr makes of options and environment variables
+#
+# Tests:
+#   The database is the one of --db, DATABASE_URL, CRE_DB_PATH, then ./cre.db
+#   An empty variable is skipped, and a misspelled scheme is an error
+#   A key that is not 64 hex characters is an error that names its variable
+#   A log line that cannot be written is lost, and the next one is not
+#   The GitHub rotator is only registered together with an emulator
+#
+# Connects to:
+#   bootstrap.cr - the code under test
+#   cli.cr (support) - sets the variables and lists the registered rotators
+#   full_disk.cr - makes a write to the log fail
 # ===================
 
 require "../../spec_helper"

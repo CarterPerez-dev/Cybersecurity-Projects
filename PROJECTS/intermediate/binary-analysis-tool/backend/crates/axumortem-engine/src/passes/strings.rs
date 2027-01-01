@@ -3,44 +3,28 @@
 //
 // String extraction and categorization pass
 //
-// StringPass depends on format and extracts printable
-// strings from raw binary data in both ASCII and UTF-16LE
-// encodings with a minimum length of 4 characters.
-// extract_ascii scans for contiguous runs of printable
-// bytes (0x20-0x7E, tab, newline, CR), while
-// extract_utf16le decodes runs of little-endian wide
-// characters at any file offset, odd ones included. Each
-// extracted string is classified into one of 14
-// StringCategory values by a priority-ordered classifier
-// chain: Url (http/https/ftp prefixes), IpAddress (dotted
-// quad validation), RegistryKey (HKEY_/HKLM/HKCU prefixes,
-// or PersistencePath when the key is an autostart one),
-// ShellCommand (cmd.exe, powershell, /bin/sh indicators),
-// PersistencePath (Run keys, cron, systemd, LaunchAgents),
-// AntiAnalysis (VMware, VirtualBox, QEMU, debugger, Wine
-// detection), PackerSignature (UPX!, MPRESS, Themida,
-// VMProtect), SuspiciousApi (matched against the 22
-// SUSPICIOUS_APIS from imports.rs, suffixes included),
-// DebugArtifact (/rustc/, .pdb, _ZN, DWARF), FilePath
-// (Windows drive letters, UNC paths, Unix prefixes),
-// CryptoWallet (BTC base58check and ETH 0x-prefixed
-// addresses), Email (local@domain.tld validation),
-// EncodedData (whole base64 blocks, minimum 20 chars, that
-// are more than letters), or Generic. Seven categories are
-// flagged as suspicious. StringCollector counts every
-// string in the statistics and notes every phrase the
-// threat score looks for, but stores only MAX_STORED_BYTES
-// of text, since a 50 MB file can hold millions of strings.
-// The first string of each category and the first with each
-// scored phrase always stay, so that padding cannot hide
-// what the score is based on. After those, suspicious
-// strings and URLs are dropped last, and among equals the
-// longer one stays. find_section attributes each stored
-// string to its containing binary section by file offset.
-// Unit tests verify minimum length filtering, UTF-16LE
-// extraction, the storage limits, all 14 category
-// classifiers, suspicious flag mapping, ELF string
-// extraction, context population, and section attribution.
+// StringPass depends on format and extracts printable strings from raw binary data in both ASCII
+// and UTF-16LE encodings with a minimum length of 4 characters. extract_ascii scans for contiguous
+// runs of printable bytes (0x20-0x7E, tab, newline, CR), while extract_utf16le decodes runs of
+// little-endian wide characters at any file offset, odd ones included. Each extracted string is
+// classified into one of 14 StringCategory values by a priority-ordered classifier chain: Url
+// (http/https/ftp prefixes), IpAddress (dotted quad validation), RegistryKey (HKEY_/HKLM/HKCU
+// prefixes, or PersistencePath when the key is an autostart one), ShellCommand (cmd.exe,
+// powershell, /bin/sh indicators), PersistencePath (Run keys, cron, systemd, LaunchAgents),
+// AntiAnalysis (VMware, VirtualBox, QEMU, debugger, Wine detection), PackerSignature (UPX!, MPRESS,
+// Themida, VMProtect), SuspiciousApi (matched against the 22 SUSPICIOUS_APIS from imports.rs,
+// suffixes included), DebugArtifact (/rustc/, .pdb, _ZN, DWARF), FilePath (Windows drive letters,
+// UNC paths, Unix prefixes), CryptoWallet (BTC base58 and ETH 0x-prefixed addresses), Email
+// (local@domain.tld validation), EncodedData (whole base64 blocks, minimum 20 chars, that are more
+// than letters), or Generic. Seven categories are flagged as suspicious. StringCollector counts
+// every string in the statistics and notes every phrase the threat score looks for, but stores only
+// MAX_STORED_BYTES of text, since a 50 MB file can hold millions of strings. The first string of
+// each category and the first with each scored phrase always stay, so that padding cannot hide what
+// the score is based on. After those, suspicious strings and URLs are dropped last, and among
+// equals the longer one stays. find_section finds the section of each stored string by file offset,
+// or a segment that analysis_regions added. Unit tests verify minimum length filtering, UTF-16LE
+// extraction, the storage limits, all category classifiers but DebugArtifact and CryptoWallet,
+// suspicious flag mapping, ELF string extraction, context population, and section attribution.
 //
 // Connects to:
 //   pass.rs           - AnalysisPass trait, Sealed

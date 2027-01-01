@@ -2,6 +2,19 @@
 // ===================
 // © AngelaMos | 2026
 // vite.config.test.ts
+//
+// Test for the proxy of the dev server
+//
+// It starts the dev server with vite.config.ts, and behind it a small backend
+// that answers with the path it was asked for. Both take a free port on
+// 127.0.0.1.
+//
+// Tests:
+//   A call to /api reaches the backend with its path unchanged
+//
+// Connects to:
+//   vite.config.ts - the settings under test
+//   app.py - has /api in its routes, so the proxy must not cut it off
 // ===================
 
 import { createServer as createBackend, type Server } from 'node:http'

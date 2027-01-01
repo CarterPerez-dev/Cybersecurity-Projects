@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// complete.go
+/*
+©AngelaMos | 2026
+complete.go
+
+Filter for entries that lack a field which the dashboard needs
+
+Complete leaves out the incomplete entries and logs how many there were. If all
+of them are incomplete, the provider has probably changed its format, so that is
+an error. An empty list is fine, but a missing one is an error too.
+
+Connects to:
+  client.go - in cfradar, kev and usgs, filters the answers
+  nvd_client.go - checks that not all ratings in an answer are incomplete
+*/
 
 package httpx
 

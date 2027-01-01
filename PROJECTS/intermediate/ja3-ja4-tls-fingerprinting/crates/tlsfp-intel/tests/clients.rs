@@ -1,13 +1,23 @@
 // ©AngelaMos | 2026
 // clients.rs
-
-//! The handshakes of real command line clients, HTTP libraries, and browsers.
-//!
-//! The mismatch rule can only call a client a liar if the catalogue knows what
-//! the client really is, so what people script with today has to be on it. The
-//! monoculture rule can only leave an office alone if the browser everybody there
-//! uses is on it as well. `testdata/clients` says how the handshakes were
-//! recorded.
+//
+// The handshakes of real command line clients, HTTP libraries, and browsers
+//
+// The mismatch rule can only call a client a liar if the catalogue knows what
+// the client really is, so what people script with today has to be on it. The
+// monoculture rule can only leave an office alone if the browser everybody there
+// uses, or a close relative of it, is on it as well. `testdata/clients` says how
+// the handshakes were recorded.
+//
+// Tests:
+//   the bundled feeds - have exactly one name for every recorded handshake
+//   a script that says it is Chrome - raises ua_mismatch, which names it
+//   honest clients, and fifty machines with one browser - only raise first_seen
+//
+// Connects to:
+//   src/detect.rs - ua_mismatch and monoculture, the two rules above
+//   curated-c2-intel.csv - the feed that names the clients
+//   testdata/clients - both recordings, read with PcapFileSource and Pipeline
 
 use std::path::Path;
 
@@ -17,8 +27,6 @@ use tlsfp_intel::{IntelStore, MatchStrength, Rule};
 
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
-/// Who sent each handshake from the command line. All of them connected to a
-/// server by its name first, and then once more by its address.
 const COMMAND_LINE: [&str; 12] = [
     "curl",
     "curl",
@@ -36,8 +44,6 @@ const COMMAND_LINE: [&str; 12] = [
 
 const BROWSERS: [&str; 3] = ["Chromium", "Google Chrome", "Firefox"];
 
-/// Each browser connected by name and by address, and both times it opened a new
-/// session, resumed one, and used QUIC.
 const HELLOS_PER_BROWSER: usize = 6;
 
 fn seeded() -> IntelStore {
@@ -46,7 +52,6 @@ fn seeded() -> IntelStore {
     store
 }
 
-/// The handshakes in one of the recordings, each with the name of its sender.
 fn recorded(capture: &str, senders: Vec<&'static str>) -> Vec<(FingerprintEvent, &'static str)> {
     let capture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/clients")
@@ -69,7 +74,6 @@ fn browsers() -> Vec<(FingerprintEvent, &'static str)> {
     recorded("browsers.pcap", senders.concat())
 }
 
-/// A request in the clear to the server this handshake was meant for.
 fn request_after(hello: &FingerprintEvent, user_agent: &str) -> FingerprintEvent {
     let StreamEvent::ClientHello { sni, .. } = &hello.event else {
         panic!("{hello} is not a handshake");

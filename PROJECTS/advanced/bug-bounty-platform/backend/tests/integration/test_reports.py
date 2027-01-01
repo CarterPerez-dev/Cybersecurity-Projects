@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_reports.py
+
+Tests for submitting, reading and discussing reports
+
+A report has two sides, the researcher who wrote it and the owner of the
+program. Nobody else can open it, admins included. The company's decisions
+about a report are in test_triage.py.
+
+Tests:
+  A paused program takes no report, and nobody can report to their own
+  The researcher never sees internal notes and cannot write any
+  Comments start with the newest, and the inbox covers all own programs
+  The researcher can edit the text until the report is closed
+
+Connects to:
+  report/routes.py - the routes under test
+  conftest.py - ProgramFactory, ReportFactory, UserFactory and bearer
 """
 
 import pytest

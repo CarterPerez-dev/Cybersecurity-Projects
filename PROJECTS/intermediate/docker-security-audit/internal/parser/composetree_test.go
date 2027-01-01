@@ -5,7 +5,9 @@ composetree_test.go
 Tests: compose YAML resolution against what Docker Compose loads
 
 Expected values were checked against compose-go, the loader Docker
-Compose uses, with no variables set.
+Compose uses, with no variables set. Four forms are docksec's own choice:
+Compose then puts nothing in place of ${NAME}, drops the text of
+${NAME:+text}, and refuses ${NAME:?why} and a brace that is never closed.
 
 Tests:
   TestInterpolate - every reference form, alone, mixed, and nested

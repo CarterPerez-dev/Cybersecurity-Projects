@@ -1,6 +1,23 @@
 /*
 ©AngelaMos | 2026
 server_test.go
+
+Tests for the Redis honeypot, with requests that are written out by hand
+
+Three tests compare the heap of the whole process with heapLimit, so none of the
+tests here may run in parallel.
+
+Tests:
+  Impossible lengths end the connection, and no client can fill the memory
+  Inline and RESP commands get the replies of Redis
+  Every server has an identity of its own, and keeps it while it runs
+  Logins and exploits are reported, and AUTH without a password is no login
+  A client that hangs up loses no command, unless it has flooded the sensor
+  Silent and idle clients are dropped, and a command lifts the first limit
+
+Connects to:
+  server.go, protocol.go, commands.go - the code under test
+  service.go (testkit) - Harness runs the service, HeapInUse() measures the heap
 */
 
 package redisd

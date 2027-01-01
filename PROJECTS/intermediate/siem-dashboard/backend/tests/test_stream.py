@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_stream.py
+
+Tests for the live stream that a browser follows
+
+The frames fixture opens the log stream and hands out one event at a
+time. The tests publish where a stream could lose an event: right after
+it was opened, between two polls, and just before a read that fails.
+
+Tests:
+  Session - no stream without one, and no stream that lasts forever
+  Start - answers at once, and sends only what happens from then on
+  Reconnect - continues after the last event seen, ignores a made-up ID
+  Losses - none between two polls or after a Redis outage
+
+Connects to:
+  streaming.py - publish_event, and stream_response behind the endpoint
+  config.py - SSE_MAX_SECONDS, SSE_ERROR_BACKOFF_SECONDS
 """
 
 import json

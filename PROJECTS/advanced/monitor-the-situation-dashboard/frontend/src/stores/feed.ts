@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // feed.ts
+//
+// Factory for the stores behind the panels that show a list
+//
+// push adds a single event, load takes a whole list. A row that is missing in the
+// list goes away, unless it arrived too late for it or is too old for a list that
+// was cut off. A full store drops what it has not heard of for the longest time.
+//
+// Key exports:
+//   createFeedStore - Makes a store out of keyOf, timeOf and cap
+//   FeedStore, FeedList - Types of a store, and of a list with its request time
+//   timestamp - Milliseconds of a time in ISO format, or 0 if there is none
+//
+// Connects to:
+//   cve.ts, kev.ts and five more stores - are made with it
+//   useFeed.ts - calls load() for each list
+//   lifecycle.ts, globeLayers.ts - use timestamp()
+// ===================
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 

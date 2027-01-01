@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// service_test.go
+/*
+©AngelaMos | 2026
+service_test.go
+
+Tests for the notification service, with senders that only pretend to send
+
+gatedSender blocks on the alerts of chosen tokens until the test releases them,
+as a receiver that hangs would.
+
+Tests:
+  An alert goes to the sender of its channel and ends as sent or failed
+  Notify does not wait for the sender, and a slow sender is cut off
+  A token whose receiver hangs does not stop the alerts of another
+  A full queue drops an alert of the token with the most waiting
+  Every alert that is lost is reported to OnFailure
+  Shutdown sends what is queued, and what is left when its time is up fails
+
+Connects to:
+  service.go, queue.go - the code under test
+  secrets_test.go - uses sampleInfo() and sampleEvent() as well
+*/
 
 package notify_test
 

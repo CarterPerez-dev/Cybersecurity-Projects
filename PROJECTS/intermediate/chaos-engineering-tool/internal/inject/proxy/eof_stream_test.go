@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// eof_stream_test.go
+/*
+©AngelaMos | 2026
+eof_stream_test.go
+
+Test that the EOF fault takes a request that is still being sent
+
+Tests:
+  TestEOFTakesARequestThatIsStillBeingWritten - no write fails, and the read
+    then ends with a clean EOF
+
+Connects to:
+  proxy.go - has eof(), the code under test
+  proxy_test.go - has through() and probeWait
+*/
 
 package proxy
 

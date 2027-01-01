@@ -1,6 +1,19 @@
 # ===================
 # ©AngelaMos | 2026
 # staged_file_spec.cr
+#
+# Tests for writing a new version of a file next to the live one
+#
+# Only root can create a file that somebody else owns, and the tests must not
+# need root. So owned_by_root only changes the owner in the file's info.
+#
+# Tests:
+#   Every staged file gets a new name, the content and mode 0600
+#   Nothing stays behind when the owner cannot be kept or the disk is full
+#
+# Connects to:
+#   staged_file.cr - the code under test
+#   full_disk.cr - makes the write fail
 # ===================
 
 require "file_utils"
@@ -20,7 +33,6 @@ ensure
   FileUtils.rm_rf(directory) if directory
 end
 
-# Only root can create a file that somebody else owns, and the specs must not need root.
 private def owned_by_root(path : String) : File::Info
   stat = uninitialized LibC::Stat
   Crystal::System::File.lstat(path, pointerof(stat))

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// protocol_test.go
+/*
+©AngelaMos | 2026
+protocol_test.go
+
+Tests for the packets, field by field
+
+Tests:
+  The greeting has the right length and sequence, connection ID and challenge
+  It announces an ordinary MySQL 5.7 and mysql_native_password
+  A login gives the user name, flags, charset and whether a password was sent
+  One that is short, too long or without an end of the name is an error
+  The refusal reads like the one of MySQL, with long names cut at 48
+  The challenge has only bytes that a server sends
+
+Connects to:
+  protocol.go - the code under test
+  handler_test.go - sends the packets from here to a Handler
+*/
 
 package mysql_test
 

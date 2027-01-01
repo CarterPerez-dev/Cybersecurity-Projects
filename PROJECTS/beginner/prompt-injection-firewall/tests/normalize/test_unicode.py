@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_unicode.py
+
+Tests that disguised characters are read, and reported for what they can hide
+
+Everyday text must not be blocked, and Turkish or a red heart not even reported.
+DEFAULT_IGNORABLE_COUNT can only change with a new version of Unicode.
+
+Tests:
+  Tag block - payloads come back in place, the three real flags are left alone
+  Look-alikes - folded, and heavier inside a Latin word than among their own
+  Styled letters - a word in them is reported, one letter alone is not
+  Invisible characters - stripped from an instruction, and counted against Unicode
+  Direction controls - weighed by how far they can move text
+  Properties - a second pass changes nothing, and no hiding place is left
+
+Connects to:
+  unicode.py - normalize_unicode() and decode_tag_block(), the code under test
+  firewall.py - Firewall, which decides about a whole prompt
 """
 
 import pytest
@@ -27,18 +44,30 @@ DEFAULT_IGNORABLE_COUNT = 4_174
 
 
 def _tag(text: str) -> str:
+    """
+    Write text in the Unicode tag block
+    """
     return "".join(chr(config.TAG_BLOCK_START + ord(c)) for c in text)
 
 
 def _flag(region: str) -> str:
+    """
+    Spell the flag of a region, which a client draws if there is one
+    """
     return f"\U0001f3f4{_tag(region)}\U000e007f"
 
 
 def _from_the_user(text: str) -> Verdict:
+    """
+    Judge a text that the user typed
+    """
     return Firewall(Policy()).inspect(Context().user(text))
 
 
 def _from_a_document(text: str) -> Verdict:
+    """
+    Judge a text that came in a document
+    """
     return Firewall(Policy()).inspect(Context().data(text, origin = TICKET))
 
 
@@ -80,6 +109,9 @@ def test_tag_smuggling_finding_is_scored_not_invariant() -> None:
 
 
 def _rules(result: UnicodeResult) -> set[str]:
+    """
+    Name the rules that fired
+    """
     return {finding.rule for finding in result.findings}
 
 

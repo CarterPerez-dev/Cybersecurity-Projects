@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// names.go
+/*
+©AngelaMos | 2026
+names.go
+
+How often the range's gateway looks up the name of its identity provider
+
+reresolve opens a new connection for every request, and each of them needs the
+name. pinned keeps its connection, as Go does by default, and hardly ever asks
+again. cached keeps an address for the TTL of its answer. Go's own resolver
+keeps none, so this is the only mode with a lifetime that dns.ttl_zero and
+dns.ttl_long can measure. A mode that is not known works like pinned.
+
+Connects to:
+  main.go - gets the transport for the role gateway
+  gateway.go - sends its requests with it
+  resolver.go (dnsrv) - has the answers, behind Docker's own resolver
+  rangelab.go - has the same modes, which names_test.go compares
+*/
 
 package main
 
@@ -15,9 +31,6 @@ import (
 )
 
 const (
-	// DNSReresolve asks for the dependency's name on every request, DNSPinned
-	// once per connection it keeps open, and DNSCached whenever the last answer
-	// has outlived its TTL.
 	DNSReresolve = "reresolve"
 	DNSPinned    = "pinned"
 	DNSCached    = "cached"
@@ -28,8 +41,6 @@ const (
 	errNoAddress = "%s has no address in DNS (%s)"
 )
 
-// nameCache keeps an address for as long as its answer allows. Go's resolver
-// does not, so without it nothing in the range has a DNS lifetime to honour.
 type nameCache struct {
 	server string
 	now    func() time.Time
@@ -72,8 +83,6 @@ func transportFor(mode string) (http.RoundTripper, error) {
 	}
 }
 
-// transport opens a connection per request, or an open one would do without the
-// name for as long as it lives.
 func (c *nameCache) transport() *http.Transport {
 	return &http.Transport{DisableKeepAlives: true, DialContext: c.dial}
 }

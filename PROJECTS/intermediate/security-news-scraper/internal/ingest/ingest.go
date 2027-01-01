@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// ingest.go
+/*
+©AngelaMos | 2026
+ingest.go
+
+Reads the feeds in parallel and stores the articles that are new
+
+A feed that fails is noted in its SourceResult and never stops the others. Only
+the newest 1,000 items of a feed are kept, because the clustering compares every
+pair of articles. Some vendors keep all bulletins on one page, so an address
+keeps its #anchor if a feed links to several of that page.
+
+Key exports:
+  Run - Reads the given feeds once
+  Summary, SourceResult - What each feed brought, or why it failed
+
+Connects to:
+  pipeline.go - calls Run
+  fetch.go, parse.go, normalize.go, extract.go - the steps for one feed
+  store.go - StoreFeed writes a feed completely or not at all
+*/
 
 package ingest
 

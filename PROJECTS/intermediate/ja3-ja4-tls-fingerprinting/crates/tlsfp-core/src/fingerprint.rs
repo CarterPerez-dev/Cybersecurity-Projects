@@ -1,15 +1,26 @@
 // ©AngelaMos | 2026
 // fingerprint.rs
+//
+// The two types that hold a finished fingerprint
+//
+// Ja3 keeps a JA3 or JA3S as the sixteen bytes of its MD5 and becomes hex when
+// it is printed or serialized. Ja4Family keeps a JA4, JA4S, or JA4H twice: hash
+// is the published form, and raw has the values themselves where the hashes
+// would be, which shows in what two clients differ. JA4X and JA4T are plain
+// strings and have no type.
+//
+// Key exports:
+//   Ja3 - MD5 digest, displayed as 32 lowercase hex characters
+//   Ja4Family - hash and raw side by side, displayed as the hash
+//
+// Connects to:
+//   ja3.rs, ja4.rs, ja4h.rs - make them
+//   event.rs - stores both in a StreamEvent
 
 use core::fmt;
 
 use serde::Serialize;
 
-/// A JA3 or JA3S fingerprint: the MD5 digest of the pre hash string.
-///
-/// JA3 is carried as the raw sixteen byte digest rather than a hex string so
-/// that equality, hashing, and database keys operate on the compact binary form
-/// and the hex rendering happens only at display boundaries.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(into = "String")]
 pub struct Ja3([u8; 16]);
@@ -47,13 +58,6 @@ impl From<Ja3> for String {
     }
 }
 
-/// A fingerprint from the JA4 family, carried in both its hashed canonical form
-/// and its raw pre hash form.
-///
-/// The raw form is the unhashed list of cipher and extension values. It is kept
-/// alongside the hash because it is the form an analyst reads when explaining
-/// why two clients differ, and because clustering on the raw lists is more
-/// informative than clustering on opaque digests.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct Ja4Family {
     pub hash: String,

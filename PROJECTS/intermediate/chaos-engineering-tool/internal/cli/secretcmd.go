@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// secretcmd.go
+/*
+©AngelaMos | 2026
+secretcmd.go
+
+The hidden secret-mutate command, which breaks a secret file or puts it back
+
+khaos runs it in a container of its own that has nothing but the mount of the
+secret. It writes to whatever path it is given, so it refuses to start without
+KHAOS_MUTATOR_NONCE, which khaos sets in that container. secretfault.go builds
+the command line and spells out the names of the command and its flags again. A
+name has to be changed in both files, and no unit test notices if it is not.
+
+Key exports:
+  ErrNotInMutator - Returned when KHAOS_MUTATOR_NONCE is not set
+
+Connects to:
+  root.go - adds the command
+  secretfile.go - Apply() breaks the file, and Restore() puts it back
+  mutator.go - runs the container
+  secretfault.go - passes the arguments
+*/
 
 package cli
 

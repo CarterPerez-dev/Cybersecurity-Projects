@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// params_test.go
+/*
+©AngelaMos | 2026
+params_test.go
+
+Tests for the parameters of the experiments, and for what Build does with them
+
+fill() gives a parameter the sample in legalSample, or else its default, or else
+a sentinel. buildsOf() builds experiments once for all tests that only read
+them, because the identity and TLS ones take seconds to make their keys.
+
+Tests:
+  Bind refuses unknown and missing parameters, and keeps a value that is empty
+  Every builder reads all parameters that it declares, and no others
+  Build takes name, polarity and fault kind from the declaration, and target and
+    timing from its caller
+  The invalid credential that is sent over HTTP changes with every round
+
+Connects to:
+  params.go, catalog.go - the code under test
+  control_test.go, held_test.go, shift_test.go and others - use fill()
+  idptier_test.go - uses buildsOf()
+*/
 
 package experiment
 
@@ -30,15 +50,6 @@ const (
 	whatDescribesTheURL = "target.test/check"
 )
 
-// fill supplies a distinguishable value for every declared parameter. A parameter
-// that declares a default takes it, because a typed parameter such as a duration
-// or a byte count cannot accept an arbitrary sentinel and a build that refuses the
-// value never reaches the assertion under test.
-// legalSample is for a parameter whose domain is not "any string". Every other
-// parameter takes a sentinel, which is what proves the builder reads the value
-// it was given rather than a literal of its own. A constrained parameter has to
-// be given something its builder will accept, or the refusal under test is the
-// domain check rather than the thing the test is about.
 var legalSample = map[string]string{
 	ParamEngine:     string(dbx.Postgres),
 	ParamSecretPath: "/run/khaos-secrets/hmac",
@@ -65,7 +76,6 @@ func fill(declared []Param) map[string]string {
 	return supplied
 }
 
-// buildTiming is not the default, so a builder that drops it shows.
 var buildTiming = Timing{
 	SampleInterval: time.Millisecond,
 	BaselineFor:    2 * time.Millisecond,
@@ -73,9 +83,6 @@ var buildTiming = Timing{
 	RecoveryFor:    4 * time.Millisecond,
 }
 
-// buildsOf builds these experiments once, side by side, for all the tests that
-// only read what a builder made. The identity and certificate builders mint
-// their keys, which takes longer than everything those tests do with them.
 func buildsOf(
 	definitions func() []Definition,
 	inputs func(Definition) map[string]string,
@@ -199,8 +206,6 @@ func TestBindAppliesADeclaredDefaultAndAnOperatorValueOverridesIt(
 	}
 }
 
-// A parameter with a default is never missing, so declaring it Required as well
-// would make the Required check untestable for it. This pins the distinction.
 func TestADefaultSatisfiesARequiredParameter(t *testing.T) {
 	declared := []Param{
 		{Name: ParamToken, Usage: usageToken, Required: true, Default: "d"},
@@ -214,9 +219,6 @@ func TestADefaultSatisfiesARequiredParameter(t *testing.T) {
 	}
 }
 
-// The negative control for the stray-read rejection: a definition whose builder
-// reaches for a name it never declared. Without this check that read returns an
-// empty string with no symptom anywhere.
 func TestBuildRejectsABuilderThatReadsAnUndeclaredParameter(t *testing.T) {
 	const name = "test.stray_read"
 
@@ -245,8 +247,6 @@ func TestBuildRejectsABuilderThatReadsAnUndeclaredParameter(t *testing.T) {
 	}
 }
 
-// A declared parameter its builder never reads is a flag the operator can set to
-// no effect. This is the check that catches one the moment it is added.
 func TestEveryDeclaredParameterIsReadByItsBuilder(t *testing.T) {
 	definitions := Catalog()
 	if len(definitions) == 0 {
@@ -289,9 +289,6 @@ func TestEveryDeclaredParameterIsReadByItsBuilder(t *testing.T) {
 	}
 }
 
-// catalog and run must not be able to disagree about what an experiment is. The
-// builder returns a Shape precisely so it cannot restate any of this and get it
-// wrong, and this is the assertion that proves Build carries all of it across.
 func TestBuildTakesEveryIdentityFieldFromTheDeclaration(t *testing.T) {
 	for _, definition := range Catalog() {
 		t.Run(definition.Name, func(t *testing.T) {
@@ -376,8 +373,6 @@ func TestBuildTakesEveryIdentityFieldFromTheDeclaration(t *testing.T) {
 	}
 }
 
-// The condition is the one hypothesis field a build may resolve, because it names
-// the actual target. The generic form belongs to the catalogue.
 func TestBuildResolvesTheHypothesisConditionAgainstTheTarget(t *testing.T) {
 	const target = "a-very-specific-container"
 
@@ -425,18 +420,6 @@ func TestTheNegativeControlCredentialIsNotAcceptableToAnyVerifier(
 	}
 }
 
-// httpControlled reports whether this experiment's negative control is an HTTP
-// probe, which is the only transport this test can observe. The freshness
-// property itself is not optional for the others: it lives in the tier that
-// owns the transport, and dbx's own suite proves the credential tier mints a
-// new password per sample.
-//
-// The split is derived from the REGISTRY rather than from a family name,
-// because the credential family carries both: the four engine-behaviour
-// experiments probe the engine over its own protocol, while the pooled and
-// secret ones probe a service over HTTP. It is asserted as an EQUALITY in both
-// directions, so a new family arriving on either side of it fails here and has
-// to be looked at rather than being silently exempted.
 func httpControlled(t *testing.T, definition Definition) bool {
 	t.Helper()
 
@@ -463,9 +446,6 @@ func flagSpelling(name string) string {
 	return "--" + name
 }
 
-// Control at the other end. The probe package proves a Unique probe varies its
-// credential; this proves the CATALOGUE asks for one, which no assertion about
-// the probe can.
 func TestTheCatalogueAsksForAFreshNegativeControlCredential(t *testing.T) {
 	for _, definition := range Catalog() {
 		if !httpControlled(t, definition) {
@@ -478,11 +458,6 @@ func TestTheCatalogueAsksForAFreshNegativeControlCredential(t *testing.T) {
 			var mu sync.Mutex
 			seen := map[string]bool{}
 
-			// The same server also ISSUES, for the family whose negative
-			// control is signed and therefore cannot carry an appended
-			// nonce: it varies by being re-issued per probe, so a census
-			// with nowhere to issue from measures zero distinct credentials
-			// and cannot tell a fresh control from a fixed one.
 			server := httptest.NewServer(
 				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodPost {
@@ -563,10 +538,6 @@ func TestEveryExperimentThatFetchesItsRefusedInputNamesTheFlagForIt(
 	}
 }
 
-// An explicitly empty value is a real request, not an absent one. An empty
-// credential is sent as no Authorization header at all, which is the canonical
-// unauthenticated negative control, so replacing it with the default makes that
-// control inexpressible for a tool whose whole thesis is the negative control.
 func TestAnExplicitlyEmptyValueIsNotReplacedByTheDefault(t *testing.T) {
 	declared := []Param{
 		{
@@ -613,11 +584,6 @@ func TestAnExplicitlyEmptyRequiredValueIsStillRefused(t *testing.T) {
 	}
 }
 
-// The delivery guard's ADVICE is per experiment and its sentence is not. Two
-// tiers carry that guard and they reach it for unrelated reasons -- a name the
-// target never resolved again, and a decision it never asked for again -- so a
-// hint shared between them tells one of the two to check /etc/hosts about an
-// authorization cache.
 func TestEveryDeliveryGuardCarriesItsOwnAdvice(t *testing.T) {
 	seen := map[string]string{}
 

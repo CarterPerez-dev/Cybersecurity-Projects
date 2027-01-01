@@ -1,6 +1,16 @@
 """
 ©AngelaMos | 2026
 SignedPrekey.py
+
+The signed prekeys that a user has published
+
+Only the newest one is active and goes into bundles. expires_at is 48 hours
+after the upload, but nothing on the server looks at it. The browser decides
+when to publish a new key, and until then the old one is still handed out.
+
+Connects to:
+  prekey_service.py - adds a new key and deactivates the ones before it
+  Base.py - timestamps
 """
 
 from datetime import datetime

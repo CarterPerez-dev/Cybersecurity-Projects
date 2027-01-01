@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// discover.go
+/*
+©AngelaMos | 2026
+discover.go
+
+Finds the containers that have the khaos.target label, and describes them
+
+Targets() takes any value of that label and leaves it to Refuse() to judge it.
+Docker lists a tmpfs that was made with --tmpfs or Compose's tmpfs: key only in
+the host configuration and not among the mounts, so targetFrom() reads both. A
+running container without consent that uses the network of another one is noted
+there, because a fault would hit it as well.
+
+Key exports:
+  Targets, Lookup, Accept - List them, find one by name, and check it as well
+
+Connects to:
+  target.go, refuse.go - what a Target has, and the checks that Accept() makes
+  injector.go, inject.go (cli), experiment.go (cli) - accept the target of a run
+  targets.go, rangecmd.go, rangelab.go - list the targets
+  mutator.go, refuse_fault.go - look for other containers with list()
+*/
 
 package dockerx
 
@@ -256,12 +275,6 @@ func targetFrom(raw container.InspectResponse) (Target, error) {
 	target.Project = target.Labels[LabelComposeProject]
 	target.Service = target.Labels[LabelComposeService]
 
-	// A tmpfs declared the SHORT way - compose's `tmpfs:` key, or `--tmpfs` -
-	// lands in HostConfig and leaves Mounts EMPTY, measured on the range's own
-	// postgres: `.Mounts` was `[]` while `.HostConfig.Tmpfs` carried the path.
-	// The long form (`--mount type=tmpfs`) does appear in Mounts. Two shapes,
-	// one meaning, and khaos has to see both or it refuses a secret on a tmpfs
-	// for the wrong reason.
 	if raw.HostConfig != nil {
 		for destination := range raw.HostConfig.Tmpfs {
 			target.Mounts = append(target.Mounts, Mount{
@@ -289,9 +302,6 @@ func targetFrom(raw container.InspectResponse) (Target, error) {
 	return target, nil
 }
 
-// floatingPorts are the container ports whose HOST port the daemon picks each
-// time the container starts: every binding that does not name exactly one, and
-// under --publish-all every exposed port that has no binding.
 func floatingPorts(raw container.InspectResponse) []string {
 	bound := raw.HostConfig.PortBindings
 	floating := []string{}

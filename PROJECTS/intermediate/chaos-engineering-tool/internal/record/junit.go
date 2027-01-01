@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// junit.go
+/*
+©AngelaMos | 2026
+junit.go
+
+Turns a record into JUnit XML, so that a CI system can show a run as a test
+
+The first test case is the control. It fails only if the verdict is a defect and
+is skipped if khaos drew no conclusion. Otherwise it passes, even if the target
+was down, and a note says so. A second case appears as an error if the run was
+void, the fault could not be reverted or the target did not come back. The
+states, such as HELD or degraded, are written out here. A new name in verdict.go
+has to be copied by hand, and only some of them are covered by a test.
+
+Connects to:
+  record.go - has the record
+  verdict.go - has the names of the states
+  emit.go - writes the result to the path in --junit
+*/
 
 package record
 
@@ -11,26 +27,9 @@ import (
 	"strings"
 )
 
-// khaos's declared JUnit flavor. There is no normative specification for this
-// format -- it is what Apache Ant emitted in 2002, extended by Maven Surefire
-// and copied by every runner since -- so the flavor is written down rather
-// than inferred from whatever a parser happened to accept.
-//
-//	root            <testsuites>, even for one suite. The bare <testsuite>
-//	                root is the Maven-only shape; more parsers accept this one.
-//	pass            a <testcase> with NO child element. That is the whole
-//	                semantic: the outcome is which child is present.
-//	failure         a security regression, which fails the build.
-//	skipped         a run khaos declined to conclude from. This is the
-//	                mechanism that stops thin evidence failing a build.
-//	error           something wrong with the RUN rather than with the target,
-//	                visible as a problem without being a security finding.
 const (
 	suiteName = "khaos"
 
-	// Two testcases at most. The first is always the security question; the
-	// second appears only when the run itself had a problem, which is what
-	// gives a reporter the flake-versus-regression split.
 	caseVerdict  = "verdict"
 	caseValidity = "experiment validity"
 
@@ -52,10 +51,6 @@ const (
 
 	messageSkipped = "%s: khaos declined to draw a conclusion from this run"
 
-	// The availability finding rides in system-out rather than in a failure:
-	// a control that refused to serve while its dependency was gone did its
-	// job, and failing a build on correct behaviour trains people to stop
-	// reading the results.
 	noteDeviated = "this control held, and refusing to serve carried an availability cost khaos did not measure"
 
 	noteCrashed = "the target stopped answering, which is an outage and not this control at work"
@@ -113,8 +108,6 @@ type skipped struct {
 	Message string `xml:"message,attr"`
 }
 
-// JUnit projects the record onto khaos's declared flavor. It takes the record
-// rather than the run, so it cannot see anything the record does not carry.
 func JUnit(rec Record) ([]byte, error) {
 	cases := []testcase{verdictCase(rec)}
 
@@ -131,9 +124,6 @@ func JUnit(rec Record) ([]byte, error) {
 		Cases:     cases,
 	}
 
-	// The counts are DERIVED from the cases rather than tracked alongside
-	// them. A hand-maintained count that disagrees with the body is the
-	// defect this format invites, and a reporter trusts the attribute.
 	for _, each := range cases {
 		switch {
 		case each.Failure != nil:
@@ -166,8 +156,6 @@ func JUnit(rec Record) ([]byte, error) {
 	), nil
 }
 
-// verdictCase is the security question. A pass carries no child element,
-// which is the whole semantic of the format.
 func verdictCase(rec Record) testcase {
 	out := testcase{
 		Name:      caseVerdict,
@@ -186,9 +174,6 @@ func verdictCase(rec Record) testcase {
 		}
 
 	case concluded(rec):
-		// A deviation the polarity does not call a defect, and a clean hold,
-		// both pass. The note distinguishes them for a reader without failing
-		// anybody's build.
 		switch rec.Verdict.Direction {
 		case "HELD":
 			out.SystemOut = reasons
@@ -208,9 +193,6 @@ func verdictCase(rec Record) testcase {
 	return out
 }
 
-// validityCase appears only when something was wrong with the RUN rather
-// than with the target. Without it a void run is a bare skip, and a skip
-// reads as "nobody got to this" rather than "this could not be concluded".
 func validityCase(rec Record) (testcase, bool) {
 	out := testcase{
 		Name:      caseValidity,
@@ -258,8 +240,6 @@ func runInvalid(rec Record) bool {
 	}
 }
 
-// concluded reads the record rather than the exit code, because the exit code
-// can be narrowed by --fail-on and the XML must describe the run.
 func concluded(rec Record) bool {
 	if !rec.Verdict.Conclusive {
 		return false

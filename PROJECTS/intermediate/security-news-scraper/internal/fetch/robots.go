@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// robots.go
+/*
+©AngelaMos | 2026
+robots.go
+
+Checks an address against the robots.txt of its host
+
+Only tests call it so far. It is for code that downloads article pages, and
+feeds are read without it. The file of a host is read once and remembered as
+long as the client lives. If it is missing, if the server has an error, or if it
+does not answer, every address is allowed.
+
+Connects to:
+  fetch.go - Allowed calls it, and it waits for the same rate limit
+*/
 
 package fetch
 

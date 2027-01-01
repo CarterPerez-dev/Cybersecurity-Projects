@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_patch.py
+
+Tests for byte patches
+
+The patch for the fixture gate writes two NOPs over the jne in check(). The
+disassembler must not find a conditional branch in the function after that.
+
+Tests:
+  diff() - the bytes that changed, and files of different length
+  apply() - keeps the length, and refuses a patch that goes past the end
+  verify_patch() - the right bytes, and the old ones
+
+Connects to:
+  patch.py - the code under test
+  elf.py, disasm.py - read the patched file
 """
 
 import pytest

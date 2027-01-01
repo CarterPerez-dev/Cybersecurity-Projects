@@ -4,7 +4,7 @@ test_hashers.cpp
 
 Tests for all four hash algorithm implementations against known vectors
 
-Verifies MD5, SHA-1, SHA-256, and SHA-512 against NIST/RFC test vectors
+Verifies MD5, SHA-1, SHA-256, and SHA-512 against known digests
 for empty string and "password". Checks static name() and digest_length()
 properties. Confirms deterministic output and non-empty results.
 

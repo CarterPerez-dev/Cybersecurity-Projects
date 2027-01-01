@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// github_test.go
+/*
+©AngelaMos | 2026
+github_test.go
+
+Tests for the GitHub recipe
+
+fromBase62 reads a checksum back as a number. The test tries that on a published
+token first, so that it cannot share a mistake with github.go.
+
+Tests:
+  The section has a comment, the token, the deploy key, owner and repository
+  The token is ghp_ and 36 letters and digits, and ends in its checksum
+  The deploy key is base64, and the owner and the repository are fixed
+
+Connects to:
+  github.go - the code under test
+  aws_test.go - has linesByKey()
+*/
 
 package recipes_test
 

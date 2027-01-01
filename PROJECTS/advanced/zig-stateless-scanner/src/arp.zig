@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // arp.zig
+//
+// Finds the MAC address of an IPv4 host on the local link
+//
+// resolve() broadcasts an ARP request and waits for the reply of the address it
+// asked for. A raw frame has to name the MAC address of its next hop. The reply
+// also shows that frames get out of this machine, since it can only come from the
+// other end of the link.
+//
+// Connects to:
+//   nexthop.zig - calls resolve() for an IPv4 next hop
+//   rawsock.zig - Socket.ask() sends the request and waits for the reply
+//   packet.zig - EthHdr and ArpHdr
 
 const std = @import("std");
 const packet = @import("packet");

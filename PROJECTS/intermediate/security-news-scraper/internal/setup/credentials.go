@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// credentials.go
+/*
+©AngelaMos | 2026
+credentials.go
+
+Reads and writes the file in which the AI wizard saves its answers
+
+Load exports a saved API key unless the shell already has that variable. The
+provider and the Ollama address are returned instead, because the config file
+may overrule them. Only names like NADEZHDA_* and *_API_KEY are accepted, so a
+tampered file cannot set LD_PRELOAD. A secret with another kind of name, such as
+GITHUB_TOKEN, is not recognized as one and stays in NonSecretEnviron.
+
+Key exports:
+  Load, Saved - What the wizard saved and the shell does not override
+  Save - Adds or replaces values in the file, which only its owner can read
+  NonSecretEnviron - The environment without the names that Load accepts
+
+Connects to:
+  root.go, ideate.go - call Load
+  wizard.go - calls Save
+  browser.go - starts the browser with NonSecretEnviron
+  paths.go - has the path and the file modes
+*/
 
 package setup
 

@@ -7,13 +7,15 @@ Tests for the metadata that PyPI turns into the project page
 Tests:
   the published version matches caesar_cipher.__version__
   the page has a description and a license
-  README links are absolute, because PyPI does not host the files next to it
+  README links are full URLs or stay inside the page, because PyPI does not
+    host the files next to it
   the Repository link leads to the directory that holds the package
   the Issues link leads to the issue tracker of the same repository
 
 Connects to:
   pyproject.toml - source of the installed metadata
   README.md - published as the page description
+  __init__.py - supplies __version__
 """
 
 import re

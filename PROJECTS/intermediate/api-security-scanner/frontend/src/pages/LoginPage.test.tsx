@@ -1,6 +1,20 @@
 // ===========================
 // ©AngelaMos | 2026
 // LoginPage.test.tsx
+//
+// Tests for the login page, with the whole app around it
+//
+// Opening the app a second time stands for a reload: localStorage stays, and
+// everything else begins anew.
+//
+// Tests:
+//   A refused login shows the reason, or a text of its own if there is none
+//   The email survives a reload, and the password never gets into localStorage
+//   A password that an older version has left there is removed
+//
+// Connects to:
+//   app.tsx - opens the app and answers its requests
+//   LoginForm.tsx, errors.ts, uiStore.ts - the code under test
 // ===========================
 // @vitest-environment jsdom
 

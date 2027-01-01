@@ -1,37 +1,41 @@
 // ©AngelaMos | 2026
 // signal.rs
-
-//! The classifiers the detection rules read fingerprints and headers through.
-//!
-//! These are deliberately pure: a string in, a small verdict out, no database
-//! and no state. That keeps the judgement calls, which are the part most likely
-//! to be wrong, testable against named example values.
-//!
-//! Two families of classifier live here. The first maps a fingerprint or a
-//! User-Agent to a client family, so a request that calls itself a browser can
-//! be checked against what its fingerprint actually is. The second maps a JA4T
-//! or a User-Agent to a coarse operating-system class, so the operating system
-//! a connection claims can be checked against the one its TCP stack reveals.
-//!
-//! The operating-system heuristic is intentionally coarse: Windows against
-//! everything Unix-like. It rests on one signature that is stable across stack
-//! versions and well documented: Microsoft Windows does not send the TCP
-//! timestamp option (kind 8) on a SYN, while Unix-like stacks do, and within a
-//! stack that sends no timestamp, Windows orders the window-scale option before
-//! the SACK-permitted option where Linux without timestamps does the reverse.
-//! Anything that does not match a known signature is left unclassified rather
-//! than guessed, so the mismatch rule never fires on an ambiguous stack.
-//!
-//! Sources: the JA4T specification and the FoxIO JA4T write-up
-//! (foxio.io/blog/ja4t-tcp-fingerprinting), and the p0f v3 SYN signature
-//! database it builds on for the per-operating-system option layouts.
+//
+// The classifiers the detection rules read fingerprints and headers through
+//
+// These are deliberately pure: a string in, a small verdict out, no database and no state.
+// That keeps the judgement calls, which are the part most likely to be wrong, testable
+// against named example values. Two families of classifier live here. The first maps the
+// label of a fingerprint or a User-Agent to a client family, so a request that calls
+// itself a browser can be checked against what its fingerprint actually is. The second
+// maps a JA4T or a User-Agent to a coarse operating-system class, so the operating system
+// a connection claims can be checked against the one its TCP stack reveals.
+//
+// The operating-system heuristic is intentionally coarse: Windows against everything
+// Unix-like. It rests on one signature that is stable across stack versions and well
+// documented: Microsoft Windows does not send the TCP timestamp option (kind 8) on a SYN,
+// while Unix-like stacks do, and within a stack that sends no timestamp, Windows orders
+// the window-scale option before the SACK-permitted option where Linux without timestamps
+// does the reverse. Anything that does not match a known signature is left unclassified
+// rather than guessed, so the mismatch rule never fires on an ambiguous stack.
+// Sources: the JA4T specification and the FoxIO JA4T write-up
+// (foxio.io/blog/ja4t-tcp-fingerprinting), and the p0f v3 SYN signature database it builds
+// on for the per-operating-system option layouts.
+//
+// Key exports:
+//   Family, ua_family, label_family - the client a User-Agent claims or a label names
+//   label_is_browser, label_is_non_browser - whether a label names a browser or another
+//     client; the second is true for every label if the category is Tool, Malware or C2
+//   OsClass, ua_os_class, ja4t_os_class - the system a User-Agent claims or a SYN shows
+//   contains_phrase - finds whole words in their order, so tor is not in factory
+//
+// Connects to:
+//   detect.rs - goes by these in the mismatch rules and in monoculture
+//   history.rs - keeps a request only if it claims a browser or an operating system
+//   import.rs - names browsers first in a label, and looks for phrases in remarks
 
 use crate::model::Category;
 
-/// Whether `phrase` appears in `text` as whole words, bounded by characters that
-/// are not ASCII alphanumeric. Short, ambiguous tokens like "tor" and "java" are
-/// matched this way so a label such as "Factory" is not read as Tor and a
-/// User-Agent mentioning "javascript" is not read as Java.
 #[must_use]
 pub fn contains_phrase(text: &str, phrase: &str) -> bool {
     fn words(text: &str) -> Vec<&str> {
@@ -45,9 +49,6 @@ pub fn contains_phrase(text: &str, phrase: &str) -> bool {
         .any(|window| window == phrase)
 }
 
-/// A coarse operating-system class, the resolution the SYN signature can carry
-/// without guessing. Finer naming from one packet is not reliable, so the
-/// mismatch rule works at this granularity on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OsClass {
     Windows,
@@ -55,7 +56,6 @@ pub enum OsClass {
 }
 
 impl OsClass {
-    /// A short token for the class, used when describing an alert.
     pub const fn as_str(self) -> &'static str {
         match self {
             OsClass::Windows => "windows",
@@ -64,11 +64,6 @@ impl OsClass {
     }
 }
 
-/// The operating system a User-Agent string claims, read from the platform
-/// token every mainstream browser places near the front of the string.
-///
-/// Returns `None` when no platform token is recognised, so an unusual or absent
-/// User-Agent never produces a false claim to compare against.
 #[must_use]
 pub fn ua_os_class(user_agent: &str) -> Option<OsClass> {
     const UNIX_TOKENS: &[&str] = &[
@@ -95,14 +90,6 @@ pub fn ua_os_class(user_agent: &str) -> Option<OsClass> {
     None
 }
 
-/// The operating-system class a JA4T implies from its TCP option layout.
-///
-/// The JA4T value is `window_options_mss_windowscale`; only the options field,
-/// a dash separated list of TCP option kind numbers, is read here. A timestamp
-/// option marks a Unix-like stack. Its absence, combined with the window-scale
-/// option preceding the SACK-permitted option, marks Windows. Every other
-/// layout, including a Unix stack with timestamps disabled, is left
-/// unclassified.
 #[must_use]
 pub fn ja4t_os_class(ja4t: &str) -> Option<OsClass> {
     let kinds: Vec<&str> = ja4t.split('_').nth(1)?.split('-').collect();
@@ -119,9 +106,6 @@ pub fn ja4t_os_class(ja4t: &str) -> Option<OsClass> {
     None
 }
 
-/// A client software family, coarse enough that a fingerprint label and a
-/// User-Agent can be compared even when they word the same software
-/// differently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Chrome,
@@ -141,7 +125,6 @@ pub enum Family {
 }
 
 impl Family {
-    /// A short token for the family, used when describing an alert.
     pub const fn as_str(self) -> &'static str {
         match self {
             Family::Chrome => "chrome",
@@ -161,10 +144,6 @@ impl Family {
         }
     }
 
-    /// Whether this family is a human-driven web browser rather than a script,
-    /// library, or command line client. The mismatch rule turns on this line:
-    /// a request that claims a browser but fingerprints as one of the others is
-    /// the impersonation worth flagging.
     pub const fn is_browser(self) -> bool {
         matches!(
             self,
@@ -178,11 +157,6 @@ impl Family {
     }
 }
 
-/// The family a User-Agent string claims to be.
-///
-/// Browsers are checked before the engines they embed, because a Chromium
-/// derivative carries the Chrome and Safari tokens too, and a script that sets
-/// a real browser string would otherwise be read as that browser.
 #[must_use]
 pub fn ua_family(user_agent: &str) -> Option<Family> {
     let ua = user_agent.to_ascii_lowercase();
@@ -225,11 +199,6 @@ pub fn ua_family(user_agent: &str) -> Option<Family> {
     None
 }
 
-/// The family an intelligence label names, by keyword.
-///
-/// This reads the human label a feed attached to a fingerprint, so it
-/// recognises the same software the User-Agent classifier does and nothing it
-/// cannot name with confidence.
 #[must_use]
 pub fn label_family(label: &str) -> Option<Family> {
     let label = label.to_ascii_lowercase();
@@ -278,13 +247,6 @@ pub fn label_family(label: &str) -> Option<Family> {
     None
 }
 
-/// Whether an observed fingerprint should be read as a non-browser client.
-///
-/// A label that names a script or tool says so directly. A category of tool,
-/// malware, or command and control says it too, even when the label is just a
-/// family name like TrickBot, because none of those are a browser. A benign or
-/// unknown category with an unrecognised label is left alone, so the mismatch
-/// rule needs a real reason to call something not a browser.
 #[must_use]
 pub fn label_is_non_browser(label: &str, category: Category) -> bool {
     if label_family(label).is_some_and(|family| !family.is_browser()) {
@@ -293,8 +255,6 @@ pub fn label_is_non_browser(label: &str, category: Category) -> bool {
     matches!(category, Category::Tool | Category::Malware | Category::C2)
 }
 
-/// Whether an observed fingerprint should be read as a browser, used to suppress
-/// the mismatch rule when both sides agree the client is a browser.
 #[must_use]
 pub fn label_is_browser(label: &str) -> bool {
     label_family(label).is_some_and(Family::is_browser)

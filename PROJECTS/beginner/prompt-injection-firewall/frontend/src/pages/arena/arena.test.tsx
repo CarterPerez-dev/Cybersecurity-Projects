@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // arena.test.tsx
+//
+// Tests for the arena page, with an adapter in place of the server
+//
+// The page has its real hooks and the query client of the app, only without the
+// pause before a retry. A request that names the session FORGOTTEN gets a 404,
+// and every other one gets what replies has for its path.
+//
+// Tests:
+//   A session the server has forgotten is replaced, and the next ticket works
+//   If the new session is refused, the page does not claim to have one
+//   A 429 and a 413 have their own texts, a refused session shows one at once
+//   Tool calls show when the reply was stopped, and none when the ticket was
+//
+// Connects to:
+//   index.tsx - the page under test
+//   index.ts (hooks), api.config.ts, query.config.ts - run along with the page
 // ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'

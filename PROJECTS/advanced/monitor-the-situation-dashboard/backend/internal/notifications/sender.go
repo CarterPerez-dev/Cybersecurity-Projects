@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// sender.go
+/*
+©AngelaMos | 2026
+sender.go
+
+HTTP client that sends messages to Slack, Discord and Telegram
+
+Every webhook URL is checked again before the request, and redirects are not
+followed. The text is escaped for Slack and mentions nobody on Discord. Errors
+leave out the URL they are about, because the URL is the secret.
+
+Key exports:
+  Sender, NewSender - Sends messages, and sets or deletes the webhook of a bot
+  StatusError, ErrUnreachable - An answer that is not a 2xx, or no answer
+
+Connects to:
+  service.go - sends through it and marks channels after a refusal
+  bridge.go - isTemporary() says whether a retry makes sense
+  handler.go - turns both errors into the answer to a test
+  webhook.go - validateWebhookURL() checks each URL
+*/
 
 package notifications
 
@@ -44,9 +62,6 @@ func isTemporary(err error) bool {
 	return errors.Is(err, ErrUnreachable)
 }
 
-// refusals are the answers that do not change until the owner of a channel
-// does something: the webhook was deleted, the token revoked, the bot blocked.
-// A 403 from Slack or Discord can be about the message or about this server.
 var refusals = map[string][]int{
 	ChannelTypeSlack:    {http.StatusNotFound, http.StatusGone},
 	ChannelTypeDiscord:  {http.StatusUnauthorized, http.StatusNotFound},
@@ -79,12 +94,8 @@ func NewSender(cfg SenderConfig) *Sender {
 	}
 }
 
-// An alert quotes text from outside, such as the title of a leak post. It must
-// not be able to mention a whole channel or to disguise a link, so Slack gets
-// it escaped and Discord is told to ignore mentions.
 var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// SendSlack posts a plain-text message to a Slack incoming-webhook URL.
 func (s *Sender) SendSlack(ctx context.Context, webhookURL, text string) error {
 	return s.postWebhook(
 		ctx,
@@ -94,7 +105,6 @@ func (s *Sender) SendSlack(ctx context.Context, webhookURL, text string) error {
 	)
 }
 
-// SendDiscord posts a plain-text message to a Discord webhook URL.
 func (s *Sender) SendDiscord(
 	ctx context.Context,
 	webhookURL, text string,
@@ -199,8 +209,6 @@ func (s *Sender) post(
 	return nil
 }
 
-// withoutURL drops the address that url.Error prints. It is a credential: a
-// webhook URL is all it takes to post, and Telegram's holds the bot token.
 func withoutURL(err error) error {
 	var failure *url.Error
 	if errors.As(err, &failure) {

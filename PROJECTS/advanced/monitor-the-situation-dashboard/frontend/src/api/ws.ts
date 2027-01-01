@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // ws.ts
+//
+// WebSocket client that reconnects by itself and can hold events back
+//
+// Events go into a buffer until setReady is called, and again after hold. A lost
+// connection is opened again after a random delay, which grows to 30 seconds at
+// most. onReconnect then tells the caller that it may have missed events.
+//
+// Key exports:
+//   createDashboardWS - Returns connect, hold, setReady and disconnect
+//   browserDriver - Driver for the browser, asks the backend for the topics
+//   WSDriver, WSEvent - What a driver has to offer, and one message
+//
+// Connects to:
+//   lifecycle.ts - opens the connection and handles the events
+//   ws.test.ts - runs it with a fake driver
+//   envelope.go - writes the messages in the backend
+// ===================
 
 export interface WSDriver {
   onOpen: (() => void) | null
@@ -42,8 +60,6 @@ interface DashboardWS {
 
 const INIT_OP = '{"op":"init"}'
 
-// A restarted backend loses every client at the same moment. Random delays
-// keep them from coming back, and loading everything again, all at once.
 function withJitter(delayMs: number): number {
   return (delayMs * (1 + Math.random())) / 2
 }

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// notify.go
+/*
+©AngelaMos | 2026
+notify.go
+
+Posts the stories that deserve an alert to a webhook
+
+Slack reads text, Discord reads content, and other programs read items, so one
+payload serves them all and these names have to stay. Discord refuses more than
+2000 characters, so a long alert becomes several messages. A redirect counts as
+a failure, because after most of them Go sends a GET, whose 200 would look like
+a delivery. Whoever knows the address of a webhook can post to its channel.
+
+Key exports:
+  Notifier, WebhookNotifier - The interface, and the one for webhooks
+  WithoutURL - Takes the address out of an error, before it reaches the log
+
+Connects to:
+  watch.go (watch) - calls Notify after a cycle with notable stories
+  watch.go (cmd) - sets the address and Delivered, and calls WithoutURL
+  report.go - has NotableItem, which is sent as items
+*/
 
 package watch
 

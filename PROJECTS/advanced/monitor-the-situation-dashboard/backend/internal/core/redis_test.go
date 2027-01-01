@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// redis_test.go
+/*
+©AngelaMos | 2026
+redis_test.go
+
+Test for a Redis that accepts commands but does not answer them
+
+A Redis in a container pauses all writes for a minute. A write with a deadline
+of 100 milliseconds has to give up long before that.
+
+Tests:
+  A command ends at the deadline of its context
+
+Connects to:
+  redis.go - the code under test
+  testdb.go - starts Redis
+*/
 
 package core_test
 

@@ -8,12 +8,12 @@
 # disabled (3.1.1), send_redirects disabled (3.1.2), martian packet
 # logging enabled (3.2.1), TCP SYN cookies enabled (3.2.5), IPv6
 # router advertisement rejection (3.2.6), and DCCP protocol module
-# disabling (3.4.2). Each test asserts the expected status and key
-# evidence substrings from sysctl proc tree values and modprobe.d
-# configs in the fixture filesystems. Edited copies of the passing
-# fixture cover IPv6 and per-interface sysctl values, saved firewall
-# rules with more than one table (3.3.2-3.3.4), a fake sysfs with
-# wireless radios (3.4.1), and loaded protocol modules. Firewall
+# disabling (3.4.2). Each test asserts the expected status, most of
+# them also key evidence substrings, from sysctl proc tree values and
+# modprobe.d configs in the fixture filesystems. Edited copies of the
+# passing fixture cover IPv6 and per-interface sysctl values, saved
+# firewall rules with more than one table (3.3.2-3.3.4), a fake sysfs
+# with wireless radios (3.4.1), and loaded protocol modules. Firewall
 # coverage (3.3.5) runs against saved ss and iptables -S output.
 #
 # Connects to:

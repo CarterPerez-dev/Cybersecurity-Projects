@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// session.go
+/*
+©AngelaMos | 2026
+session.go
+
+Applies the faults of one run, renews their lease and reverts them
+
+Each fault is in the journal before it is applied, so a khaos that is killed
+leaves none behind unrecorded. A lock for each fault keeps `khaos reap` away
+while it is applied or reverted. Renew() drops what somebody else has reverted.
+If a container is gone, only the faults that were in it count as reverted.
+When faults fail to revert, revert() adds the first error to ErrRevertFailed
+only as text (%v), because khaos would otherwise report a cancellation in it as
+an interrupted run. Callers can still match an error from holdSettle().
+
+Key exports:
+  Session, NewSession - One run, with its lease and the faults that it holds
+  ErrRevertFailed, ErrFaultsTakenAway - A fault may be left, or all were taken
+
+Connects to:
+  registry.go, journal.go - apply and revert a fault, and keep a record of it
+  injector.go, reclaim.go - run it for the engine, and revert what it leaves
+  inject.go (cli), experiment.go (cli) - create it for a run
+*/
 
 package run
 
@@ -78,8 +99,6 @@ func newSessionWith(
 	}
 }
 
-// daemon is empty when there is no client, which the reclaim path treats as
-// ambiguous.
 func (s *Session) daemon() string {
 	if s.env.Docker == nil {
 		return ""
@@ -164,8 +183,6 @@ func (s *Session) persist(record journal.Record) error {
 	return s.log.Append(record)
 }
 
-// Renew re-reads the journal first, so a mutation something else already
-// reverted is dropped rather than resurrected.
 func (s *Session) Renew() error {
 	release, err := holdSettle(context.Background(), s.log.Path())
 	if err != nil {
@@ -236,7 +253,6 @@ func (s *Session) revert(
 	}
 
 	if firstErr != nil {
-		// Callers branch on ErrRevertFailed; the cause is diagnostic text.
 		//nolint:errorlint // %v is deliberate
 		return fmt.Errorf("%w: %v", ErrRevertFailed, firstErr)
 	}
@@ -276,9 +292,6 @@ func (s *Session) settle(mutationID string, failure error) {
 	}
 }
 
-// remember is keyed on the mutation id: the same record arrives twice, once
-// before its apply and once with the phase that apply produced, and two
-// entries would renew a stale copy and revert the same fault twice.
 func (s *Session) remember(record journal.Record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -306,7 +319,6 @@ func (s *Session) renewable(
 	dropped := 0
 
 	for i := range s.mutations {
-		// PENDING is renewable too: it is a mutation still inside its Apply.
 		if !s.mutations[i].Outstanding() {
 			continue
 		}
@@ -321,8 +333,6 @@ func (s *Session) renewable(
 		s.mutations[i].ExpiresAt = expiry
 		s.mutations[i].At = now
 
-		// Emitted as a RENEWAL while the session's copy keeps its real
-		// phase, so the journal can tell holding from applying.
 		renewal := s.mutations[i]
 		renewal.Phase = journal.PhaseRenewed
 
@@ -346,8 +356,6 @@ func (s *Session) outstanding() []journal.Record {
 	return out
 }
 
-// revertWith returns the record as it journaled it, whose Detail says what a
-// finished revert could not leave exactly as it was.
 func revertWith(
 	ctx context.Context,
 	env inject.Env,
@@ -386,24 +394,11 @@ func revertWith(
 	return record, log.Append(record)
 }
 
-// containerBound is every fault with nothing left to undo once its container is
-// gone. A secret outlives it in a volume and a rotated password in an engine.
 func containerBound(kind string) bool {
 	return kind == inject.KindPause || kind == inject.KindDisconnect ||
 		kind == inject.KindRestart || inject.NeedsEnv(kind)
 }
 
-// Restart stops and starts the target in place, for the one experiment whose
-// fault is the target INITIALISING without a dependency it already had.
-//
-// In place, and only on a fixed host port: one the daemon picks at every start
-// would move under khaos's own probe mid-run.
-//
-// The pair leaves the container where it was, but only once BOTH halves
-// complete. A stop whose start never follows -- a failed start, a cancelled
-// context, a dead khaos -- leaves the operator's target down, so the window
-// between them carries a journalled obligation that a cold reclaim can act
-// on.
 func (s *Session) Restart(
 	ctx context.Context,
 	target dockerx.Target,
@@ -458,8 +453,6 @@ func (s *Session) Restart(
 	return nil
 }
 
-// settleRestart performs the stop and the start, and leaves the record
-// OUTSTANDING for anything it did not finish.
 func (s *Session) settleRestart(
 	ctx context.Context,
 	record journal.Record,
@@ -468,8 +461,6 @@ func (s *Session) settleRestart(
 	record.At = time.Now().UTC()
 
 	if err := s.env.Docker.Stop(ctx, target.ID); err != nil {
-		// Stopped or not is unknown here, so the obligation stands and a
-		// reclaim decides by reading the container back.
 		record.Phase = journal.PhaseFailed
 		record.Detail = err.Error()
 		_ = s.persist(record)

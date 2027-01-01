@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the catalog of CISA to rows and events
+
+The rows are in a Postgres in a container. The catalogs are a recorded one, in
+which an entry, a date or the name of a field is changed.
+
+Tests:
+  An entry that is added is announced, one that changes is only stored
+  A catalog that is more than 30 days old fails the poll, but is stored
+  A catalog in another format fails the poll and announces nothing
+
+Connects to:
+  collector.go, repo.go - the code under test
+  client.go - reads the changed catalogs
+  client_test.go - has recorded() and answering()
+  testdb.go - starts Postgres
+*/
 
 package kev_test
 

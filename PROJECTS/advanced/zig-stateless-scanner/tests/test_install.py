@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_install.py
+
+Tests for install.sh and uninstall.sh, which run in a temporary home
+
+Sandbox makes that home, and a PATH with stand-ins for curl, git, zig, doas, apt-get
+and more, so nothing is downloaded or installed. Every BASH_ENV file that a test
+writes for a whole script has to begin with KEEP_HOME, which makes HOME read-only.
+Where sudo kept the home of somebody else, install.sh can switch to the real home of
+its user, and a test would go on in there.
+
+Tests:
+  Building - releases, compilers, clones, Ctrl-C, folders of somebody else
+  Setup - capabilities, the PATH of each shell, --prefix, and runs with sudo
+  Removal - what uninstall.sh deletes, and what it only names
+
+Connects to:
+  install.sh, uninstall.sh - piped into bash, the way curl does it
+  netlab.py - SBIN, the folders where setcap can be
 """
 
 import glob
@@ -338,6 +355,9 @@ class Sandbox(unittest.TestCase):
     A home directory on a machine with a compiler, but without a network
     """
     def setUp(self):
+        """
+        Make the home, and a PATH with links to the tools and stand-ins for the rest
+        """
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = folder.name

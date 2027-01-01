@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// clientip.go
+/*
+©AngelaMos | 2026
+clientip.go
+
+Parses the address of a client, and finds the network it counts as
+
+Parse takes what a header or a connection has, with or without a port. An IPv4
+address in IPv6 form becomes a plain one and a zone is dropped, so every address
+has one spelling. Network gives an IPv6 address as its /64, because one host can
+usually pick any address in there, and an IPv4 address as it is.
+
+Key exports:
+  Parse - The address, and whether the text was one
+  Network - What counts as one client, or the text itself if it is no address
+
+Connects to:
+  realip.go - uses Parse() on the headers, and Network() for the rate limits
+  service.go (event) - DedupKey() has the network in it
+  handler.go (mysql) - parses the address of whoever connects to the decoy
+*/
 
 package clientip
 

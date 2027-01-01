@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_deployment.py
+
+Tests for the compose files, the justfile, and the example settings
+
+No container is started. The arena gets the fixed variables of a compose file,
+and docker and uv are stand-ins that note how a recipe called them.
+
+Tests:
+  Session limits - visitors behind nginx count one by one and cannot forge an address
+  Recipes - work in a fresh clone, keep settings that are there, take awkward file names
+  Containers - no package comes from git, which they do not have, and logs have a limit
+  Settings - each one is read by something, a required one is in the example
+
+Connects to:
+  compose.yml, dev.compose.yml, cloudflared.compose.yml, uv.lock - the containers
+  justfile, .env.example, .env.development.example - the recipes and their settings
+  app.py - build_arena(), loaded by its name as uvicorn does it
 """
 
 import asyncio
@@ -48,12 +64,18 @@ AWKWARD_NAMES: Final = (
 
 
 def _arena_service(compose: str) -> dict[str, Any]:
+    """
+    Read what a compose file says about the arena container
+    """
     document = YAML(typ = "safe").load((PROJECT / compose).read_text())
     service: dict[str, Any] = document["services"]["arena"]
     return service
 
 
 def _served_by(compose: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """
+    Load the arena like uvicorn does, with the fixed variables of a compose file
+    """
     for entry in _arena_service(compose)["environment"]:
         name, value = entry.split("=", 1)
         if "$" not in value:
@@ -65,7 +87,13 @@ def _served_by(compose: str, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _new_sessions(app: Any, forwarded: list[str]) -> list[int]:
+    """
+    Ask for a session per forwarded address, as nginx does, and return the statuses
+    """
     async def ask() -> list[int]:
+        """
+        Send the requests one after another from the address of nginx
+        """
         transport = ASGITransport(app = app, client = NGINX_ADDRESS)
         async with AsyncClient(transport = transport,
                                base_url = "http://arena") as nginx:
@@ -134,6 +162,9 @@ def _just(
                       str],
     *recipe: str,
 ) -> subprocess.CompletedProcess[str]:
+    """
+    Run a recipe in the clone
+    """
     return subprocess.run(
         ["just",
          *recipe],
@@ -146,6 +177,9 @@ def _just(
 
 
 def _run_in_a_fresh_clone(tmp_path: Path, *recipe: str) -> list[str]:
+    """
+    Run a recipe in a new clone and return how it called docker or uv
+    """
     finished = _just(tmp_path, _fresh_clone(tmp_path), *recipe)
 
     assert finished.returncode == 0, finished.stderr

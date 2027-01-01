@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 fake_target.py
+
+Stand-ins for the network and the time module
+
+FakeTarget answers in place of HTTPAdapter.send. Everything above that is
+real: sessions, redirects, and the limits of LimitedAdapter. A test sets
+handler to decide the answers and reads in sent what arrived. A request takes
+0.05 seconds on the Clock, and a sleep only moves it forward.
+
+Key exports:
+  FakeTarget, SentRequest - the target, and what it received
+  Clock - used by base_scanner.py in place of the time module
+  answer(), fail() - handlers that treat every request alike
+
+Connects to:
+  conftest.py - the fixtures target and clock put both in place
+  test_*_scanner.py, test_scan_api.py - decide what the target answers
 """
 
 import io

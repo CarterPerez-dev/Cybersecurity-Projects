@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// service.go
+/*
+©AngelaMos | 2026
+service.go
+
+Creates tokens, finds them and deletes them
+
+Create checks the request and the webhook URL, lets the generator make the
+artifact, and stores the token last. If the random ID is already taken, it makes
+a new ID and a new artifact, up to five times in all. GetByID and GetByLinkID
+return nil without an error if there is no such token.
+
+Key exports:
+  Service, NewService, ServiceConfig - The service, and what it needs
+  ServiceRepository, Registry, MapRegistry - Where tokens and generators are
+  ErrValidation, ErrWebhookURLRefused, ErrUnstorableValue - Why Create refuses
+
+Connects to:
+  handler.go - calls it and turns its errors into status codes
+  dto.go, repository.go - the rules for a request, and the store for tokens
+  main.go (canary) - creates it, with Validate() of sender.go (webhook)
+*/
 
 package token
 

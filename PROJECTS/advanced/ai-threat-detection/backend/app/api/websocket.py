@@ -14,15 +14,15 @@ the same time, and _relay looks every MESSAGE_WAIT_SECONDS
 whether it is done. Per-client subscribers ensure correct
 multi-worker behavior
 
-A client that leaves is no failure and is not logged. If it
-does so before it is accepted, the server raises an OSError
-of its own and has to get it back. If Redis cannot be used,
-the connection is refused or closed, which makes the
-dashboard show it and try again later
+A client that leaves is no failure, and the log mentions it
+at DEBUG at most. If it does so before it is accepted, the
+server raises an OSError of its own and has to get it back.
+If Redis cannot be used, the connection is refused or closed,
+which makes the dashboard show it and try again later
 
 Connects to:
-  core/alerts       - ALERTS_CHANNEL constant
-  core/redis_manager- redis_manager.client
+  core/alerts        - ALERTS_CHANNEL constant
+  core/redis_manager - redis_manager.client
 """
 
 import asyncio
@@ -49,10 +49,10 @@ MESSAGE_WAIT_SECONDS = 1.0
 async def ws_alerts(websocket: WebSocket) -> None:
     """
     Stream real time threat alerts to connected WebSocket clients
-    via Redis pub/sub relay.
+    via Redis pub/sub relay
 
     Each client gets its own Redis subscriber so this works correctly
-    across multiple FastAPI workers.
+    across multiple FastAPI workers
     """
     redis = redis_manager.client
     if redis is None:

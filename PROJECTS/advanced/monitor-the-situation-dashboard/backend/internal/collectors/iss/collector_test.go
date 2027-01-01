@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector of the position and the orbit
+
+Most of them use fakes in a synctest bubble, which has a clock of its own, so
+days of polls take no time. The one for restarts uses the real client and the
+real store, with local servers and a Redis in a container.
+
+Tests:
+  The position is sent every ten seconds
+  A position that cannot be fetched, or that stands still, fails the poll
+  The orbit is downloaded once a day, and not at all without Redis
+  After a restart the orbit is not asked for again, whatever the answer was
+
+Connects to:
+  collector.go, tle_store.go - the code under test
+  client_test.go - has orbitServer() and the recorded answers
+  testdb.go - starts Redis
+*/
 
 package iss_test
 
@@ -92,7 +111,6 @@ func (s *recordingState) RecordError(_ context.Context, _, msg string) {
 	s.failures = append(s.failures, msg)
 }
 
-// run has to be called in a synctest bubble, where waiting takes no time.
 func run(t *testing.T, cfg iss.CollectorConfig, d time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), d)
@@ -198,8 +216,6 @@ func (p positions) Emit(ev events.Event) {
 	}
 }
 
-// startAndStop runs a collector until its second position, which it asks for
-// after it has dealt with the orbit.
 func startAndStop(t *testing.T, rdb *redis.Client, celestrak string) {
 	t.Helper()
 	recorded := recordedPosition(t)

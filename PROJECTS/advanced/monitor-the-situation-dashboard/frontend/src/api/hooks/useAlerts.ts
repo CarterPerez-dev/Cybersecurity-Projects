@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // useAlerts.ts
+//
+// Hooks for the alert rules of the signed-in user and for the history of alerts
+//
+// They call /v1/me/alerts. Rules can be changed and removed, and default rules
+// that are missing can be restored, but no hook creates a new rule. A refused
+// restore shows the reason that the backend gives.
+//
+// Key exports:
+//   useAlertRules, useAlertHistory - All rules, or the last 20 alerts
+//   useUpdateAlertRule, useDeleteAlertRule, useRestoreAlertRules - The changes
+//   AlertRule, AlertHistoryEntry - Types of what the backend returns
+//
+// Connects to:
+//   errors.ts - describeFailure() adds the reason to a message
+//   index.tsx - the settings page, which uses all hooks but useAlertHistory
 // ===================
 
 import {

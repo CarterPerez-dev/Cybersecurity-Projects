@@ -3,6 +3,16 @@
 theme.go
 
 Spectral cybercore palette, HCL gradient engine, and lipgloss styles for the TUI
+
+ramp blends the colors of a gradient, one color for each column. A bar that is
+more than full turns red. lipgloss picks the nearest colors that the terminal
+can show, or none if NO_COLOR is set. It counts the padding of the frame as part
+of the width but not the border, so frameStyle adds the padding only.
+
+Connects to:
+  chrome.go - colors the wordmark, the stepper and the footer
+  meter.go, view.go - draw their bars with spectralBar()
+  picker.go, secure.go - take their styles from here
 */
 
 package tui

@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2025
 // ConversationList.tsx
+//
+// List of all conversations, with a button to start a new one
+//
+// The room that was active last comes first, and a click makes a room the active
+// one. It shows a spinner while loading is set, and a hint when there are no
+// rooms. No page renders it yet. The app shows the list in Sidebar.tsx instead.
+//
+// Key components:
+//   ConversationList - Takes loading and onNewChat, both optional
+//
+// Connects to:
+//   rooms.store.ts - $roomList, $activeRoomId and setActiveRoom()
+//   ConversationItem.tsx - one row
+//   Spinner.tsx - shown while loading
 // ===================
 
 import type { JSX } from 'solid-js'

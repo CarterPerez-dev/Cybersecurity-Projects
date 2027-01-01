@@ -3,6 +3,16 @@
 tui_test.go
 
 Tests for the tui command registration and the bare-invocation help fallback
+
+Neither of them starts the wizard.
+
+Tests:
+  Without a terminal, crypha alone prints the help
+  The root command has a tui command
+
+Connects to:
+  root.go, tui.go - the code under test
+  cli_test.go - has run()
 */
 
 package cli

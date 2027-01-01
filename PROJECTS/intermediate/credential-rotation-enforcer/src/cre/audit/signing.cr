@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # signing.cr
+#
+# Ed25519 signatures through LibCrypto
+#
+# Crystal's OpenSSL library has no binding for Ed25519, so this file declares
+# the EVP functions that it needs. A private key is 32 raw bytes, and the
+# public key is derived from it.
+#
+# Key exports:
+#   Ed25519Signer - signs, and gives the public key that goes with it
+#   Ed25519Verifier - checks a signature, false for one that is malformed
+#   Ed25519Keypair - a random pair, only used by the specs
+#
+# Connects to:
+#   batch_sealer.cr, batch_chain.cr - sign and check the batches of the log
+#   bundle.cr, verify_bundle.cr - sign and check the manifest of a bundle
+#   bootstrap.cr - makes signers and verifiers from the configured keys
 # ===================
 
 require "openssl"

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// preflight_test.go
+/*
+©AngelaMos | 2026
+preflight_test.go
+
+Tests for what plan and run refuse before the target gets a single request
+
+Tests:
+  A window of zero or less is refused by the name of its flag
+  dns.refused and dns.timeout end as unsupported, which --fail-on can hide
+  An issuer that is not plain http with a port is refused
+  A fault that would change nothing, could not be undone, or would also hit a
+    service without consent is refused
+
+Connects to:
+  experiment.go - has preflight(), portOf() and neverRuns()
+  refuse_fault.go, secretfault.go - have the reasons that the errors name
+  daemon.go - stands in for Docker and records the calls it gets
+  recovery_test.go - has onDaemon(), khaos() and the names of the shop
+*/
 
 package cli
 
@@ -69,8 +86,6 @@ func TestAWindowWithoutALengthIsRefusedByName(t *testing.T) {
 	}
 }
 
-// A job that runs the whole catalog meets these two on any machine, so what they
-// answer has to be something --fail-on knows.
 func TestAFaultNoTargetCanBeGivenIsUnsupportedBeforeAnythingIsAsked(
 	t *testing.T,
 ) {
@@ -105,8 +120,6 @@ func TestAFaultNoTargetCanBeGivenIsUnsupportedBeforeAnythingIsAsked(
 	}
 }
 
-// A target that cannot fetch the key set refuses every credential, which reads
-// as a service that was already broken.
 func TestAnIssuerKhaosCannotServeIsRefusedBeforeAnythingIsMeasured(
 	t *testing.T,
 ) {

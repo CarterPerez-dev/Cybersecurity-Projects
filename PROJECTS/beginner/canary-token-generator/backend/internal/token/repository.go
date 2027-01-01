@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// repository.go
+/*
+©AngelaMos | 2026
+repository.go
+
+Queries for the tokens table
+
+Postgres sets the view ID, the creation time and the counter of a new token, and
+Insert writes them back into it. GetByLinkID takes the manage ID or the view ID,
+DeleteByManageID only the manage ID. The events of a token are deleted with it,
+through the foreign key in 0002_create_events.sql.
+
+Key exports:
+  Repository, NewRepository - All queries, on one connection pool
+  ErrNotFound - There is no token with this ID
+  ListOptions, TypeCount, ChannelCount - Page and counts for the admin API
+
+Connects to:
+  service.go - calls it through ServiceRepository
+  service.go (event) - counts hits with IncrementTriggerCount()
+  handler.go (admin) - lists, counts and mutes tokens
+*/
 
 package token
 

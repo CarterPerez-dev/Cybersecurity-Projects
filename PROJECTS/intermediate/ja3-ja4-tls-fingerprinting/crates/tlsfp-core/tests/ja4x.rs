@@ -1,18 +1,27 @@
 // ©AngelaMos | 2026
 // ja4x.rs
-
-//! What JA4X makes of certificates, whole and damaged.
-//!
-//! JA4X reads certificate bytes a passive observer takes straight off a cleartext
-//! TLS 1.2 handshake, so a malformed or hostile certificate must be an ordinary
-//! error rather than a crash. Random bytes prove little about that, because next
-//! to none of them get past the outermost fields. The property tests here start
-//! from certificates that are valid, change a few bytes of them, and cut off
-//! their ends.
-//!
-//! The known answers are the values FoxIO publishes for two command and control
-//! servers. Both certificates leave one of the three sections empty, and they
-//! are rebuilt here from their object identifiers.
+//
+// What JA4X makes of certificates, whole and damaged
+//
+// JA4X reads certificate bytes a passive observer takes straight off a cleartext
+// TLS 1.2 handshake, so a malformed or hostile certificate must be an ordinary
+// error rather than a crash. Random bytes prove little about that, because next
+// to none of them get past the outermost fields. The property tests here start
+// from certificates that are valid, change a few bytes of them, and cut off
+// their ends.
+//
+// The known answers are the values FoxIO publishes for two command and control
+// servers. Both certificates leave one of the three sections empty, and they
+// are rebuilt here from their object identifiers.
+//
+// Tests:
+//   the published JA4X of Sliver and of Qakbot
+//   random whole certificates - each section is the hash of its identifiers
+//   damaged ones - never panic, and a good share of them is read to the end
+//
+// Connects to:
+//   src/ja4x.rs - ja4x
+//   hash.rs - section_hash, which makes the expected sections
 
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -36,8 +45,6 @@ const EXTENDED_KEY_USAGE: Oid = [0x55, 0x1d, 0x25];
 const AUTHORITY_KEY_ID: Oid = [0x55, 0x1d, 0x23];
 const SUBJECT_ALT_NAME: Oid = [0x55, 0x1d, 0x11];
 
-/// One DER field. Its length takes one byte up to 127, and above that as many
-/// as it needs behind a byte that says how many those are.
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let len = u16::try_from(content.len()).unwrap();
     let [high, low] = len.to_be_bytes();
@@ -60,8 +67,6 @@ fn name(oids: &[Oid]) -> Vec<u8> {
     tlv(0x30, &entries)
 }
 
-/// Builds the DER of a certificate with these names and extensions. With no
-/// extensions the whole block is left out, as RFC 5280 requires.
 fn certificate(issuer: &[Oid], subject: &[Oid], extensions: &[Oid]) -> Vec<u8> {
     let mut tbs = [
         tlv(0xa0, &tlv(0x02, &[2])),
@@ -122,14 +127,11 @@ fn no_extensions_reproduce_the_published_qakbot_value() {
     );
 }
 
-/// The object identifiers of an issuer, a subject, and the extensions.
 fn any_oids() -> impl Strategy<Value = [Vec<Oid>; 3]> {
     let list = || prop::collection::vec(any::<Oid>(), 0..8);
     [list(), list(), list()]
 }
 
-/// A valid certificate after an accident that changed up to three bytes and may
-/// have cost it its end.
 fn damaged_certificate() -> impl Strategy<Value = Vec<u8>> {
     let changes = prop::collection::vec((any::<Index>(), any::<u8>()), 0..4);
     let cut = prop::option::of(any::<Index>());
@@ -146,8 +148,6 @@ fn damaged_certificate() -> impl Strategy<Value = Vec<u8>> {
     })
 }
 
-/// The walk ends at the first field it cannot read. Only a certificate it reads
-/// to the end shows that it got as far as the names and the extensions.
 #[test]
 fn a_good_share_of_the_damaged_certificates_is_read_to_the_end() {
     const SAMPLES: usize = 2_000;

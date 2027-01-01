@@ -22,7 +22,8 @@ Key exports:
   Config - scan options including targets, severity filters, and output
   New - creates Config with sensible defaults
   Config.Validate - rejects unknown targets and severities, malformed
-container name patterns, and patterns for containers nobody looks at
+container name patterns, and include patterns for containers nobody
+looks at
   Config.NeedsDocker - false when only files are scanned
   Config.MissingContainers - include patterns that match no container
 

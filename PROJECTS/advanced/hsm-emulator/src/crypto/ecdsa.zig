@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // ecdsa.zig
+//
+// ECDSA and ECDH on the curves P-256 and P-384
+//
+// Signing mixes in random noise, so two signatures over the same message differ, and a
+// test can verify a published one but not reproduce it. A hash longer than a private
+// key of the curve is cut at its end, a shorter one gets zeros in front.
+//
+// Key exports:
+//   generate - a new key pair, as KeyMaterial
+//   SignState, VerifyState - take the message in parts
+//   ecdh - the X coordinate that two key pairs share
+//   curveFromParams, wrapEcPoint, unwrapEcPoint - DER of CKA_EC_PARAMS and CKA_EC_POINT
+//
+// Connects to:
+//   crypto_ops.zig - signs and verifies
+//   keymgmt.zig - makes key pairs and derives keys
+//   session.zig (core) - keeps the SignState or VerifyState of a running operation
+//   digest.zig - hashes the message for CKM_ECDSA_SHA256
 
 const std = @import("std");
 const ck = @import("../ck.zig");

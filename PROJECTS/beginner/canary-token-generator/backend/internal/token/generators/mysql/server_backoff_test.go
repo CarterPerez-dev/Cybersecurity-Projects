@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// server_backoff_test.go
+/*
+©AngelaMos | 2026
+server_backoff_test.go
+
+Tests for the accept loop, with the fake clock of testing/synctest
+
+They belong to the package itself, because serve is not exported. flakyListener
+takes the results of Accept from a list.
+
+Tests:
+  After each failure the loop waits twice as long, up to a second
+  A connection in between brings the wait back to 5 ms
+  The loop returns once the open logins are done
+  The end of the context interrupts a wait
+
+Connects to:
+  server.go - the code under test
+*/
 
 package mysql
 

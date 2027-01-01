@@ -1,7 +1,23 @@
-/**
- * AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// AngelaMos | 2026
+// index.tsx
+//
+// Page on which a researcher reads and discusses a report
+//
+// Only comments can be added here. The API also lets a researcher edit a report
+// while it is open, but no page uses useUpdateReport yet. Every error is shown
+// as Report not found, also one that has another cause.
+//
+// Key components:
+//   Component - the page, under the name that lazy routes of the router expect
+//   ReportContent, Sidebar - the texts with the comments, and the details
+//
+// Connects to:
+//   useReports.ts - useReport loads the report
+//   comments.tsx - the comments, here without a checkbox for internal notes
+//   reports/index.tsx - the list that links here, and that the back link opens
+//   routers.tsx - loads the page for signed-in users
+// ===================
 
 import { Link, useParams } from 'react-router-dom'
 import { useReport } from '@/api/hooks'

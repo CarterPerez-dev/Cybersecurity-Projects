@@ -1,6 +1,21 @@
 {-
 ©AngelaMos | 2026
 JA4H.hs
+
+JA4H, a fingerprint of the way a client writes its HTTP requests
+
+The first part spells out method, version, cookie and referer flags, the number of other
+headers and the language. The rest are hashes: the names of those other headers in their
+order, the names of the cookies, and the cookies with their values. For HTTP/2,
+sentHeaders first undoes what Warp has changed about the names and the Host.
+
+Key exports:
+  JA4H, computeJA4H - the four parts, and how to get them from a request
+  renderJA4H - the fingerprint as text
+  ja4hHeaderName - x-ja4h, the header that carries it
+
+Connects to:
+  Upstream.hs - sends the fingerprint of every request to the backend
 -}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -128,8 +143,6 @@ parseCookiePairs hs =
   concatMap (parseCookieHeader . snd)
   $ filter ((== cookieHeaderName) . fst) hs
 
--- HTTP/2 sends every name in lower case. Warp gives the common ones capitals and
--- puts a Host in front that it has made from :authority.
 sentHeaders :: Request -> [Header]
 sentHeaders req
   | httpVersion req /= http20 = requestHeaders req

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // ja3.rs
+//
+// Known answers for JA3 and JA3S, from the parser to the digest
+//
+// Builds the hellos behind the examples that Salesforce publishes, parses them,
+// and compares the string as well as its MD5. For the JA3S example its post
+// prints 4835b19f14997673071435cb321f5445, which is not the MD5 of the string
+// next to it, so the hash here is a different one on purpose.
+//
+// Tests:
+//   ja3 - both published ClientHellos, the second one without extensions
+//   ja3s - the published ServerHello
+//   GREASE - changes nothing among ciphers, extensions, or groups
+//
+// Connects to:
+//   src/ja3.rs, hello.rs - the fingerprints, and the parser in front of them
+//   common/mod.rs - ClientHelloBuilder
 
 mod common;
 
@@ -7,10 +23,6 @@ use common::ClientHelloBuilder;
 use tlsfp_core::ja3::{ja3, ja3_string, ja3s, ja3s_string};
 use tlsfp_core::parse::{parse_client_hello, parse_server_hello};
 
-/// Rebuilds the exact ClientHello that produces the first published Salesforce
-/// JA3 vector, then checks both the pre hash string and the digest end to end.
-/// The SNI body content is arbitrary because JA3 records only that extension
-/// type zero was present, not its value.
 #[test]
 fn end_to_end_matches_salesforce_vector_one() {
     let body = ClientHelloBuilder::new()
@@ -29,8 +41,6 @@ fn end_to_end_matches_salesforce_vector_one() {
     assert_eq!(ja3(&ch).to_string(), "ada70206e40642a3e4461f35503241d5");
 }
 
-/// The second published vector is a hello without extensions. The three fields
-/// that have nothing in them keep their commas.
 #[test]
 fn end_to_end_matches_salesforce_vector_two() {
     let body = ClientHelloBuilder::new()
@@ -43,9 +53,6 @@ fn end_to_end_matches_salesforce_vector_two() {
     assert_eq!(ja3(&ch).to_string(), "de350869b8c85de67a350c8d186f11e6");
 }
 
-/// Rebuilds the ServerHello of the JA3S example Salesforce publishes. The hash
-/// is the MD5 of the published string. Salesforce prints another one next to it,
-/// `4835b19f14997673071435cb321f5445`, which is not the MD5 of that string.
 #[test]
 fn end_to_end_matches_the_salesforce_server_string() {
     let mut body = vec![0x03, 0x01];
@@ -63,9 +70,6 @@ fn end_to_end_matches_the_salesforce_server_string() {
     assert_eq!(ja3s(&hello).to_string(), "836ce314215654b5b1f85f97c73e506f");
 }
 
-/// A ClientHello with GREASE in ciphers, extensions, and supported groups must
-/// produce the same JA3 as the same hello without GREASE, because GREASE is
-/// stripped from every list field before hashing.
 #[test]
 fn grease_does_not_change_the_fingerprint() {
     let clean = ClientHelloBuilder::new()

@@ -1,6 +1,23 @@
 # ===================
 # ©AngelaMos | 2026
 # credential.cr
+#
+# A credential of the inventory, with its kind, its tags and its age
+#
+# It has no secret in it, only the ids of the stored versions. The policies
+# count its age from rotation_anchor, which is the last rotation, or created_at
+# before the first one. A kind must keep its name: the database stores it as
+# text, and every stored secret is bound to it. Under another name, neither the
+# row nor its secrets could be read any more.
+#
+# Key exports:
+#   Credential - one row, and tag to look up a tag by string or symbol
+#   CredentialKind - decides which rotator is responsible
+#
+# Connects to:
+#   credentials_repo.cr - stores it, once for SQLite and once for Postgres
+#   policy.cr - compares the age with max_age
+#   secret_store.cr - binds each stored secret to the id and the kind
 # ===================
 
 require "uuid"

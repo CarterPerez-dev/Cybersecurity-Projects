@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 values.py
+
+Puts the keys in front of every value of a nested document
+
+{"employee": {"ssn": 456789012}} becomes "employee/ssn: 456789012", so
+that the keys count as context for the value. Whole numbers are written
+out like text. Dates, flags, and fractions are left out, because they
+cannot be an identifier. A key whose value is left out or empty is lost
+with it, even if the key is an email address.
+
+Key exports:
+  label_values() - one line for each value of a document
+  chunk_values() - groups these lines into TextChunks
+
+Connects to:
+  structured.py - JSON, YAML, Parquet, and Avro files
+  db_scanner.py - values in the rows of a database
+  office.py - chunk_values() for the notes in a workbook
+  plaintext.py, limits.py - batch_lines() and ExpansionLimit
 """
 
 from collections.abc import Iterable, Iterator
@@ -31,7 +49,7 @@ def label_values(
 
     Values and overlong labels count towards the limit, because one text can
     be used many times as well. Labels of normal length do not count. In a
-    table of small numbers they are most of the text.
+    table of small numbers they are most of the text
     """
     seen: set[int] = set()
     levels = [iter([(name, document)])]
@@ -65,7 +83,7 @@ def _name_items(path: str, container: Any) -> Iterator[tuple[str, Any]]:
     Name the values of a mapping after their keys, and list items after the list
 
     A dot between the keys could join them to something else. The package
-    "eslint@9.39.1" with the key "resolution" would become an email address.
+    "eslint@9.39.1" with the key "resolution" would become an email address
     """
     if isinstance(container, dict):
         for key, value in container.items():
@@ -80,7 +98,7 @@ def _to_text(value: Any) -> str:
     Write a value as text, or as nothing if it cannot be an identifier
 
     Card numbers and SSNs are often stored as numbers. A fraction is not one
-    of them, but its digits can look like it.
+    of them, but its digits can look like it
     """
     if value is None or isinstance(value, bool | date | time | timedelta):
         return ""

@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // ioc.types.ts
+//
+// Schema and type of an indicator of compromise
+//
+// They describe IOC in types.go. No answer is checked against the schema, so a
+// change there has to be made here by hand. The type is ipv4, ipv6, domain, url
+// or user-agent. types.go has more kinds, but the backend extracts none of them
+// yet. sight_count is the number of events with the indicator, and confidence
+// is a percentage.
+//
+// Key exports:
+//   iocSchema, IOC - The schema, and the type from it
+//
+// Connects to:
+//   useIOCs.ts - loads the indicators
 // ===================
 
 import { z } from 'zod'

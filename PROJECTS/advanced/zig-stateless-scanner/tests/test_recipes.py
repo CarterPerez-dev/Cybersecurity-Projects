@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_recipes.py
+
+Tests for the recipes of the justfile, with stand-ins for zig and sudo
+
+Each test works on a copy of the justfile in a temporary project. The stand-in for
+zig writes a program that prints how it was built, and so the tests know which
+binary a recipe has started. Without just on the machine all of them are skipped.
+
+Tests:
+  Binary - setcap, run, scan and smoke take the last build, or make the first one
+  Arguments - they arrive as they were typed, spaces and quotes included
+  Version - tags of other projects in the repository do not count
+
+Connects to:
+  justfile - the recipes under test
 """
 
 import os
@@ -47,6 +61,9 @@ class Recipes(unittest.TestCase):
     The justfile, with stand-ins for zig and sudo
     """
     def setUp(self):
+        """
+        Put a copy of the justfile and the stand-ins into a temporary folder
+        """
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.project = os.path.join(folder.name, "the project")

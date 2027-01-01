@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_log.py
+
+Tests for what ends up in the log
+
+Libraries can log the data that is being scanned, in the traceback of an
+error or in a debug message, and none of it may get through. File names
+come from the scanned data as well, so escape sequences in them have to be
+spelled out.
+
+Tests:
+  configure_logging() - errors and debug messages of libraries
+  dlp-scan file - escape sequences in the name of a file
+
+Connects to:
+  log.py - configure_logging()
+  cli.py - app
 """
 
 import logging

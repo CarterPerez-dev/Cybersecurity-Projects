@@ -1,6 +1,22 @@
 {-
 ©AngelaMos | 2026
 Backend.hs
+
+What the proxy knows about one backend server while it runs
+
+Everything that changes sits in a TVar, which requests, health checks and the balancer
+share. A server starts as Healthy, a run of failed checks makes it Unhealthy, and good
+ones bring it back by way of Recovering, where one failure is enough to start over.
+
+Key exports:
+  RuntimeBackend, BackendState - the record, and the three states of its health
+  recordFailure, recordSuccess - enter the result of one check and change the state
+  trackConnection - counts a request as open until its action has ended, however it ends
+
+Connects to:
+  LoadBalancer.hs - picks a backend by health, weight and open connections
+  HealthCheck.hs - enters the result of every probe
+  Proxy.hs - creates the backends and wraps each request in trackConnection
 -}
 {-# LANGUAGE RecordWildCards #-}
 

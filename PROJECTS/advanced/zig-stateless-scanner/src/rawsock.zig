@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // rawsock.zig
+//
+// The packet socket that receives frames, and sends single ones
+//
+// A Socket receives one ethertype on one interface. It is created with protocol 0
+// and gets the real one in bind(), because a socket that has one earlier collects
+// the frames of all interfaces until then. The default buffer is full after about a
+// millisecond of answers at 200,000 packets per second, so it asks for 16 MiB. Call
+// tally() once per socket: reading the counters of the kernel sets them to zero.
+//
+// Key exports:
+//   Socket - send(), recv() and tally(); ask() sends a question up to three times
+//   Tally - frames that still wait in the buffer, and frames that had no room
+//   need_cap_hint - the setcap command for the running binary
+//
+// Connects to:
+//   rx.zig, service.zig - receive the answers of a scan
+//   arp.zig, ndp.zig - ask() for a MAC address
+//   cli.zig, nexthop.zig, packet_io.zig, smoke.zig - print need_cap_hint
 
 const std = @import("std");
 const netutil = @import("netutil");
@@ -42,8 +60,6 @@ pub const Socket = struct {
     received: u64 = 0,
 
     pub fn open(ifname: []const u8, ethertype: u16) OpenError!Socket {
-        // Protocol 0 keeps the socket deaf until bind() names the interface. With a protocol here
-        // it would first queue frames from every interface, and bind() would stall to unhook it.
         const rc_sock = linux.socket(linux.AF.PACKET, linux.SOCK.RAW | linux.SOCK.CLOEXEC, 0);
         switch (linux.errno(rc_sock)) {
             .SUCCESS => {},
@@ -56,7 +72,6 @@ pub const Socket = struct {
         var ignore_outgoing: u32 = 1;
         _ = linux.setsockopt(fd, linux.SOL.PACKET, linux.PACKET.IGNORE_OUTGOING, std.mem.asBytes(&ignore_outgoing), @sizeOf(u32));
 
-        // The default buffer holds about a millisecond of answers at 200,000 packets per second.
         var backlog: u32 = recv_backlog_bytes;
         if (linux.errno(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVBUFFORCE, std.mem.asBytes(&backlog), @sizeOf(u32))) != .SUCCESS)
             _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVBUF, std.mem.asBytes(&backlog), @sizeOf(u32));
@@ -101,7 +116,6 @@ pub const Socket = struct {
         return null;
     }
 
-    // The kernel restarts these counters when they are read, so only the first call is right.
     pub fn tally(self: *const Socket) Tally {
         var stats = std.mem.zeroes(PacketStats);
         var len: linux.socklen_t = @sizeOf(PacketStats);

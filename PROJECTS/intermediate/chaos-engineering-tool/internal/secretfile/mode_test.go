@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// mode_test.go
+/*
+©AngelaMos | 2026
+mode_test.go
+
+Tests for the permissions of a secret, and for where its original is kept
+
+To look at the file in the middle of a restore, one test puts a named pipe in
+the place of the original. The restore then waits until the test writes to it.
+
+Tests:
+  An emptied or shortened secret keeps its mode, so the service still reads it
+  A restore never shuts out a reader that the original had
+  The original is not kept on another filesystem, and the secret stays as it is
+
+Connects to:
+  secretfile.go - has writing() and besideTheSecret(), the code under test
+  secretfile_test.go - has seeded(), modeOf() and the text of the secret
+*/
 
 package secretfile
 
@@ -54,8 +70,6 @@ func TestAnInPlaceFaultKeepsTheModeTheServiceReadsThrough(t *testing.T) {
 	}
 }
 
-// The original is served through a pipe, so the restore stops in the middle of
-// its copy for as long as the test needs to look at the file.
 func TestARestoreNeverLocksOutAReaderTheOriginalHad(t *testing.T) {
 	path, aside := seeded(t)
 	if err := os.Chmod(path, everyReadBit); err != nil {

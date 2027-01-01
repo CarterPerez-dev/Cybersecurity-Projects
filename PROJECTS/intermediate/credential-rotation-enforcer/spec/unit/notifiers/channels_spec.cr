@@ -1,6 +1,22 @@
 # ===================
 # ©AngelaMos | 2026
 # channels_spec.cr
+#
+# Tests for notify_via, from the policy to Telegram and to the log
+#
+# reports_of runs the parts of the daemon on one overdue credential until the
+# audit log has an alert or a failed rotation, and collects what both notifiers
+# made of it.
+#
+# Tests:
+#   A policy that names one channel stays out of the other
+#   That goes for the rotations that the policy starts, too
+#   A policy that names none is reported on both
+#
+# Connects to:
+#   telegram_subscriber.cr, log_notifier.cr - the notifiers under test
+#   daemon.cr (support) - runs the policy
+#   stub_rotator.cr - gives a rotation that fails at verify
 # ===================
 
 require "log/spec"

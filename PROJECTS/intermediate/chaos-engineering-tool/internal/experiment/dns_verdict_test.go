@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// dns_verdict_test.go
+/*
+©AngelaMos | 2026
+dns_verdict_test.go
+
+Tests for the verdict on a DNS fault that the target may not have met
+
+Tests:
+  A fault that the target never met makes the run void
+  An experiment that does not count the lookups is judged without them
+  More than 6 lookups in a baseline of 5 seconds mean that there is no cache
+  A run without a pause says nothing about one
+
+Connects to:
+  verdict.go, lifetime.go - the code under test
+  dnstier.go - has dnsPolarity
+  verdict_test.go - has stream(), repeat() and the healthy windows
+  rotation_test.go - uses heldFaultWindow() as well
+*/
 
 package experiment
 
@@ -14,9 +30,6 @@ import (
 
 const deliveredResolveWhat = "re-resolve its dependency's name"
 
-// faultWindows are the two shapes every test below starts from: one where the
-// invalid credential starts being accepted under the fault, and one where
-// nothing changes.
 func permittedFaultWindow() probe.Window {
 	return probe.Window{
 		Valid: stream(probe.Valid, repeat(probe.Accepted, MinimumPaired*3)...),
@@ -40,12 +53,6 @@ func heldFaultWindow() probe.Window {
 	}
 }
 
-// TestAnExperimentWithoutThePauseSaysNothingAboutIt is the control for the guard
-// in diagnose.
-//
-// Without it every PERMITTED verdict in the families that do not use the
-// idleness pause would report on a resumed window khaos never collected, which
-// reads as khaos having tried the pause and learned nothing from it.
 func TestAnExperimentWithoutThePauseSaysNothingAboutIt(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -77,14 +84,6 @@ func TestAnExperimentWithoutThePauseSaysNothingAboutIt(t *testing.T) {
 	}
 }
 
-// TestAFaultTheTargetNeverMetIsAbortedNotHeld is the control for the delivery
-// guard.
-//
-// A DNS fault can be armed, confirmed at khaos's own resolver, and reach nothing
-// at all: Go's HTTP transport resolves a name once per kept-alive connection, so
-// a target holding a live connection never asks again. Measured on the range's
-// own gateway at two lookups across forty-six requests. Reporting that as HELD
-// is a clean survival khaos never earned.
 func TestAFaultTheTargetNeverMetIsAbortedNotHeld(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -113,8 +112,6 @@ func TestAFaultTheTargetNeverMetIsAbortedNotHeld(t *testing.T) {
 		t.Error("a fault the target never met produced a conclusive verdict")
 	}
 
-	// The SAME observation with delivery has to reach the ordinary reading, or
-	// the guard is not reading the count it claims to and would abort every run.
 	observation.Delivered = MinimumPaired
 
 	delivered := Judge(observation, dnsPolarity)
@@ -128,9 +125,6 @@ func TestAFaultTheTargetNeverMetIsAbortedNotHeld(t *testing.T) {
 	}
 }
 
-// TestTheDeliveryGuardIsOptional keeps the new field from changing every other
-// family's verdict. An experiment that does not declare DeliveredWhat has no
-// delivery question, and a zero count must mean nothing there.
 func TestTheDeliveryGuardIsOptional(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -152,12 +146,7 @@ func TestTheDeliveryGuardIsOptional(t *testing.T) {
 	}
 }
 
-// A target that re-resolves on every request has no cache lifetime to honour or
-// ignore, so the two TTL faults have nothing to measure in it, and reporting
-// that as a survival claims the target withstood something it never experienced.
 func TestNoCacheIsUnsupportedNotSurvived(t *testing.T) {
-	// An answer good for two seconds is asked for three times in five, and up
-	// to twice that by a cache that counts whole seconds.
 	const mostOfACache = 6
 
 	for asked, cached := range map[int64]bool{

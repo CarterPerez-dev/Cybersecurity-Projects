@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// gates_test.go
+/*
+©AngelaMos | 2026
+gates_test.go
+
+Tests that the gate scripts fail when khaos does not do what they check
+
+identity.sh and colors.sh run here without Docker. A small bash script stands in
+for khaos and answers as it should, apart from the one thing under test. For
+identity.sh the words of the verdict come from Judge(), because the script looks
+for the sentence that khaos really prints. A check that only looks for a bad
+line passes an empty report, so the last test searches every script for one.
+
+Tests:
+  identity.sh wants a run that is void because its revocation failed
+  colors.sh notices a lost --no-color or lost colors, whatever is exported
+  No script takes a report without a verdict for a good one
+
+Connects to:
+  identity.sh, colors.sh - run with BIN set to the stand-in
+  control.sh, tls.sh and others - have an assert_report_lacks() that runs here
+  verdict.go - has Judge() and the reasons that it gives
+*/
 
 package khaos
 
@@ -15,9 +35,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
 
-// identityStandIn prints what scripts/identity.sh expects of khaos in every
-// mode of the range. The run that names an authority of its own is the one whose
-// revocation has to fail, and what that one prints is up to the test.
 const identityStandIn = `#!/bin/bash
 mode="$KHAOS_STATE_DIR/mode"
 
@@ -54,8 +71,6 @@ case "$1 $2" in
 esac
 `
 
-// colorStandIn colors its output the way khaos does, which is only into a
-// terminal or when it is told to, and may have lost the flag or the color.
 const colorStandIn = `#!/bin/bash
 colored="${CLICOLOR_FORCE:+yes}"
 [[ -n "${NO_COLOR:-}" || "$KHAOS_TEST_LOST" == color ]] && colored=""

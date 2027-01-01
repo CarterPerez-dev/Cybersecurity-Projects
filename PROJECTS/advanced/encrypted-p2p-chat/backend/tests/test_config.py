@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_config.py
+
+Tests that production does not start with an unsafe configuration
+
+Tests:
+  A configuration that is filled in is accepted
+  The passwords of .env.example are refused, and so are short and empty ones
+  DEBUG, an origin without https and a foreign RP_ID are refused as well
+  Development accepts a short password
+  The error message does not contain the passwords
+  Only the site itself and the listed origins may open a socket
+
+Connects to:
+  config.py - Settings, the class under test
+  .env.example - read as if it were the .env of production
 """
 
 from pathlib import Path
@@ -26,11 +40,17 @@ PRODUCTION = {
 
 @pytest.fixture(autouse = True)
 def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Take away the variables that the test package has set
+    """
     for name in ("ENV", "POSTGRES_PASSWORD", "SURREAL_PASSWORD", "SURREAL_URL"):
         monkeypatch.delenv(name, raising = False)
 
 
 def _settings(**changes: object) -> Settings:
+    """
+    Settings that are fit for production, except for the given changes
+    """
     return Settings(_env_file = None, **{**PRODUCTION, **changes})
 
 

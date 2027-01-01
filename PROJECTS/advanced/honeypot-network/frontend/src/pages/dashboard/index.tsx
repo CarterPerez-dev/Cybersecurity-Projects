@@ -1,5 +1,25 @@
+// ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Start page with the totals, the attack map, the live feed and rankings
+//
+// The numbers cover different times. Total Events, usernames and passwords
+// count everything that is stored. The chart, the countries, Threat Actors and
+// the map cover the last 24 hours, and the map has at most the 50 busiest
+// attackers. Live Events begins at zero when the browser loads the dashboard.
+//
+// Key components:
+//   DashboardPage, Ranking - the page, and each of its lists of values
+//
+// Connects to:
+//   router.tsx - shows it under /
+//   useStats.ts, useAttackers.ts - load the numbers and renew them
+//   websocket.store.ts - counts the live events
+//   attack-map.tsx, event-feed.tsx, stat-card.tsx - draw the parts
+//   geo-credit.tsx - links to the sources of the locations
+//   locations.test.tsx - checks those links
+// ===================
 
 import {
   Bar,

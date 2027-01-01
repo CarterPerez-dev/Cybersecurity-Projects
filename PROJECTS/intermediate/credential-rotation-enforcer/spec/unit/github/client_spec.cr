@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # client_spec.cr
+#
+# Tests for the client of the GitHub token API, with WebMock in its place
+#
+# Tests:
+#   create_pat returns the new token, and asks only once if that fails
+#   delete_pat names the token, and me returns the account
+#   A status of 401 raises GithubError
+#
+# Connects to:
+#   client.cr (github) - the code under test
 # ===================
 
 require "../../spec_helper"

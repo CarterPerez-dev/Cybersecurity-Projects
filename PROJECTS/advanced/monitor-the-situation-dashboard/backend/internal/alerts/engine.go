@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// engine.go
+/*
+©AngelaMos | 2026
+engine.go
+
+Alert engine that matches events against the rules of all users
+
+RefreshLoop loads the enabled rules every 30 seconds. Evaluate queues an event
+for each user who has a rule for it, so the slow rules and webhooks of one user
+do not hold up the others. Matches wait in the outbox until deliver sends them
+to the channels of the user, retries what may still work, and notes the result.
+
+Key exports:
+  Engine - Runs the rules, with RefreshLoop(), Evaluate() and Wait()
+  Notifier, ChannelLoader - Interfaces through which it reaches the channels
+
+Connects to:
+  dispatcher.go - calls Evaluate() for every event of the bus
+  queue.go, outbox.go - hold the waiting work of each user
+  predicate.go, cooldown.go, message.go - decide what is sent and write the text
+  repository.go - loads the rules and stores the history
+  bridge.go - implements both interfaces
+*/
 
 package alerts
 
@@ -29,21 +49,16 @@ const (
 	maxSendsPerUser      = 4
 )
 
-// The credentials of a channel do not belong in here. The Notifier decrypts
-// them only to send.
 type Channel struct {
 	ID     string
 	UserID string
 	Type   string
 }
 
-// A failed send is retried unless the error is a backoff.PermanentError.
 type Notifier interface {
 	SendAlert(ctx context.Context, ch Channel, message string) error
 }
 
-// The engine loads the channels for every delivery, also when all of them are
-// on cooldown. So this has to be cheap.
 type ChannelLoader interface {
 	LoadChannels(ctx context.Context, userID string) ([]Channel, error)
 }
@@ -111,8 +126,6 @@ func NewEngine(cfg EngineConfig) *Engine {
 	return e
 }
 
-// RefreshLoop reloads rules from the database periodically. Cheap — the
-// table is small (one user × ~6 default rules). Hot path stays in-memory.
 func (e *Engine) RefreshLoop(ctx context.Context) error {
 	if err := e.reload(ctx); err != nil {
 		e.logger.Warn("alerts: initial reload failed", "err", err)
@@ -157,8 +170,6 @@ func (e *Engine) reload(ctx context.Context) error {
 	return nil
 }
 
-// Evaluate runs on the only dispatcher goroutine, so it must never wait for
-// a rule or a delivery. Both run in the queue of the user who owns the rule.
 func (e *Engine) Evaluate(ctx context.Context, ev events.Event) {
 	owners := (*e.rules.Load())[ev.Topic]
 	if len(owners) == 0 {
@@ -257,14 +268,11 @@ func (e *Engine) deliver(ctx context.Context, batch []alert) {
 		}
 	}
 
-	// The full cooldown would also mute the next alert, although nobody saw
-	// this one.
 	cooldownCtx, cancelCooldown := settling(ctx)
 	defer cancelCooldown()
 	e.cooldowns.Shorten(cooldownCtx, undelivered, failureCooldown)
 }
 
-// What follows a delivery has to happen also when the server is stopping.
 func settling(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 }
@@ -358,9 +366,6 @@ func cooldownKey(a alert, ch Channel) string {
 		a.rule.ID, ch.Type, ch.ID, a.subject)
 }
 
-// normalizePayload turns whatever the bus carries (map[string]any,
-// json.RawMessage, struct, ...) into a map suitable for CEL. CEL needs
-// a map for field access syntax like `event.kp` to work.
 func normalizePayload(p any) (map[string]any, error) {
 	if p == nil {
 		return map[string]any{}, nil

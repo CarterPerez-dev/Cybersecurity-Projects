@@ -1,6 +1,16 @@
 # ===================
 # ©AngelaMos | 2026
 # ansi_spec.cr
+#
+# Tests for the escape sequences
+#
+# Tests:
+#   A color stands before the text, and a reset behind it
+#   move names the row and the column
+#   strip leaves only the text
+#
+# Connects to:
+#   ansi.cr - the code under test
 # ===================
 
 require "../../spec_helper"

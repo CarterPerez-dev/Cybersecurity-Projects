@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the ISS client, against local servers with recorded answers
+
+orbitServer takes the place of CelesTrak and counts the requests.
+
+Tests:
+  The two lines of the orbit are read, and LoadTLE accepts them
+  CelesTrak is asked only once, also if it refuses or fails
+  An answer that is not the orbit of the station is an error
+  A position without one of its values is an error, but 0 is a coordinate
+
+Connects to:
+  client.go - the code under test
+  propagator.go - LoadTLE() reads the lines
+  collector_test.go - uses orbitServer() and the recorded answers as well
+*/
 
 package iss_test
 
@@ -24,7 +41,6 @@ const (
 		recordedLine1 + "\r\n" + recordedLine2 + "\r\n"
 )
 
-// orbitServer answers like CelesTrak and counts the requests.
 func orbitServer(
 	t *testing.T,
 	status int,

@@ -6,7 +6,7 @@ Abstract MongoEngine document with timestamps and shared query helpers
 
 All MongoEngine models extend BaseDocument to get created_at and
 updated_at timestamps with auto-refresh on save, plus get_by_id,
-get_or_none, and paginate class methods used across every controller.
+get_or_none, and paginate class methods used across the controllers.
 
 Key exports:
   BaseDocument - abstract base class for all MongoEngine documents

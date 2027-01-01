@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // notification.types.ts
+//
+// Schemas, types and texts for the notification channels of a user
+//
+// The two request schemas check the forms of the settings page. The backend
+// never sends a bot token or the webhook URL of Slack or Discord back. The
+// webhook_url of the bot is the address that Telegram calls.
+//
+// Key exports:
+//   ChannelListResponse - All channels and the state of the Telegram bot
+//   isValidChannelListResponse, isValidTelegramStatus - Check what is loaded
+//   createChannelRequestSchema, registerTelegramRequestSchema - Check the forms
+//   NOTIFICATION_ERROR_MESSAGES, NOTIFICATION_SUCCESS_MESSAGES - Texts
+//
+// Connects to:
+//   useNotifications.ts - loads and changes the channels, shows the texts
+//   index.tsx - the settings page, which has the forms
 // ===================
 
 import { z } from 'zod'

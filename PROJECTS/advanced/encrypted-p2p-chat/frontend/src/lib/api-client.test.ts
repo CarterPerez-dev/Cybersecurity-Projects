@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2026
 // api-client.test.ts
+//
+// Tests for how the client waits when it asks the server too fast
+//
+// fetch is replaced and answers with the status codes that a test lists. With
+// fake timers, the pauses take no time.
+//
+// Tests:
+//   History, the room list and keys are asked for again after a 429
+//   After the last attempt, the error is reported
+//   A refused change and any other failure are reported at once
+//
+// Connects to:
+//   api-client.ts - under test
+//   config.ts - length of the pause and number of attempts
 // ===================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

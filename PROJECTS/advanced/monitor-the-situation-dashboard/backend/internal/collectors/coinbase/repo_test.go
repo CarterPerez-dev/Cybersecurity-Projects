@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored minute bars, with a Postgres in a container
+
+Tests:
+  A second bar for the same minute replaces the first one
+  MinutesSince returns the minutes of one symbol, the oldest first
+
+Connects to:
+  repo.go - the code under test
+  collector_test.go - uses minuteBar() as well
+  testdb.go - starts Postgres
+*/
 
 package coinbase_test
 
