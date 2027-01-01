@@ -445,7 +445,7 @@ jobs:
     # Frontend checks. Types go through each project's own typecheck script:
     # most tsconfig.json files only hold references, and plain tsc skips
     # references, so "tsc --noEmit" exits 0 there without reading a file.
-    - name: Run Biome, Stylelint, type check, build, and tests
+    - name: Run Biome, Stylelint, ESLint, type check, build, and tests
       if: matrix.type == 'frontend'
       id: frontend
       run: |
@@ -464,6 +464,7 @@ jobs:
         }
         run_check "biome" pnpm biome check .
         run_check "stylelint" pnpm run --if-present lint:scss
+        run_check "eslint" pnpm run --if-present lint:eslint
         run_check "typecheck" pnpm run typecheck
         run_check "build" pnpm run build
         run_check "tests" pnpm run --if-present test
