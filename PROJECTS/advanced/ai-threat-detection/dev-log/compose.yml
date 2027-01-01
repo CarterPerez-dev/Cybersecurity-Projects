@@ -31,7 +31,7 @@ services:
       start_period: 5s
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.31-alpine
     container_name: vigil-devlog-nginx
     command: sh -c "rm -f /var/log/nginx/access.log /var/log/nginx/error.log && exec nginx -g 'daemon off;'"
     ports:

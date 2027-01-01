@@ -25,7 +25,7 @@ services:
       retries: 10
 
   surrealdb:
-    image: surrealdb/surrealdb:v4.0.2
+    image: surrealdb/surrealdb:v4.1.2
     container_name: chat-surrealdb-dev
     # The image runs as a user that cannot write to a new named volume
     user: "0:0"
@@ -110,7 +110,7 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:1.30-alpine
+    image: nginx:1.31-alpine
     container_name: chat-nginx-dev
     ports:
       - "127.0.0.1:${NGINX_HTTP_PORT:-38181}:80"
