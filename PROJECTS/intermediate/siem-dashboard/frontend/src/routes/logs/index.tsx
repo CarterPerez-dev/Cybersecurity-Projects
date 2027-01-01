@@ -64,6 +64,10 @@ export function Component(): React.ReactElement {
   const { data, error, isPending, isLoadingError, refetch } = useLogs(params)
   const detail = useLogDetail(selectedId ?? '')
 
+  if (data && page > 1 && page > data.pages) {
+    setPage(Math.max(1, data.pages))
+  }
+
   return (
     <div className={styles.page}>
       <div className={styles.filters}>

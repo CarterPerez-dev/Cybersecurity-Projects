@@ -49,6 +49,10 @@ export function Component(): React.ReactElement {
     per_page: PAGINATION.DEFAULT_SIZE,
   })
 
+  if (data && page > 1 && page > data.pages) {
+    setPage(Math.max(1, data.pages))
+  }
+
   return (
     <div className={styles.page}>
       <div className={styles.toolbar}>

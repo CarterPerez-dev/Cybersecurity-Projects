@@ -59,6 +59,10 @@ export function Component(): React.ReactElement {
     ...(statusFilter && { status: statusFilter }),
   })
 
+  if (data && page > 1 && page > data.pages) {
+    setPage(Math.max(1, data.pages))
+  }
+
   return (
     <div className={styles.page}>
       <div className={styles.tabs}>

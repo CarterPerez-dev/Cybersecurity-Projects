@@ -159,14 +159,14 @@ function signIn(user: typeof ALICE): void {
   localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify({ state, version: 0 }))
 }
 
-async function open(path: string): Promise<void> {
+async function open(path: string, adapter = answer): Promise<void> {
   window.history.replaceState(null, '', path)
   vi.resetModules()
   const { apiClient, queryClient } = await import('@/core/lib')
   const { router } = await import('@/core/app/router')
   const { default: App } = await import('./App')
 
-  apiClient.defaults.adapter = answer
+  apiClient.defaults.adapter = adapter
   const { queries } = queryClient.getDefaultOptions()
   queryClient.setDefaultOptions({ queries: { ...queries, retryDelay: 0 } })
 
@@ -560,4 +560,44 @@ describe('what a page says', () => {
     await shows('90,000 events evaluated', '250 alerts would fire')
     expect(text().includes('ran out of time')).toBe(!is_complete)
   })
+})
+
+describe('a list that shrinks while paging', () => {
+  it.each([
+    { path: ROUTES.ALERTS, url: ALERTS.LIST, item: ALERT, label: ALERT.title },
+    { path: ROUTES.LOGS, url: LOGS.LIST, item: EVENT, label: EVENT.source_ip },
+    {
+      path: ROUTES.ADMIN_USERS,
+      url: ADMIN.USERS,
+      item: BOB,
+      label: BOB.username,
+    },
+  ])(
+    'returns to the last available page of $path',
+    async ({ path, url, item, label }) => {
+      replies[url] = listOf(item, 2)
+      await open(path, async (config) => {
+        const response = await answer(config)
+        if (config.url === url && config.params.page === 2) {
+          replies[url] = listOf(item)
+          return {
+            ...response,
+            data: { items: [], total: 25, page: 2, per_page: 25, pages: 1 },
+          }
+        }
+        return response
+      })
+      await shows('1 / 2', label)
+      const [position] = [...document.querySelectorAll('main span')].filter(
+        (span) => span.textContent === '1 / 2'
+      )
+      ;(position.nextElementSibling as HTMLElement).click()
+      await vi.waitFor(() => {
+        expect(requests.some((r) => r.url === url && r.params.page === 2)).toBe(
+          true
+        )
+      }, PATIENCE)
+      await shows(label)
+    }
+  )
 })
