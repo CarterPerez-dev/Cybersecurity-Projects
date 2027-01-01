@@ -93,8 +93,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
 
-func (c *Collector) Name() string { return Name }
-
 func (c *Collector) Run(ctx context.Context) error {
 	next := time.NewTimer(c.tick(ctx))
 	defer next.Stop()

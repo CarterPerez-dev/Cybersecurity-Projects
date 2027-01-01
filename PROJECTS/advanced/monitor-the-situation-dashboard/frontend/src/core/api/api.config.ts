@@ -7,14 +7,25 @@
 // It adds the access token and unwraps the data in the answers. After a 401 it
 // gets a new token and sends the request again. Requests that fail together share
 // this refresh, and the tabs of a browser take turns. Only a refresh that answers
-// 400 or 401 ends the session and leads to the login page.
+// 400 or 401 ends the session. It logs the user out in the store, and a page that
+// needs a login leads to the login page.
+//
+// A request belongs to the login that it was sent in. Once that is over, there is
+// no refresh for it, and a late one does not touch the next login, also if that is
+// the same user again. If the cookie is from a login with another account in
+// another tab, the page changes to that account, and the request is not sent
+// again. Only a sign-out is, because it is for the browser, whoever is logged in
+// there.
 //
 // Key exports:
 //   apiClient - The client, which fails with an ApiError
 //
 // Connects to:
 //   errors.ts - transformAxiosError() makes the ApiError
+//   auth.types.ts - refreshResponseSchema checks the answer of a refresh
 //   auth.store.ts - keeps the access token and the session
+//   query.config.ts - loads everything again after a change of the account
+//   protected-route.tsx - leaves its page when the session has ended
 //   config.ts - has the endpoints and the name of the lock
 //   hooks, snapshot.ts - send their requests with the client
 // ===================
@@ -24,12 +35,19 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios'
+import {
+  AUTH_ERROR_MESSAGES,
+  refreshResponseSchema,
+  type UserResponse,
+} from '@/api/types'
 import { API_ENDPOINTS, HTTP_STATUS, LOCK_NAMES } from '@/config'
 import { useAuthStore } from '@/core/lib'
 import { ApiError, ApiErrorCode, transformAxiosError } from './errors'
+import { queryClient } from './query.config'
 
 interface RequestConfig extends InternalAxiosRequestConfig {
   _retry?: boolean
+  _login?: number
 }
 
 interface GoEnvelope {
@@ -78,6 +96,12 @@ const inTurnWithOtherTabs = async (
 ): Promise<string> => navigator.locks?.request(LOCK_NAMES.REFRESH, task) ?? task()
 
 const requestAccessToken = async (): Promise<string> => {
+  const { accessToken: expired } = useAuthStore.getState()
+  const isSameLogin = (): boolean => {
+    const { isAuthenticated, accessToken } = useAuthStore.getState()
+    return isAuthenticated && accessToken === expired
+  }
+
   const response = await apiClient
     .post<unknown>(API_ENDPOINTS.AUTH.REFRESH, {})
     .catch((error: unknown) => {
@@ -85,16 +109,18 @@ const requestAccessToken = async (): Promise<string> => {
         error instanceof ApiError &&
         SESSION_ENDED_STATUSES.includes(error.statusCode)
       ) {
-        endSession()
+        if (isSameLogin()) useAuthStore.getState().logout()
+        throw new ApiError(
+          AUTH_ERROR_MESSAGES.SESSION_EXPIRED,
+          ApiErrorCode.AUTHENTICATION_ERROR,
+          error.statusCode
+        )
       }
       throw error
     })
 
-  const payload = response.data as {
-    tokens?: { access_token?: string }
-  } | null
-  const accessToken = payload?.tokens?.access_token
-  if (typeof accessToken !== 'string' || accessToken.length === 0) {
+  const answer = refreshResponseSchema.safeParse(response.data)
+  if (!answer.success) {
     throw new ApiError(
       'Invalid refresh response',
       ApiErrorCode.UNKNOWN_ERROR,
@@ -102,13 +128,30 @@ const requestAccessToken = async (): Promise<string> => {
     )
   }
 
-  useAuthStore.getState().setAccessToken(accessToken)
-  return accessToken
+  const { user, tokens } = answer.data
+  if (isSameLogin()) continueLogin(user, tokens.access_token)
+  return tokens.access_token
 }
 
-const endSession = (): void => {
-  useAuthStore.getState().logout()
-  window.location.href = '/login'
+const continueLogin = (user: UserResponse, accessToken: string): void => {
+  const { user: shown, login, setAccessToken } = useAuthStore.getState()
+  if (user.id === shown?.id) {
+    setAccessToken(accessToken)
+  } else {
+    login(user, accessToken)
+    void queryClient.resetQueries()
+  }
+}
+
+const isForThisLogin = ({ _login }: RequestConfig): boolean => {
+  const { user, logins } = useAuthStore.getState()
+  return user !== null && logins === _login
+}
+
+const maySendAgain = (request: RequestConfig, newToken: string): boolean => {
+  const isForBrowser = request.url === API_ENDPOINTS.AUTH.LOGOUT
+  const isNewTokenInUse = useAuthStore.getState().accessToken === newToken
+  return isForThisLogin(request) || (isForBrowser && isNewTokenInUse)
 }
 
 apiClient.interceptors.response.use(
@@ -139,11 +182,12 @@ apiClient.interceptors.response.use(
 )
 
 apiClient.interceptors.request.use(
-  (config: InternalAxiosRequestConfig): InternalAxiosRequestConfig => {
-    const token = useAuthStore.getState().accessToken
-    if (token !== null && token.length > 0) {
-      config.headers.Authorization = `Bearer ${token}`
+  (config: RequestConfig): RequestConfig => {
+    const { accessToken, logins } = useAuthStore.getState()
+    if (accessToken !== null && accessToken.length > 0) {
+      config.headers.Authorization = `Bearer ${accessToken}`
     }
+    config._login = logins
     return config
   },
   (error: unknown): Promise<never> => {
@@ -165,19 +209,24 @@ apiClient.interceptors.response.use(
     const mayRefresh = !ENDPOINTS_WITHOUT_REFRESH.includes(
       originalRequest.url ?? ''
     )
-    const hadBearerToken =
-      typeof originalRequest.headers.Authorization === 'string' &&
-      originalRequest.headers.Authorization.startsWith('Bearer ')
-    const persistedAuth = useAuthStore.getState().isAuthenticated
 
     if (
       isUnauthorized &&
       isNotRetried &&
       mayRefresh &&
-      (hadBearerToken || persistedAuth)
+      isForThisLogin(originalRequest)
     ) {
       originalRequest._retry = true
       const accessToken = await refreshAccessToken()
+      if (!maySendAgain(originalRequest, accessToken)) {
+        throw new ApiError(
+          useAuthStore.getState().isAuthenticated
+            ? AUTH_ERROR_MESSAGES.ACCOUNT_CHANGED
+            : AUTH_ERROR_MESSAGES.SESSION_EXPIRED,
+          ApiErrorCode.AUTHENTICATION_ERROR,
+          HTTP_STATUS.UNAUTHORIZED
+        )
+      }
       originalRequest.headers.Authorization = `Bearer ${accessToken}`
       return apiClient(originalRequest)
     }

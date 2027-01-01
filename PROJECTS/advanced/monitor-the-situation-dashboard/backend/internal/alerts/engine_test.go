@@ -9,14 +9,27 @@ cooldowns use a Redis in a container or a client that cannot connect to one.
 
 Tests:
   The rule, channel lookup or webhook of one user never delays another user
-  A predicate that costs too much is stopped
+  An event that comes before the rules are loaded waits for them
+  A rule that is added, changed or turned off counts within half a minute, and
+    the old rules go on while Postgres is down
+  When the backend stops, the last alerts have ten seconds to go out, and a
+    Postgres that hangs holds up the end for five more
+  The history has those that did not, also if they were still waiting
+  A predicate that costs too much is stopped, and one that fails stops no other
   A cooldown mutes the same item, even one that keeps changing, but not the next
-  Alerts go out while Redis is down or hangs, and none repeats once it is back
+  It mutes no other channel and no other rule, and a rule can do without one
+  Alerts go out while Redis is down or hangs, and none repeats, neither meanwhile
+    nor once it is back
   A server that stops is not taken for a Redis that failed
   Alerts that arrive during a delivery are listed together, and at most 256 wait
+  At most 256 events wait for a slow rule, and of a price only the last one waits
+    for a slow channel
+  At most 32 messages are on their way at once, and 4 of the same user
+  A message names its item in one line, whatever it is about
   Messages are short enough for Discord and credit the providers the page credits
   An outage is reported with its extent or cause, and rules can use the extent
-  A failure is retried unless it is permanent, and leaves a short cooldown
+  A failure is retried for 15 seconds unless it is permanent, and leaves a short
+    cooldown, but only for the channels that failed, with and without Redis
 
 Connects to:
   engine.go, dispatcher.go, cooldown.go, message.go - the code under test
@@ -31,7 +44,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +64,7 @@ import (
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/alerts"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cve"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/gdelt"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ioda"
@@ -70,14 +86,28 @@ const (
 
 type ruleStore struct {
 	alerts.Repository
-	rules []alerts.Rule
+	load func() error
 
 	mu    sync.Mutex
+	rules []alerts.Rule
 	fires []alerts.HistoryRow
 }
 
 func (r *ruleStore) ListAll(context.Context) ([]alerts.Rule, error) {
+	if r.load != nil {
+		if err := r.load(); err != nil {
+			return nil, err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.rules, nil
+}
+
+func (r *ruleStore) Replace(rules []alerts.Rule) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rules = rules
 }
 
 func (r *ruleStore) RecordFire(
@@ -97,8 +127,9 @@ func (r *ruleStore) Fires() []alerts.HistoryRow {
 }
 
 type inbox struct {
-	load func(ctx context.Context, userID string) error
-	send func(ctx context.Context, channelID string) error
+	channels []alerts.Channel
+	load     func(ctx context.Context, userID string) error
+	send     func(ctx context.Context, channelID string) error
 
 	mu       sync.Mutex
 	messages map[string][]string
@@ -112,6 +143,9 @@ func (i *inbox) LoadChannels(
 		if err := i.load(ctx, userID); err != nil {
 			return nil, err
 		}
+	}
+	if i.channels != nil {
+		return i.channels, nil
 	}
 	return []alerts.Channel{{ID: userID, Type: "slack"}}, nil
 }
@@ -168,32 +202,39 @@ func rule(userID string, topic events.Topic, predicate string) alerts.Rule {
 	}
 }
 
-func startEngine(
-	t *testing.T,
-	cfg alerts.EngineConfig,
-) (*alerts.Engine, chan<- events.Event) {
-	t.Helper()
-	cfg.Logger = slog.New(slog.DiscardHandler)
+func newEngine(cfg alerts.EngineConfig) *alerts.Engine {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
 	cfg.RetryInterval = 10 * time.Millisecond
 	cfg.RetryWindow = 100 * time.Millisecond
 	if cfg.Cooldowns == nil {
 		cfg.Cooldowns = noCooldown{}
 	}
-	engine := alerts.NewEngine(cfg)
+	return withItsRules(alerts.NewEngine(cfg))
+}
 
-	loaded, cancelLoad := context.WithCancel(context.Background())
-	cancelLoad()
-	_ = engine.RefreshLoop(loaded)
+func withItsRules(engine *alerts.Engine) *alerts.Engine {
+	loadOnce, stop := context.WithCancel(context.Background())
+	stop()
+	_ = engine.RefreshLoop(loadOnce)
+	return engine
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
+func startEngine(
+	t *testing.T,
+	cfg alerts.EngineConfig,
+) (*alerts.Engine, chan<- events.Event) {
+	t.Helper()
+	engine := newEngine(cfg)
 	in := make(chan events.Event, 64)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		_ = alerts.NewDispatcher(in, engine, cfg.Logger).Run(ctx)
+		_ = alerts.NewDispatcher(in, engine).Run(context.Background())
 	}()
 	t.Cleanup(func() {
-		cancel()
+		close(in)
 		<-stopped
 	})
 	return engine, in
@@ -206,14 +247,24 @@ func heartbeat() events.Event {
 	}
 }
 
-type blockingValue struct {
+type slowValue struct {
 	types.Int
-	release <-chan struct{}
+	compare func()
 }
 
-func (v blockingValue) Equal(ref.Val) ref.Val {
-	<-v.release
+func (v slowValue) Equal(ref.Val) ref.Val {
+	v.compare()
 	return types.False
+}
+
+func slowEvent(compare func()) events.Event {
+	return events.Event{
+		Topic: events.TopicHeartbeat,
+		Payload: map[string]any{
+			"ts":   "2026-12-22T00:00:00Z",
+			"slow": slowValue{compare: compare},
+		},
+	}
 }
 
 func kevAdded() events.Event {
@@ -223,14 +274,32 @@ func kevAdded() events.Event {
 	}
 }
 
+func onlyEvent(ev events.Event) <-chan events.Event {
+	in := make(chan events.Event, 1)
+	in <- ev
+	close(in)
+	return in
+}
+
 func defaultRule(topic events.Topic) alerts.Rule {
 	defaults := alerts.Defaults()
 	i := slices.IndexFunc(defaults, func(def alerts.DefaultRuleSeed) bool {
 		return def.Topic == string(topic)
 	})
-	r := rule(victim, topic, defaults[i].Predicate)
-	r.CooldownSec = defaults[i].CooldownSec
+	return ruleFrom(defaults[i])
+}
+
+func ruleFrom(def alerts.DefaultRuleSeed) alerts.Rule {
+	r := rule(victim, events.Topic(def.Topic), def.Predicate)
+	r.CooldownSec = def.CooldownSec
 	return r
+}
+
+func asSent(t *testing.T, topic events.Topic, item any) events.Event {
+	t.Helper()
+	payload, err := json.Marshal(item)
+	require.NoError(t, err)
+	return events.Event{Topic: topic, Payload: json.RawMessage(payload)}
 }
 
 const victimCredit = "\nSource: Ransomware.live, https://www.ransomware.live\n"
@@ -257,6 +326,12 @@ func price(symbol string, change float64) events.Event {
 	}
 }
 
+func kp(index float64) events.Event {
+	return events.Event{
+		Topic: events.TopicSpaceWeather, Payload: map[string]any{"kp": index},
+	}
+}
+
 func evaluateAll(engine *alerts.Engine, evs ...events.Event) {
 	for _, ev := range evs {
 		engine.Evaluate(context.Background(), ev)
@@ -277,18 +352,11 @@ func TestDispatcher_OneUsersRuleNeverDelaysAnotherUser(t *testing.T) {
 	bigRegex := fmt.Sprintf(
 		"event.ts.matches('(%s){1000}')", strings.Repeat("a", 1900))
 
-	hangForAttacker := func(ctx context.Context, id string) error {
-		if id == attacker {
-			<-ctx.Done()
-		}
-		return ctx.Err()
-	}
-
 	cases := map[string]struct {
-		predicate string
-		events    int
-		load      func(ctx context.Context, userID string) error
-		send      func(ctx context.Context, channelID string) error
+		predicate    string
+		events       int
+		lookupHangs  bool
+		webhookHangs bool
 	}{
 		"predicate that would run for hours": {
 			predicate: nestedLoops(12),
@@ -302,18 +370,25 @@ func TestDispatcher_OneUsersRuleNeverDelaysAnotherUser(t *testing.T) {
 			predicate: "event.slow == 1",
 			events:    1,
 		},
-		"channel lookup that never returns": {
-			events: 1,
-			load:   hangForAttacker,
-		},
-		"webhook that never answers": {
-			events: 1,
-			send:   hangForAttacker,
-		},
+		"channel lookup that never returns": {events: 1, lookupHangs: true},
+		"webhook that never answers":        {events: 1, webhookHangs: true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			notifier := &inbox{load: tc.load, send: tc.send}
+			release := make(chan struct{})
+			hangForAttacker := func(_ context.Context, id string) error {
+				if id == attacker {
+					<-release
+				}
+				return nil
+			}
+			notifier := &inbox{}
+			if tc.lookupHangs {
+				notifier.load = hangForAttacker
+			}
+			if tc.webhookHangs {
+				notifier.send = hangForAttacker
+			}
 			_, in := startEngine(t, alerts.EngineConfig{
 				Repo: &ruleStore{rules: []alerts.Rule{
 					rule(attacker, events.TopicHeartbeat, tc.predicate),
@@ -322,17 +397,10 @@ func TestDispatcher_OneUsersRuleNeverDelaysAnotherUser(t *testing.T) {
 				Notifier: notifier,
 				Loader:   notifier,
 			})
-			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
 
 			for range tc.events {
-				in <- events.Event{
-					Topic: events.TopicHeartbeat,
-					Payload: map[string]any{
-						"ts":   "2026-12-22T00:00:00Z",
-						"slow": blockingValue{release: release},
-					},
-				}
+				in <- slowEvent(func() { <-release })
 			}
 			in <- kevAdded()
 
@@ -343,24 +411,222 @@ func TestDispatcher_OneUsersRuleNeverDelaysAnotherUser(t *testing.T) {
 	}
 }
 
-func TestEngine_StopsAPredicateThatCostsTooMuch(t *testing.T) {
+func TestDispatcher_FinishesTheLastAlertsWhenTheBackendStops(t *testing.T) {
+	hangs := func(ctx context.Context, _ string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	for name, tc := range map[string]struct {
+		channel  *inbox
+		waits    time.Duration
+		recorded []string
+		logged   string
+	}{
+		"a slow webhook": {
+			channel: webhook(5 * time.Second), waits: 5 * time.Second,
+			recorded: []string{`{}`},
+		},
+		"a webhook that hangs": {
+			channel: webhook(time.Hour), waits: 10 * time.Second,
+			recorded: []string{`{"victim":"context canceled"}`},
+			logged:   "gave up what was still unfinished",
+		},
+		"a Postgres that hangs": {
+			channel: &inbox{load: hangs}, waits: 15 * time.Second,
+			logged: "load channels failed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := &ruleStore{rules: []alerts.Rule{
+					rule(victim, events.TopicKEVAdded, ""),
+				}}
+				waited, logged := stopWithALastEvent(t, store, tc.channel)
+				require.Equal(t, tc.waits, waited)
+				require.Contains(t, logged, tc.logged)
+				require.Equal(t, tc.logged == "", logged == "")
+				var recorded []string
+				for _, fire := range store.Fires() {
+					recorded = append(recorded, string(fire.DeliveryErrors))
+				}
+				require.Equal(t, tc.recorded, recorded)
+			})
+		})
+	}
+}
+
+func webhook(needs time.Duration) *inbox {
+	return &inbox{
+		load: func(ctx context.Context, _ string) error { return ctx.Err() },
+		send: func(ctx context.Context, _ string) error {
+			select {
+			case <-time.After(needs):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+}
+
+func stopWithALastEvent(
+	t *testing.T,
+	store *ruleStore,
+	channel *inbox,
+) (waited time.Duration, logged string) {
+	t.Helper()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	var log strings.Builder
+
+	started := time.Now()
+	require.NoError(t, alerts.NewDispatcher(onlyEvent(kevAdded()),
+		newEngine(alerts.EngineConfig{
+			Repo: store, Notifier: channel, Loader: channel,
+			Logger: slog.New(slog.NewTextHandler(&log, nil)),
+		})).Run(stopped))
+	return time.Since(started), log.String()
+}
+
+func TestDispatcher_RecordsTheAlertsThatWaitedForAHangingWebhook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &ruleStore{}
+		for _, id := range []string{"first", "second", "third"} {
+			matching := rule(victim, events.TopicKEVAdded, "")
+			matching.ID = id
+			store.rules = append(store.rules, matching)
+		}
+		waited, _ := stopWithALastEvent(t, store, webhook(time.Hour))
+		require.Equal(t, 10*time.Second, waited)
+
+		recorded := map[string]string{}
+		for _, fire := range store.Fires() {
+			recorded[fire.RuleID] = string(fire.DeliveryErrors)
+		}
+		const failure = `{"victim":"context canceled"}`
+		require.Equal(t, map[string]string{
+			"first": failure, "second": failure, "third": failure,
+		}, recorded)
+	})
+}
+
+func TestDispatcher_AnEventWaitsUntilTheRulesAreLoaded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failedLoads int
+		isEvaluated bool
+	}{
+		"the first load takes a while":            {0, true},
+		"the first load fails":                    {1, true},
+		"the backend stops before any load works": {math.MaxInt, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				notifier, loads := &inbox{}, 0
+				engine := alerts.NewEngine(alerts.EngineConfig{
+					Repo: &ruleStore{
+						rules: []alerts.Rule{
+							rule(victim, events.TopicKEVAdded, ""),
+						},
+						load: func() error {
+							time.Sleep(time.Second)
+							loads++
+							if loads <= tc.failedLoads {
+								return errors.New("connection refused")
+							}
+							return nil
+						},
+					},
+					Notifier: notifier, Loader: notifier,
+					Cooldowns: noCooldown{},
+					Logger:    slog.New(slog.DiscardHandler),
+				})
+				var refresh sync.WaitGroup
+				defer refresh.Wait()
+				running, stop := context.WithTimeout(t.Context(), time.Hour)
+				defer stop()
+				refresh.Go(func() { _ = engine.RefreshLoop(running) })
+
+				require.NoError(t, alerts.NewDispatcher(
+					onlyEvent(kevAdded()), engine).Run(t.Context()))
+				require.Equal(t, tc.isEvaluated, running.Err() == nil)
+				require.Equal(t,
+					tc.isEvaluated, notifier.Received(victim) == 1)
+			})
+		})
+	}
+}
+
+func TestEngine_AChangeOfTheRulesCountsWithoutARestart(t *testing.T) {
+	everyEntry := rule(victim, events.TopicKEVAdded, "")
+	anotherEntry := rule(
+		victim, events.TopicKEVAdded, "event.cveID == 'CVE-2026-0002'")
+	synctest.Test(t, func(t *testing.T) {
+		var isDown atomic.Bool
+		store, notifier := &ruleStore{load: func() error {
+			if isDown.Load() {
+				return errors.New("connection refused")
+			}
+			return nil
+		}}, &inbox{}
+		engine := alerts.NewEngine(alerts.EngineConfig{
+			Repo: store, Notifier: notifier, Loader: notifier,
+			Cooldowns: noCooldown{},
+			Logger:    slog.New(slog.DiscardHandler),
+		})
+		running, stop := context.WithCancel(t.Context())
+		var refresh sync.WaitGroup
+		defer refresh.Wait()
+		defer stop()
+		refresh.Go(func() { _ = engine.RefreshLoop(running) })
+
+		for _, tc := range []struct {
+			change             string
+			rules              []alerts.Rule
+			isDown, isReported bool
+		}{
+			{"no rule yet", nil, false, false},
+			{"a new rule", []alerts.Rule{everyEntry}, false, true},
+			{"another predicate", []alerts.Rule{anotherEntry}, false, false},
+			{"the old one again", []alerts.Rule{everyEntry}, false, true},
+			{"turned off while Postgres is down", nil, true, true},
+			{"Postgres is back", nil, false, false},
+		} {
+			before := notifier.Received(victim)
+			store.Replace(tc.rules)
+			isDown.Store(tc.isDown)
+			time.Sleep(31 * time.Second)
+			synctest.Wait()
+			evaluateAll(engine, kevAdded())
+			require.Equal(t,
+				tc.isReported, notifier.Received(victim) > before, tc.change)
+		}
+	})
+}
+
+func TestEngine_APredicateThatFailsStopsNoOtherRule(t *testing.T) {
 	zeros := "[" + strings.TrimSuffix(strings.Repeat("0,", 400), ",") + "]"
-	notifier := &inbox{}
+	const works = "works"
+	store, notifier := &ruleStore{}, &inbox{}
+	for _, tc := range []struct{ id, predicate string }{
+		{
+			"costs too much",
+			fmt.Sprintf("%s.all(a, %s.all(b, true))", zeros, zeros),
+		},
+		{"asks for a field that is not there", "event.time != ''"},
+		{works, "[0,1].all(a, a < 2)"},
+	} {
+		next := rule(victim, events.TopicHeartbeat, tc.predicate)
+		next.ID = tc.id
+		store.rules = append(store.rules, next)
+	}
 	engine, _ := startEngine(t, alerts.EngineConfig{
-		Repo: &ruleStore{rules: []alerts.Rule{
-			rule(attacker, events.TopicHeartbeat, fmt.Sprintf(
-				"%s.all(a, %s.all(b, true))", zeros, zeros)),
-			rule(victim, events.TopicHeartbeat, "[0,1].all(a, a < 2)"),
-		}},
-		Notifier: notifier,
-		Loader:   notifier,
+		Repo: store, Notifier: notifier, Loader: notifier,
 	})
 
-	engine.Evaluate(context.Background(), heartbeat())
-	engine.Wait()
+	evaluateAll(engine, heartbeat())
 
-	require.Equal(t, 1, notifier.Received(victim))
-	require.Zero(t, notifier.Received(attacker))
+	require.Len(t, store.Fires(), 1)
+	require.Equal(t, works, store.Fires()[0].RuleID)
 }
 
 func TestEngine_ACooldownMutesTheSameItemNotTheNextOne(t *testing.T) {
@@ -444,6 +710,67 @@ func TestEngine_ACooldownMutesTheSameItemNotTheNextOne(t *testing.T) {
 	}
 }
 
+func TestEngine_EveryChannelGetsTheAlertOfEveryRuleOnce(t *testing.T) {
+	notifier := &inbox{channels: []alerts.Channel{
+		{ID: "team", Type: "slack"},
+		{ID: "friends", Type: "slack"},
+		{ID: "family", Type: "discord"},
+		{ID: "club", Type: "discord"},
+		{ID: "phone", Type: "telegram"},
+	}}
+	one, another := rule(victim, events.TopicKEVAdded, ""),
+		rule(victim, events.TopicKEVAdded, "")
+	another.ID = "another rule"
+	one.CooldownSec, another.CooldownSec = 300, 300
+	store := &ruleStore{rules: []alerts.Rule{one, another}}
+	engine, _ := startEngine(t, alerts.EngineConfig{
+		Repo: store, Notifier: notifier, Loader: notifier,
+		Cooldowns: alerts.NewRedisCooldown(testdb.Redis(t)),
+	})
+
+	for range 2 {
+		evaluateAll(engine, kevAdded())
+	}
+
+	everybody := []string{}
+	for _, ch := range notifier.channels {
+		require.Equal(t, len(store.rules), notifier.Received(ch.ID), ch.ID)
+		everybody = append(everybody, ch.ID)
+	}
+	require.Len(t, store.Fires(), len(store.rules))
+	reported := map[string][]string{}
+	for _, fire := range store.Fires() {
+		require.Equal(t, victim, fire.UserID)
+		reported[fire.RuleID] = fire.DeliveredTo
+	}
+	require.Equal(t, map[string][]string{
+		one.ID: everybody, another.ID: everybody,
+	}, reported)
+}
+
+func TestEngine_ARuleWithoutACooldownReportsEveryEvent(t *testing.T) {
+	refusal := backoff.Permanent(errors.New("answered with status 404"))
+	notifier := &inbox{send: func(context.Context, string) error {
+		return refusal
+	}}
+	engine, _ := startEngine(t, alerts.EngineConfig{
+		Repo: &ruleStore{rules: []alerts.Rule{
+			rule(victim, events.TopicKEVAdded, ""),
+		}},
+		Notifier:  notifier,
+		Loader:    notifier,
+		Cooldowns: alerts.NewRedisCooldown(testdb.Redis(t)),
+	})
+
+	evaluateAll(engine, kevAdded())
+	refusal = nil
+	for before := range 3 {
+		require.Equal(t, before, notifier.Received(victim))
+		evaluateAll(engine, kevAdded())
+	}
+	require.Equal(t, 3, notifier.Received(victim))
+}
+
 func TestEngine_ACooldownCoversAHeadlineThatGetsAnotherArticle(t *testing.T) {
 	everyHeadline := rule(victim, events.TopicWikipediaITN, "")
 	everyHeadline.CooldownSec = 300
@@ -485,10 +812,7 @@ func TestEngine_ACooldownCoversAValueThatKeepsChanging(t *testing.T) {
 		evaluateAll(engine,
 			price("BTC-USD", drop),
 			price("ETH-USD", drop),
-			events.Event{
-				Topic:   events.TopicSpaceWeather,
-				Payload: map[string]any{"kp": 7 + float64(i)/1000},
-			},
+			kp(7+float64(i)/1000),
 		)
 	}
 
@@ -503,6 +827,13 @@ func TestEngine_ACooldownCoversAValueThatKeepsChanging(t *testing.T) {
 	}
 	require.Len(t, store.Fires(), 3)
 	require.Len(t, reported, 3)
+}
+
+func cooldownsInMemory(t *testing.T) *alerts.RedisCooldown {
+	t.Helper()
+	gone := redis.NewClient(&redis.Options{})
+	require.NoError(t, gone.Close())
+	return alerts.NewRedisCooldown(gone)
 }
 
 func unsteadyRedis(opts redis.Options, down *atomic.Bool) *redis.Client {
@@ -544,10 +875,7 @@ func TestEngine_AlertsGoOutWhileRedisIsDown(t *testing.T) {
 		storm := func() int {
 			before := notifier.Received(victim)
 			for range ticks {
-				evaluateAll(engine, events.Event{
-					Topic:   events.TopicSpaceWeather,
-					Payload: map[string]any{"kp": 8.0},
-				})
+				evaluateAll(engine, kp(8))
 			}
 			return notifier.Received(victim) - before
 		}
@@ -581,6 +909,39 @@ func TestEngine_AlertsGoOutWhileRedisIsDown(t *testing.T) {
 		require.Zero(t, storm())
 		time.Sleep(minute)
 		require.Equal(t, 1, storm())
+	})
+}
+
+func TestEngine_WithoutRedisNoItemOfAListIsReportedTwice(t *testing.T) {
+	memory := cooldownsInMemory(t)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		notifier := &inbox{send: func(context.Context, string) error {
+			<-release
+			return nil
+		}}
+		store := &ruleStore{rules: []alerts.Rule{
+			defaultRule(events.TopicRansomwareVictim),
+		}}
+		engine, _ := startEngine(t, alerts.EngineConfig{
+			Repo: store, Notifier: notifier, Loader: notifier,
+			Cooldowns: memory,
+		})
+		posts := []events.Event{
+			posted("Acme"), posted("Banco"), posted("Compagnie"),
+		}
+		for _, post := range posts {
+			engine.Evaluate(t.Context(), post)
+			synctest.Wait()
+		}
+		close(release)
+		engine.Wait()
+		evaluateAll(engine, posts...)
+
+		const theFirst, aListOfTheOthers = 1, 1
+		require.Len(t,
+			notifier.Messages(victim), theFirst+aListOfTheOthers)
+		require.Len(t, store.Fires(), len(posts))
 	})
 }
 
@@ -640,9 +1001,14 @@ func TestEngine_AnAlertDoesNotWaitLongForAHangingRedis(t *testing.T) {
 	require.Equal(t, 1, notifier.Received(victim))
 }
 
-func cooldownLeft(t *testing.T, rdb *redis.Client) time.Duration {
+func cooldownLeft(
+	t *testing.T,
+	rdb *redis.Client,
+	channelID string,
+) time.Duration {
 	t.Helper()
-	keys, err := rdb.Keys(t.Context(), "alert_cooldown:*").Result()
+	keys, err := rdb.Keys(
+		t.Context(), "alert_cooldown:*:"+channelID+":*").Result()
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 	return rdb.TTL(t.Context(), keys[0]).Val()
@@ -683,7 +1049,8 @@ func TestEngine_AStopIsNotARedisFailure(t *testing.T) {
 			fires := store.Fires()
 			require.Len(t, fires, 1)
 			require.Equal(t, sentBefore, len(fires[0].DeliveredTo) == 1)
-			require.Equal(t, sentBefore, cooldownLeft(t, rdb) > time.Minute)
+			require.Equal(t,
+				sentBefore, cooldownLeft(t, rdb, victim) > time.Minute)
 		})
 	}
 }
@@ -773,6 +1140,78 @@ func TestEngine_AnAlertCreditsTheProvidersThatThePageCredits(t *testing.T) {
 	}
 }
 
+func TestEngine_AMessageNamesTheItemInOneLineAndAsItIs(t *testing.T) {
+	at := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	tonga := quake(7.1)
+	tonga.Properties.Place = "Tonga"
+	attack := hijack(9)
+	attack.HijackerASN, attack.HijackerCountry = 64496, "RU"
+	attack.Prefixes = []string{"192.0.2.0/24", "198.51.100.0/24"}
+	items := map[events.Topic]struct {
+		item any
+		line string
+	}{
+		events.TopicBGPHijack: {
+			attack, "64496 | RU | 192.0.2.0/24, 198.51.100.0/24 | 9",
+		},
+		events.TopicCoinbasePrice: {
+			price("BTC-USD", -6).Payload, "BTC-USD | 60000 | -6",
+		},
+		events.TopicCVENew: {
+			cve.Row{CveID: "CVE-2026-0001", Severity: "CRITICAL", CVSS: 9.8},
+			"CVE-2026-0001 | CRITICAL | 9.8",
+		},
+		events.TopicEarthquake: {tonga, "7.1 | Tonga"},
+		events.TopicGDELTSpike: {
+			map[string]any{"theme": "TERROR", "time": at, "count": 120},
+			"TERROR | 2026-12-22T00:00:00Z | 120",
+		},
+		events.TopicInternetOutage: {
+			outage.Outage{
+				Locations: []string{"PY"}, StartDate: at, NetworksDownPct: 82,
+			},
+			"PY | 82 | 2026-12-22T00:00:00Z",
+		},
+		events.TopicKEVAdded: {
+			kev.Vulnerability{
+				CveID: "CVE-2026-0001", VendorProject: "R&D", Product: "<R1>",
+			},
+			"CVE-2026-0001 | R&D | <R1>",
+		},
+		events.TopicRansomwareVictim: {
+			ransomware.Victim{
+				PostTitle: "Acme", GroupName: "lockbit", Country: "US",
+			},
+			"Acme | lockbit | US",
+		},
+		events.TopicWikipediaITN: {
+			wikipedia.Headline{Text: "A record is set"}, "A record is set",
+		},
+	}
+	aboutOneThing := []events.Topic{
+		events.TopicHeartbeat, events.TopicISSPosition,
+		events.TopicScanFirehose, events.TopicSpaceWeather,
+	}
+	for _, topic := range events.AllTopics() {
+		if slices.Contains(aboutOneThing, topic) {
+			continue
+		}
+		require.Contains(t, items, topic)
+		notifier := &inbox{}
+		engine, _ := startEngine(t, alerts.EngineConfig{
+			Repo: &ruleStore{rules: []alerts.Rule{
+				rule(victim, topic, ""),
+			}},
+			Notifier: notifier, Loader: notifier,
+		})
+		evaluateAll(engine, asSent(t, topic, items[topic].item))
+		messages := notifier.Messages(victim)
+		require.Len(t, messages, 1)
+		require.Contains(t, messages[0], "\n\n"+items[topic].line+"\n\n{\n")
+		require.NotContains(t, messages[0], `\u00`)
+	}
+}
+
 func outageReported(o outage.Outage) events.Event {
 	return events.Event{Topic: events.TopicInternetOutage, Payload: o}
 }
@@ -821,8 +1260,15 @@ func TestEngine_ARuleCanAskForTheExtentOfAnOutage(t *testing.T) {
 	require.Contains(t, string(store.Fires()[0].Payload), `"severe"`)
 }
 
+func lengthWithBackslashes(message string) int {
+	punctuation := regexp.MustCompile(`[[:punct:]]`)
+	return utf8.RuneCountInString(message) +
+		len(punctuation.FindAllString(message, -1))
+}
+
 func TestEngine_MessagesStayShortEnoughForDiscord(t *testing.T) {
 	const discordLimit, waiting = 2000, 100
+	const brackets = "[({<*_~|`#>-+=.!\\>})]"
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		notifier := &inbox{send: func(context.Context, string) error {
@@ -839,13 +1285,13 @@ func TestEngine_MessagesStayShortEnoughForDiscord(t *testing.T) {
 		long := posted("Loquacious Ltd")
 		long.Payload = map[string]any{
 			"post_title": "Loquacious Ltd", "group_name": "lockbit",
-			"description": strings.Repeat("all of their data ", 500),
+			"description": strings.Repeat(brackets, 500),
 		}
 		engine.Evaluate(t.Context(), long)
 		synctest.Wait()
 		for i := range waiting {
 			engine.Evaluate(t.Context(),
-				posted(fmt.Sprintf("Société №%d", i)))
+				posted(fmt.Sprintf("Société №%d", i)+brackets))
 		}
 		synctest.Wait()
 		close(release)
@@ -855,13 +1301,14 @@ func TestEngine_MessagesStayShortEnoughForDiscord(t *testing.T) {
 		require.Contains(t, messages[0], "Loquacious Ltd")
 		for _, message := range messages {
 			require.LessOrEqual(t,
-				utf8.RuneCountInString(message), discordLimit)
+				lengthWithBackslashes(message), discordLimit)
 			require.Contains(t, message, victimCredit)
 		}
-		require.Less(t, len(messages), 5)
+		require.Less(t, len(messages), 8)
 		all := strings.Join(messages, "\n")
 		for i := range waiting {
-			require.Contains(t, all, fmt.Sprintf("Société №%d | ", i))
+			require.Contains(t, all,
+				fmt.Sprintf("Société №%d%s | ", i, brackets))
 		}
 	})
 }
@@ -889,6 +1336,129 @@ func TestEngine_BoundsTheAlertsWaitingForASlowChannel(t *testing.T) {
 		engine.Wait()
 
 		require.Len(t, store.Fires(), sending+waiting)
+	})
+}
+
+func TestEngine_BoundsTheEventsWaitingForASlowRule(t *testing.T) {
+	const running, waiting, offered = 1, 256, 800
+	synctest.Test(t, func(t *testing.T) {
+		release, evaluated := make(chan struct{}), 0
+		notifier := &inbox{}
+		engine, _ := startEngine(t, alerts.EngineConfig{
+			Repo: &ruleStore{rules: []alerts.Rule{
+				rule(victim, events.TopicHeartbeat, "event.slow == 1"),
+			}},
+			Notifier: notifier, Loader: notifier,
+		})
+
+		for range offered {
+			engine.Evaluate(t.Context(), slowEvent(func() {
+				<-release
+				evaluated++
+			}))
+			synctest.Wait()
+		}
+		close(release)
+		engine.Wait()
+
+		require.Equal(t, running+waiting, evaluated)
+	})
+}
+
+func TestEngine_BoundsTheMessagesThatAreOnTheirWayAtOnce(t *testing.T) {
+	const many = 40
+	for name, tc := range map[string]struct{ users, channels, atOnce int }{
+		"many users with a channel": {users: many, channels: 1, atOnce: 32},
+		"a user with many channels": {users: 1, channels: many, atOnce: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				var onTheirWay atomic.Int64
+				notifier := &inbox{send: func(context.Context, string) error {
+					onTheirWay.Add(1)
+					<-release
+					return nil
+				}}
+				for i := range tc.channels {
+					notifier.channels = append(notifier.channels,
+						alerts.Channel{ID: fmt.Sprint(i), Type: "slack"})
+				}
+				store := &ruleStore{}
+				for i := range tc.users {
+					store.rules = append(store.rules,
+						rule(fmt.Sprint(i), events.TopicKEVAdded, ""))
+				}
+				engine, _ := startEngine(t, alerts.EngineConfig{
+					Repo: store, Notifier: notifier, Loader: notifier,
+				})
+
+				engine.Evaluate(t.Context(), kevAdded())
+				synctest.Wait()
+				require.EqualValues(t, tc.atOnce, onTheirWay.Load())
+				close(release)
+				engine.Wait()
+				require.EqualValues(t, many, onTheirWay.Load())
+			})
+		})
+	}
+}
+
+func TestEngine_OnlyTheLastPriceWaitsForASlowChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		notifier := &inbox{send: func(context.Context, string) error {
+			<-release
+			return nil
+		}}
+		engine, _ := startEngine(t, alerts.EngineConfig{
+			Repo: &ruleStore{rules: []alerts.Rule{
+				rule(victim, events.TopicCoinbasePrice, ""),
+			}},
+			Notifier: notifier, Loader: notifier,
+		})
+
+		for _, change := range []float64{-5.1, -5.2, -5.3} {
+			engine.Evaluate(t.Context(), price("BTC-USD", change))
+			synctest.Wait()
+		}
+		close(release)
+		engine.Wait()
+
+		messages := notifier.Messages(victim)
+		require.Len(t, messages, 2)
+		require.Contains(t, messages[0], "-5.1")
+		require.Contains(t, messages[1], "-5.3")
+		require.NotContains(t, messages[1], "-5.2")
+	})
+}
+
+func TestEngine_RetriesWithPausesForAQuarterOfAMinute(t *testing.T) {
+	const tooMany = 100
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		notifier := &inbox{send: func(context.Context, string) error {
+			attempts++
+			if attempts == tooMany {
+				return backoff.Permanent(errors.New("no pause"))
+			}
+			return errors.New("answered with status 503")
+		}}
+		engine := withItsRules(alerts.NewEngine(alerts.EngineConfig{
+			Repo: &ruleStore{rules: []alerts.Rule{
+				rule(victim, events.TopicKEVAdded, ""),
+			}},
+			Notifier: notifier, Loader: notifier, Cooldowns: noCooldown{},
+			Logger: slog.New(slog.DiscardHandler),
+		}))
+		forADay, cancel := context.WithTimeout(t.Context(), 24*time.Hour)
+		defer cancel()
+
+		started := time.Now()
+		engine.Evaluate(forADay, kevAdded())
+		engine.Wait()
+		require.Greater(t, time.Since(started), 5*time.Second)
+		require.LessOrEqual(t, time.Since(started), 15*time.Second)
 	})
 }
 
@@ -938,32 +1508,77 @@ func TestEngine_DoesNotRetryAPermanentFailure(t *testing.T) {
 		string(store.Fires()[0].DeliveryErrors))
 }
 
-func TestEngine_FailedDeliveryLeavesOnlyAShortCooldown(t *testing.T) {
-	rdb := testdb.Redis(t)
-	ctx := context.Background()
-	storm := rule(victim, events.TopicSpaceWeather, "event.kp >= 7.0")
-	storm.CooldownSec = 3600
+func onlyTheFamilyIsReached() *inbox {
+	return &inbox{
+		channels: []alerts.Channel{
+			{ID: "team", Type: "slack"},
+			{ID: "family", Type: "slack"},
+			{ID: "friends", Type: "discord"},
+		},
+		send: func(_ context.Context, id string) error {
+			if id == "family" {
+				return nil
+			}
+			return errors.New("answered with status 503")
+		},
+	}
+}
 
-	ttlAfter := func(sendErr error) time.Duration {
-		require.NoError(t, rdb.FlushAll(ctx).Err())
-		notifier := &inbox{send: func(context.Context, string) error {
-			return sendErr
-		}}
+func TestEngine_OnlyAChannelThatFailedHasAShortCooldown(t *testing.T) {
+	rdb := testdb.Redis(t)
+	everyStorm := rule(victim, events.TopicSpaceWeather, "")
+	for cooldown, afterAFailure := range map[time.Duration]time.Duration{
+		time.Hour: 30 * time.Second, 20 * time.Second: 20 * time.Second,
+	} {
+		require.NoError(t, rdb.FlushAll(t.Context()).Err())
+		everyStorm.CooldownSec = int(cooldown.Seconds())
+		notifier := onlyTheFamilyIsReached()
 		engine, _ := startEngine(t, alerts.EngineConfig{
-			Repo:      &ruleStore{rules: []alerts.Rule{storm}},
+			Repo:      &ruleStore{rules: []alerts.Rule{everyStorm}},
 			Notifier:  notifier,
 			Loader:    notifier,
 			Cooldowns: alerts.NewRedisCooldown(rdb),
 		})
-		engine.Evaluate(ctx, events.Event{
-			Topic:   events.TopicSpaceWeather,
-			Payload: map[string]any{"kp": 8.0},
-		})
-		engine.Wait()
-		return cooldownLeft(t, rdb)
-	}
+		evaluateAll(engine, kp(8))
 
-	require.LessOrEqual(t,
-		ttlAfter(errors.New("answered with status 503")), 30*time.Second)
-	require.Greater(t, ttlAfter(nil), 59*time.Minute)
+		for _, ch := range notifier.channels {
+			left := cooldownLeft(t, rdb, ch.ID)
+			if notifier.Received(ch.ID) == 0 {
+				require.LessOrEqual(t, left, afterAFailure, ch.ID)
+			} else {
+				require.Greater(t, left, cooldown-time.Minute, ch.ID)
+			}
+		}
+	}
+}
+
+func TestEngine_WithoutRedisOnlyAChannelThatFailedIsTriedAgainSoon(
+	t *testing.T,
+) {
+	everyStorm := rule(victim, events.TopicSpaceWeather, "")
+	for _, tc := range []struct {
+		cooldown, wait        time.Duration
+		team, family, friends int
+	}{
+		{time.Hour, 31 * time.Second, 1, 1, 1},
+		{20 * time.Second, 21 * time.Second, 1, 2, 1},
+	} {
+		everyStorm.CooldownSec = int(tc.cooldown.Seconds())
+		memory := cooldownsInMemory(t)
+		synctest.Test(t, func(t *testing.T) {
+			notifier := onlyTheFamilyIsReached()
+			engine, _ := startEngine(t, alerts.EngineConfig{
+				Repo:     &ruleStore{rules: []alerts.Rule{everyStorm}},
+				Notifier: notifier, Loader: notifier,
+				Cooldowns: memory,
+			})
+			evaluateAll(engine, kp(8))
+			notifier.send = nil
+			time.Sleep(tc.wait)
+			evaluateAll(engine, kp(8))
+			require.Equal(t, tc.team, notifier.Received("team"))
+			require.Equal(t, tc.family, notifier.Received("family"))
+			require.Equal(t, tc.friends, notifier.Received("friends"))
+		})
+	}
 }

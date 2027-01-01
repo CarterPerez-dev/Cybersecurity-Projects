@@ -6,7 +6,7 @@ Tests for the stored hijacks, with a Postgres in a container
 
 Tests:
   A second report of a hijack updates the row but keeps its enrichment
-  KnownHijackIDs returns the stored IDs, and none for an empty list
+  KnownHijacks returns the stored IDs, and which of them have an enrichment
 
 Connects to:
   repo.go - the code under test
@@ -72,18 +72,23 @@ func TestRepo_UpsertHijackUpdatesAKnownHijackAndKeepsItsEnrichment(
 	require.Equal(t, pq.StringArray{"203.0.113.0/24"}, prefixes)
 }
 
-func TestRepo_KnownHijackIDsReturnsOnlyStoredOnes(t *testing.T) {
+func TestRepo_KnownHijacksSaysWhichStoredOnesAreEnriched(t *testing.T) {
 	repo := cfradar.NewRepo(testdb.New(t))
 	ctx := context.Background()
-	require.NoError(t, repo.UpsertHijack(ctx, cfradar.HijackRow{
-		ID: 7700001, Payload: json.RawMessage(`{}`),
-	}))
+	for id, payload := range map[int64]string{
+		7700001: `{}`,
+		7700002: `{"enrichment": {"checked_ip": "203.0.113.0"}}`,
+	} {
+		require.NoError(t, repo.UpsertHijack(ctx, cfradar.HijackRow{
+			ID: id, Payload: json.RawMessage(payload),
+		}))
+	}
 
-	known, err := repo.KnownHijackIDs(ctx, []int64{7700001, 7700002})
+	known, err := repo.KnownHijacks(ctx, []int64{7700001, 7700002, 7700003})
 	require.NoError(t, err)
-	require.Equal(t, map[int64]bool{7700001: true}, known)
+	require.Equal(t, map[int64]bool{7700001: false, 7700002: true}, known)
 
-	none, err := repo.KnownHijackIDs(ctx, nil)
+	none, err := repo.KnownHijacks(ctx, nil)
 	require.NoError(t, err)
 	require.Empty(t, none)
 }

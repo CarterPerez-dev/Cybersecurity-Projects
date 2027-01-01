@@ -9,9 +9,11 @@ one, and declare makes one whose header claims another size.
 
 Tests:
   The newest file is found in the list, and a list without one is an error
-  The articles of a recorded file are counted, in all and about each theme
+  The articles of a recorded file are counted, in all and about each theme, also
+    if there is none about it
   A row with megabytes of links does not cost the articles after it
   An article of 45,000 characters counts like any other
+  A file as large as the largest one that GDELT has published is counted
   A file that is missing is told apart from one that is broken
   An archive that is damaged, too large or lies about its size is refused
 
@@ -26,10 +28,12 @@ package gdelt_test
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,16 +128,20 @@ func TestClient_ReadsTheNewestFileFromTheList(t *testing.T) {
 }
 
 func TestClient_CountsTheArticlesOfEveryTheme(t *testing.T) {
+	const ofNoArticle, norOfThisOne = "WATER_ON_MARS", "LIFE_ON_MARS"
 	rows, err := os.ReadFile("testdata/" + recordedStamp + ".gkg.csv")
 	require.NoError(t, err)
 	count, err := serve(t, map[string][]byte{
 		recordedStamp + ".gkg.csv.zip": pack(
 			t, recordedStamp+".gkg.csv", rows),
-	}).CountArticles(t.Context(), recordedFile, gdelt.DefaultThemes)
+	}).CountArticles(t.Context(), recordedFile, slices.Concat(
+		[]string{ofNoArticle}, gdelt.DefaultThemes, []string{norOfThisOne}))
 	require.NoError(t, err)
 	require.Equal(t, gdelt.Count{
 		Articles: 7,
 		Themes: map[string]int{
+			ofNoArticle:            0,
+			norOfThisOne:           0,
 			"NATURAL_DISASTER":     2,
 			"ARMEDCONFLICT":        3,
 			"TAX_DISEASE_OUTBREAK": 1,
@@ -175,6 +183,42 @@ func TestClient_CountsArticlesAsLongAsTheLongestOfADay(t *testing.T) {
 	require.Equal(t, terror(3, 3), count)
 }
 
+func TestClient_CountsAFileAsLargeAsTheLargestThatWasPublished(t *testing.T) {
+	const (
+		name           = recordedStamp + ".gkg.csv"
+		largestArchive = 51_090_571
+		largestContent = 155_475_115
+	)
+	article := []byte(strings.Repeat("\t", 7) + "TERROR;" +
+		strings.Repeat("\t", 19) + strings.Repeat("x", 1<<20) + "\n")
+
+	for method, size := range map[uint16]int{
+		zip.Store: largestArchive, zip.Deflate: largestContent,
+	} {
+		var archive bytes.Buffer
+		files := zip.NewWriter(&archive)
+		files.RegisterCompressor(zip.Deflate,
+			func(w io.Writer) (io.WriteCloser, error) {
+				return flate.NewWriter(w, flate.BestSpeed)
+			})
+		file, err := files.CreateHeader(
+			&zip.FileHeader{Name: name, Method: method})
+		require.NoError(t, err)
+		articles := size/len(article) + 1
+		for range articles {
+			_, err = file.Write(article)
+			require.NoError(t, err)
+		}
+		require.NoError(t, files.Close())
+
+		count, err := serve(t, map[string][]byte{
+			name + ".zip": archive.Bytes(),
+		}).CountArticles(t.Context(), recordedFile, []string{"TERROR"})
+		require.NoError(t, err)
+		require.Equal(t, terror(articles, articles), count)
+	}
+}
+
 func TestClient_AFileCanBeMissing(t *testing.T) {
 	_, err := serve(t, nil).
 		CountArticles(t.Context(), recordedFile, gdelt.DefaultThemes)
@@ -197,8 +241,8 @@ func TestClient_RefusesABrokenFile(t *testing.T) {
 		"no archive":       {[]byte("<!DOCTYPE html>"), "not a valid zip"},
 		"another file":     {pack(t, "x.csv", rows), "not in its archive"},
 		"damaged":          {damaged, recordedStamp},
-		"too large":        {make([]byte, 32<<20+1), "more than 33554432"},
-		"too large inside": {declare(t, name, rows, 128<<20+1), "unpacks to"},
+		"too large":        {make([]byte, 96<<20+1), "more than 100663296"},
+		"too large inside": {declare(t, name, rows, 320<<20+1), "unpacks to"},
 		"larger than it says": {
 			declare(t, name, rows, uint64(len(rows)-1)), "zip",
 		},

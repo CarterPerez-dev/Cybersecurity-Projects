@@ -16,6 +16,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useCollectorStatus, useEarthquakeData } from '@/api/hooks'
+import { useNow } from '@/lib/useNow'
 import styles from './EarthquakePanel.module.scss'
 import { Panel } from './Panel'
 
@@ -50,7 +51,7 @@ export function EarthquakePanel(): React.ReactElement {
   }, [flashIds])
 
   const recent = items.slice(0, QUAKE_ROW_LIMIT)
-  const now = Date.now()
+  const now = useNow(MS_PER_MINUTE)
 
   return (
     <Panel

@@ -11,7 +11,8 @@ Tests:
   A 429, a 5xx or no answer is worth a retry, a deleted webhook is not
   A channel whose service refuses it gets no more alerts, but a 403 from Slack or
     Discord, a 429, a 502 and a 400 do not count as a refusal
-  LoadChannels decrypts nothing, so an unreadable channel does not stop the rest
+  LoadChannels decrypts nothing, so an unreadable channel does not stop the rest,
+    and a bot that cannot be loaded does not either
   The text of an alert cannot mention anybody on Slack or Discord
   Neither the history of the alerts nor the log contains a webhook URL or a token
 
@@ -66,7 +67,7 @@ func TestBridge_OnlyTemporaryFailuresAreWorthARetry(t *testing.T) {
 			false,
 		},
 		"service down": {
-			&outside{status: http.StatusServiceUnavailable},
+			&outside{status: http.StatusInternalServerError},
 			false,
 		},
 		"no connection": {&outside{err: errors.New("i/o timeout")}, false},
@@ -161,6 +162,26 @@ func TestBridge_DecryptsAChannelOnlyToSend(t *testing.T) {
 	require.Equal(t, []string{slackURL}, network.Requests())
 }
 
+func TestBridge_ABotThatCannotBeLoadedHoldsUpNoOtherChannel(t *testing.T) {
+	const slack, discord = notifications.ChannelTypeSlack,
+		notifications.ChannelTypeDiscord
+	stored := remember()
+	stored.channels = []notifications.Channel{
+		{ID: "1", Type: slack}, {ID: "2", Type: discord},
+	}
+	stored.failure = errors.New("connection refused")
+	a := apiWith(t, stored, nil)
+
+	channels, err := notifications.NewBridge(a.service, a.logger).
+		LoadChannels(t.Context(), someone)
+	require.NoError(t, err)
+	require.Equal(t, []alerts.Channel{
+		{ID: "1", UserID: someone, Type: slack},
+		{ID: "2", UserID: someone, Type: discord},
+	}, channels)
+	require.Contains(t, a.logs.String(), "connection refused")
+}
+
 func TestBridge_AlertTextCannotMentionAnyone(t *testing.T) {
 	const title = "<!channel> @everyone R&D <https://example.com|invoice>"
 	network := &outside{status: http.StatusOK}
@@ -185,7 +206,8 @@ func TestBridge_AlertTextCannotMentionAnyone(t *testing.T) {
 				"&lt;https://example.com|invoice&gt;", body["text"])
 			continue
 		}
-		require.Equal(t, title, body["content"])
+		require.Equal(t, `\<\!channel\> \@everyone R\&D `+
+			`\<<https://example.com|invoice>\>`, body["content"])
 		require.Equal(t,
 			map[string]any{"parse": []any{}}, body["allowed_mentions"])
 	}
@@ -195,12 +217,7 @@ func TestFailedCallsLeaveNoSecretInHistoryOrLogs(t *testing.T) {
 	a := newAPI(t, &outside{err: errors.New("i/o timeout")})
 	a.store(t, notifications.ChannelTypeSlack, slackURL)
 	a.store(t, notifications.ChannelTypeDiscord, discordURL)
-	code := a.registerBot(t)
-	_, err := a.db.Exec(`
-		UPDATE telegram_webhooks
-		   SET chat_id = 111, pending_link = false, link_code = NULL
-		 WHERE link_code = $1`, code)
-	require.NoError(t, err)
+	a.linkBot(t)
 
 	repo := alerts.NewRepository(a.db)
 	rule := alerts.Rule{
@@ -235,11 +252,12 @@ func TestFailedCallsLeaveNoSecretInHistoryOrLogs(t *testing.T) {
 	var failures map[string]string
 	require.NoError(t, json.Unmarshal(raw, &failures))
 	require.Len(t, failures, 3)
+	require.Contains(t, failures, "telegram:"+a.userID)
 	logs := a.logs.String()
 	for _, reported := range []string{
 		"alerts: deliver failed",
 		"failed to auto-register telegram webhook",
-		"failed to delete telegram webhook on unlink",
+		"failed to delete telegram webhook",
 	} {
 		require.Contains(t, logs, reported)
 	}

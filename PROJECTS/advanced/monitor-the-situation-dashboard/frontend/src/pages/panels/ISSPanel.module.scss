@@ -23,3 +23,9 @@
 .value {
   color: var(--fg-1);
 }
+
+@media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
+  .row {
+    grid-template-columns: 52px 1fr;
+  }
+}

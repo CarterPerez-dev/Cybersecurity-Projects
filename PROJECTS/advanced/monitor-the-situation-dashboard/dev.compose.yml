@@ -38,9 +38,10 @@ services:
       - APP_ENVIRONMENT=${APP_ENVIRONMENT:-development}
       - DATABASE_URL=postgres://${POSTGRES_USER:-monitor}:${POSTGRES_PASSWORD:-monitor}@postgres:5432/${POSTGRES_DB:-monitor}?sslmode=disable
       - REDIS_URL=redis://:${REDIS_PASSWORD:-monitor}@redis:6379/0
-      # nginx adds one XFF hop in dev. Without this the WS per-IP cap
-      # buckets every connection under nginx's container IP and runs out
-      # at 5 → "CONNECTING" stuck on the dashboard.
+      # nginx adds the address of the visitor to X-Forwarded-For. Without this
+      # setting all WebSockets would count as connections of nginx and share one
+      # limit of 25 (server.ws_max_conns_per_ip). Above that limit the dot on the
+      # globe stays at CONNECTING.
       - TRUSTED_PROXY_HOPS=1
     depends_on:
       postgres:
@@ -62,8 +63,6 @@ services:
       context: .
       dockerfile: conf/docker/dev/vite.dockerfile
     container_name: monitor-dev-frontend
-    ports:
-      - "127.0.0.1:${FRONTEND_HOST_PORT:-3432}:5173"
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules

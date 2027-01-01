@@ -4,18 +4,20 @@ client_test.go
 
 Tests for the ISS client, against local servers with recorded answers
 
-orbitServer takes the place of CelesTrak and counts the requests.
+orbitServer takes the place of CelesTrak and counts the requests. The recorded
+elements grow old, so orbitAt writes another day into them.
 
 Tests:
   The two lines of the orbit are read, and LoadTLE accepts them
   CelesTrak is asked only once, also if it refuses or fails
-  An answer that is not the orbit of the station is an error
+  Elements that are damaged, too old or of another satellite are an error
   A position without one of its values is an error, but 0 is a coordinate
 
 Connects to:
-  client.go - the code under test
+  client.go, tle.go - the code under test
   propagator.go - LoadTLE() reads the lines
-  collector_test.go - uses orbitServer() and the recorded answers as well
+  collector_test.go - uses orbitServer(), orbitAt() and recordedPosition()
+  propagator_test.go - uses the recorded elements and position
 */
 
 package iss_test
@@ -24,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,9 +40,30 @@ import (
 const (
 	recordedLine1 = "1 25544U 98067A   26359.70258256  .00006352  00000+0  11918-3 0  9998"
 	recordedLine2 = "2 25544  51.6324  72.1812 0006646 167.1757 192.9402 15.49996160601442"
-	recordedTLE   = "ISS (ZARYA)             \r\n" +
-		recordedLine1 + "\r\n" + recordedLine2 + "\r\n"
+	recordedEpoch = "26359.70258256"
 )
+
+func withChecksum(line string) string {
+	line = line[:len(line)-1]
+	sum := strings.Count(line, "-")
+	for digit := range 10 {
+		sum += digit * strings.Count(line, strconv.Itoa(digit))
+	}
+	return line + strconv.Itoa(sum%10)
+}
+
+func orbitAt(epoch time.Time) iss.TLE {
+	return iss.TLE{
+		Line1: withChecksum(strings.Replace(recordedLine1, recordedEpoch,
+			epoch.UTC().Format("06002")+".00000000", 1)),
+		Line2: recordedLine2,
+	}
+}
+
+func inAnswer(tle iss.TLE) string {
+	return "ISS (ZARYA)             \r\n" +
+		tle.Line1 + "\r\n" + tle.Line2 + "\r\n"
+}
 
 func orbitServer(
 	t *testing.T,
@@ -63,12 +87,13 @@ func orbitServer(
 }
 
 func TestClient_ReadsTheOrbitOfTheStation(t *testing.T) {
-	url, _ := orbitServer(t, http.StatusOK, recordedTLE)
+	today := orbitAt(time.Now())
+	url, _ := orbitServer(t, http.StatusOK, inAnswer(today))
 	tle, err := iss.NewClient(iss.ClientConfig{TLEBaseURL: url}).
 		FetchTLE(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, recordedLine1, tle.Line1)
-	require.Equal(t, recordedLine2, tle.Line2)
+	require.Equal(t, today.Line1, tle.Line1)
+	require.Equal(t, today.Line2, tle.Line2)
 	require.WithinDuration(t, time.Now(), tle.FetchedAt, time.Minute)
 	_, err = iss.LoadTLE(tle.Line1, tle.Line2)
 	require.NoError(t, err)
@@ -88,17 +113,37 @@ func TestClient_AsksOnceForTheOrbit(t *testing.T) {
 	}
 }
 
-func TestClient_RefusesAnAnswerThatIsNoOrbit(t *testing.T) {
-	for _, answer := range []string{
-		"No GP data found",
-		"<!DOCTYPE html>\n<html>\n<body>\n</html>",
-		strings.ReplaceAll(recordedTLE, "25544", "25545"),
-		strings.ReplaceAll(recordedTLE, "  51.6324", ""),
+func TestClient_RefusesAnAnswerThatIsNotTheOrbitOfTheStation(t *testing.T) {
+	today := orbitAt(time.Now())
+	change := func(part, instead string) string {
+		return inAnswer(iss.TLE{
+			Line1: withChecksum(strings.Replace(today.Line1, part, instead, 1)),
+			Line2: withChecksum(strings.Replace(today.Line2, part, instead, 1)),
+		})
+	}
+	for name, tc := range map[string]struct{ answer, reason string }{
+		"nothing": {"No GP data found", "unexpected answer"},
+		"a page": {
+			"<!DOCTYPE html>\n<html>\n<body>\n</html>", "unexpected answer",
+		},
+		"another satellite": {change("25544", "25545"), "satellite 25545"},
+		"a missing column":  {change("  51.6324", ""), "columns"},
+		"a damaged number":  {change("51.6324", "51.6x24"), "columns"},
+		"a changed digit": {
+			strings.Replace(inAnswer(today), "51.6324", "51.6325", 1),
+			"checksum",
+		},
+		"last month": {
+			inAnswer(orbitAt(time.Now().AddDate(0, 0, -30))), "none since",
+		},
 	} {
-		url, _ := orbitServer(t, http.StatusOK, answer)
-		_, err := iss.NewClient(iss.ClientConfig{TLEBaseURL: url}).
-			FetchTLE(t.Context())
-		require.ErrorContains(t, err, "iss tle", answer)
+		t.Run(name, func(t *testing.T) {
+			url, _ := orbitServer(t, http.StatusOK, tc.answer)
+			_, err := iss.NewClient(iss.ClientConfig{TLEBaseURL: url}).
+				FetchTLE(t.Context())
+			require.ErrorContains(t, err, "iss tle: ")
+			require.ErrorContains(t, err, tc.reason)
+		})
 	}
 }
 

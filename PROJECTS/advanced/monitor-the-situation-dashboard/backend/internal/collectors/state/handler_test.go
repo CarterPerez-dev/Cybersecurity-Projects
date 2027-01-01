@@ -2,10 +2,11 @@
 ©AngelaMos | 2026
 handler_test.go
 
-Test for the list of collector states, with a Postgres in a container
+Tests for the list of collector states, one of them with a Postgres in a container
 
 Tests:
-  Every collector that is turned on is listed, and no other
+  A database that fails is a 500 without the reason, and no empty list
+  Every collector that is turned on is listed with its last success, and no other
   One that has not reported yet is pending and does not count as stale
   One is stale after two intervals without a success, or if it only had errors
   The text of an error is not in the answer
@@ -22,15 +23,29 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/state"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
+
+func TestHandler_ADatabaseThatFailsIsNoEmptyList(t *testing.T) {
+	gone, err := sqlx.Open("pgx", "")
+	require.NoError(t, err)
+	require.NoError(t, gone.Close())
+	r := chi.NewRouter()
+	state.NewHandler(state.NewRepo(gone), nil).RegisterRoutes(r)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/collectors", nil))
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.NotContains(t, w.Body.String(), "closed")
+}
 
 func TestHandler_ListsTheStatusOfEveryEnabledCollector(t *testing.T) {
 	db := testdb.New(t)
@@ -71,7 +86,10 @@ func TestHandler_ListsTheStatusOfEveryEnabledCollector(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 
 	got := map[string]state.Status{}
+	haveNeverWorked := []string{"cfradar", "kev"}
 	for _, status := range body.Data {
+		require.Equal(t, slices.Contains(haveNeverWorked, status.Name),
+			status.LastSuccessAt == nil, status.Name)
 		if status.LastSuccessAt != nil {
 			require.WithinDuration(t, time.Now(), *status.LastSuccessAt,
 				2*time.Hour)

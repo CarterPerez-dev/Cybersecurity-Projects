@@ -46,6 +46,7 @@ const (
 	defaultEPSSBudget     = 5
 	defaultEPSSBreakerWin = 60 * time.Second
 	maxScoreAge           = 4 * 24 * time.Hour
+	maxScoreBytes         = 1 << 20
 )
 
 type EPSSClientConfig struct {
@@ -128,7 +129,9 @@ func (c *EPSSClient) LookupBatch(
 		chunk := cveIDs[i:end]
 		q := url.Values{"cve": []string{strings.Join(chunk, ",")}}
 		var resp EPSSResponse
-		if err := c.hx.GetJSON(ctx, pathEPSS, q, &resp); err != nil {
+		if err := c.hx.GetJSON(
+			ctx, pathEPSS, q, maxScoreBytes, &resp,
+		); err != nil {
 			return nil, fmt.Errorf("epss batch [%d:%d]: %w", i, end, err)
 		}
 		if resp.Status != epssStatusOK {

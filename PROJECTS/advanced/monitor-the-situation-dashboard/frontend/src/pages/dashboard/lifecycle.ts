@@ -7,28 +7,28 @@
 // HANDLERS says what happens to the events of a topic, and its keys are the
 // topics that the page asks for. Some events also go to the ticker, raise the
 // banner or draw a ring on the globe. After a reconnect, the snapshot, the lists
-// and the states of the collectors are loaded again.
+// and the states of the collectors are loaded again. The ticker follows four of
+// the lists. It takes in their newest headline, victim and hijack, but no CVE
+// that has not been announced. The items that it shows change with their rows.
 //
 // Key exports:
 //   useDashboardLifecycle - Connects, and disconnects when the page is left
 //
 // Connects to:
 //   ws.ts - the connection
-//   snapshot.ts - the snapshot, from which the ticker gets its first items
-//   cve.ts, latest.ts and twelve more stores - take the events
+//   snapshot.ts - tells when the snapshot is loading, which holds events back
+//   cve.ts, latest.ts and eleven more stores - take the events
 //   Dashboard.tsx - calls the hook
 // ===================
 
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
-import { type Snapshot, useSnapshot } from '@/api/snapshot'
+import { useSnapshot } from '@/api/snapshot'
 import {
   type BgpHijack,
-  type CoinbaseTick,
   type CveEvent,
   type EarthquakePayload,
   type GdeltSpike,
-  type IssPosition,
   isValidBgpHijack,
   isValidCoinbaseTick,
   isValidCveEvent,
@@ -50,8 +50,7 @@ import { QUERY_KEYS } from '@/config'
 import { useBgpHijackStore } from '@/stores/bgpHijack'
 import { useCveStore } from '@/stores/cve'
 import { useEarthquakeStore } from '@/stores/earthquake'
-import { timestamp } from '@/stores/feed'
-import { type SourceKey, useFreshness } from '@/stores/freshness'
+import { type FeedStore, timestamp } from '@/stores/feed'
 import { useGlobeEvents } from '@/stores/globeEvents'
 import { useHeartbeat } from '@/stores/heartbeat'
 import { useKevStore } from '@/stores/kev'
@@ -60,7 +59,7 @@ import { useNewsStore } from '@/stores/news'
 import { useOutageStore } from '@/stores/outage'
 import { usePrices } from '@/stores/prices'
 import { useRansomwareStore, victimKey } from '@/stores/ransomware'
-import { useTicker } from '@/stores/ticker'
+import { type TickerItem, useTicker } from '@/stores/ticker'
 import { useUIStore } from '@/stores/ui'
 
 const WS_URL = '/api/v1/ws'
@@ -68,24 +67,23 @@ const GLOBE_RING_TTL_MS = 4_000
 const GLOBE_EVICT_INTERVAL_MS = 5 * 60_000
 const BANNER_MAGNITUDE = 6.5
 
-const PRICE_SOURCES: Readonly<Record<string, SourceKey>> = {
-  'BTC-USD': 'btc',
-  'ETH-USD': 'eth',
-}
-
 type Handler = (data: unknown) => void
 
 const HANDLERS: Readonly<Record<string, Handler>> = {
-  heartbeat: handleHeartbeat,
+  heartbeat: () => useHeartbeat.getState().beat(),
   bgp_hijack: ifValid(isValidBgpHijack, handleHijack),
-  coinbase_price: ifValid(isValidCoinbaseTick, handlePrice),
+  coinbase_price: ifValid(isValidCoinbaseTick, (tick) =>
+    usePrices.getState().push(tick)
+  ),
   cve_new: ifValid(isValidCveEvent, handleCve),
   earthquake: ifValid(isValidEarthquakePayload, handleEarthquake),
   gdelt_spike: ifValid(isValidGdeltSpike, handleSpike),
   internet_outage: ifValid(isValidInternetOutage, (outage) =>
     useOutageStore.getState().push(outage)
   ),
-  iss_position: ifValid(isValidIssPosition, handleIss),
+  iss_position: ifValid(isValidIssPosition, (position) =>
+    useLatestEvents.getState().push('iss_position', position)
+  ),
   kev_added: ifValid(isValidKevEntry, handleKev),
   ransomware_victim: ifValid(isValidRansomwareVictim, handleVictim),
   scan_firehose: ifValid(isValidDShieldData, (scan) =>
@@ -101,13 +99,12 @@ const TOPICS = Object.keys(HANDLERS)
 
 export function useDashboardLifecycle(): void {
   const queryClient = useQueryClient()
-  const { data: snapshot, isFetching } = useSnapshot()
+  const { isFetching } = useSnapshot()
   const wsRef = useRef<ReturnType<typeof createDashboardWS> | null>(null)
 
   useEffect(() => {
     const ws = createDashboardWS({
       driver: () => browserDriver(WS_URL, TOPICS),
-      topics: TOPICS,
       onEvent: ({ ch, data }) => HANDLERS[ch]?.(data),
       onReconnect: () => reloadStoredData(queryClient),
     })
@@ -121,13 +118,17 @@ export function useDashboardLifecycle(): void {
   }, [queryClient])
 
   useEffect(() => {
-    if (snapshot) seedTicker(snapshot)
-  }, [snapshot])
-
-  const newestHeadline = useNewsStore((s) => s.items[0])
-  useEffect(() => {
-    if (newestHeadline) tickHeadline(newestHeadline)
-  }, [newestHeadline])
+    const { load, reword } = useTicker.getState()
+    const stops = [
+      followInTicker(useNewsStore, headlineItem, load),
+      followInTicker(useRansomwareStore, victimItem, load),
+      followInTicker(useBgpHijackStore, hijackItem, load),
+      followInTicker(useCveStore, cveItem, reword),
+    ]
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [])
 
   useEffect(() => {
     if (isFetching) wsRef.current?.hold()
@@ -161,26 +162,34 @@ function ifValid<T>(
   }
 }
 
-function seedTicker(snapshot: Snapshot): void {
-  const { bgp_hijack, ransomware_victim, wiki_itn } = snapshot
-  if (isValidRansomwareVictim(ransomware_victim)) tickVictim(ransomware_victim)
-  if (isValidBgpHijack(bgp_hijack)) tickHijack(bgp_hijack)
-  if (isValidWikiItn(wiki_itn)) tickHeadline(wiki_itn)
+function followInTicker<T>(
+  feed: FeedStore<T>,
+  toItem: (row: T) => TickerItem | undefined,
+  show: (rows: TickerItem[]) => void
+): () => void {
+  const update = (): void =>
+    show(feed.getState().items.flatMap((row) => toItem(row) ?? []))
+
+  update()
+  return feed.subscribe(update)
 }
 
-function handleHeartbeat(): void {
-  useHeartbeat.getState().beat()
-  useFreshness.getState().ping('ws')
+function tick(item: TickerItem | undefined): void {
+  if (item) useTicker.getState().push(item)
 }
 
 function handleCve(cve: CveEvent): void {
   useCveStore.getState().push(cve)
-  useTicker.getState().push({
+  tick({ ...cveItem(cve), ts: Date.now() })
+}
+
+function cveItem(cve: CveEvent): TickerItem {
+  return {
     id: `cve-tick-${cve.CveID}`,
     source: 'CVE',
-    headline: `${cve.CveID} · ${cve.Severity}`,
-    ts: Date.now(),
-  })
+    headline: [cve.CveID, cve.Severity].filter(Boolean).join(' · '),
+    ts: timestamp(cve.LastModified),
+  }
 }
 
 function handleKev(entry: KevEntry): void {
@@ -193,60 +202,55 @@ function handleKev(entry: KevEntry): void {
 
 function handleVictim(victim: RansomwareVictim): void {
   useRansomwareStore.getState().push(victim)
-  tickVictim(victim)
+  tick(victimItem(victim))
 }
 
-function tickVictim(victim: RansomwareVictim): void {
-  useTicker.getState().push({
+function victimItem(victim: RansomwareVictim): TickerItem {
+  return {
     id: `rw-tick-${victimKey(victim)}`,
     source: 'RANSOM',
     headline: `${victim.group_name} · ${victim.post_title}`,
     ts: timestamp(victim.discovered),
-  })
+  }
 }
 
 function handleHijack(hijack: BgpHijack): void {
   useBgpHijackStore.getState().push(hijack)
-  tickHijack(hijack)
+  tick(hijackItem(hijack))
 }
 
-function tickHijack(hijack: BgpHijack): void {
-  if (!hijack.hijackerAsn) return
+function hijackItem(hijack: BgpHijack): TickerItem | undefined {
+  if (!hijack.hijackerAsn) return undefined
   const prefixes = hijack.prefixes?.length ?? 0
-  useTicker.getState().push({
+  return {
     id: `bgp-tick-${hijack.id}`,
     source: 'BGP',
     headline: `ASN ${hijack.hijackerAsn} · ${prefixes} prefix${prefixes !== 1 ? 'es' : ''} hijacked`,
     ts: timestamp(hijack.detectedAt),
-  })
+  }
 }
 
 function handleHeadline(headline: WikiItn): void {
   useNewsStore.getState().push(headline)
-  tickHeadline(headline)
+  tick(headlineItem(headline))
 }
 
-function tickHeadline(headline: WikiItn): void {
-  useTicker.getState().push({
+function headlineItem(headline: WikiItn): TickerItem {
+  return {
     id: `wiki-${headline.id}`,
     source: 'Wikipedia',
     headline: headline.text,
     ts: timestamp(headline.occurred_at),
-  })
+  }
 }
 
 function handleSpike(spike: GdeltSpike): void {
-  useTicker.getState().push({
+  tick({
     id: `gdelt-${spike.theme}-${spike.time}`,
     source: 'GDELT',
     headline: `${spike.theme} spike (z=${spike.zscore.toFixed(2)}, n=${spike.count})`,
     ts: timestamp(spike.time),
   })
-}
-
-function handleIss(position: IssPosition): void {
-  useLatestEvents.getState().push('iss_position', position)
-  useFreshness.getState().ping('iss')
 }
 
 function handleEarthquake(quake: EarthquakePayload): void {
@@ -270,10 +274,4 @@ function handleEarthquake(quake: EarthquakePayload): void {
     emittedAt: now,
     ttlMs: GLOBE_RING_TTL_MS,
   })
-}
-
-function handlePrice(tick: CoinbaseTick): void {
-  usePrices.getState().push(tick)
-  const source = PRICE_SOURCES[tick.symbol]
-  if (source) useFreshness.getState().ping(source)
 }

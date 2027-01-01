@@ -7,6 +7,7 @@
 // Connects to:
 //   lifecycle.ts - calls beat() for each heartbeat of the backend
 //   Globe.tsx - shows LIVE or NO SIGNAL, depending on its age
+//   StatusFooter.tsx - shows it as WS in the line with all feeds
 // ===================
 
 import { create } from 'zustand'

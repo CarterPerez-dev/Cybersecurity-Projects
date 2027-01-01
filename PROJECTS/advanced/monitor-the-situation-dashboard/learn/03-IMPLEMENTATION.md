@@ -46,8 +46,6 @@ const (
     TopicInternetOutage   Topic = "internet_outage"
     TopicBGPHijack        Topic = "bgp_hijack"
     TopicCVENew           Topic = "cve_new"
-    TopicCVEUpdated       Topic = "cve_updated"
-    TopicEPSS             Topic = "epss"
     TopicKEVAdded         Topic = "kev_added"
     TopicRansomwareVictim Topic = "ransomware_victim"
     TopicCoinbasePrice    Topic = "coinbase_price"
@@ -56,14 +54,14 @@ const (
     TopicWikipediaITN     Topic = "wiki_itn"
     TopicGDELTSpike       Topic = "gdelt_spike"
     TopicISSPosition      Topic = "iss_position"
-    TopicCollectorState   Topic = "collector_state"
 )
 
-func (t Topic) IsValid() bool { ... }
-func AllTopics() []Topic       { ... }
+func (t Topic) IsValid() bool { return slices.Contains(AllTopics(), t) }
+
+func AllTopics() []Topic { ... }
 ```
 
-`IsValid` is used by the WebSocket handler to whitelist `?topics=` query parameters. `AllTopics` is the default fallback when a client connects without specifying topics. Adding a feed means adding one constant here, one case in `IsValid`, and one entry in `AllTopics`. Then a collector emits with the new topic and the WS layer picks it up automatically.
+`AllTopics` is the one list of all topics, and a client that connects without naming any gets all of them. `IsValid` looks a topic up in that list. The WebSocket handler uses it to whitelist the `?topics=` query parameter, and the alert API to refuse a rule that could never fire. Adding a feed means adding one constant and one entry in `AllTopics`. Then a collector emits with the new topic and the WS layer picks it up automatically. The page only asks for topics that it has a handler for, so `HANDLERS` in `pages/dashboard/lifecycle.ts` needs an entry too.
 
 ## The Bus
 
@@ -99,29 +97,40 @@ The drain side, in `Run`, is the consumer:
 ```go
 func (b *Bus) Run(ctx context.Context) error {
     defer b.closeSubscribers()
+    report := time.NewTicker(dropReportInterval)
+    defer report.Stop()
+    reported := uint64(0)
     for {
         select {
         case <-ctx.Done():
+            b.deliverWaiting()
+            b.reportDrops(reported)
             return ctx.Err()
         case ev := <-b.ch:
-            payload, err := json.Marshal(ev.Payload)
-            if err != nil {
-                b.logger.Error("marshal payload failed", "err", err, "topic", ev.Topic)
-                continue
-            }
-            if b.persister != nil {
-                b.persister.Save(ev.Topic, payload)
-            }
-            if b.broadcaster != nil {
-                b.broadcaster.Broadcast(string(ev.Topic), payload)
-            }
-            b.fanout(ev)
+            b.deliver(ev)
+        case <-report.C:
+            reported = b.reportDrops(reported)
         }
     }
 }
+...
+func (b *Bus) deliver(ev events.Event) {
+    payload, err := json.Marshal(ev.Payload)
+    if err != nil {
+        b.logger.Error("marshal payload failed", "err", err, "topic", ev.Topic)
+        return
+    }
+    if b.persister != nil {
+        b.persister.Save(ev.Topic, payload)
+    }
+    if b.broadcaster != nil {
+        b.broadcaster.Broadcast(string(ev.Topic), payload)
+    }
+    b.fanout(ev)
+}
 ```
 
-What matters here is that none of the three steps waits for anybody. `Save` puts the payload into a map, and `Broadcast` and `fanout` skip a channel that is full. The loop delivers one event after the other, so a single `SET` to a Redis that hangs would hold up every browser and every alert rule. That is why `Save` in the interface `Persister` (`bus/persister.go`) takes no context and returns no error: it must not do anything that could take time or fail.
+What matters here is that none of the three steps of `deliver` waits for anybody. `Save` puts the payload into a map, and `Broadcast` and `fanout` skip a channel that is full. The loop delivers one event after the other, so a single `SET` to a Redis that hangs would hold up every browser and every alert rule. That is why `Save` in the interface `Persister` (`bus/persister.go`) takes no context and returns no error: it must not do anything that could take time or fail.
 
 `fanout` is the second drop site:
 
@@ -140,7 +149,9 @@ func (b *Bus) fanout(ev events.Event) {
 }
 ```
 
-A slow alerts engine cannot back up the bus. It just loses alert evaluations, which `SubscriberDroppedCount()` counts.
+A slow alerts engine cannot back up the bus. It just loses alert evaluations, which `SubscriberDroppedCount()` counts and `reportDrops` writes to the log once a minute.
+
+When the server stops, a cancelled context does not mean "drop everything". `deliverWaiting` hands over what is still in the buffer. Then `closeSubscribers` closes the channels, which tells the alerts engine that nothing more will come. This only works in the right order: first the collectors stop, then the bus, then whatever uses its events. `serveUntilStopped` in `cmd/api/stages.go` keeps that order and allows 20 seconds for all of it. Docker would kill the container after ten, so `compose.yml` sets a `stop_grace_period` of 30.
 
 ## A Walking Tour of One Collector
 
@@ -240,24 +251,28 @@ DShield is the cleanest example of the "fuse multiple upstream endpoints into on
 ```go
 // internal/collectors/dshield/collector.go
 snaps, err := c.cfg.Fetcher.FetchAll(ctx) // asks 3 endpoints, one after another
-
+...
+var failed error
 merged := map[string]json.RawMessage{"ts": tsRaw}
 for _, s := range snaps {
     payload := s.Payload
     if s.Kind == KindTopIPs {
         enriched, eerr := c.enrichSources(ctx, payload)
         if eerr != nil {
+            ...
             failed = eerr
         }
         payload = enriched
     }
     if perr := c.cfg.Persister.PutSnapshot(ctx, now, s.Kind, payload); perr != nil {
+        ...
         failed = perr
     }
     merged[s.Kind] = payload
 }
 
-body, _ := json.Marshal(merged)
+body, err := json.Marshal(merged)
+...
 c.cfg.Emitter.Emit(events.Event{
     Topic:     events.TopicScanFirehose,
     Timestamp: now,
@@ -360,10 +375,10 @@ Most countries on the list have been fine for weeks and do not have to be read w
 Coinbase is the only collector that does not poll. The decomposition into multiple files reflects how messy real WebSocket clients get:
 
 - `client.go` — raw connection, `Dial`, `ReadFrame`. A ticker without a price is an error, or the page would show a price of $0. So is one that was sent more than five minutes ago (`maxTickerAge`), or an old price would look like the current one.
-- `readloop.go` — frame loop with sequencer reset on snapshot frames.
+- `readloop.go` — frame loop. It gives every connection a sequencer of its own, because the numbers start over with each one.
 - `aggregator.go` — tick-to-minute-bar OHLC.
 - `reconnect.go` — exponential backoff on disconnect. The delay starts over at a second after a session that lasted a minute or more. Without that, ten ordinary disconnects in a month would be enough for a minute of frozen prices after each further one.
-- `sequencer.go` — gap detection on `sequence_num`. A gap is only logged. Every ticker message carries the whole price, so the next one makes up for a lost one.
+- `sequencer.go` — gap detection on `sequence_num`. All channels share one row of numbers, so it has to see every frame, not only the tickers. A gap is only logged. Every ticker message carries the whole price, so the next one makes up for a lost one.
 - `collector.go` — orchestration.
 
 The aggregator is the most interesting:
@@ -399,6 +414,8 @@ func (a *Aggregator) Push(t Tick) (*MinuteBar, MinuteBar) {
 
 Returns `(closed, current)`. When a tick crosses a minute boundary, the previous minute is returned as `closed` and the collector persists it to `btc_eth_minute`. The ticks themselves go to the browser and are not stored. At ten a second they would fill more than 2 GB a month, and nothing in the dashboard asks for them again.
 
+The open bars belong to the collector and not to a connection, so a reconnect does not cut a minute in two. A restart does. `Run` therefore stores the open bars before it returns, and the rest of the minute arrives as a second bar. `UpsertMinute` in `repo.go` makes one of both: it keeps the first open price, takes the higher high and the lower low, and ends with the last close.
+
 The panels also show the change over the last hour, and two of the default alert rules wait for it to reach -5%. `recordPrice` keeps the prices of the last hour in memory, and `changePct1h` compares the newest with the oldest. Two details make sure that `1H` means an hour. The change is left out until the prices go back at least 55 minutes. And `loadPriceHistory` fills the hour from the stored minute bars at startup, so a restart does not blank the panels and the alerts for the next hour.
 
 The volume column of the bars was renamed in migration `0005`: the original column was called `volume` and we documented "per-minute volume", but the Coinbase ticker channel only gives 24-hour rolling volume, not per-trade size. The rename to `volume_24h_at_close` makes the actual semantic visible in the schema.
@@ -420,6 +437,8 @@ The ISS collector polls `wheretheiss.at` every 10 seconds and emits the position
 
 It also downloads the TLE (Two-Line Element set) from CelesTrak every 24 hours and keeps it in Redis under `iss:tle`. The poll answers "where is it now?", while a TLE describes the orbit and answers "where will it be?". `propagator.go` does the math with SGP4: `Propagate` returns the point below the station and its altitude for any time, and `LookAngles` returns where an observer on the ground has to look. Nothing calls them outside the tests yet. The challenges suggest a use: the next pass over your city.
 
+A TLE is an old format: two lines with fixed columns, each with a checksum at its end. The library behind `propagator.go` checks nothing of this, and it ends the whole process at a number that it cannot read. So `parseTLE` in `tle.go` looks at the columns, the checksums and the date before `FetchTLE` returns the elements, and again before the library gets them.
+
 CelesTrak blocks clients that ask for the same elements again and again. A timer of 24 hours is not enough to prevent that, because it starts over with every restart, and a backend that crashes in a loop restarts often. So `tickTLE` calls `Reserve` before each download:
 
 ```go
@@ -429,7 +448,9 @@ isFree, err := s.rdb.SetNX(ctx, key, "1", interval).Result()
 
 `SET NX` only succeeds if the key does not exist yet, and the key expires after the interval. As long as it is there, nothing is downloaded, even if the last request failed. The ransomware collector uses the same `Slot`. The terms of ransomware.live may count more than one request in 30 minutes as a breach, and in development the backend restarts whenever you save a Go file.
 
-The elements themselves have no expiry. They get less accurate by the day, but old ones are better than none, and `FetchedAt` tells how old they are.
+The elements themselves have no expiry. They get less accurate by the day, but old ones are better than none, and `FetchedAt` tells when they were downloaded.
+
+The orbit has a state of its own, `iss_orbit` in `/v1/collectors`. The position is polled every ten seconds. Under one name, its next success would replace the record of a failed download that is not repeated before the next day.
 
 ## The WebSocket Hub
 
@@ -467,9 +488,7 @@ func (h *Hub) Broadcast(topic events.Topic, payload []byte) {
 
 The lock spans the whole iteration. This is fine because the iteration is fast (just a non-blocking channel send per sub) and the lock serializes against `add`/`remove`, which are the only other writers to `h.subs`. The connection close happens in a separate goroutine to avoid holding the lock through any I/O.
 
-The slow-consumer comment in the constant block is worth quoting in full because it is the kind of thing you only learn by getting it wrong:
-
-> Per-connection outbound buffer. Must absorb peak event rate × browser stutter window: heartbeat (5s) + coinbase (~8/s peak) + ISS (10s) + occasional bursts of CVE/KEV/ransomware. 16 is too small — a single browser GC pause fills it and triggers slow-consumer close, which the user sees as "NO SIGNAL".
+`defaultSubscriberBuf` decides how patient the hub is with a browser. The buffer has to hold everything that arrives while the browser does not read, for example during a garbage collection. The prices alone are up to eight messages a second, the heartbeat and the ISS add one every few seconds, and a poll can bring a burst of CVEs or ransomware victims. If the buffer took only 16 messages, two seconds of prices or one such burst would fill it. The hub would close the connection, and the page would have to connect again and reload the snapshot and all lists. So there is room for 256.
 
 ### Serve Loop
 
@@ -529,7 +548,8 @@ The fix: drain client→server messages explicitly with `c.Read(connCtx)` and di
 func EncodeEnvelope(channel string, payload []byte) ([]byte, error) {
     var buf bytes.Buffer
     buf.WriteString(`{"ch":`)
-    chRaw, _ := json.Marshal(channel)
+    chRaw, err := json.Marshal(channel)
+    if err != nil { return nil, err }
     buf.Write(chRaw)
     buf.WriteString(`,"data":`)
     if len(payload) == 0 {
@@ -538,14 +558,15 @@ func EncodeEnvelope(channel string, payload []byte) ([]byte, error) {
         buf.Write(payload)
     }
     buf.WriteString(`,"ts":`)
-    tsRaw, _ := json.Marshal(time.Now().UTC().Format(time.RFC3339Nano))
+    tsRaw, err := json.Marshal(time.Now().UTC().Format(time.RFC3339Nano))
+    if err != nil { return nil, err }
     buf.Write(tsRaw)
     buf.WriteByte('}')
     return buf.Bytes(), nil
 }
 ```
 
-Built by hand, not via `json.Marshal` of a struct. Reason: the `data` field is already-encoded JSON. Marshalling a struct with `Data json.RawMessage` works but goes through a generic encoder path. Concatenation is faster and avoids re-allocating for the largest field. At ~50k events/min peak, this matters.
+Built by hand, not via `json.Marshal` of a struct. Reason: the `data` field is already-encoded JSON. A struct with `Data json.RawMessage` works too, but the encoder reads every byte of that field again to check it and to leave out white space. Here the payload is only copied. `Broadcast` builds the envelope once for each event, and all connections get the same bytes.
 
 ## The Snapshot Store
 
@@ -553,13 +574,15 @@ Built by hand, not via `json.Marshal` of a struct. Reason: the `data` field is a
 // internal/snapshot/store.go
 const (
     keyPrefix       = "state:"
-    keyHashPrice    = "state:coinbase_price"
     scanCount       = 100
     wrongTypeMarker = "WRONGTYPE"
 )
-
+...
 func (s *Store) PutLatest(ctx context.Context, topic events.Topic, payload json.RawMessage) error {
-    return s.rdb.Set(ctx, keyPrefix+string(topic), []byte(payload), 0).Err()
+    if err := s.rdb.Set(ctx, keyPrefix+string(topic), []byte(payload), 0).Err(); err != nil {
+        return fmt.Errorf("redis set %s: %w", topic, err)
+    }
+    return nil
 }
 
 func (s *Store) MergeSymbolMap(ctx context.Context, topic events.Topic, symbol string, payload json.RawMessage) error {
@@ -569,7 +592,8 @@ func (s *Store) MergeSymbolMap(ctx context.Context, topic events.Topic, symbol s
     if !isWrongType(err) { return fmt.Errorf("redis hset %s/%s: %w", topic, symbol, err) }
     if delErr := s.rdb.Del(ctx, key).Err(); delErr != nil { ... }
     // retry as hash
-    return s.rdb.HSet(ctx, key, symbol, []byte(payload)).Err()
+    if err := s.rdb.HSet(ctx, key, symbol, []byte(payload)).Err(); err != nil { ... }
+    return nil
 }
 ```
 
@@ -602,28 +626,35 @@ func (p *Persister) writeWaiting(ctx context.Context) {
 
 The lock is never held during a write, so `Save` returns at once even if a write takes seconds. The last three lines put back what was not written. `maps.Copy` lets an event that arrived in the meantime win over the older one.
 
-`GetAll` uses `SCAN` rather than `KEYS`. `KEYS *` is O(n) blocking on the Redis main thread; `SCAN` is incremental. For a snapshot store with ~16 keys this is overkill, but the habit is the right one — `KEYS` in any production code path is a foot-gun.
+`GetAll` uses `SCAN` rather than `KEYS`. `KEYS *` is O(n) blocking on the Redis main thread; `SCAN` is incremental. For a snapshot store with a dozen keys this is overkill, but the habit is the right one — `KEYS` in any production code path is a foot-gun.
 
 ```go
 func (s *Store) readKey(ctx context.Context, key string) (json.RawMessage, error) {
-    t, _ := s.rdb.Type(ctx, key).Result()
+    t, err := s.rdb.Type(ctx, key).Result()
+    if err != nil { return nil, err }
     switch t {
     case "string":
         v, err := s.rdb.Get(ctx, key).Bytes()
-        return json.RawMessage(v), err
+        if err != nil { return nil, err }
+        return json.RawMessage(v), nil
     case "hash":
-        fields, _ := s.rdb.HGetAll(ctx, key).Result()
+        fields, err := s.rdb.HGetAll(ctx, key).Result()
+        if err != nil { return nil, err }
         m := make(map[string]json.RawMessage, len(fields))
         for k, v := range fields {
             m[k] = json.RawMessage(v)
         }
-        return json.Marshal(m)
+        merged, err := json.Marshal(m)
+        if err != nil { return nil, fmt.Errorf("%w: %w", errUnreadable, err) }
+        return merged, nil
     }
-    return nil, fmt.Errorf("unsupported redis type %q for key %s", t, key)
+    return nil, fmt.Errorf("%w: type %q", errUnreadable, t)
 }
 ```
 
-Type-aware deserialization. The snapshot HTTP handler is dumb — `core.OK(w, all)` and a no-cache header — because almost all the work happens in the store. The one exception is `keepPublicFields`. Which fields of a ransomware victim may leave the backend is a rule for the public answer and not for the storage, so the handler enforces it.
+Type-aware deserialization, with two kinds of failure. A key that holds something else is `errUnreadable`, and `GetAll` leaves it out. But if Redis stops answering in the middle, `GetAll` returns the error and none of the topics. A page could not tell half a snapshot from a whole one.
+
+The snapshot HTTP handler is dumb — `core.OK(w, all)` and a no-cache header — because almost all the work happens in the store. The one exception is `keepPublicFields`. Which fields of a ransomware victim may leave the backend is a rule for the public answer and not for the storage, so the handler enforces it.
 
 ## The Alert Engine
 
@@ -717,7 +748,7 @@ func (o *outbox) work(ctx context.Context, userID string) {
 // internal/alerts/engine.go
 func (e *Engine) deliver(ctx context.Context, batch []alert) {
     rule := batch[0].rule
-    channels, err := e.loader.LoadChannels(ctx, rule.UserID)
+    channels, err := e.loadChannels(ctx, rule.UserID)
     if err != nil { ... return }
 
     outcomes := make([]map[string]error, len(channels))
@@ -751,7 +782,7 @@ func (e *Engine) deliver(ctx context.Context, batch []alert) {
 }
 ```
 
-`settling` gives a step five seconds, also when the server is already stopping: what was sent should be noted. The history is in Postgres and the cooldowns are in Redis, so each step has its own five seconds. If one of the two databases hangs, the other still gets its update.
+`settling` gives a step five seconds, also when the server is already stopping: what was sent should be noted. The history is in Postgres and the cooldowns are in Redis, so each step has its own five seconds. If one of the two databases hangs, the other still gets its update. `loadChannels` asks again with such a context if the stop interrupts it. Without the channels, the history could not say which alerts did not go out.
 
 `notify` serves one channel. It drops the alerts that are on cooldown there (`offCooldown`), turns the rest into messages (`compose` in `message.go`) and sends them. The cooldown check is not cut off when the server stops either. An unanswered check looks like a Redis that is down, and then alerts that were sent long ago would be recorded as failed.
 
@@ -759,7 +790,7 @@ Seven things worth pointing at:
 
 - **A cooldown per item via Redis `SET NX EX`**. The key names the rule, the channel and the subject of the alert, such as the CVE ID. The second victim of a poll is not muted by the first. A price that stays below its threshold is, because its subject is the symbol. `RedisCooldown.TryAcquire` asks for the whole batch in a single round-trip and the TTL ensures the keys auto-clean.
 - **A Redis outage does not stop alerts**. When the round-trip fails or takes longer than two seconds, `TryAcquire` keeps the cooldowns of the batch in memory and lets its alerts go out. It asks the memory first on every later call, so the same alert is not sent again, neither during the outage nor after it. Asking for the batch at once matters here too: a dead Redis costs one timeout and not one per alert.
-- **Lists**. A single alert is sent with its whole payload. Several alerts of a rule become a list with one line each. `compose` starts another message when the text would exceed 2,000 characters, because Discord refuses longer ones. Each message has a header with the rule, the topic and the time, and with the source if its provider is one of the `credits`.
+- **Lists**. A single alert is sent with its whole payload. Several alerts of a rule become a list with one line each. `compose` starts another message when the text would exceed 2,000 characters, because Discord refuses longer ones. Punctuation counts twice, because on the way to Discord it gets [a backslash](#text-from-strangers). Each message has a header with the rule, the topic and the time, and with the source if its provider is one of the `credits`.
 - **Retries**. `send` repeats a failed send with exponential backoff for about 15 seconds. `Bridge.SendAlert` decides what is worth repeating: a 429, a 5xx, or no answer. Anything else, such as the 404 of a deleted webhook, comes back as a `backoff.Permanent` error. If the answer means that the channel is gone, `updateInvalid` in `service.go` also marks it, and `LoadChannels` leaves it out from then on.
 - **A lost alert does not mute the next one**. `offCooldown` has started the full cooldown by the time a send fails. `Shorten` cuts it to 30 seconds for every channel that got nothing. It does not remove it, because a price rule matches up to four times a second and would hammer a webhook that is down.
 - **Parallel delivery**. Telegram is slow (2-5s for a botless rate-limited send), Slack is fast (~200ms). Sequential delivery would pace everything to the slowest, so up to four channels of a user are served at the same time, and 32 in the whole process.
@@ -770,8 +801,10 @@ Seven things worth pointing at:
 ```go
 // internal/notifications/crypto.go
 func (e *Encryptor) Encrypt(plaintext []byte) (ciphertext, nonce []byte, err error) {
-    block, _ := aes.NewCipher(e.key)
-    gcm, _ := cipher.NewGCM(block)
+    block, err := aes.NewCipher(e.key)
+    if err != nil { ... }
+    gcm, err := cipher.NewGCM(block)
+    if err != nil { ... }
     nonce = make([]byte, gcm.NonceSize())
     if _, err := io.ReadFull(rand.Reader, nonce); err != nil { ... }
     ciphertext = gcm.Seal(nil, nonce, plaintext, nil)
@@ -783,7 +816,8 @@ Standard library AES-256-GCM. The key is base64-decoded from `NOTIFICATION_ENCRY
 
 ```go
 func NewEncryptor(b64Key string) (*Encryptor, error) {
-    key, _ := base64.StdEncoding.DecodeString(b64Key)
+    key, err := base64.StdEncoding.DecodeString(b64Key)
+    if err != nil { ... }
     if len(key) != 32 {
         return nil, fmt.Errorf("encryption key must be 32 bytes, got %d", len(key))
     }
@@ -829,6 +863,10 @@ Encryption at rest does not help if the secret leaves through another door. When
 
 The engine never has the credentials in the first place. `LoadChannels` gives it IDs and types, and `Bridge.SendAlert` decrypts one webhook URL or bot token for the moment of the send.
 
+### Text from Strangers
+
+An alert quotes text that somebody else has written. The title of a ransomware post even comes from the criminals. On Discord, a title such as `[invoice](https://evil.example)` would arrive as a link with a harmless name. So `escapeForDiscord` in `sender.go` puts a backslash in front of every punctuation character. A URL would not survive that, so it goes into angle brackets, which show Discord where it ends. Slack writes its links in angle brackets, which `slackEscaper` replaces, and `"mrkdwn": false` turns off the rest of the formatting. Telegram formats nothing unless it is told to.
+
 ## Frontend Wiring
 
 ### The WebSocket Driver
@@ -850,6 +888,12 @@ export function createDashboardWS(opts: CreateDashboardWSOpts): DashboardWS {
   let nextDelay = backoff.initialMs
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
+  function sendInitIfReady() {
+    if (ready && opened && driver) {
+      driver.send(INIT_OP)
+    }
+  }
+
   function attach() {
     if (closed) return
     const d = opts.driver()
@@ -865,8 +909,7 @@ export function createDashboardWS(opts: CreateDashboardWSOpts): DashboardWS {
     d.onMessage = (data) => {
       let parsed: WSEvent
       try { parsed = JSON.parse(data) as WSEvent } catch { return }
-      if (ready) onEvent(parsed)
-      else buffer.push(parsed)
+      if (ready) { onEvent(parsed) } else { buffer.push(parsed) }
     }
     d.onClose = () => {
       driver = null
@@ -925,25 +968,28 @@ export const useCveStore = createFeedStore<CveEvent>({
 // stores/feed.ts
 load: ({ rows, isWhole, requestedAt }) =>
   set(({ items, arrivals }) => {
-    const later = arrivals.filter(
-      ({ at }) => at >= requestedAt - SHARED_CACHE_MS
-    )
+    const later = arrivals
+      .filter(({ at }) => at >= requestedAt - SHARED_CACHE_MS)
+      .map(({ item }) => item)
     const oldest = Math.min(...rows.map(timeOf))
     const older = isWhole ? [] : items.filter((item) => timeOf(item) < oldest)
-    return {
-      items: newest([...later.map(({ item }) => item), ...rows, ...older]),
-      arrivals: later,
-    }
+    return { items: mostRecent([...later, ...rows, ...older], arrivals) }
   }),
 ```
 
-`newest` keeps the first of several rows with the same key, sorts by `timeOf` and cuts the list to `cap`. A response that lists the newest row first and events that arrive oldest first end up in the same order. Components subscribe via `useCveStore((s) => s.items)` so a Coinbase tick does not re-render the CVE panel.
+`mostRecent` keeps the first of several rows with the same key, which is why the events come before the list. If there are more rows than `cap`, it drops those that the store has not heard of for the longest time. What counts is the time of the row itself or, if that is later, the time when it arrived as an event. So a CVE from last week stays if its score has risen today. Only then the rest is sorted by `timeOf`, and a response that lists the newest row first and events that arrive oldest first end up in the same order.
+
+Components subscribe via `useCveStore((s) => s.items)` so a Coinbase tick does not re-render the CVE panel.
 
 The list replaces what was there, because a row that is missing in it is gone from the database as well. `later` has the events that the list may not know yet. They arrived after it was requested, or up to 30 seconds before, because a list from a shared cache can be that old. `older` has the rows from before the end of a list that was cut off. `useFeed` compares the length of the answer with the limit it asked for, and sets `isWhole` if there was nothing to cut off.
 
 The key has to stay the same as long as the item does. The article of a headline looks like a good one, but editors change it. So the key is the ID of the headline in the database.
 
-Topics where only the last event counts (ISS position, space weather, scan data) go into `stores/latest.ts`. `useLatest` returns that event or, if a snapshot was loaded after it, the value from the snapshot.
+Topics where only the last event counts (ISS position, space weather, scan data) go into `stores/latest.ts`. An event always takes the place of the one before. `useLatest` puts the value from the snapshot into the same store, but that one only counts if the backend sent it later than the last event. After a gap it is the newer one. If Redis was down for a while, it can also be older than what the page already shows.
+
+The ticker shows the same headlines, victims, hijacks and CVEs as the panels, so it follows their stores. `followInTicker` in `lifecycle.ts` subscribes to the four of them and passes their rows on to `stores/ticker.ts`. An item that is in the ticker gets the text of its row, such as the rating that a CVE has received in the meantime. The snapshot would be the wrong source, because it only has the last event of a topic. A headline that gets a new text while the socket is closed would keep the old one in the ticker, next to a panel with the new one.
+
+The newest headline, victim and hijack of the lists also enter the ticker, for example when the page opens and no event has arrived yet. That must happen only once. The lists are loaded again every five minutes, and a headline can stay the newest for a day. By then 50 later items have pushed it out, and with the next list it would come back to the end, behind items that are hours younger. So `load` remembers in `newestFrom` how new the last row from each source was, and only takes one that is newer. A CVE does not enter this way at all, because most rows of its list are old CVEs with a small change, and the backend announces those that are news.
 
 ### The Globe
 
@@ -953,15 +999,43 @@ Topics where only the last event counts (ISS position, space weather, scan data)
 
 The ISS is a single point from the 10-second poll of `wheretheiss.at`.
 
+### The Login
+
+`core/lib/auth.store.ts` keeps the account in `localStorage`, so that the page still knows after a reload that somebody is logged in. But that is only what was true the last time. The session may have been ended on another device since, and an admin may have changed the role. So `ProtectedRoute` (`core/app/protected-route.tsx`) asks `/v1/auth/me` and shows a protected page only after the first answer. `fetchCurrentUser` in `useAuth.ts` puts that answer into the store. Nobody gains anything by editing `localStorage`: it decides which page is drawn, and the backend checks every request itself.
+
+That answer can also come too late. If somebody saves a new name while an older `/v1/auth/me` is still on its way, its answer would bring the old name back. So `showChange` in `useUsers.ts` cancels the query before it stores the new name. `fetchCurrentUser` passes the `signal` of the query on to the request, and a request that was cancelled never reaches the store. The beginning and the end of a login cancel all queries, or the page could still show the account of the user before.
+
+If a session has ended, the refresh is refused. `api.config.ts` then logs the user out in the store, and `ProtectedRoute` leads to the login page with the address of the page in `state.from`:
+
+```tsx
+// pages/login/index.tsx
+const PATH_OF_THIS_APP = /^\/\w/
+
+function pageAfterLogin(state: { from?: unknown } | null): string {
+  const from = state?.from
+  return typeof from === 'string' && PATH_OF_THIS_APP.test(from)
+    ? from
+    : ROUTES.DASHBOARD
+}
+```
+
+The check looks for a slash with a letter behind it. `//evil.example` begins with a slash as well, and a browser takes it for another site. A login page that follows such an address sends people from the real site to a fake one, which is called an open redirect.
+
+The next login can begin while answers for the last one are still on their way. Anna signs out, the lists of her settings come back with a 401, and when a slow refresh for them is refused, Bob has already logged in. So a request belongs to the login that it was sent in. Once that is over, `api.config.ts` starts no refresh for it, and a refused refresh only ends the login that it was sent for. The same goes for answers that end a login, such as the one to a new password. To compare the users would not be enough: whoever has just changed the password is the most likely one to log in next. So the auth store counts the logins, and `useEndLogin` in `useAuth.ts` compares the number of the login that asked with the number of the one that is on now.
+
+Two tabs share one cookie, but each has an access token of its own. If Bob logs in in the second tab, the first one still shows Anna, and as soon as it needs a new access token, it gets one for Bob. With that token, the new name that Anna has just entered would end up in Bob's account. The answer of the refresh says whose token it is. If it is somebody else's, `continueLogin` changes the page to that account and loads everything again, and the request of Anna fails with the reason instead of being sent again. The only request that is sent again for anybody is the sign-out. It is meant for the browser: its answer deletes the cookie, whoever that belongs to.
+
+The settings list where the account is logged in. A session is one login, and its ID stays the same when the token is refreshed. The access token has the same ID in its claim `sid`. `sessionIdOf` in `lib/sessions.ts` reads it there, and the page marks that session as the one of this browser. It does not check the signature, because nothing but the mark depends on it.
+
 ## Common Pitfalls
 
 A short list of mistakes we made and you might too.
 
-**Forgetting to register a topic in `IsValid`/`AllTopics`.** Adding a topic constant is not enough. The WebSocket handler validates `?topics=` against `IsValid`, and the default fallback uses `AllTopics`. Miss either and your new topic silently never reaches the browser.
+**Forgetting to add a topic to `AllTopics`.** Adding a topic constant is not enough. The WebSocket handler ignores a topic in `?topics=` that is not in the list, and nobody gets it by default either. Your new topic silently never reaches the browser.
 
 **Putting expensive work in `Bus.Run`.** The drain loop is single-goroutine. If you add a synchronous DB write before the broadcast, you cap the entire system's broadcast rate at the DB write rate. When the database hangs, nobody gets anything. Move expensive work to a goroutine of its own, with a subscriber channel if it needs every event, or with one slot per topic if only the last event counts.
 
-**Expecting go-redis to respect a deadline.** A context with a timeout does not end a command that is waiting for an answer, unless the client was created with `ContextTimeoutEnabled` (`NewRedis` in `core/redis.go`). Without it, the client waits for its own read timeout and tries again.
+**Expecting go-redis to respect a deadline.** A context with a timeout does not end a command that is waiting for an answer, unless the client was created with `ContextTimeoutEnabled` (`NewRedis` in `core/redis.go`). Without it, the client waits for its own read timeout and tries again. The context of an HTTP request has a deadline too, but its 12 seconds are meant for the whole answer (`Deadline` in `middleware/deadline.go`). So whatever can do without an answer, such as the rate limiter, asks with `RedisDeadline`, which allows one second.
 
 **Using `c.CloseRead` on `coder/websocket`.** It looks helpful. It closes the connection on any received frame, including the client `init` op the dashboard uses. Either drain reads explicitly or design a strict server-push protocol with close-on-receive semantics — pick one.
 
@@ -973,7 +1047,7 @@ A short list of mistakes we made and you might too.
 
 **Keying alert cooldowns by rule alone.** A user with Telegram and Slack wants an independent cooldown on each, or the channel that fires first mutes the other. And a rule can match several things in one poll, such as five critical CVEs. Without the CVE in the key, only the first is reported.
 
-**Rate limiting by the address of the proxy.** Behind Cloudflare Tunnel, every visitor reaches nginx from the address of the tunnel container. `limit_req` on that address puts all visitors into one bucket, and a few people who open the page at the same moment lock everybody else out. `nginx.prod.conf` therefore takes the address from `CF-Connecting-IP`. It trusts the header only from the network the tunnel is on, or any client could write its own. For the same reason `prod.nginx` replaces `X-Forwarded-For` with the address it determined, and does not append to what the client sent.
+**Rate limiting by the address of the proxy.** Behind Cloudflare Tunnel, every visitor reaches nginx from the address of the tunnel container. `limit_req` on that address puts all visitors into one bucket, and a few people who open the page at the same moment lock everybody else out. `nginx.prod.conf` therefore takes the address from `CF-Connecting-IP`. It believes the header only when the request comes from the tunnel container, or any client could write its own. That is why `cloudflared.compose.yml` gives the tunnel a fixed address, the one in `set_real_ip_from`. The whole network of the tunnel would be too wide, because requests on the host port reach nginx through the same network. For the same reason `prod.nginx` replaces `X-Forwarded-For` with the address it determined, and does not append to what the client sent.
 
 **Rate limiting by the full IPv6 address.** An IPv4 customer usually has one address. An IPv6 customer has a /64 network or a larger one. That is at least 18 quintillion addresses, and a script can use a new one for every request, so a limit per address never triggers. `ClientKey` in `middleware/clientip.go` cuts an IPv6 address down to its /64 network, for the request limit and for the WebSocket limit. The `map` in `nginx.prod.conf` does the same with the first 8 of the 16 bytes.
 
@@ -981,7 +1055,19 @@ A short list of mistakes we made and you might too.
 
 **Hashing passwords without a limit.** Argon2id is meant to be expensive: every hash takes 64 MiB. Twenty logins at the same moment need 1.3 GB, which is more than the container has, and the kernel kills the whole backend. An unknown email address costs the same, because the login hashes anyway to answer in the same time. `argonKey` in `core/security.go` lets four hashes run at once and makes the others wait a few hundred milliseconds.
 
-**Reporting a broken dependency as an invalid token.** If the token check cannot reach Redis or Postgres, the token is not invalid, it is unchecked. A 401 makes every client refresh, fail again and log its user out. `handleAuthError` in `middleware/auth.go` answers 500 for anything that is not an expired, revoked or invalid token. The client is just as careful: `api.config.ts` ends the session only when the refresh endpoint itself answers 400 or 401.
+**Reporting a broken dependency as an invalid token.** If the token check cannot reach Postgres, the token is not invalid, it is unchecked. A 401 makes every client refresh, fail again and log its user out. `handleAuthError` in `middleware/auth.go` answers 500, or 503 after a timeout, for anything that is not an expired, revoked or invalid token. The client is just as careful: `api.config.ts` ends the session only when the refresh endpoint itself answers 400 or 401.
+
+**Computing an age only when the data changes.** Three hours pass without an event, and the list still says `1m`, because the component that shows it had no reason to render. `useNow` in `lib/useNow.ts` gives it one. It renders the component that calls it every second or every minute, and returns the time of that render. Call it as far down as you can: the dot on the globe is a component of its own, so that the globe around it does not render every second.
+
+**Comparing the clocks of two computers.** `Date.now()` minus the time in an event is its age only if the browser and the server agree on the time. On a computer whose clock is 90 seconds fast, a price that arrives every second would look stale. So the prices and the position of the ISS carry `seenAt`, the time of their arrival on the clock of the browser. A value from the snapshot has not arrived as an event. `laterOf` in `stores/latest.ts` takes the two times that the backend has put into this value and into the last event, and adds the difference to the arrival of that event. Only before the first event there is nothing to go by but the time of the value itself.
+
+**Comparing two readings of a clock that can be set.** "The snapshot was loaded at 13:00 and this event has arrived at 12:01, so the snapshot is newer" sounds safe, because both times come from the same clock. But if that clock was an hour fast and has been set right in between, the page ignores every event for the next hour, and the ISS stands still. So `stores/latest.ts` does not ask the clock of the browser which value is newer. An event counts because it is the last thing that has arrived, and the snapshot has to have a later time from the backend. The lists in `stores/feed.ts` cannot do without that clock, because an event of the last 30 seconds wins over a list. Nobody can set `performance.now()`, but except on Windows it stands still while the computer sleeps, and that happens far more often than a correction of the clock.
+
+**Forgetting the tabs that are older than the deployment.** Every page is a file of its own with a hash in its name, and `just redeploy` replaces these files. A dashboard that has been open for a week then asks for a settings page that is gone, and React Router answers with a screen that is meant for developers. `RouteError` in `core/app/route-error.tsx` takes its place and offers to reload the tab. It only speaks of an update if a file could not be loaded, which `pageFile` marks where the pages are imported. For any other error it names the error, because a wrong reason is worse than none.
+
+**Losing the page to something that it can do without.** An error while a component is drawn removes everything up to the next error boundary, and that can be the whole page. The globe needs WebGL, which is missing in many virtual machines and in a browser without graphics acceleration. `GlobeBoundary` in `pages/globe/Globe.tsx` keeps this error at the globe, and the twelve panels go on. `localStorage` is another example. In a browser that blocks the data of websites, reading it throws, so `presentationMode.ts` can live without it.
+
+**Expecting an error for a CSS variable that nobody defines.** With a typo such as `border: 1px solid var(--fg1)`, the declaration has no effect. The button has no border, or no focus ring, and neither the browser nor Sass nor Stylelint says a word. `styles/tokens.test.ts` collects the variables that the stylesheets and components use, and compares them with those that are defined.
 
 ## Where To Go Next
 

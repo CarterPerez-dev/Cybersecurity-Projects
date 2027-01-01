@@ -3,7 +3,7 @@
 // settings.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   font-size: 16px;
@@ -177,6 +177,12 @@
 .channelType {
   font-size: $font-size-xs;
   color: $text-muted;
+  font-family: $font-mono;
+}
+
+.sessionDetail {
+  font-size: $font-size-xs;
+  color: $text-lighter;
   font-family: $font-mono;
 }
 

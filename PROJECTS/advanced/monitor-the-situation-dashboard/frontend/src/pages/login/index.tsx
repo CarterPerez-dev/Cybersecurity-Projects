@@ -5,8 +5,9 @@
 // Login page
 //
 // The email address and the length of the password are checked before anything
-// is sent, and the first mistake is shown as a toast. After the login the
-// dashboard opens. Until then the address is kept, even across a reload.
+// is sent, and the first mistake is shown as a toast. Until the login works, the
+// address is kept, even across a reload. After it, the page opens that has asked
+// for the login, if state.from is a path of this app, and else the dashboard.
 //
 // Key components:
 //   Component - The page, under the name that lazy routes of the router expect
@@ -15,13 +16,14 @@
 //   useAuth.ts - useLogin() sends the form and begins the session
 //   auth.types.ts - loginRequestSchema checks the form
 //   auth.form.store.ts - keeps the email address
+//   protected-route.tsx - leads here and sets state.from
 //   routers.tsx - loads the page
 // ===================
 
 import { useState } from 'react'
 import { FiArrowLeft } from 'react-icons/fi'
 import { LuEye, LuEyeOff } from 'react-icons/lu'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useLogin } from '@/api/hooks'
 import { loginRequestSchema } from '@/api/types'
@@ -29,8 +31,18 @@ import { ROUTES } from '@/config'
 import { useAuthFormStore } from '@/core/lib'
 import styles from './login.module.scss'
 
+const PATH_OF_THIS_APP = /^\/\w/
+
+function pageAfterLogin(state: { from?: unknown } | null): string {
+  const from = state?.from
+  return typeof from === 'string' && PATH_OF_THIS_APP.test(from)
+    ? from
+    : ROUTES.DASHBOARD
+}
+
 export function Component(): React.ReactElement {
   const navigate = useNavigate()
+  const location = useLocation()
   const login = useLogin()
 
   const { loginEmail, setLoginEmail, clearLoginForm } = useAuthFormStore()
@@ -54,7 +66,7 @@ export function Component(): React.ReactElement {
     login.mutate(result.data, {
       onSuccess: () => {
         clearLoginForm()
-        navigate(ROUTES.DASHBOARD)
+        navigate(pageAfterLogin(location.state), { replace: true })
       },
     })
   }

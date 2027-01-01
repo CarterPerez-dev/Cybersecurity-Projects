@@ -2,18 +2,22 @@
 // © AngelaMos | 2026
 // index.tsx
 //
-// Settings page for the account, the password and the alerts of a user
+// Settings page for the account, the sessions and the alerts of a user
 //
-// Rules can be turned on and off and removed here, and missing default rules
-// restored. Alerts go to Slack, Discord or a Telegram bot. If the backend has no
-// valid encryption key, the page says so in place of the rules and channels.
+// It lists the sessions, marks the one of this browser, and ends any other one or
+// all at once. A new password ends them too. Rules can be turned on and off and
+// removed, and missing default rules restored. Alerts go to Slack, Discord or a
+// Telegram bot. If the backend has no valid encryption key, the page says so in
+// place of the rules and channels. Nothing is called missing before the backend
+// has answered, and a failure has a notice of its own.
 //
 // Key components:
 //   Component - The page, under the name that lazy routes of the router expect
 //
 // Connects to:
-//   useUsers.ts, useAuth.ts - change the account and the password, sign out
+//   useUsers.ts, useAuth.ts - change the account and the password, end sessions
 //   useAlerts.ts, useNotifications.ts - load and change the rules and channels
+//   sessions.ts - names the device of a session, and finds that of this browser
 //   notification.types.ts - checks the forms for a webhook and for a bot
 //   routers.tsx - loads the page for signed-in users
 // ===================
@@ -21,12 +25,16 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
+  ALERT_ERROR_MESSAGES,
   type AlertRule,
   useAlertRules,
   useChangePassword,
   useDeleteAlertRule,
+  useEndSession,
   useLogout,
+  useLogoutAll,
   useRestoreAlertRules,
+  useSessions,
   useUpdateAlertRule,
   useUpdateEmail,
   useUpdateProfile,
@@ -41,13 +49,15 @@ import {
   useUnlinkTelegram,
 } from '@/api/hooks/useNotifications'
 import {
+  AUTH_ERROR_MESSAGES,
   type ChannelType,
   createChannelRequestSchema,
   NOTIFICATION_ERROR_MESSAGES,
   registerTelegramRequestSchema,
 } from '@/api/types'
 import { ApiError, ApiErrorCode } from '@/core/api'
-import { useUser } from '@/core/lib'
+import { useAuthStore, useUser } from '@/core/lib'
+import { describeDevice, sessionIdOf } from '@/lib/sessions'
 import styles from './settings.module.scss'
 
 type AddingType = 'slack' | 'discord' | null
@@ -239,7 +249,7 @@ function TelegramRegisterForm({ onCancel }: { onCancel: () => void }) {
 }
 
 function TelegramSection() {
-  const { data } = useNotificationChannels()
+  const { data, isPending } = useNotificationChannels()
   const [showForm, setShowForm] = useState(false)
   const unlinkTelegram = useUnlinkTelegram()
   const testTelegram = useTestTelegram()
@@ -282,6 +292,8 @@ function TelegramSection() {
               )}
             </div>
 
+            {isPending && <p className={styles.telegramDesc}>Loading bot…</p>}
+
             {tg?.invalid === true && (
               <p className={styles.telegramDesc}>
                 This bot gets no alerts, because you blocked it or revoked its
@@ -289,7 +301,7 @@ function TelegramSection() {
               </p>
             )}
 
-            {tg?.configured !== true && !showForm && (
+            {tg?.configured === false && !showForm && (
               <p className={styles.telegramDesc}>
                 Create a bot via @BotFather and paste the token below. We&apos;ll
                 register the webhook automatically.
@@ -326,7 +338,7 @@ function TelegramSection() {
               </div>
             )}
 
-            {tg?.configured !== true && !showForm && (
+            {tg?.configured === false && !showForm && (
               <button
                 type="button"
                 className={styles.addBtn}
@@ -362,8 +374,8 @@ function TelegramSection() {
             {tg.webhook_url != null && (
               <div>
                 <p className={styles.linkStep}>
-                  If the bot isn&apos;t responding, register the webhook manually
-                  using your bot token:
+                  If the bot doesn&apos;t answer, check that Telegram can reach
+                  this address from the internet. Then register the bot again:
                 </p>
                 <div className={styles.webhookURLRow}>
                   <span className={styles.webhookURL}>{tg.webhook_url}</span>
@@ -546,16 +558,7 @@ function PasswordSection() {
       return
     }
     setError(null)
-    changePassword.mutate(
-      { current_password: current, new_password: next },
-      {
-        onSuccess: () => {
-          setCurrent('')
-          setNext('')
-          setConfirm('')
-        },
-      }
-    )
+    changePassword.mutate({ current_password: current, new_password: next })
   }
 
   return (
@@ -621,8 +624,74 @@ function PasswordSection() {
   )
 }
 
+function SessionsSection() {
+  const { data: sessions, isPending, isLoadingError } = useSessions()
+  const ownId = useAuthStore((s) => sessionIdOf(s.accessToken))
+  const endSession = useEndSession()
+  const logoutAll = useLogoutAll()
+
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <span className={styles.sectionTitle}>Sessions</span>
+        <button
+          type="button"
+          className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+          disabled={logoutAll.isPending}
+          onClick={() => logoutAll.mutate()}
+        >
+          {logoutAll.isPending ? 'Signing out…' : 'Sign out everywhere'}
+        </button>
+      </div>
+      {isPending && <p className={styles.emptyText}>Loading sessions…</p>}
+      {isLoadingError && <Notice text={AUTH_ERROR_MESSAGES.SESSIONS_FAILED} />}
+      <div className={styles.channelList}>
+        {sessions?.map((session) => (
+          <div key={session.id} className={styles.channelCard}>
+            <div className={styles.channelInfo}>
+              <span className={styles.channelLabel} title={session.user_agent}>
+                {describeDevice(session.user_agent)}
+              </span>
+              <div className={styles.channelMeta}>
+                <span className={styles.sessionDetail}>{session.ip_address}</span>
+                <span className={styles.sessionDetail}>
+                  last used {fmtTime(session.created_at)}
+                </span>
+                {session.id === ownId && (
+                  <span className={`${styles.badge} ${styles.badgeLinked}`}>
+                    this browser
+                  </span>
+                )}
+              </div>
+            </div>
+            {session.id !== ownId && (
+              <div className={styles.channelActions}>
+                <button
+                  type="button"
+                  className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+                  disabled={endSession.isPending}
+                  onClick={() => endSession.mutate(session.id)}
+                >
+                  End session
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function fmtTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })
+}
+
 function AlertRulesSection() {
-  const { data: rules, isLoading } = useAlertRules()
+  const { data: rules, isPending, isLoadingError } = useAlertRules()
   const updateRule = useUpdateAlertRule()
   const deleteRule = useDeleteAlertRule()
   const restoreRules = useRestoreAlertRules()
@@ -640,8 +709,9 @@ function AlertRulesSection() {
           Restore defaults
         </button>
       </div>
-      {isLoading && <p className={styles.emptyText}>Loading rules…</p>}
-      {!isLoading && (rules?.length ?? 0) === 0 && (
+      {isPending && <p className={styles.emptyText}>Loading rules…</p>}
+      {isLoadingError && <Notice text={ALERT_ERROR_MESSAGES.LIST_FAILED} />}
+      {rules?.length === 0 && (
         <Notice text="Without rules no alerts are sent. Restore the defaults to get some." />
       )}
       <div className={styles.channelList}>
@@ -696,7 +766,7 @@ function AlertRulesSection() {
 }
 
 function WebhookChannelsSection() {
-  const { data, isLoading } = useNotificationChannels()
+  const { data, isPending } = useNotificationChannels()
   const deleteChannel = useDeleteChannel()
   const testChannel = useTestChannel()
   const [addingType, setAddingType] = useState<AddingType>(null)
@@ -742,8 +812,8 @@ function WebhookChannelsSection() {
         className={styles.channelList}
         style={{ marginTop: addingType != null ? '1rem' : '0' }}
       >
-        {isLoading && <p className={styles.emptyText}>Loading...</p>}
-        {!isLoading && channels.length === 0 && addingType == null && (
+        {isPending && <p className={styles.emptyText}>Loading...</p>}
+        {!isPending && channels.length === 0 && addingType == null && (
           <Notice text="No channels configured. Add Slack or Discord to get started." />
         )}
         {channels.map((ch) => {
@@ -853,12 +923,14 @@ export function Component(): React.ReactElement {
         <div className={styles.header}>
           <h1 className={styles.title}>Settings</h1>
           <p className={styles.subtitle}>
-            Manage your account, password, and where alerts get delivered.
+            Manage your account, password, sessions, and where alerts get
+            delivered.
           </p>
         </div>
 
         <AccountSection />
         <PasswordSection />
+        <SessionsSection />
 
         <div className={styles.header} style={{ marginTop: '2rem' }}>
           <h2 className={styles.title}>Notifications</h2>

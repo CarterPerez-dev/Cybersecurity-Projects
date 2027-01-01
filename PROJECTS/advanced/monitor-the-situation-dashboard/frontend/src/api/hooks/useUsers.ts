@@ -4,13 +4,15 @@
 //
 // Hooks for creating an account and for changing the name or the email address
 //
-// useRegister does not log the new user in. The two others put the changed
-// account into the auth store and the cache, so the page shows it at once.
+// useRegister does not log the new user in. The two others put the new name or
+// address into the auth store and the cache, so the page shows it at once. The
+// rest of the answer can be older than another change, and so can an answer of
+// /auth/me that is still on its way. Both are dropped. If somebody else has
+// logged in by then, nothing changes, and no message appears either.
 //
 // Key exports:
 //   useRegister - Creates an account
 //   useUpdateProfile, useUpdateEmail - Change the name, or the email address
-//   userQueries - Keys under which the account is cached
 //
 // Connects to:
 //   auth.store.ts - keeps the user
@@ -19,6 +21,7 @@
 // ===================
 
 import {
+  type QueryClient,
   type UseMutationResult,
   useMutation,
   useQueryClient,
@@ -33,15 +36,10 @@ import {
   UserResponseError,
   type UserUpdateRequest,
 } from '@/api/types'
-import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
+import { API_ENDPOINTS } from '@/config'
 import { apiClient, describeFailure } from '@/core/api'
 import { useAuthStore } from '@/core/lib'
 import { authQueries } from './useAuth'
-
-export const userQueries = {
-  all: () => QUERY_KEYS.USERS.ALL,
-  me: () => QUERY_KEYS.USERS.ME(),
-} as const
 
 const performRegister = async (data: UserCreateRequest): Promise<void> => {
   await apiClient.post(API_ENDPOINTS.AUTH.REGISTER, data)
@@ -58,13 +56,29 @@ export const useRegister = (): UseMutationResult<
       toast.success(USER_SUCCESS_MESSAGES.REGISTERED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof UserResponseError
-          ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_CREATE
-      toast.error(message)
+      toast.error(describeFailure(USER_ERROR_MESSAGES.FAILED_TO_CREATE, error))
     },
   })
+}
+
+type AccountChange = Pick<UserResponse, 'id'> & Partial<UserResponse>
+
+const showChange = (
+  queryClient: QueryClient,
+  { id, ...change }: AccountChange,
+  message: string
+): void => {
+  const { user, setUser } = useAuthStore.getState()
+  const hasSomebodyElseLoggedIn = user !== null && user.id !== id
+  if (hasSomebodyElseLoggedIn) return
+
+  toast.success(message)
+  if (user === null) return
+
+  const account = { ...user, ...change }
+  void queryClient.cancelQueries({ queryKey: authQueries.me() })
+  queryClient.setQueryData(authQueries.me(), account)
+  setUser(account)
 }
 
 const performUpdateProfile = async (
@@ -89,23 +103,17 @@ export const useUpdateProfile = (): UseMutationResult<
   UserUpdateRequest
 > => {
   const queryClient = useQueryClient()
-  const updateUser = useAuthStore((s) => s.updateUser)
 
   return useMutation({
     mutationFn: performUpdateProfile,
-    onSuccess: (data: UserResponse): void => {
-      updateUser(data)
-
-      queryClient.setQueryData(authQueries.me(), data)
-      queryClient.setQueryData(userQueries.me(), data)
-
-      toast.success(USER_SUCCESS_MESSAGES.PROFILE_UPDATED)
+    onSuccess: ({ id, name }: UserResponse): void => {
+      showChange(queryClient, { id, name }, USER_SUCCESS_MESSAGES.PROFILE_UPDATED)
     },
     onError: (error: Error): void => {
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_UPDATE
+          : describeFailure(USER_ERROR_MESSAGES.FAILED_TO_UPDATE, error)
       toast.error(message)
     },
   })
@@ -136,15 +144,11 @@ export const useUpdateEmail = (): UseMutationResult<
   UpdateEmailVars
 > => {
   const queryClient = useQueryClient()
-  const updateUser = useAuthStore((s) => s.updateUser)
 
   return useMutation({
     mutationFn: performUpdateEmail,
-    onSuccess: (data: UserResponse): void => {
-      updateUser(data)
-      queryClient.setQueryData(authQueries.me(), data)
-      queryClient.setQueryData(userQueries.me(), data)
-      toast.success('Email updated')
+    onSuccess: ({ id, email }: UserResponse): void => {
+      showChange(queryClient, { id, email }, 'Email updated')
     },
     onError: (error: Error): void => {
       const message =

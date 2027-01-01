@@ -33,13 +33,11 @@ type Config struct {
 	Burst                    int
 	ConsecutiveFailureBudget uint32
 	BreakerTimeout           time.Duration
-	OnStateChange            func(name string, from, to gobreaker.State)
 }
 
 type Limiter[T any] struct {
-	name string
-	rl   *rate.Limiter
-	cb   *gobreaker.CircuitBreaker[T]
+	rl *rate.Limiter
+	cb *gobreaker.CircuitBreaker[T]
 }
 
 func New[T any](cfg Config) *Limiter[T] {
@@ -58,15 +56,11 @@ func New[T any](cfg Config) *Limiter[T] {
 		OnStateChange: func(name string, from, to gobreaker.State) {
 			slog.Warn("circuit breaker state change",
 				"name", name, "from", from.String(), "to", to.String())
-			if cfg.OnStateChange != nil {
-				cfg.OnStateChange(name, from, to)
-			}
 		},
 	}
 	return &Limiter[T]{
-		name: cfg.Name,
-		rl:   rate.NewLimiter(cfg.Rate, cfg.Burst),
-		cb:   gobreaker.NewCircuitBreaker[T](settings),
+		rl: rate.NewLimiter(cfg.Rate, cfg.Burst),
+		cb: gobreaker.NewCircuitBreaker[T](settings),
 	}
 }
 
@@ -83,9 +77,3 @@ func (l *Limiter[T]) Do(
 	}
 	return l.cb.Execute(func() (T, error) { return fn(ctx) })
 }
-
-func (l *Limiter[T]) AdjustRate(newRate rate.Limit) {
-	l.rl.SetLimit(newRate)
-}
-
-func (l *Limiter[T]) Name() string { return l.name }

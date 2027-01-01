@@ -209,7 +209,7 @@ A common reflex is "real-time fan-out → broker". For this scale (eleven produc
 
 The dashboard does not need to scale beyond one process. Eleven collectors at the cadences listed above produce well under 100 events/sec peak. A buffered Go channel with size 512 is more than enough. **The "constraint" of single-binary is actually the feature** — operations becomes `docker compose up` and a Justfile.
 
-If you ever do need to scale (e.g., rendering this for a multi-tenant SOC product), you replace the bus with NATS JetStream and keep the rest. Collectors and the frontend do not change.
+If you ever do need to scale (e.g., rendering this for a multi-tenant SOC product), you replace the bus with NATS JetStream. The frontend does not change, but whatever else one process keeps to itself then has to be shared too. The [challenge about the bus](04-CHALLENGES.md#replace-the-in-process-bus-with-nats-jetstream) lists it.
 
 ## Slow-Consumer Handling
 
@@ -249,7 +249,7 @@ This project uses ES256. It is easy to confuse with EdDSA (Ed25519), another asy
 - A verifier finds the key by its ID (`kid`) in that list, so a new key does not have to be distributed by hand.
 - Argon2id password hashes plus ES256 tokens means a database leak alone does not let an attacker mint admin sessions.
 
-The backend creates one key pair when it finds none (see `ensureJWTKeys` in `cmd/api/main.go`) and keeps using it. Nothing rotates the keys on a schedule.
+The backend creates a private key when it finds none (see `ensureJWTKey` in `cmd/api/main.go`) and keeps using it. The public key follows from it. Nothing rotates the key on a schedule.
 
 A signed token has a weakness: whoever only checks the signature does not notice that it was stolen, so it should not live long. But nobody wants to log in every 15 minutes. The usual answer is two tokens. The **access token** is the signed one. It lives for 15 minutes, and the page keeps it in memory. The **refresh token** is a random string that lives for seven days and only serves to get the next access token. It is worth stealing, so it is stored in a cookie marked `HttpOnly`, which JavaScript cannot read. The API never repeats it in the body of an answer, or a script that was injected into the page could ask for it there.
 

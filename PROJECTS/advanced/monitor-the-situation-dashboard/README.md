@@ -33,7 +33,7 @@ README.md
 - CVE panel with hourly publication counts for the last day, recent CVEs ranked by EPSS percentile, and a badge on those in the CISA KEV catalog
 - Per-user alert rules delivered to Slack, Discord or Telegram, with AES-256 encryption of webhook secrets at rest, plus an on-page banner for every KEV addition and every M6.5+ earthquake
 - BRIN-indexed Postgres time-series storage tuned for append-mostly event streams
-- JWT auth (ES256) with single-use refresh tokens in an HttpOnly cookie and the public key at `/.well-known/jwks.json`, public read-only mode, multi-device session management
+- JWT auth (ES256) with single-use refresh tokens in an HttpOnly cookie and the public key at `/.well-known/jwks.json`, public read-only mode, and a list of the devices on which you are logged in, where you can end one session or all of them
 
 ## Quick Start
 

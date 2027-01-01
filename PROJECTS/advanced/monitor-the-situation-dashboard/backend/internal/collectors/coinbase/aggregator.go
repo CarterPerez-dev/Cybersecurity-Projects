@@ -5,16 +5,16 @@ aggregator.go
 Turns the prices of each symbol into one bar per minute
 
 Push adds a price to the open bar of its symbol. The first price of a later
-minute closes that bar, and Push returns it next to the new one. The volume is
-that of the last 24 hours, because a ticker message does not say how much was
-traded since the one before.
+minute closes that bar, and Push returns it next to the new one. Flush returns
+all bars that are still open. The volume is that of the last 24 hours, because a
+ticker message does not say how much was traded since the one before.
 
 Key exports:
   Aggregator, NewAggregator - Holds the open bar of each symbol
   Tick - A price with its symbol, its time and the 24-hour volume
 
 Connects to:
-  collector.go - pushes every price and stores the closed bars
+  collector.go - pushes every price and stores the bars
   repo.go - MinuteBar is the type of a bar
 */
 

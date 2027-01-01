@@ -2,15 +2,17 @@
 // ©AngelaMos | 2026
 // StatusFooter.tsx
 //
-// Line at the bottom of the page with the state of every feed
+// Line at the bottom of the page with the state of every feed that it uses
 //
-// A live feed is judged by the time since its last event, a polled one by the
-// state of its collector. The dot is green for live, amber for polled and gray
-// for stale. Beside it stands how long ago the last event or the last successful
-// poll was. The line is hidden in presentation mode.
+// A live feed is judged by when its last event arrived, a polled one by the state
+// of its collector. The dot is green for live, amber for polled and gray for
+// stale. Beside it stands how long ago the last event or the last successful poll
+// was. The line is hidden in presentation mode.
 //
 // Connects to:
-//   freshness.ts - when the last event of each live feed arrived
+//   useCoinbasePrices.ts, useIssPosition.ts - when the last event of each arrived
+//   heartbeat.ts - when the last heartbeat arrived
+//   freshness.ts - when a live feed counts as stale
 //   useCollectors.ts - states of the polled feeds, and which sources are in use
 //   StatusFooter.module.scss - leaves only failing feeds on phones in landscape
 //   Dashboard.tsx - renders the line
@@ -19,13 +21,16 @@
 import {
   type FeedStatus,
   type OutageSource,
+  useCoinbasePrices,
   useCollectors,
   useHasPrices,
+  useIssPosition,
   useOutageSource,
 } from '@/api/hooks'
 import type { CollectorName } from '@/api/types'
 import { useNow } from '@/lib/useNow'
-import { type SourceKey, useFreshness } from '@/stores/freshness'
+import { type SourceKey, STALE_AFTER_MS } from '@/stores/freshness'
+import { useHeartbeat } from '@/stores/heartbeat'
 import { useUIStore } from '@/stores/ui'
 import styles from './StatusFooter.module.scss'
 
@@ -36,7 +41,6 @@ const AGE_BUCKET_MS = 5_000
 interface LiveSource {
   key: SourceKey
   label: string
-  staleAfterMs: number
   hint: string
   isPrice?: boolean
 }
@@ -48,32 +52,20 @@ interface PolledSource {
 }
 
 const LIVE_SOURCES: readonly LiveSource[] = [
-  {
-    key: 'ws',
-    label: 'WS',
-    staleAfterMs: 10_000,
-    hint: 'WebSocket heartbeat',
-  },
+  { key: 'ws', label: 'WS', hint: 'WebSocket heartbeat' },
   {
     key: 'btc',
     label: 'BTC',
-    staleAfterMs: 90_000,
     hint: 'Coinbase WS · real-time',
     isPrice: true,
   },
   {
     key: 'eth',
     label: 'ETH',
-    staleAfterMs: 90_000,
     hint: 'Coinbase WS · real-time',
     isPrice: true,
   },
-  {
-    key: 'iss',
-    label: 'ISS',
-    staleAfterMs: 60_000,
-    hint: 'wheretheiss.at · real-time',
-  },
+  { key: 'iss', label: 'ISS', hint: 'wheretheiss.at · real-time' },
 ] as const
 
 const OUTAGE_HINTS: Record<OutageSource, string> = {
@@ -98,8 +90,17 @@ const MS_PER_S = 1_000
 const S_PER_M = 60
 const S_PER_H = 3_600
 
+function useLastEvents(): Record<SourceKey, number | null | undefined> {
+  return {
+    ws: useHeartbeat((s) => s.lastTs),
+    btc: useCoinbasePrices('BTC-USD')?.seenAt,
+    eth: useCoinbasePrices('ETH-USD')?.seenAt,
+    iss: useIssPosition()?.seenAt,
+  }
+}
+
 export function StatusFooter(): React.ReactElement | null {
-  const ts = useFreshness((s) => s.ts)
+  const lastEvents = useLastEvents()
   const statusOf = useCollectors()
   const outageSource = useOutageSource()
   const hasPrices = useHasPrices()
@@ -116,7 +117,12 @@ export function StatusFooter(): React.ReactElement | null {
       </span>
       <span className={styles.list}>
         {LIVE_SOURCES.filter((src) => hasPrices || !src.isPrice).map((src) => (
-          <LiveEntry key={src.label} src={src} last={ts[src.key]} now={now} />
+          <LiveEntry
+            key={src.label}
+            src={src}
+            last={lastEvents[src.key]}
+            now={now}
+          />
         ))}
         {polledSources(outageSource).map((src) => (
           <PolledEntry
@@ -149,13 +155,13 @@ StatusFooter.displayName = 'StatusFooter'
 
 interface LiveEntryProps {
   src: LiveSource
-  last: number | undefined
+  last: number | null | undefined
   now: number
 }
 
 function LiveEntry({ src, last, now }: LiveEntryProps): React.ReactElement {
-  const age = last === undefined ? null : now - last
-  const isStale = age === null || age > src.staleAfterMs
+  const age = last ? now - last : null
+  const isStale = age === null || age > STALE_AFTER_MS[src.key]
   const isLive = age !== null && age < LIVE_THRESHOLD_MS
   return (
     <span className={styles.entry}>

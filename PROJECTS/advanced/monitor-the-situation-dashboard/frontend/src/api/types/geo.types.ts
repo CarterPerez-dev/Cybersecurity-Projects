@@ -43,8 +43,6 @@ export const earthquakePropertiesSchema = z.object({
   type: z.string().optional(),
 })
 
-export type EarthquakeProperties = z.infer<typeof earthquakePropertiesSchema>
-
 export const earthquakePayloadSchema = z.object({
   id: z.string(),
   geometry: z.object({ coordinates: z.array(z.number()).optional() }).optional(),

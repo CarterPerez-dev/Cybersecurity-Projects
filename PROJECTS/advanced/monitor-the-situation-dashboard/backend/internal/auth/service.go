@@ -4,10 +4,13 @@ service.go
 
 Registers accounts, logs them in and out, and keeps track of their sessions
 
-Login, Register and Refresh return an access token and a refresh token that
-works once. Refresh marks it as used before it stores the next, as two requests
-can race. A used one that turns up later was copied, so it ends the session. A
-new password ends all sessions. CreateAdmin is the way to the first admin.
+A session begins with a login, not with the registration. Login and Refresh
+return an access token and a refresh token that works once. A used one that
+turns up later was copied, so it ends the session. With a session, its access
+tokens end as well. A new password ends all sessions. It also stops a login or
+another new password that is under way with the old one. If the time of a login
+ends before its password is checked, the error is the same for a known and an
+unknown address. CreateAdmin is the way to the first admin.
 
 Key exports:
   Service, NewServiceWithConfig - Does the work behind the routes
@@ -17,7 +20,7 @@ Key exports:
 Connects to:
   handler.go - calls it for the routes
   repository.go, jwt.go - store the refresh tokens and create both kinds
-  verifier.go - asks it whether an access token was logged out
+  verifier.go - asks it whether the session of an access token is over
   service.go (user) - implements UserProvider
   main.go, create_admin.go - create it, for the server and the command line
 */
@@ -28,10 +31,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
@@ -56,6 +59,7 @@ type UserInfo struct {
 	Role         string
 	Tier         string
 	TokenVersion int
+	CreatedAt    time.Time
 }
 
 type UserProvider interface {
@@ -65,8 +69,6 @@ type UserProvider interface {
 		ctx context.Context,
 		email, passwordHash, name string,
 	) (*UserInfo, error)
-	IncrementTokenVersion(ctx context.Context, userID string) error
-	UpdatePassword(ctx context.Context, userID, passwordHash string) error
 	SetRole(ctx context.Context, userID, role string) error
 }
 
@@ -76,8 +78,6 @@ type Service struct {
 	repo         Repository
 	jwt          *JWTManager
 	userProvider UserProvider
-	redis        *redis.Client
-	blacklistTTL time.Duration
 	ruleSeeder   RuleSeeder
 }
 
@@ -89,21 +89,6 @@ type ServiceConfig struct {
 	Repo         Repository
 	JWT          *JWTManager
 	UserProvider UserProvider
-	Redis        *redis.Client
-}
-
-func NewService(
-	repo Repository,
-	jwt *JWTManager,
-	userProvider UserProvider,
-	redisClient *redis.Client,
-) *Service {
-	return NewServiceWithConfig(ServiceConfig{
-		Repo:         repo,
-		JWT:          jwt,
-		UserProvider: userProvider,
-		Redis:        redisClient,
-	})
 }
 
 func NewServiceWithConfig(cfg ServiceConfig) *Service {
@@ -111,8 +96,6 @@ func NewServiceWithConfig(cfg ServiceConfig) *Service {
 		repo:         cfg.Repo,
 		jwt:          cfg.JWT,
 		userProvider: cfg.UserProvider,
-		redis:        cfg.Redis,
-		blacklistTTL: 15 * time.Minute,
 	}
 }
 
@@ -124,7 +107,7 @@ func (s *Service) CreateAdmin(
 	if err != nil {
 		return "", fmt.Errorf("create admin: %w", err)
 	}
-	passwordHash, err := core.HashPassword(password)
+	passwordHash, err := core.HashPassword(ctx, password)
 	if err != nil {
 		return "", fmt.Errorf("create admin: %w", err)
 	}
@@ -134,7 +117,8 @@ func (s *Service) CreateAdmin(
 	case errors.Is(err, core.ErrNotFound):
 		user, err = s.userProvider.Create(ctx, email, passwordHash, adminName)
 	case err == nil:
-		err = s.replacePassword(ctx, user.ID, passwordHash)
+		err = s.repo.ReplacePassword(
+			ctx, user.ID, passwordHash, user.TokenVersion)
 	}
 	if err != nil {
 		return "", fmt.Errorf("create admin: %w", err)
@@ -152,18 +136,19 @@ func (s *Service) Login(
 	userAgent, ipAddress string,
 ) (*AuthResponse, error) {
 	user, err := s.userProvider.GetByEmail(ctx, req.Email)
-	if err != nil {
-		if errors.Is(err, core.ErrNotFound) {
-			//nolint:errcheck // timing attack prevention - always verify to prevent enumeration
-			_, _, _ = core.VerifyPasswordTimingSafe(req.Password, nil)
-			return nil, ErrInvalidCredentials
-		}
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 
+	var passwordHash *string
+	if user != nil {
+		passwordHash = &user.PasswordHash
+	}
+
 	valid, newHash, err := core.VerifyPasswordTimingSafe(
+		ctx,
 		req.Password,
-		&user.PasswordHash,
+		passwordHash,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("verify password: %w", err)
@@ -174,23 +159,32 @@ func (s *Service) Login(
 	}
 
 	if newHash != "" {
-		//nolint:errcheck // best-effort rehash upgrade
-		_ = s.userProvider.UpdatePassword(ctx, user.ID, newHash)
+		if hashErr := s.repo.RenewPasswordHash(
+			ctx,
+			user.ID,
+			newHash,
+			user.TokenVersion,
+		); hashErr != nil {
+			slog.Warn("password hash not renewed",
+				"user_id", user.ID, "error", hashErr)
+		}
 	}
 
-	if s.ruleSeeder != nil {
-		_ = s.ruleSeeder(ctx, user.ID)
-	}
+	s.offerDefaultRules(ctx, user.ID)
 
-	return s.createAuthResponse(ctx, user, userAgent, ipAddress, "", nil)
+	answer, err := s.createAuthResponse(
+		ctx, user, userAgent, ipAddress, "", nil)
+	if errors.Is(err, core.ErrTokenRevoked) {
+		return nil, ErrInvalidCredentials
+	}
+	return answer, err
 }
 
 func (s *Service) Register(
 	ctx context.Context,
 	req RegisterRequest,
-	userAgent, ipAddress string,
-) (*AuthResponse, error) {
-	passwordHash, err := core.HashPassword(req.Password)
+) (*UserResponse, error) {
+	passwordHash, err := core.HashPassword(ctx, req.Password)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
@@ -203,11 +197,20 @@ func (s *Service) Register(
 		return nil, fmt.Errorf("create user: %w", err)
 	}
 
-	if s.ruleSeeder != nil {
-		_ = s.ruleSeeder(ctx, user.ID)
-	}
+	s.offerDefaultRules(ctx, user.ID)
 
-	return s.createAuthResponse(ctx, user, userAgent, ipAddress, "", nil)
+	response := toUserResponse(user)
+	return &response, nil
+}
+
+func (s *Service) offerDefaultRules(ctx context.Context, userID string) {
+	if s.ruleSeeder == nil {
+		return
+	}
+	if err := s.ruleSeeder(ctx, userID); err != nil {
+		slog.Warn("default alert rules not offered",
+			"user_id", userID, "error", err)
+	}
 }
 
 func (s *Service) Refresh(
@@ -228,9 +231,7 @@ func (s *Service) Refresh(
 		return nil, fmt.Errorf("refresh: just used: %w", core.ErrTokenInvalid)
 	}
 	if storedToken.IsUsed {
-		//nolint:errcheck // security revocation continues regardless
-		_ = s.repo.RevokeByFamilyID(ctx, storedToken.FamilyID)
-		return nil, ErrTokenReuse
+		return nil, s.endCopiedSession(ctx, storedToken)
 	}
 
 	if !storedToken.IsValid() {
@@ -255,50 +256,45 @@ func (s *Service) Refresh(
 	)
 }
 
+func (s *Service) endCopiedSession(
+	ctx context.Context,
+	reused *RefreshToken,
+) error {
+	if err := s.endSession(ctx, reused.UserID, reused.FamilyID); err != nil {
+		return fmt.Errorf("refresh: token reused: %w", err)
+	}
+	slog.Warn("refresh token reused, session ended",
+		"user_id", reused.UserID, "session_id", reused.FamilyID)
+	return ErrTokenReuse
+}
+
+func (s *Service) endSession(
+	ctx context.Context,
+	userID, sessionID string,
+) error {
+	err := s.repo.RevokeSession(ctx, userID, sessionID)
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return fmt.Errorf("end session: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) Logout(
 	ctx context.Context,
-	refreshToken, userID, accessJTI string,
-	accessExpiresAt time.Time,
+	userID, sessionID, refreshToken string,
 ) error {
-	tokenHash := core.HashToken(refreshToken)
+	if err := s.endSession(ctx, userID, sessionID); err != nil {
+		return err
+	}
 
-	storedToken, err := s.repo.FindByHash(ctx, tokenHash)
+	storedToken, err := s.repo.FindByHash(ctx, core.HashToken(refreshToken))
+	if errors.Is(err, core.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
-		if errors.Is(err, core.ErrNotFound) {
-			if accessJTI != "" {
-				if revErr := s.RevokeAccessToken(
-					ctx,
-					accessJTI,
-					accessExpiresAt,
-				); revErr != nil {
-					return fmt.Errorf("blacklist access token: %w", revErr)
-				}
-			}
-			return nil
-		}
 		return fmt.Errorf("find token: %w", err)
 	}
-
-	if storedToken.UserID != userID {
-		return fmt.Errorf("logout: %w", core.ErrForbidden)
-	}
-
-	if err := s.repo.RevokeByID(ctx, storedToken.ID); err != nil &&
-		!errors.Is(err, core.ErrNotFound) {
-		return fmt.Errorf("revoke token: %w", err)
-	}
-
-	if accessJTI != "" {
-		if err := s.RevokeAccessToken(
-			ctx,
-			accessJTI,
-			accessExpiresAt,
-		); err != nil {
-			return fmt.Errorf("blacklist access token: %w", err)
-		}
-	}
-
-	return nil
+	return s.endSession(ctx, userID, storedToken.FamilyID)
 }
 
 func (s *Service) LogoutAll(ctx context.Context, userID string) error {
@@ -306,44 +302,14 @@ func (s *Service) LogoutAll(ctx context.Context, userID string) error {
 		return fmt.Errorf("revoke all tokens: %w", err)
 	}
 
-	if err := s.userProvider.IncrementTokenVersion(ctx, userID); err != nil {
-		return fmt.Errorf("increment token version: %w", err)
-	}
-
 	return nil
 }
 
-func (s *Service) RevokeAccessToken(
+func (s *Service) IsSessionOver(
 	ctx context.Context,
-	jti string,
-	expiresAt time.Time,
-) error {
-	key := "blacklist:" + jti
-	ttl := time.Until(expiresAt)
-
-	if ttl <= 0 {
-		return nil
-	}
-
-	if err := s.redis.Set(ctx, key, "1", ttl).Err(); err != nil {
-		return fmt.Errorf("blacklist token: %w", err)
-	}
-
-	return nil
-}
-
-func (s *Service) IsAccessTokenBlacklisted(
-	ctx context.Context,
-	jti string,
+	sessionID string,
 ) (bool, error) {
-	key := "blacklist:" + jti
-
-	exists, err := s.redis.Exists(ctx, key).Result()
-	if err != nil {
-		return false, fmt.Errorf("check blacklist: %w", err)
-	}
-
-	return exists > 0, nil
+	return s.repo.IsSessionOver(ctx, sessionID)
 }
 
 func (s *Service) GetActiveSessions(
@@ -358,11 +324,11 @@ func (s *Service) GetActiveSessions(
 	sessions := make([]SessionInfo, 0, len(tokens))
 	for _, t := range tokens {
 		sessions = append(sessions, SessionInfo{
-			ID:        t.ID,
+			ID:        t.FamilyID,
 			UserAgent: t.UserAgent,
 			IPAddress: t.IPAddress,
-			CreatedAt: t.CreatedAt,
-			ExpiresAt: t.ExpiresAt,
+			CreatedAt: t.CreatedAt.UTC(),
+			ExpiresAt: t.ExpiresAt.UTC(),
 		})
 	}
 
@@ -373,20 +339,7 @@ func (s *Service) RevokeSession(
 	ctx context.Context,
 	userID, sessionID string,
 ) error {
-	token, err := s.repo.FindByID(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("find session: %w", err)
-	}
-
-	if token.UserID != userID {
-		return fmt.Errorf("revoke session: %w", core.ErrForbidden)
-	}
-
-	if err := s.repo.RevokeByID(ctx, sessionID); err != nil {
-		return fmt.Errorf("revoke session: %w", err)
-	}
-
-	return nil
+	return s.repo.RevokeSession(ctx, userID, sessionID)
 }
 
 func (s *Service) ChangePassword(
@@ -398,10 +351,7 @@ func (s *Service) ChangePassword(
 		return fmt.Errorf("get user: %w", err)
 	}
 
-	valid, _, err := core.VerifyPasswordWithRehash(
-		currentPassword,
-		user.PasswordHash,
-	)
+	valid, err := core.VerifyPassword(ctx, currentPassword, user.PasswordHash)
 	if err != nil {
 		return fmt.Errorf("verify password: %w", err)
 	}
@@ -410,48 +360,16 @@ func (s *Service) ChangePassword(
 		return ErrInvalidCredentials
 	}
 
-	newHash, err := core.HashPassword(newPassword)
+	newHash, err := core.HashPassword(ctx, newPassword)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
 
-	return s.replacePassword(ctx, userID, newHash)
-}
-
-func (s *Service) replacePassword(
-	ctx context.Context,
-	userID, passwordHash string,
-) error {
-	if err := s.userProvider.UpdatePassword(
-		ctx,
-		userID,
-		passwordHash,
-	); err != nil {
-		return fmt.Errorf("update password: %w", err)
+	err = s.repo.ReplacePassword(ctx, userID, newHash, user.TokenVersion)
+	if errors.Is(err, core.ErrTokenRevoked) {
+		return ErrInvalidCredentials
 	}
-
-	if err := s.LogoutAll(ctx, userID); err != nil {
-		return fmt.Errorf("logout all: %w", err)
-	}
-
-	return nil
-}
-
-func (s *Service) ValidateTokenVersion(
-	ctx context.Context,
-	userID string,
-	tokenVersion int,
-) error {
-	user, err := s.userProvider.GetByID(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("get user: %w", err)
-	}
-
-	if tokenVersion < user.TokenVersion {
-		return fmt.Errorf("validate token version: %w", core.ErrTokenRevoked)
-	}
-
-	return nil
+	return err
 }
 
 func (s *Service) GetCurrentUser(
@@ -463,13 +381,19 @@ func (s *Service) GetCurrentUser(
 		return nil, err
 	}
 
-	return &UserResponse{
-		ID:    user.ID,
-		Email: user.Email,
-		Name:  user.Name,
-		Role:  user.Role,
-		Tier:  user.Tier,
-	}, nil
+	response := toUserResponse(user)
+	return &response, nil
+}
+
+func toUserResponse(user *UserInfo) UserResponse {
+	return UserResponse{
+		ID:        user.ID,
+		Email:     user.Email,
+		Name:      user.Name,
+		Role:      user.Role,
+		Tier:      user.Tier,
+		CreatedAt: user.CreatedAt.UTC(),
+	}
 }
 
 func (s *Service) createAuthResponse(
@@ -478,32 +402,21 @@ func (s *Service) createAuthResponse(
 	userAgent, ipAddress, familyID string,
 	oldTokenID *string,
 ) (*AuthResponse, error) {
-	accessToken, err := s.jwt.CreateAccessToken(AccessTokenClaims{
-		UserID:       user.ID,
-		TokenVersion: user.TokenVersion,
+	refreshData, err := s.jwt.CreateRefreshToken(familyID)
+	if err != nil {
+		return nil, fmt.Errorf("create refresh token: %w", err)
+	}
+
+	accessData, err := s.jwt.CreateAccessToken(AccessTokenClaims{
+		UserID:    user.ID,
+		SessionID: refreshData.FamilyID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create access token: %w", err)
 	}
 
-	refreshData, err := s.jwt.CreateRefreshToken(user.ID, familyID)
-	if err != nil {
-		return nil, fmt.Errorf("create refresh token: %w", err)
-	}
-
-	newTokenID := uuid.New().String()
-
-	if oldTokenID != nil {
-		if err := s.repo.MarkAsUsed(ctx, *oldTokenID, newTokenID); err != nil {
-			if errors.Is(err, core.ErrNotFound) {
-				err = core.ErrTokenInvalid
-			}
-			return nil, fmt.Errorf("rotate refresh token: %w", err)
-		}
-	}
-
-	refreshTokenEntity := &RefreshToken{
-		ID:        newTokenID,
+	token := &RefreshToken{
+		ID:        uuid.New().String(),
 		UserID:    user.ID,
 		TokenHash: refreshData.Hash,
 		FamilyID:  refreshData.FamilyID,
@@ -512,25 +425,24 @@ func (s *Service) createAuthResponse(
 		IPAddress: ipAddress,
 	}
 
-	if err := s.repo.Create(ctx, refreshTokenEntity); err != nil {
+	if oldTokenID == nil {
+		err = s.repo.Create(ctx, token, user.TokenVersion)
+	} else {
+		err = s.repo.Rotate(ctx, *oldTokenID, token, user.TokenVersion)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("store refresh token: %w", err)
 	}
 
 	return &AuthResponse{
-		User: UserResponse{
-			ID:        user.ID,
-			Email:     user.Email,
-			Name:      user.Name,
-			Role:      user.Role,
-			Tier:      user.Tier,
-			CreatedAt: time.Now(),
-		},
+		User: toUserResponse(user),
 		Tokens: TokenResponse{
-			AccessToken:  accessToken,
-			RefreshToken: refreshData.Token,
-			TokenType:    "Bearer",
-			ExpiresIn:    int(15 * time.Minute / time.Second),
-			ExpiresAt:    time.Now().Add(15 * time.Minute),
+			AccessToken:      accessData.Token,
+			RefreshToken:     refreshData.Token,
+			RefreshExpiresAt: refreshData.ExpiresAt,
+			TokenType:        "Bearer",
+			ExpiresIn:        int(accessData.Lifetime / time.Second),
+			ExpiresAt:        accessData.ExpiresAt,
 		},
 	}, nil
 }

@@ -4,21 +4,19 @@ ratelimit.go
 
 Middleware that limits how many requests a client can send
 
-The requests are counted in Redis, or in memory as long as Redis does not
-answer. Every answer says how many are left. Above the limit it is a 429 with
-the time to wait. The backend only uses one limit per address so far, not those
-per user or per tier.
+The requests are counted in Redis, or in memory if Redis refuses or needs more
+than a second to answer. Every answer says how many are left. Above the limit it
+is a 429 with the time to wait. All times are rounded up to whole seconds, or
+who waits exactly as long as told would be refused again.
 
 Key exports:
   RateLimiter, NewRateLimiter, RateLimitConfig - The same limit for everybody
-  TieredRateLimiter, TierConfig, DefaultTiers - A limit for each tier of users
   KeyByClientIP, KeyByIP - Count per address, behind proxies or without any
-  KeyByUser, KeyByUserAndEndpoint - Count per user, or also per route
-  PerWindow, PerSecond, PerMinute, PerHour - Make a limit
+  PerWindow - Makes a limit
 
 Connects to:
   clientip.go - ClientKey() has the address or the network of the client
-  auth.go - GetUserID() and GetUserTier()
+  redis.go - RedisDeadline() ends the question to Redis
   main.go - puts a limit per address in front of all routes
 */
 
@@ -28,24 +26,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	redis_rate "github.com/go-redis/redis_rate/v10"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/time/rate"
+
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
 
 type RateLimitConfig struct {
-	Limit      redis_rate.Limit
-	KeyFunc    func(*http.Request) string
-	FailOpen   bool
-	BypassFunc func(*http.Request) bool
-	OnLimited  func(http.ResponseWriter, *http.Request, *redis_rate.Result)
+	Limit   redis_rate.Limit
+	KeyFunc func(*http.Request) string
 }
 
 type RateLimiter struct {
@@ -68,33 +64,11 @@ func NewRateLimiter(rdb *redis.Client, cfg RateLimitConfig) *RateLimiter {
 
 func (rl *RateLimiter) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rl.config.BypassFunc != nil && rl.config.BypassFunc(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		key := rl.config.KeyFunc(r)
-		res, err := rl.allow(r.Context(), key)
-		if err != nil {
-			if rl.config.FailOpen {
-				slog.Warn("rate limiter error, failing open",
-					"error", err,
-					"key", key,
-				)
-				next.ServeHTTP(w, r)
-				return
-			}
-			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
-			return
-		}
+		res := rl.allow(r.Context(), rl.config.KeyFunc(r))
 
 		setRateLimitHeaders(w, res, rl.config.Limit)
 
 		if res.Allowed == 0 {
-			if rl.config.OnLimited != nil {
-				rl.config.OnLimited(w, r, res)
-				return
-			}
 			writeRateLimitExceeded(w, res)
 			return
 		}
@@ -106,12 +80,15 @@ func (rl *RateLimiter) Handler(next http.Handler) http.Handler {
 func (rl *RateLimiter) allow(
 	ctx context.Context,
 	key string,
-) (*redis_rate.Result, error) {
+) *redis_rate.Result {
+	ctx, cancel := core.RedisDeadline(ctx)
+	defer cancel()
+
 	res, err := rl.limiter.Allow(ctx, key, rl.config.Limit)
 	if err != nil {
 		return rl.fallback.allow(key, rl.config.Limit)
 	}
-	return res, nil
+	return res
 }
 
 func KeyByIP(r *http.Request) string {
@@ -124,50 +101,6 @@ func KeyByClientIP(trustedHops int) func(*http.Request) string {
 	}
 }
 
-func KeyByUser(r *http.Request) string {
-	if userID := GetUserID(r.Context()); userID != "" {
-		return "ratelimit:user:" + userID
-	}
-	return KeyByIP(r)
-}
-
-func KeyByUserAndEndpoint(r *http.Request) string {
-	userKey := KeyByUser(r)
-	endpoint := normalizeEndpoint(r.URL.Path)
-	return fmt.Sprintf("%s:endpoint:%s", userKey, endpoint)
-}
-
-func normalizeEndpoint(path string) string {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	normalized := make([]string, 0, len(parts))
-
-	for _, part := range parts {
-		if isUUID(part) || isNumeric(part) {
-			normalized = append(normalized, "{id}")
-		} else {
-			normalized = append(normalized, part)
-		}
-	}
-
-	return "/" + strings.Join(normalized, "/")
-}
-
-func isUUID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	return s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-'
-}
-
-func isNumeric(s string) bool {
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return len(s) > 0
-}
-
 func setRateLimitHeaders(
 	w http.ResponseWriter,
 	res *redis_rate.Result,
@@ -177,25 +110,27 @@ func setRateLimitHeaders(
 
 	h.Set("X-RateLimit-Limit", strconv.Itoa(limit.Rate))
 	h.Set("X-RateLimit-Remaining", strconv.Itoa(res.Remaining))
-	h.Set("X-RateLimit-Reset", strconv.FormatInt(
-		time.Now().Add(res.ResetAfter).Unix(), 10,
-	))
+	reset := time.Now().Add(res.ResetAfter)
+	h.Set("X-RateLimit-Reset",
+		secondsRoundedUp(time.Duration(reset.UnixNano())))
 
 	windowSecs := int(limit.Period.Seconds())
 	h.Set("RateLimit-Policy", fmt.Sprintf(`%d;w=%d`, limit.Rate, windowSecs))
 	h.Set(
 		"RateLimit",
-		fmt.Sprintf(`%d;t=%d`, res.Remaining, int(res.ResetAfter.Seconds())),
+		fmt.Sprintf(`%d;t=%s`, res.Remaining, secondsRoundedUp(res.ResetAfter)),
 	)
 }
 
-func writeRateLimitExceeded(w http.ResponseWriter, res *redis_rate.Result) {
-	retryAfter := int(res.RetryAfter.Seconds())
-	if retryAfter < 1 {
-		retryAfter = 1
-	}
+func secondsRoundedUp(d time.Duration) string {
+	return strconv.FormatInt(
+		int64((d+time.Second-time.Nanosecond)/time.Second), 10)
+}
 
-	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+func writeRateLimitExceeded(w http.ResponseWriter, res *redis_rate.Result) {
+	retryAfter := secondsRoundedUp(res.RetryAfter)
+
+	w.Header().Set("Retry-After", retryAfter)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusTooManyRequests)
 
@@ -204,7 +139,7 @@ func writeRateLimitExceeded(w http.ResponseWriter, res *redis_rate.Result) {
 		"error": map[string]any{
 			"code": "RATE_LIMITED",
 			"message": fmt.Sprintf(
-				"Rate limit exceeded. Retry after %d seconds.",
+				"Rate limit exceeded. Retry after %s seconds.",
 				retryAfter,
 			),
 		},
@@ -216,11 +151,12 @@ func writeRateLimitExceeded(w http.ResponseWriter, res *redis_rate.Result) {
 
 type limiterEntry struct {
 	limiter    *rate.Limiter
-	lastAccess int64
+	lastAccess time.Time
 }
 
 type localLimiter struct {
-	limiters sync.Map
+	mu      sync.Mutex
+	entries map[string]*limiterEntry
 }
 
 const (
@@ -229,149 +165,59 @@ const (
 )
 
 func newLocalLimiter() *localLimiter {
-	l := &localLimiter{}
-	go l.cleanup()
-	return l
+	return &localLimiter{entries: make(map[string]*limiterEntry)}
 }
 
-func (l *localLimiter) cleanup() {
-	ticker := time.NewTicker(cleanupInterval)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		cutoff := time.Now().Add(-entryTTL).Unix()
-		l.limiters.Range(func(key, value any) bool {
-			entry, ok := value.(*limiterEntry)
-			if ok && entry.lastAccess < cutoff {
-				l.limiters.Delete(key)
-			}
-			return true
-		})
+func (l *localLimiter) forgetIdle() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	maps.DeleteFunc(l.entries, func(_ string, entry *limiterEntry) bool {
+		return time.Since(entry.lastAccess) > entryTTL
+	})
+	if len(l.entries) > 0 {
+		time.AfterFunc(cleanupInterval, l.forgetIdle)
 	}
+}
+
+func (l *localLimiter) limiterOf(
+	key string,
+	limit rate.Limit,
+	burst int,
+) *rate.Limiter {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if len(l.entries) == 0 {
+		time.AfterFunc(cleanupInterval, l.forgetIdle)
+	}
+	entry, isKnown := l.entries[key]
+	if !isKnown {
+		entry = &limiterEntry{limiter: rate.NewLimiter(limit, burst)}
+		l.entries[key] = entry
+	}
+	entry.lastAccess = time.Now()
+	return entry.limiter
 }
 
 func (l *localLimiter) allow(
 	key string,
 	limit redis_rate.Limit,
-) (*redis_rate.Result, error) {
+) *redis_rate.Result {
 	ratePerSec := float64(limit.Rate) / limit.Period.Seconds()
-	now := time.Now().Unix()
+	limiter := l.limiterOf(key, rate.Limit(ratePerSec), limit.Burst)
 
-	entryI, loaded := l.limiters.Load(key)
-	if !loaded {
-		newEntry := &limiterEntry{
-			limiter: rate.NewLimiter(
-				rate.Limit(ratePerSec),
-				limit.Burst,
-			),
-			lastAccess: now,
-		}
-		entryI, _ = l.limiters.LoadOrStore(key, newEntry)
-	}
-
-	entry, ok := entryI.(*limiterEntry)
-	if !ok {
-		return nil, fmt.Errorf("invalid limiter entry type")
-	}
-	entry.lastAccess = now
-
-	allowed := entry.limiter.Allow()
-
-	remaining := int(entry.limiter.Tokens())
-	if remaining < 0 {
-		remaining = 0
-	}
-
-	var retryAfter time.Duration
-	if !allowed {
-		retryAfter = time.Duration(float64(time.Second) / ratePerSec)
-	} else {
-		retryAfter = -1
-	}
-
-	allowedInt := 0
-	if allowed {
-		allowedInt = 1
-	}
-
-	return &redis_rate.Result{
+	untilNext := time.Duration(float64(time.Second) / ratePerSec)
+	result := &redis_rate.Result{
 		Limit:      limit,
-		Allowed:    allowedInt,
-		Remaining:  remaining,
-		RetryAfter: retryAfter,
-		ResetAfter: time.Duration(float64(time.Second) / ratePerSec),
-	}, nil
-}
-
-type TierConfig struct {
-	RequestsPerMinute int
-	BurstSize         int
-}
-
-var DefaultTiers = map[string]TierConfig{
-	"free":       {RequestsPerMinute: 60, BurstSize: 10},
-	"pro":        {RequestsPerMinute: 600, BurstSize: 100},
-	"enterprise": {RequestsPerMinute: 6000, BurstSize: 1000},
-}
-
-func TieredRateLimiter(
-	rdb *redis.Client,
-	tiers map[string]TierConfig,
-) func(http.Handler) http.Handler {
-	limiter := redis_rate.NewLimiter(rdb)
-	fallback := newLocalLimiter()
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			userID := GetUserID(r.Context())
-			tier := GetUserTier(r.Context())
-
-			if tier == "" {
-				tier = "free"
-			}
-
-			config, ok := tiers[tier]
-			if !ok {
-				config = tiers["free"]
-			}
-
-			limit := redis_rate.Limit{
-				Rate:   config.RequestsPerMinute,
-				Burst:  config.BurstSize,
-				Period: time.Minute,
-			}
-
-			key := fmt.Sprintf("ratelimit:user:%s", userID)
-
-			res, err := limiter.Allow(r.Context(), key, limit)
-			if err != nil {
-				//nolint:errcheck // fallback never fails
-				res, _ = fallback.allow(key, limit)
-			}
-
-			w.Header().Set("X-RateLimit-Tier", tier)
-			setRateLimitHeaders(w, res, limit)
-
-			if res.Allowed == 0 {
-				writeRateLimitExceeded(w, res)
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
+		RetryAfter: untilNext,
+		ResetAfter: untilNext,
 	}
-}
-
-func PerMinute(rate, burst int) redis_rate.Limit {
-	return PerWindow(rate, burst, time.Minute)
-}
-
-func PerSecond(rate, burst int) redis_rate.Limit {
-	return PerWindow(rate, burst, time.Second)
-}
-
-func PerHour(rate, burst int) redis_rate.Limit {
-	return PerWindow(rate, burst, time.Hour)
+	if limiter.Allow() {
+		result.Allowed = 1
+		result.RetryAfter = -1
+	}
+	result.Remaining = max(0, int(limiter.Tokens()))
+	return result
 }
 
 func PerWindow(rate, burst int, window time.Duration) redis_rate.Limit {

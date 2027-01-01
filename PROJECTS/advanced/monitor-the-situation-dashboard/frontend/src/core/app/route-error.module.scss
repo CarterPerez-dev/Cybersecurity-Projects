@@ -1,0 +1,42 @@
+// ===================
+// ©AngelaMos | 2026
+// route-error.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.page {
+  flex: 1;
+  @include flex-column-center;
+  gap: $space-6;
+  padding: $space-4;
+  background-color: $bg-default;
+  background-image: radial-gradient(circle, $bg-page 1px, transparent 1px);
+  background-size: 22px 22px;
+  font-size: $font-size-xl;
+  color: $text-light;
+  text-align: center;
+}
+
+.reason {
+  max-width: 60ch;
+  margin-top: $space-3;
+  font-family: $font-mono;
+  font-size: $font-size-base;
+  color: $text-lighter;
+  overflow-wrap: anywhere;
+}
+
+.reload {
+  height: 44px;
+  padding: 0 $space-6;
+  border: 1px solid $border-strong;
+  border-radius: $radius-md;
+  color: $text-default;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    border-color: $border-stronger;
+  }
+}

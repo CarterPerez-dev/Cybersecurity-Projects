@@ -2,12 +2,11 @@
 ©AngelaMos | 2026
 repo_test.go
 
-Tests for the stored DShield lists, with a Postgres in a container
+Test for the stored DShield lists, with a Postgres in a container
 
 Tests:
-  A stored list is returned as it was
+  Lists of another time or kind are kept side by side
   A second list with the same time and kind replaces the first
-  LatestByKind returns the newest list first
 
 Connects to:
   repo.go - the code under test
@@ -17,7 +16,6 @@ Connects to:
 package dshield_test
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -28,65 +26,35 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-func TestRepo_PutSnapshotAndReadLatest(t *testing.T) {
-	repo := dshield.NewRepo(testdb.New(t))
-	ctx := context.Background()
+func TestRepo_KeepsOneListForEachTimeAndKind(t *testing.T) {
+	type list struct {
+		At      time.Time       `db:"ts"`
+		Kind    string          `db:"kind"`
+		Payload json.RawMessage `db:"payload"`
+	}
+	db := testdb.New(t)
+	repo := dshield.NewRepo(db)
+	now := time.Now().UTC().Truncate(time.Second)
+	hourAgo := now.Add(-time.Hour)
+	for _, l := range []list{
+		{now, "topports", json.RawMessage(`[{"port": "22"}]`)},
+		{hourAgo, "topports", json.RawMessage(`[{"port": "23"}]`)},
+		{now, "sources", json.RawMessage(`[{"ip": "192.0.2.1"}]`)},
+		{now, "topports", json.RawMessage(`[{"port": "22", "records": 9}]`)},
+	} {
+		require.NoError(t,
+			repo.PutSnapshot(t.Context(), l.At, l.Kind, l.Payload))
+	}
 
-	ts := time.Now().UTC().Truncate(time.Second)
-	payload := json.RawMessage(`[{"port":"22","records":1234}]`)
-
-	require.NoError(t, repo.PutSnapshot(ctx, ts, "topports", payload))
-
-	rows, err := repo.LatestByKind(ctx, "topports", 1)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.True(t, ts.Equal(rows[0].TS), "expected %s == %s", ts, rows[0].TS)
-	require.Equal(t, "topports", rows[0].Kind)
-	require.JSONEq(t, string(payload), string(rows[0].Payload))
-}
-
-func TestRepo_PutSnapshotIsIdempotentOnConflict(t *testing.T) {
-	repo := dshield.NewRepo(testdb.New(t))
-	ctx := context.Background()
-
-	ts := time.Now().UTC().Truncate(time.Second)
-	first := json.RawMessage(`[{"port":"22"}]`)
-	second := json.RawMessage(`[{"port":"22","records":99}]`)
-
-	require.NoError(t, repo.PutSnapshot(ctx, ts, "topports", first))
-	require.NoError(t, repo.PutSnapshot(ctx, ts, "topports", second))
-
-	rows, err := repo.LatestByKind(ctx, "topports", 1)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.JSONEq(t, string(second), string(rows[0].Payload))
-}
-
-func TestRepo_LatestByKindIsOrderedDesc(t *testing.T) {
-	repo := dshield.NewRepo(testdb.New(t))
-	ctx := context.Background()
-
-	t1 := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	t2 := time.Now().UTC().Add(-1 * time.Hour).Truncate(time.Second)
-	t3 := time.Now().UTC().Truncate(time.Second)
-
-	require.NoError(
-		t,
-		repo.PutSnapshot(ctx, t1, "sources", json.RawMessage(`[{"i":1}]`)),
-	)
-	require.NoError(
-		t,
-		repo.PutSnapshot(ctx, t3, "sources", json.RawMessage(`[{"i":3}]`)),
-	)
-	require.NoError(
-		t,
-		repo.PutSnapshot(ctx, t2, "sources", json.RawMessage(`[{"i":2}]`)),
-	)
-
-	rows, err := repo.LatestByKind(ctx, "sources", 3)
-	require.NoError(t, err)
-	require.Len(t, rows, 3)
-	require.True(t, t3.Equal(rows[0].TS))
-	require.True(t, t2.Equal(rows[1].TS))
-	require.True(t, t1.Equal(rows[2].TS))
+	var stored []list
+	require.NoError(t, db.Select(&stored, `
+		SELECT ts, kind, payload FROM dshield_snapshots ORDER BY ts, kind`))
+	for i := range stored {
+		stored[i].At = stored[i].At.UTC()
+	}
+	require.Equal(t, []list{
+		{hourAgo, "topports", json.RawMessage(`[{"port": "23"}]`)},
+		{now, "sources", json.RawMessage(`[{"ip": "192.0.2.1"}]`)},
+		{now, "topports", json.RawMessage(`[{"port": "22", "records": 9}]`)},
+	}, stored)
 }

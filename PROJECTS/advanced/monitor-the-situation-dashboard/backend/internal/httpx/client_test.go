@@ -4,14 +4,20 @@ client_test.go
 
 Tests for the HTTP client, against local servers that refuse, fail or answer
 
+Where it is about minutes, a provider takes the place of the network, and the
+clock is that of synctest.
+
 Tests:
   The rate limit holds up requests that come too fast
-  A 5xx is repeated, a 400 is not, and with OneAttempt nothing is
+  A 5xx is repeated, a 400 is not and says why, and with OneAttempt nothing is
   A 429 is repeated after the time that the server names
   If that is too long, requests fail at once until then or for an hour
   Requests also fail at once while the circuit breaker is open
-  The keys are sent, and the user agent says where to reach the project
-  GetBytes refuses an answer above its limit
+  A provider that fails or hangs holds up a feed for 90 seconds at most, and no
+    answer stays open
+  The keys are sent if there are any, and the user agent says where to reach the
+    project
+  An answer above the limit is refused, also one that never ends
 
 Connects to:
   client.go - the code under test
@@ -21,11 +27,15 @@ package httpx_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sony/gobreaker/v2"
@@ -33,6 +43,11 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/httpx"
+)
+
+const (
+	anySize = 1 << 10
+	anyURL  = "https://feed.example"
 )
 
 func TestClient_GetJSONHonorsRateLimit(t *testing.T) {
@@ -62,7 +77,7 @@ func TestClient_GetJSONHonorsRateLimit(t *testing.T) {
 		var out struct {
 			Ok bool `json:"ok"`
 		}
-		require.NoError(t, c.GetJSON(ctx, "/", nil, &out))
+		require.NoError(t, c.GetJSON(ctx, "/", nil, anySize, &out))
 		require.True(t, out.Ok)
 	}
 	require.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
@@ -100,7 +115,7 @@ func TestClient_RetriesOn429WithRetryAfter(t *testing.T) {
 		Ok bool `json:"ok"`
 	}
 	start := time.Now()
-	require.NoError(t, c.GetJSON(ctx, "/", nil, &out))
+	require.NoError(t, c.GetJSON(ctx, "/", nil, anySize, &out))
 	require.GreaterOrEqual(t, time.Since(start), time.Second)
 	require.True(t, out.Ok)
 	require.EqualValues(t, 2, hits.Load())
@@ -161,7 +176,8 @@ func TestClient_FailsAtOnceWhileTheUpstreamRefusesRequests(t *testing.T) {
 			for range 2 {
 				var out struct{}
 				var refusal *httpx.RateLimitError
-				require.ErrorAs(t, c.GetJSON(ctx, "/", nil, &out), &refusal)
+				require.ErrorAs(t,
+					c.GetJSON(ctx, "/", nil, anySize, &out), &refusal)
 				require.WithinDuration(t,
 					time.Now().Add(tc.pause), refusal.Until, 20*time.Second)
 				require.EqualValues(t, 1, hits.Load())
@@ -179,32 +195,122 @@ func TestClient_AsksAgainOnceTheRefusalIsOver(t *testing.T) {
 		MaxRetryElapsed: 100 * time.Millisecond,
 	})
 
-	var out struct{}
-	require.Error(t, c.GetJSON(context.Background(), "/", nil, &out))
-	require.Eventually(t, func() bool {
-		return c.GetJSON(context.Background(), "/", nil, &out) == nil
-	}, 20*time.Second, 50*time.Millisecond)
+	ask := func() error {
+		var out struct{}
+		return c.GetJSON(context.Background(), "/", nil, anySize, &out)
+	}
+	require.Error(t, ask())
+	require.Eventually(t, func() bool { return ask() == nil },
+		20*time.Second, 50*time.Millisecond)
 	require.EqualValues(t, 2, hits.Load())
 }
 
-func TestClient_FailsAtOnceWhileTheBreakerIsOpen(t *testing.T) {
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
-	c := httpx.New(httpx.Config{
-		Name:                     "gone",
-		BaseURL:                  gone.URL,
-		Rate:                     rate.Inf,
-		ConsecutiveFailureBudget: 1,
-		BreakerTimeout:           time.Hour,
-		MaxRetryElapsed:          time.Hour,
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+const (
+	unreachable = -1
+	hangs       = 0
+)
 
-	var out struct{}
-	for range 2 {
-		require.ErrorIs(t,
-			c.GetJSON(ctx, "/", nil, &out), gobreaker.ErrOpenState)
+type provider struct {
+	status      int
+	asked       int
+	headers     http.Header
+	openAnswers atomic.Int64
+}
+
+func (p *provider) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.asked++
+	p.headers = r.Header
+	switch p.status {
+	case unreachable:
+		return nil, errors.New("connection refused")
+	case hangs:
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	p.openAnswers.Add(1)
+	return &http.Response{
+		StatusCode: p.status,
+		Header:     http.Header{},
+		Body:       answerOf{strings.NewReader("{}"), p},
+		Request:    r,
+	}, nil
+}
+
+type answerOf struct {
+	io.Reader
+	provider *provider
+}
+
+func (a answerOf) Close() error {
+	a.provider.openAnswers.Add(-1)
+	return nil
+}
+
+func putInPlaceOfTheNetwork(t *testing.T, p *provider) {
+	t.Helper()
+	network := http.DefaultTransport
+	http.DefaultTransport = p
+	t.Cleanup(func() { http.DefaultTransport = network })
+}
+
+func TestClient_FailsAtOnceWhileTheBreakerIsOpen(t *testing.T) {
+	const budget = 2
+	p := &provider{status: unreachable}
+	putInPlaceOfTheNetwork(t, p)
+	synctest.Test(t, func(t *testing.T) {
+		c := httpx.New(httpx.Config{
+			Name:                     "gone",
+			BaseURL:                  anyURL,
+			Rate:                     rate.Inf,
+			ConsecutiveFailureBudget: budget,
+			BreakerTimeout:           time.Hour,
+			MaxRetryElapsed:          time.Hour,
+		})
+		ask := func() error {
+			_, err := c.GetBytes(t.Context(), "/", nil, anySize)
+			return err
+		}
+		require.ErrorIs(t, ask(), gobreaker.ErrOpenState)
+		time.Sleep(59 * time.Minute)
+		require.ErrorIs(t, ask(), gobreaker.ErrOpenState)
+		require.Equal(t, budget, p.asked)
+
+		p.status = http.StatusOK
+		time.Sleep(2 * time.Minute)
+		require.NoError(t, ask())
+	})
+}
+
+func TestClient_NoProviderHoldsUpAFeedForLong(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status        int
+		atLeast, most time.Duration
+	}{
+		"answers":           {http.StatusOK, 0, 0},
+		"has nothing there": {http.StatusNotFound, 0, 0},
+		"refuses":           {http.StatusTooManyRequests, 0, 0},
+		"fails":             {http.StatusBadGateway, 45 * time.Second, time.Minute},
+		"hangs":             {hangs, time.Minute, 90 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &provider{status: tc.status}
+			putInPlaceOfTheNetwork(t, p)
+			synctest.Test(t, func(t *testing.T) {
+				c := httpx.New(httpx.Config{
+					Name: "feed", BaseURL: anyURL, Rate: rate.Inf,
+				})
+				forADay, cancel := context.WithTimeout(
+					t.Context(), 24*time.Hour)
+				defer cancel()
+
+				started := time.Now()
+				_, err := c.GetBytes(forADay, "/", nil, anySize)
+				require.Equal(t, tc.status == http.StatusOK, err == nil, err)
+				require.GreaterOrEqual(t, time.Since(started), tc.atLeast)
+				require.LessOrEqual(t, time.Since(started), tc.most)
+				require.Zero(t, p.openAnswers.Load())
+			})
+		})
 	}
 }
 
@@ -237,7 +343,7 @@ func TestClient_RetriesOn5xx(t *testing.T) {
 	var out struct {
 		Ok bool `json:"ok"`
 	}
-	require.NoError(t, c.GetJSON(ctx, "/", nil, &out))
+	require.NoError(t, c.GetJSON(ctx, "/", nil, anySize, &out))
 	require.EqualValues(t, 3, hits.Load())
 }
 
@@ -266,8 +372,8 @@ func TestClient_PermanentErrorOn4xx(t *testing.T) {
 	defer cancel()
 
 	var out struct{}
-	err := c.GetJSON(ctx, "/", nil, &out)
-	require.Error(t, err)
+	err := c.GetJSON(ctx, "/", nil, anySize, &out)
+	require.ErrorContains(t, err, "client error 400: bad")
 	require.EqualValues(t, 1, hits.Load())
 }
 
@@ -300,10 +406,21 @@ func TestClient_AddsBearerAndAPIKeyHeaders(t *testing.T) {
 	defer cancel()
 
 	var out struct{}
-	require.NoError(t, c.GetJSON(ctx, "/", nil, &out))
+	require.NoError(t, c.GetJSON(ctx, "/", nil, anySize, &out))
 	require.Equal(t, "Bearer bearer-abc", bearer)
 	require.Equal(t, "key-xyz", apiKey)
 	require.Equal(t, "monitor-test/1.0", ua)
+}
+
+func TestClient_SendsNoHeaderForAKeyThatItDoesNotHave(t *testing.T) {
+	p := &provider{status: http.StatusOK}
+	putInPlaceOfTheNetwork(t, p)
+	_, err := httpx.New(httpx.Config{
+		Name: "open", BaseURL: anyURL, APIKeyHeader: "Key", Rate: rate.Inf,
+	}).GetBytes(t.Context(), "/", nil, anySize)
+	require.NoError(t, err)
+	require.NotContains(t, p.headers, "Key")
+	require.NotContains(t, p.headers, "Authorization")
 }
 
 func TestClient_SaysWhereToReachTheProject(t *testing.T) {
@@ -318,9 +435,8 @@ func TestClient_SaysWhereToReachTheProject(t *testing.T) {
 	c := httpx.New(httpx.Config{
 		Name: "agent", BaseURL: srv.URL, Rate: rate.Inf,
 	})
-	resp, err := c.Get(t.Context(), "/", nil)
+	_, err := c.GetBytes(t.Context(), "/", nil, anySize)
 	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
 	require.Regexp(t,
 		`^monitor-the-situation/\S+ \(\+https://github\.com/\S+\)$`, <-agent)
 }
@@ -354,8 +470,8 @@ func TestClient_DoesNotRepeatARequestWithOneAttempt(t *testing.T) {
 	}
 }
 
-func TestClient_GetBytesRefusesAnAnswerThatIsTooLarge(t *testing.T) {
-	const answer = "0123456789"
+func TestClient_RefusesAnAnswerThatIsTooLarge(t *testing.T) {
+	const answer = `["12345"]`
 	srv := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(answer))
@@ -366,11 +482,36 @@ func TestClient_GetBytesRefusesAnAnswerThatIsTooLarge(t *testing.T) {
 		Name: "limit", BaseURL: srv.URL, Rate: rate.Inf,
 	})
 
-	body, err := c.GetBytes(t.Context(), "/", nil, int64(len(answer)))
-	require.NoError(t, err)
-	require.Equal(t, answer, string(body))
+	var list []string
+	require.NoError(t, c.GetJSON(
+		t.Context(), "/list", nil, int64(len(answer)), &list))
+	require.Equal(t, []string{"12345"}, list)
 
-	_, err = c.GetBytes(t.Context(), "/file", nil, int64(len(answer)-1))
+	err := c.GetJSON(t.Context(), "/list", nil, int64(len(answer)-1), &list)
 	require.ErrorIs(t, err, httpx.ErrTooLarge)
-	require.ErrorContains(t, err, "/file has more than 9 bytes")
+	require.ErrorContains(t, err, "limit/list has more than 8 bytes")
+}
+
+func TestClient_StopsReadingAnAnswerThatNeverEnds(t *testing.T) {
+	const limit, enoughToFail = 64 << 10, 256 << 20
+	sent := make(chan int, 1)
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			numbers := []byte(strings.Repeat("1,", 32<<10))
+			total, err := w.Write([]byte("["))
+			for n := 0; err == nil && total < enoughToFail; total += n {
+				n, err = w.Write(numbers)
+			}
+			sent <- total
+		}),
+	)
+	defer srv.Close()
+	c := httpx.New(httpx.Config{
+		Name: "endless", BaseURL: srv.URL, Rate: rate.Inf,
+	})
+
+	var list []int
+	require.ErrorIs(t,
+		c.GetJSON(t.Context(), "/", nil, limit, &list), httpx.ErrTooLarge)
+	require.Less(t, <-sent, enoughToFail)
 }

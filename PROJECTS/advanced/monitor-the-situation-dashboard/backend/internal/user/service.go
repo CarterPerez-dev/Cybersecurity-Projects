@@ -81,20 +81,6 @@ func (s *Service) Create(
 	return toUserInfo(user), nil
 }
 
-func (s *Service) IncrementTokenVersion(
-	ctx context.Context,
-	userID string,
-) error {
-	return s.repo.IncrementTokenVersion(ctx, userID)
-}
-
-func (s *Service) UpdatePassword(
-	ctx context.Context,
-	userID, passwordHash string,
-) error {
-	return s.repo.UpdatePassword(ctx, userID, passwordHash)
-}
-
 func (s *Service) SetRole(ctx context.Context, userID, role string) error {
 	if role != RoleUser && role != RoleAdmin {
 		return fmt.Errorf(
@@ -103,12 +89,8 @@ func (s *Service) SetRole(ctx context.Context, userID, role string) error {
 			core.ErrInvalidInput,
 		)
 	}
-	user, err := s.repo.GetByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	user.Role = role
-	return s.repo.Update(ctx, user)
+	_, err := s.repo.Update(ctx, userID, AdminUpdateUserRequest{Role: &role})
+	return err
 }
 
 func (s *Service) UpdateEmail(
@@ -125,10 +107,7 @@ func (s *Service) UpdateEmail(
 		return nil, err
 	}
 
-	valid, _, err := core.VerifyPasswordWithRehash(
-		currentPassword,
-		user.PasswordHash,
-	)
+	valid, err := core.VerifyPassword(ctx, currentPassword, user.PasswordHash)
 	if err != nil {
 		return nil, fmt.Errorf("verify password: %w", err)
 	}
@@ -140,11 +119,7 @@ func (s *Service) UpdateEmail(
 		return user, nil
 	}
 
-	if err := s.repo.UpdateEmail(ctx, userID, newEmail); err != nil {
-		return nil, err
-	}
-	user.Email = newEmail
-	return user, nil
+	return s.repo.UpdateEmail(ctx, userID, newEmail, user.TokenVersion)
 }
 
 func (s *Service) GetUser(ctx context.Context, id string) (*User, error) {
@@ -156,20 +131,7 @@ func (s *Service) UpdateUser(
 	id string,
 	req UpdateUserRequest,
 ) (*User, error) {
-	user, err := s.repo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.Name != nil {
-		user.Name = *req.Name
-	}
-
-	if err := s.repo.Update(ctx, user); err != nil {
-		return nil, err
-	}
-
-	return user, nil
+	return s.repo.Update(ctx, id, AdminUpdateUserRequest{Name: req.Name})
 }
 
 func (s *Service) AdminUpdateUser(
@@ -177,48 +139,30 @@ func (s *Service) AdminUpdateUser(
 	id string,
 	req AdminUpdateUserRequest,
 ) (*User, error) {
-	user, err := s.repo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
+	if req.Role != nil && *req.Role != RoleUser && *req.Role != RoleAdmin {
+		return nil, fmt.Errorf(
+			"update role: invalid role %q: %w",
+			*req.Role,
+			core.ErrInvalidInput,
+		)
+	}
+	if req.Tier != nil && *req.Tier != TierFree && *req.Tier != TierPro &&
+		*req.Tier != TierEnterprise {
+		return nil, fmt.Errorf(
+			"update tier: invalid tier %q: %w",
+			*req.Tier,
+			core.ErrInvalidInput,
+		)
 	}
 
-	if req.Name != nil {
-		user.Name = *req.Name
-	}
-	if req.Role != nil {
-		if *req.Role != RoleUser && *req.Role != RoleAdmin {
-			return nil, fmt.Errorf(
-				"update role: invalid role %q: %w",
-				*req.Role,
-				core.ErrInvalidInput,
-			)
-		}
-		user.Role = *req.Role
-	}
-	if req.Tier != nil {
-		if *req.Tier != TierFree && *req.Tier != TierPro &&
-			*req.Tier != TierEnterprise {
-			return nil, fmt.Errorf(
-				"update tier: invalid tier %q: %w",
-				*req.Tier,
-				core.ErrInvalidInput,
-			)
-		}
-		user.Tier = *req.Tier
-	}
-
-	if err := s.repo.Update(ctx, user); err != nil {
-		return nil, err
-	}
-
-	return user, nil
+	return s.repo.Update(ctx, id, req)
 }
 
 func (s *Service) AdminCreateUser(
 	ctx context.Context,
 	req AdminCreateUserRequest,
 ) (*User, error) {
-	hash, err := core.HashPassword(req.Password)
+	hash, err := core.HashPassword(ctx, req.Password)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
@@ -304,17 +248,6 @@ func (s *Service) DeleteMe(ctx context.Context, userID string) error {
 	return s.repo.Delete(ctx, userID)
 }
 
-func (s *Service) EmailExists(
-	ctx context.Context,
-	email string,
-) (bool, error) {
-	exists, err := s.repo.ExistsByEmail(ctx, email)
-	if err != nil {
-		return false, err
-	}
-	return exists, nil
-}
-
 func (s *Service) CanDeleteUser(
 	ctx context.Context,
 	requesterID, targetID string,
@@ -353,6 +286,7 @@ func toUserInfo(u *User) *auth.UserInfo {
 		Role:         u.Role,
 		Tier:         u.Tier,
 		TokenVersion: u.TokenVersion,
+		CreatedAt:    u.CreatedAt,
 	}
 }
 

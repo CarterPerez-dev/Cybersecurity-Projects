@@ -2,23 +2,32 @@
 ©AngelaMos | 2026
 snapshot_test.go
 
-Tests for the snapshot, from an event to the answer, with a Redis in a container
+Tests for the snapshot, from an event to the answer
+
+Most of them have a Redis in a container. The ones for a page that opens while
+Redis hangs, and for the end of the persister, have a SilentRedis.
 
 Tests:
-  The last events of several topics are returned together
+  The last events of several topics are returned together, also if Redis has
+    more other keys than it lists at once, or keys without an event
   Of a victim, only the fields that the page shows are sent
+  A page gets an error soon if Redis hangs, and never only some of the topics
   Nobody waits for a Redis that hangs, and it has the last events afterwards
   An event that Redis refused is written later, unless a newer one has come
   A price without a symbol is ignored
+  When the persister stops, it writes what is waiting, but not for long
 
 Connects to:
   store.go, persister.go, handler.go - the code under test
   bus.go - delivers the events while Redis hangs
+  testdb.go - starts the Redis
+  silent_redis.go - is a Redis that hangs, and shows what it has received
 */
 
 package snapshot_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,38 +38,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/bus"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/config"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/snapshot"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-func startRedis(t *testing.T) *redis.Client {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	c, err := tcredis.Run(ctx, "redis:7-alpine")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_ = c.Terminate(context.Background())
-	})
-
-	endpoint, err := c.Endpoint(ctx, "")
-	require.NoError(t, err)
-	rdb := redis.NewClient(&redis.Options{Addr: endpoint})
-	t.Cleanup(func() { _ = rdb.Close() })
-
-	return rdb
-}
-
 func TestStore_PutLatestAndGetAll(t *testing.T) {
-	rdb := startRedis(t)
+	rdb := testdb.Redis(t)
 	store := snapshot.NewStore(rdb)
 
 	ctx := context.Background()
@@ -91,9 +81,32 @@ func TestStore_PutLatestAndGetAll(t *testing.T) {
 	require.Equal(t, "2026-05-01T00:00:00Z", hb["ts"])
 }
 
+func TestStore_FindsEveryTopicAmongManyOtherKeys(t *testing.T) {
+	const others, withoutAnEvent = 1000, 20
+	rdb := testdb.Redis(t)
+	store := snapshot.NewStore(rdb)
+	cooldowns := map[string]any{}
+	for i := range others {
+		cooldowns[fmt.Sprintf("alert_cooldown:%d", i)] = "1"
+	}
+	require.NoError(t, rdb.MSet(t.Context(), cooldowns).Err())
+	for i := range withoutAnEvent {
+		require.NoError(t,
+			rdb.LPush(t.Context(), fmt.Sprintf("state:%d", i), "1").Err())
+	}
+	for _, topic := range events.AllTopics() {
+		require.NoError(t,
+			store.PutLatest(t.Context(), topic, json.RawMessage(`{}`)))
+	}
+
+	all, err := store.GetAll(t.Context())
+	require.NoError(t, err)
+	require.Len(t, all, len(events.AllTopics()))
+}
+
 func TestHandler_SendsOnlyWhatThePageShowsOfAVictim(t *testing.T) {
 	const beat = `{"ts":"2026-12-26T14:15:00Z"}`
-	store := snapshot.NewStore(startRedis(t))
+	store := snapshot.NewStore(testdb.Redis(t))
 	require.NoError(t, store.PutLatest(t.Context(),
 		events.TopicHeartbeat, json.RawMessage(beat)))
 
@@ -113,6 +126,36 @@ func TestHandler_SendsOnlyWhatThePageShowsOfAVictim(t *testing.T) {
 			httptest.NewRequest(http.MethodGet, "/v1/snapshot", nil))
 		require.Equal(t, http.StatusOK, w.Code)
 		require.JSONEq(t, `{"success":true,"data":`+want+`}`, w.Body.String())
+	}
+}
+
+const belowTheTimeoutsOfTheClient = 4 * time.Second
+
+func storeIn(t *testing.T, server *testdb.SilentRedis) *snapshot.Store {
+	t.Helper()
+	client, err := core.NewRedis(t.Context(),
+		config.RedisConfig{URL: server.URL})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	return snapshot.NewStore(client.Client)
+}
+
+func TestHandler_AnswersSoonWithAnErrorIfRedisHangs(t *testing.T) {
+	const oneKey = "*2\r\n$1\r\n0\r\n*1\r\n$15\r\nstate:heartbeat"
+	for name, answers := range map[string]map[string]string{
+		"from the start":      nil,
+		"after it has begun":  {"SCAN": oneKey},
+		"at the last command": {"SCAN": oneKey, "TYPE": "+string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := storeIn(t, testdb.NewSilentRedis(t, answers))
+			w := httptest.NewRecorder()
+			started := time.Now()
+			snapshot.NewHandler(store).ServeHTTP(w,
+				httptest.NewRequest(http.MethodGet, "/v1/snapshot", nil))
+			require.Less(t, time.Since(started), belowTheTimeoutsOfTheClient)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+		})
 	}
 }
 
@@ -155,7 +198,7 @@ func price(symbol string, dollars int) events.Event {
 
 func TestPersister_NobodyWaitsForAHangingRedis(t *testing.T) {
 	const moreThanAnyBuffer = 600
-	rdb := startRedis(t)
+	rdb := testdb.Redis(t)
 	store := snapshot.NewStore(rdb)
 	eventBus := bus.New(bus.Config{
 		Persister: startPersister(t, store, io.Discard),
@@ -204,7 +247,7 @@ func (l heldLog) Write(line []byte) (int, error) {
 
 func TestPersister_KeepsWhatRedisRefusedUnlessANewerEventCame(t *testing.T) {
 	const maxMemory = "maxmemory"
-	rdb := startRedis(t)
+	rdb := testdb.Redis(t)
 	store := snapshot.NewStore(rdb)
 	for name, tc := range map[string]struct {
 		next events.Topic
@@ -236,8 +279,40 @@ func TestPersister_KeepsWhatRedisRefusedUnlessANewerEventCame(t *testing.T) {
 	}
 }
 
+func TestPersister_WritesWhatIsWaitingBeforeItStops(t *testing.T) {
+	server := testdb.NewSilentRedis(t,
+		map[string]string{"SET": "+OK", "HSET": ":1"})
+	persister := snapshot.NewPersister(
+		storeIn(t, server), slog.New(slog.DiscardHandler))
+	persister.Save(events.TopicHeartbeat, []byte(`{"n":1}`))
+	persister.Save(events.TopicCoinbasePrice, []byte(`{"symbol":"BTC-USD"}`))
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+
+	require.ErrorIs(t, persister.Run(stopped), context.Canceled)
+	require.Subset(t, server.Received(), [][]string{
+		{"set", "state:heartbeat", `{"n":1}`},
+		{"hset", "state:coinbase_price", "BTC-USD", `{"symbol":"BTC-USD"}`},
+	})
+}
+
+func TestPersister_StopsSoonIfRedisHangs(t *testing.T) {
+	var logged bytes.Buffer
+	persister := snapshot.NewPersister(
+		storeIn(t, testdb.NewSilentRedis(t, nil)),
+		slog.New(slog.NewTextHandler(&logged, nil)))
+	persister.Save(events.TopicHeartbeat, []byte(`{"n":1}`))
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+
+	started := time.Now()
+	require.ErrorIs(t, persister.Run(stopped), context.Canceled)
+	require.Less(t, time.Since(started), belowTheTimeoutsOfTheClient)
+	require.Contains(t, logged.String(), "persist event failed")
+}
+
 func TestPersister_IgnoresAPriceWithoutASymbol(t *testing.T) {
-	store := snapshot.NewStore(startRedis(t))
+	store := snapshot.NewStore(testdb.Redis(t))
 	persister := startPersister(t, store, io.Discard)
 
 	persister.Save(events.TopicCoinbasePrice, []byte(`{"price":"1"}`))

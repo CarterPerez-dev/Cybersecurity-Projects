@@ -15,6 +15,7 @@ Key exports:
   LookAngles - Azimuth, elevation and distance, as seen from the ground
 
 Connects to:
+  tle.go - parseTLE() refuses lines that go-satellite could not survive
   propagator_test.go, client_test.go - the only callers
 */
 
@@ -23,7 +24,6 @@ package iss
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	satellite "github.com/joshuaferrara/go-satellite"
@@ -34,10 +34,8 @@ type Sat struct {
 }
 
 func LoadTLE(line1, line2 string) (Sat, error) {
-	if !strings.HasPrefix(line1, "1 ") || !strings.HasPrefix(line2, "2 ") {
-		return Sat{}, fmt.Errorf(
-			"invalid TLE: lines must start with '1 ' and '2 '",
-		)
+	if _, _, err := parseTLE(line1, line2); err != nil {
+		return Sat{}, fmt.Errorf("parse TLE: %w", err)
 	}
 	s := satellite.TLEToSat(line1, line2, satellite.GravityWGS84)
 	if s.Error != 0 || s.ErrorStr != "" {

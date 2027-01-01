@@ -5,12 +5,14 @@ dto.go
 Bodies of the requests and responses of the auth API
 
 TokenResponse leaves the refresh token out of the JSON. That one only travels
-in an HttpOnly cookie, where no script can read it. A new password has to have
-8 to 128 characters.
+in an HttpOnly cookie, where no script can read it. SessionInfo is a login that
+goes on. Its ID stays the same, and the other fields are those of the last
+refresh. A new password has to have 8 to 128 characters.
 
 Key exports:
   LoginRequest, RegisterRequest, ChangePasswordRequest - What the client sends
-  AuthResponse - The account with its tokens, also the answer to a refresh
+  RegisterResponse - The new account, which has no tokens yet
+  AuthResponse - The account with its tokens, the answer to login and refresh
   UserResponse, SessionsResponse - The account alone, and its active sessions
 
 Connects to:
@@ -36,11 +38,12 @@ type RegisterRequest struct {
 }
 
 type TokenResponse struct {
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"-"`
-	TokenType    string    `json:"token_type"`
-	ExpiresIn    int       `json:"expires_in"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	AccessToken      string    `json:"access_token"`
+	RefreshToken     string    `json:"-"`
+	RefreshExpiresAt time.Time `json:"-"`
+	TokenType        string    `json:"token_type"`
+	ExpiresIn        int       `json:"expires_in"`
+	ExpiresAt        time.Time `json:"expires_at"`
 }
 
 type UserResponse struct {
@@ -50,6 +53,10 @@ type UserResponse struct {
 	Role      string    `json:"role"`
 	Tier      string    `json:"tier"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+type RegisterResponse struct {
+	User UserResponse `json:"user"`
 }
 
 type AuthResponse struct {

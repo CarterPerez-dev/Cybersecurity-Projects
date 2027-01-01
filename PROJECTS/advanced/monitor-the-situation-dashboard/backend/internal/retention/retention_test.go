@@ -8,7 +8,9 @@ Each table gets three rows, and only the oldest of them has to go.
 
 Tests:
   Refresh tokens are deleted a day after they expire
+  A revoked one stays while its session has a token that has not expired
   The other tables keep their rows for 90 days
+  A row that gets too old while the backend runs goes within an hour
   Run ends when its context is cancelled
 
 Connects to:
@@ -22,8 +24,10 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/retention"
@@ -137,4 +141,65 @@ func TestRun_DeletesWhatIsTooOld(t *testing.T) {
 	}
 	cancel()
 	require.ErrorIs(t, <-stopped, context.Canceled)
+}
+
+func TestRun_DeletesWithinAnHourWhatGetsTooOldLater(t *testing.T) {
+	db := testdb.New(t)
+	synctest.Test(t, func(t *testing.T) {
+		_, err := db.Exec(`
+			INSERT INTO dshield_snapshots (ts, kind, payload)
+			VALUES ($1, 'topips', '[]')`,
+			time.Now().Add(30*time.Minute-90*day))
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- retention.Run(ctx, db, slog.New(slog.DiscardHandler))
+		}()
+		for _, left := range []int{1, 0} {
+			synctest.Wait()
+			var rows int
+			require.NoError(t,
+				db.Get(&rows, `SELECT count(*) FROM dshield_snapshots`))
+			require.Equal(t, left, rows)
+			time.Sleep(61 * time.Minute)
+		}
+		cancel()
+		require.ErrorIs(t, <-stopped, context.Canceled)
+	})
+}
+
+func TestRun_KeepsARevokedTokenUntilItsWholeSessionHasExpired(t *testing.T) {
+	db := testdb.New(t)
+	var userID string
+	require.NoError(t, db.Get(&userID, `
+		INSERT INTO users (email, password_hash)
+		VALUES ('user@example.com', 'x') RETURNING id`))
+	_, err := db.Exec(`
+		INSERT INTO refresh_tokens
+			(user_id, family_id, token_hash, expires_at, revoked_at)
+		VALUES
+			($1, $2, 'revoked', now() - interval '2 days', now()),
+			($1, $2, 'stored during that', now() + interval '5 days', NULL),
+			($1, $3, 'of an expired session', now() - interval '2 days', now())`,
+		userID, uuid.NewString(), uuid.NewString())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- retention.Run(ctx, db, slog.New(slog.DiscardHandler))
+	}()
+	var kept []string
+	require.Eventually(t, func() bool {
+		kept = nil
+		return db.Select(&kept, `
+			SELECT token_hash FROM refresh_tokens ORDER BY 1`) == nil &&
+			len(kept) < 3
+	}, 10*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
+	require.Equal(t, []string{"revoked", "stored during that"}, kept)
 }

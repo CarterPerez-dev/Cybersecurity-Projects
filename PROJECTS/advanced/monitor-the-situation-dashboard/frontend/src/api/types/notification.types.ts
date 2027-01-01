@@ -10,7 +10,7 @@
 //
 // Key exports:
 //   ChannelListResponse - All channels and the state of the Telegram bot
-//   isValidChannelListResponse, isValidTelegramStatus - Check what is loaded
+//   isValidChannelListResponse - Checks what is loaded
 //   createChannelRequestSchema, registerTelegramRequestSchema - Check the forms
 //   NOTIFICATION_ERROR_MESSAGES, NOTIFICATION_SUCCESS_MESSAGES - Texts
 //
@@ -39,7 +39,6 @@ export const telegramStatusResponseSchema = z.object({
   invalid: z.boolean(),
   link_code: z.string().optional(),
   webhook_url: z.string().optional(),
-  webhook_registered: z.boolean().optional(),
   created_at: z.string().optional(),
 })
 
@@ -65,7 +64,6 @@ export const registerTelegramRequestSchema = z.object({
 })
 
 export type ChannelResponse = z.infer<typeof channelResponseSchema>
-export type TelegramStatusResponse = z.infer<typeof telegramStatusResponseSchema>
 export type ChannelListResponse = z.infer<typeof channelListResponseSchema>
 export type RegisterTelegramResponse = z.infer<
   typeof registerTelegramResponseSchema
@@ -82,19 +80,14 @@ export const isValidChannelListResponse = (
   return channelListResponseSchema.safeParse(data).success
 }
 
-export const isValidTelegramStatus = (
-  data: unknown
-): data is TelegramStatusResponse => {
-  if (data === null || data === undefined) return false
-  return telegramStatusResponseSchema.safeParse(data).success
-}
-
 export const NOTIFICATION_ERROR_MESSAGES = {
   LIST_FAILED: 'Failed to load notification channels',
   CREATE_FAILED: 'Failed to add notification channel',
   DELETE_FAILED: 'Failed to remove notification channel',
   TEST_FAILED: 'Test notification failed',
   REGISTER_TELEGRAM_FAILED: 'Failed to register Telegram bot',
+  TELEGRAM_WEBHOOK_REFUSED:
+    'The bot is saved, but Telegram did not accept its webhook',
   UNLINK_TELEGRAM_FAILED: 'Failed to unlink Telegram',
   INVALID_RESPONSE: 'Invalid response from server',
 } as const

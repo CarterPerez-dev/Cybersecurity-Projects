@@ -5,8 +5,8 @@
 // Schema and names for the states of the collectors in the backend
 //
 // A state has the time when a collector last worked, and says whether that is
-// too long ago. The one of the ISS has no name here, because the page goes by
-// the age of its events.
+// too long ago. The two of the ISS have no name here. For the position the page
+// goes by the age of its events, and it does not use the orbit.
 //
 // Key exports:
 //   CollectorName - The collectors that the page asks about

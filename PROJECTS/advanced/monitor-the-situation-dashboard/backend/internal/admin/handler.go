@@ -31,16 +31,11 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
 
-type AuthService interface {
-	InvalidateAllSessions(ctx context.Context) error
-}
-
 type Handler struct {
 	dbStats    func() sql.DBStats
 	redisStats func() *redis.PoolStats
 	redisPing  func(ctx context.Context) error
 	dbPing     func(ctx context.Context) error
-	authSvc    AuthService
 }
 
 type HandlerConfig struct {
@@ -48,7 +43,6 @@ type HandlerConfig struct {
 	RedisStats func() *redis.PoolStats
 	RedisPing  func(ctx context.Context) error
 	DBPing     func(ctx context.Context) error
-	AuthSvc    AuthService
 }
 
 func NewHandler(cfg HandlerConfig) *Handler {
@@ -57,7 +51,6 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		redisStats: cfg.RedisStats,
 		redisPing:  cfg.RedisPing,
 		dbPing:     cfg.DBPing,
-		authSvc:    cfg.AuthSvc,
 	}
 }
 

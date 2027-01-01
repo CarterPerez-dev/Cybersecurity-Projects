@@ -41,6 +41,7 @@ const (
 	defaultISCRequestTO  = 10 * time.Second
 
 	defaultISCMaxRetry = 2 * time.Second
+	maxAnswerBytes     = 64 << 10
 
 	countryOfNobody = "XX"
 )
@@ -80,7 +81,7 @@ func (c *Client) Lookup(ctx context.Context, ip string) (string, error) {
 		} `json:"ip"`
 	}
 	if err := c.hx.GetJSON(
-		ctx, pathIP+url.PathEscape(ip)+"?json", nil, &answer,
+		ctx, pathIP+url.PathEscape(ip)+"?json", nil, maxAnswerBytes, &answer,
 	); err != nil {
 		return "", fmt.Errorf("isc lookup %s: %w", ip, err)
 	}

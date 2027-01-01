@@ -132,13 +132,6 @@ linters:
           - gocognit
           - funlen
 
-      # auth.Login vs auth.Register: structurally similar, semantically
-      # different (different DTOs, errors, status codes). Deduping with a
-      # generic helper would obscure the code more than the duplication does.
-      - path: internal/auth/handler\.go
-        linters:
-          - dupl
-
       # coinbase websocket state machine: handleConn is inherently branchy
       - path: internal/collectors/coinbase/collector\.go
         linters:

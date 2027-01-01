@@ -7,10 +7,13 @@ Settings of the backend, from defaults, a YAML file and the environment
 Load reads them in this order, so the environment wins. Only the variables in
 envKeyMap count. The Radar collector is turned off without a token, and the one
 for IODA while Radar is on. Settings that cannot work, such as a missing
-database URL, are an error.
+database URL, are an error. LoadServer only reads where the server listens, for
+the health check of the container. That one also works without the YAML file, in
+case its command does not name it.
 
 Key exports:
   Config, Load - All settings, and the function that reads them
+  LoadServer - The part about the server alone, which needs no database URL
   CollectorsConfig - Which collectors run, how often and with which keys
 
 Connects to:
@@ -22,7 +25,13 @@ Connects to:
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/knadh/koanf/parsers/yaml"
@@ -38,6 +47,10 @@ const (
 	defaultAccessTokenTTL     = "15m"
 	defaultRansomwareInterval = "30m"
 	defaultGDELTInterval      = "15m"
+
+	loopback    = "127.0.0.1"
+	schemePlain = "http"
+	schemeTLS   = "https"
 )
 
 type Config struct {
@@ -135,6 +148,7 @@ type ServerConfig struct {
 	Port             int           `koanf:"port"`
 	ReadTimeout      time.Duration `koanf:"read_timeout"`
 	WriteTimeout     time.Duration `koanf:"write_timeout"`
+	RequestTimeout   time.Duration `koanf:"request_timeout"`
 	IdleTimeout      time.Duration `koanf:"idle_timeout"`
 	ShutdownTimeout  time.Duration `koanf:"shutdown_timeout"`
 	TrustedProxyHops int           `koanf:"trusted_proxy_hops"`
@@ -158,7 +172,6 @@ type RedisConfig struct {
 
 type JWTConfig struct {
 	PrivateKeyPath     string        `koanf:"private_key_path"`
-	PublicKeyPath      string        `koanf:"public_key_path"`
 	AccessTokenExpire  time.Duration `koanf:"access_token_expire"`
 	RefreshTokenExpire time.Duration `koanf:"refresh_token_expire"`
 	Issuer             string        `koanf:"issuer"`
@@ -193,6 +206,34 @@ type OtelConfig struct {
 }
 
 func Load(configPath string) (*Config, error) {
+	cfg, err := read(configPath)
+	if err != nil {
+		return nil, err
+	}
+
+	radar := &cfg.Collectors.CFRadar
+	radar.Enabled = radar.Enabled && radar.BearerToken != ""
+	cfg.Collectors.IODA.Enabled = cfg.Collectors.IODA.Enabled && !radar.Enabled
+
+	if err := validate(cfg); err != nil {
+		return nil, fmt.Errorf("validate config: %w", err)
+	}
+
+	return cfg, nil
+}
+
+func LoadServer(configPath string) (ServerConfig, error) {
+	cfg, err := read(configPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		cfg, err = read("")
+	}
+	if err != nil {
+		return ServerConfig{}, err
+	}
+	return cfg.Server, nil
+}
+
+func read(configPath string) (*Config, error) {
 	k := koanf.New(".")
 
 	if err := loadDefaults(k); err != nil {
@@ -219,15 +260,6 @@ func Load(configPath string) (*Config, error) {
 	if err := k.Unmarshal("", cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
-
-	radar := &cfg.Collectors.CFRadar
-	radar.Enabled = radar.Enabled && radar.BearerToken != ""
-	cfg.Collectors.IODA.Enabled = cfg.Collectors.IODA.Enabled && !radar.Enabled
-
-	if err := validate(cfg); err != nil {
-		return nil, fmt.Errorf("validate config: %w", err)
-	}
-
 	return cfg, nil
 }
 
@@ -241,6 +273,7 @@ func loadDefaults(k *koanf.Koanf) error {
 		"server.port":                8080,
 		"server.read_timeout":        "30s",
 		"server.write_timeout":       "30s",
+		"server.request_timeout":     "12s",
 		"server.idle_timeout":        "120s",
 		"server.shutdown_timeout":    "15s",
 		"server.trusted_proxy_hops":  0,
@@ -260,7 +293,6 @@ func loadDefaults(k *koanf.Koanf) error {
 		"jwt.issuer":               "go-backend",
 		"jwt.audience":             "go-backend-api",
 		"jwt.private_key_path":     "keys/private.pem",
-		"jwt.public_key_path":      "keys/public.pem",
 
 		"rate_limit.requests": 100,
 		"rate_limit.window":   "1m",
@@ -342,7 +374,6 @@ var envKeyMap = map[string]string{
 	"LOG_LEVEL":                   "log.level",
 	"LOG_FORMAT":                  "log.format",
 	"JWT_PRIVATE_KEY_PATH":        "jwt.private_key_path",
-	"JWT_PUBLIC_KEY_PATH":         "jwt.public_key_path",
 	"JWT_ACCESS_TOKEN_EXPIRE":     "jwt.access_token_expire",
 	"JWT_REFRESH_TOKEN_EXPIRE":    "jwt.refresh_token_expire",
 	"JWT_ISSUER":                  "jwt.issuer",
@@ -395,10 +426,6 @@ func validate(c *Config) error {
 		return fmt.Errorf("JWT_PRIVATE_KEY_PATH is required")
 	}
 
-	if c.JWT.PublicKeyPath == "" {
-		return fmt.Errorf("JWT_PUBLIC_KEY_PATH is required")
-	}
-
 	if c.CORS.AllowCredentials {
 		for _, origin := range c.CORS.AllowedOrigins {
 			if origin == "*" {
@@ -409,20 +436,72 @@ func validate(c *Config) error {
 		}
 	}
 
-	if c.IsProduction() {
-		if c.Otel.Enabled && c.Otel.Insecure {
-			return fmt.Errorf("OTEL_INSECURE must be false in production")
+	return errors.Join(
+		validateDurations(c), validateRateLimit(c), validateTracing(c))
+}
+
+func validateDurations(c *Config) error {
+	var failures []error
+	for name, d := range map[string]time.Duration{
+		"server.read_timeout":      c.Server.ReadTimeout,
+		"server.write_timeout":     c.Server.WriteTimeout,
+		"server.request_timeout":   c.Server.RequestTimeout,
+		"JWT_ACCESS_TOKEN_EXPIRE":  c.JWT.AccessTokenExpire,
+		"JWT_REFRESH_TOKEN_EXPIRE": c.JWT.RefreshTokenExpire,
+	} {
+		if d <= 0 {
+			failures = append(failures,
+				fmt.Errorf("%s is %s, but has to be positive", name, d))
 		}
 	}
-
-	if c.Server.ReadTimeout <= 0 {
-		return fmt.Errorf("server.read_timeout must be positive")
+	for name, d := range map[string]time.Duration{
+		"database.conn_max_lifetime":  c.Database.ConnMaxLifetime,
+		"database.conn_max_idle_time": c.Database.ConnMaxIdleTime,
+	} {
+		if d < 0 {
+			failures = append(failures,
+				fmt.Errorf("%s is %s, but no limit is 0", name, d))
+		}
 	}
-
-	if c.Server.WriteTimeout <= 0 {
-		return fmt.Errorf("server.write_timeout must be positive")
+	if c.Server.RequestTimeout >= c.Server.WriteTimeout {
+		failures = append(failures, fmt.Errorf(
+			"server.request_timeout is %s, but nothing can be sent after "+
+				"server.write_timeout, which is %s",
+			c.Server.RequestTimeout, c.Server.WriteTimeout))
 	}
+	return errors.Join(failures...)
+}
 
+func validateRateLimit(c *Config) error {
+	var failures []error
+	for name, requests := range map[string]int{
+		"RATE_LIMIT_REQUESTS": c.RateLimit.Requests,
+		"RATE_LIMIT_BURST":    c.RateLimit.Burst,
+	} {
+		if requests < 1 {
+			failures = append(failures, fmt.Errorf(
+				"%s is %d, but has to be positive", name, requests))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func validateTracing(c *Config) error {
+	if !c.Otel.Enabled {
+		return nil
+	}
+	_, isEncrypted, err := c.Otel.Target()
+	if err != nil {
+		return err
+	}
+	if c.IsProduction() && !isEncrypted {
+		return errors.New("in production OTEL_INSECURE must be false, " +
+			"and OTEL_EXPORTER_OTLP_ENDPOINT must not begin with http://")
+	}
+	if c.Otel.SampleRate < 0 || c.Otel.SampleRate > 1 {
+		return fmt.Errorf("OTEL_SAMPLE_RATE is %g, expected 0 to 1",
+			c.Otel.SampleRate)
+	}
 	return nil
 }
 
@@ -431,5 +510,37 @@ func (c *Config) IsProduction() bool {
 }
 
 func (s *ServerConfig) Address() string {
-	return fmt.Sprintf("%s:%d", s.Host, s.Port)
+	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+}
+
+func (s *ServerConfig) LocalAddress() string {
+	host := s.Host
+	if ip, err := netip.ParseAddr(host); host == "" ||
+		err == nil && ip.IsUnspecified() {
+		host = loopback
+	}
+	return net.JoinHostPort(host, strconv.Itoa(s.Port))
+}
+
+func (o OtelConfig) Target() (address string, isEncrypted bool, err error) {
+	scheme, address, hasScheme := strings.Cut(o.Endpoint, "://")
+	if !hasScheme {
+		scheme, address = schemeTLS, o.Endpoint
+		if o.Insecure {
+			scheme = schemePlain
+		}
+	}
+	address = strings.TrimSuffix(address, "/")
+	host, port, err := net.SplitHostPort(address)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	if err != nil || host == "" ||
+		scheme != schemePlain && scheme != schemeTLS {
+		return "", false, fmt.Errorf(
+			"OTEL_EXPORTER_OTLP_ENDPOINT is %q, expected a host and a port "+
+				"such as localhost:4317 or https://collector.example.com:4317",
+			o.Endpoint)
+	}
+	return address, scheme == schemeTLS, nil
 }

@@ -25,6 +25,7 @@ import {
   useOutageSource,
 } from '@/api/hooks'
 import type { InternetOutage } from '@/api/types'
+import { useNow } from '@/lib/useNow'
 import styles from './OutagePanel.module.scss'
 import { Panel, type PanelProps } from './Panel'
 
@@ -86,7 +87,7 @@ export function OutagePanel(): React.ReactElement {
   }, [flashIds])
 
   const recent = items.slice(0, OUTAGE_ROW_LIMIT)
-  const now = Date.now()
+  const now = useNow(MS_PER_MINUTE)
 
   return (
     <Panel

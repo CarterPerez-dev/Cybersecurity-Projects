@@ -7,23 +7,31 @@
 // The globe turns by itself. It stops while somebody moves it and goes on three
 // seconds later. The dot reads CONNECTING until the first heartbeat, then LIVE,
 // or NO SIGNAL if none has arrived for twelve seconds. The legend at the bottom
-// names the colors of the points.
+// names the colors of the points. A browser without WebGL cannot draw the globe.
+// Then its place has the reason, and the rest of the page works.
 //
 // Connects to:
 //   globeLayers.ts - computes the points and the rings
-//   globeEvents.ts - focusEvent is the place for the camera, nothing sets it yet
-//   globeCamera.ts - panTo() moves the camera there
 //   heartbeat.ts - has the time of the last heartbeat
+//   freshness.ts - says after how long the signal counts as lost
 //   world-countries-110m.geo.json - has the outlines of the countries
 //   Dashboard.tsx - renders the globe
 // ===================
 
-import { memo, useEffect, useRef, useState } from 'react'
+import {
+  Component,
+  memo,
+  type PropsWithChildren,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import GlobeGL, { type GlobeMethods } from 'react-globe.gl'
-import { useGlobeEvents } from '@/stores/globeEvents'
+import { useNow } from '@/lib/useNow'
+import { STALE_AFTER_MS } from '@/stores/freshness'
 import { useHeartbeat } from '@/stores/heartbeat'
 import styles from './Globe.module.scss'
-import { panTo } from './globeCamera'
 import { useGlobePoints, useGlobeRings } from './globeLayers'
 
 const GLOBE_AUTO_ROTATE_SPEED = 1.0
@@ -76,7 +84,6 @@ export const Globe = memo(function Globe(): React.ReactElement {
 
   const points = useGlobePoints()
   const rings = useGlobeRings()
-  const focusEvent = useGlobeEvents((s) => s.focusEvent)
 
   useEffect(() => {
     let cancelled = false
@@ -150,78 +157,86 @@ export const Globe = memo(function Globe(): React.ReactElement {
     }
   }, [size.w])
 
-  useEffect(() => {
-    if (!focusEvent) return
-    const controls = globeRef.current?.controls()
-    if (controls) {
-      if (resumeTimerRef.current !== null) clearTimeout(resumeTimerRef.current)
-      controls.autoRotate = false
-    }
-    panTo(globeRef, focusEvent.lat, focusEvent.lng)
-  }, [focusEvent])
-
   return (
     <div ref={wrapRef} className={styles.globeWrap}>
-      {size.w > 0 && size.h > 0 && (
-        <GlobeGL
-          ref={globeRef}
-          width={size.w}
-          height={size.h}
-          polygonsData={countries}
-          polygonAltitude={COUNTRY_ALTITUDE}
-          polygonCapColor={() => COUNTRY_FILL_TRANSPARENT}
-          polygonSideColor={() => COUNTRY_FILL_TRANSPARENT}
-          polygonStrokeColor={() => COUNTRY_OUTLINE_COLOR}
-          polygonsTransitionDuration={0}
-          pointsData={points}
-          pointsMerge
-          pointLat="lat"
-          pointLng="lng"
-          pointColor="color"
-          pointAltitude="altitude"
-          pointRadius="radius"
-          ringsData={rings}
-          ringLat="lat"
-          ringLng="lng"
-          ringColor={() => RING_COLOR}
-          ringMaxRadius={RING_MAX_RADIUS}
-          ringPropagationSpeed={RING_PROPAGATION_SPEED}
-          ringRepeatPeriod={RING_REPEAT_PERIOD}
-          atmosphereColor={ATMOSPHERE_COLOR}
-          atmosphereAltitude={ATMOSPHERE_ALTITUDE}
-          backgroundColor="rgba(0,0,0,0)"
-        />
-      )}
-      <div className={styles.dragHint}>drag to rotate</div>
-      <div className={styles.legend}>
-        {LEGEND_ITEMS.map((item) => (
-          <div key={item.label} className={styles.legendRow}>
-            <div
-              className={styles.legendDot}
-              style={{ background: item.color }}
-            />
-            {item.label}
-          </div>
-        ))}
-      </div>
+      <GlobeBoundary>
+        {size.w > 0 && size.h > 0 && (
+          <GlobeGL
+            ref={globeRef}
+            width={size.w}
+            height={size.h}
+            polygonsData={countries}
+            polygonAltitude={COUNTRY_ALTITUDE}
+            polygonCapColor={() => COUNTRY_FILL_TRANSPARENT}
+            polygonSideColor={() => COUNTRY_FILL_TRANSPARENT}
+            polygonStrokeColor={() => COUNTRY_OUTLINE_COLOR}
+            polygonsTransitionDuration={0}
+            pointsData={points}
+            pointsMerge
+            pointLat="lat"
+            pointLng="lng"
+            pointColor="color"
+            pointAltitude="altitude"
+            pointRadius="radius"
+            ringsData={rings}
+            ringLat="lat"
+            ringLng="lng"
+            ringColor={() => RING_COLOR}
+            ringMaxRadius={RING_MAX_RADIUS}
+            ringPropagationSpeed={RING_PROPAGATION_SPEED}
+            ringRepeatPeriod={RING_REPEAT_PERIOD}
+            atmosphereColor={ATMOSPHERE_COLOR}
+            atmosphereAltitude={ATMOSPHERE_ALTITUDE}
+            backgroundColor="rgba(0,0,0,0)"
+          />
+        )}
+        <div className={styles.dragHint}>drag to rotate</div>
+        <div className={styles.legend}>
+          {LEGEND_ITEMS.map((item) => (
+            <div key={item.label} className={styles.legendRow}>
+              <div
+                className={styles.legendDot}
+                style={{ background: item.color }}
+              />
+              {item.label}
+            </div>
+          ))}
+        </div>
+      </GlobeBoundary>
       <HeartbeatDot />
     </div>
   )
 })
 
-const HB_STALE_MS = 12_000
+interface BoundaryState {
+  failure: string | null
+}
+
+class GlobeBoundary extends Component<PropsWithChildren, BoundaryState> {
+  state: BoundaryState = { failure: null }
+
+  static getDerivedStateFromError(error: unknown): BoundaryState {
+    return { failure: String(error) }
+  }
+
+  render(): ReactNode {
+    const { failure } = this.state
+    if (failure === null) return this.props.children
+    return (
+      <div className={styles.failure}>
+        <p>The globe cannot be shown.</p>
+        <p>{failure}</p>
+      </div>
+    )
+  }
+}
+
+const HB_TICK_MS = 1_000
 
 function HeartbeatDot(): React.ReactElement {
   const lastTs = useHeartbeat((s) => s.lastTs)
-  const [tick, setTick] = useState(0)
-
-  useEffect(() => {
-    const id = setInterval(() => setTick((n) => n + 1), 1_000)
-    return () => clearInterval(id)
-  }, [])
-
-  void tick
-  const isLive = lastTs !== null && Date.now() - lastTs < HB_STALE_MS
+  const now = useNow(HB_TICK_MS)
+  const isLive = lastTs !== null && now - lastTs <= STALE_AFTER_MS.ws
   const isConnecting = lastTs === null
 
   const dotClass = isConnecting

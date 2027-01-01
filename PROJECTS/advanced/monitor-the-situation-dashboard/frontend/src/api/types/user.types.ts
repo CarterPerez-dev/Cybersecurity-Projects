@@ -22,7 +22,7 @@
 
 import { z } from 'zod'
 import { PASSWORD_CONSTRAINTS } from '@/config'
-import { UserRole, userResponseSchema } from './auth.types'
+import { emailInputSchema, UserRole, userResponseSchema } from './auth.types'
 
 export { type UserResponse, UserRole, userResponseSchema } from './auth.types'
 
@@ -35,7 +35,7 @@ export const userListResponseSchema = z.object({
 })
 
 export const userCreateRequestSchema = z.object({
-  email: z.string().email(),
+  email: emailInputSchema,
   password: z
     .string()
     .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
@@ -48,7 +48,7 @@ export const userUpdateRequestSchema = z.object({
 })
 
 export const adminUserCreateRequestSchema = z.object({
-  email: z.string().email(),
+  email: emailInputSchema,
   password: z
     .string()
     .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
@@ -64,17 +64,11 @@ export const adminUserUpdateRequestSchema = z.object({
   tier: z.string().optional(),
 })
 
-export const paginationParamsSchema = z.object({
-  page: z.number().min(1),
-  size: z.number().min(1).max(100),
-})
-
 export type UserListResponse = z.infer<typeof userListResponseSchema>
 export type UserCreateRequest = z.infer<typeof userCreateRequestSchema>
 export type UserUpdateRequest = z.infer<typeof userUpdateRequestSchema>
 export type AdminUserCreateRequest = z.infer<typeof adminUserCreateRequestSchema>
 export type AdminUserUpdateRequest = z.infer<typeof adminUserUpdateRequestSchema>
-export type PaginationParams = z.infer<typeof paginationParamsSchema>
 
 export const isValidUserListResponse = (
   data: unknown
@@ -98,8 +92,7 @@ export class UserResponseError extends Error {
 export const USER_ERROR_MESSAGES = {
   INVALID_USER_RESPONSE: 'Invalid user data from server',
   INVALID_USER_LIST_RESPONSE: 'Invalid user list from server',
-  USER_NOT_FOUND: 'User not found',
-  EMAIL_ALREADY_EXISTS: 'Email already exists',
+  FAILED_TO_LOAD: 'Failed to load users',
   FAILED_TO_CREATE: 'Failed to create user',
   FAILED_TO_UPDATE: 'Failed to update user',
   FAILED_TO_DELETE: 'Failed to delete user',
@@ -112,8 +105,3 @@ export const USER_SUCCESS_MESSAGES = {
   PROFILE_UPDATED: 'Profile updated successfully',
   REGISTERED: 'Account created. You can log in now.',
 } as const
-
-export type UserErrorMessage =
-  (typeof USER_ERROR_MESSAGES)[keyof typeof USER_ERROR_MESSAGES]
-export type UserSuccessMessage =
-  (typeof USER_SUCCESS_MESSAGES)[keyof typeof USER_SUCCESS_MESSAGES]

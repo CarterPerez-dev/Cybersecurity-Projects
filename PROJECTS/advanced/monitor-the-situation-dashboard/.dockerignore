@@ -1,0 +1,19 @@
+# ©AngelaMos | 2026
+# .dockerignore
+
+.git
+.env
+.env.*
+
+backend/bin
+backend/coverage.*
+backend/keys
+backend/tmp
+
+frontend/.pnpm-store
+frontend/.vite
+frontend/coverage
+frontend/dist
+frontend/node_modules
+
+docs

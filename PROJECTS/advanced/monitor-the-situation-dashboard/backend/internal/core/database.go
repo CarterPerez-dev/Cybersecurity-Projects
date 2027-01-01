@@ -2,21 +2,24 @@
 AngelaMos | 2026
 database.go
 
-Connection pool for Postgres, and helpers for transactions
+Connection pool for Postgres, and transactions
 
 NewDatabase opens the pool with the limits from the configuration and fails if
-the database does not answer. InTx and InTxWithOptions commit what a function
-has done, or roll it back after an error or a panic. Nothing uses them yet.
+the database does not answer a ping within five seconds. With a lifetime of 0,
+the pool does not close a connection because of its age. When the time of a
+request ends in the middle of a transaction, database/sql rolls it back and does
+not always say why. InTransaction adds the reason, so that the answer is a 503.
 
 Key exports:
   Database, NewDatabase - The pool, with Ping(), Stats() and Close()
   DBTX - What the repositories need, from the pool or from a transaction
-  InTx, InTxWithOptions - Run a function in a transaction
+  InTransaction - Runs several statements, all of them or none
 
 Connects to:
   config.go - DatabaseConfig has the URL and the limits
   main.go, create_admin.go - open the pool
-  repository.go - takes a DBTX, in alerts, auth, notifications and user
+  repository.go - takes a DBTX, in notifications and user
+  repository.go (alerts, auth) - takes the pool, and runs transactions on it
 */
 
 package core
@@ -24,8 +27,8 @@ package core
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"math/rand/v2"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -33,6 +36,8 @@ import (
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/config"
 )
+
+const databasePingTimeout = 5 * time.Second
 
 type Database struct {
 	DB *sqlx.DB
@@ -42,25 +47,23 @@ func NewDatabase(
 	ctx context.Context,
 	cfg config.DatabaseConfig,
 ) (*Database, error) {
-	db, err := sqlx.ConnectContext(ctx, "pgx", cfg.URL)
+	db, err := sqlx.Open("pgx", cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("connect to database: %w", err)
+		return nil, fmt.Errorf("open database: %w", err)
 	}
 
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.MaxIdleConns)
-	db.SetConnMaxLifetime(jitteredDuration(cfg.ConnMaxLifetime))
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 
-	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	if err := db.PingContext(pingCtx); err != nil {
+	database := &Database{DB: db}
+	if err := database.Ping(ctx); err != nil {
 		_ = db.Close() //nolint:errcheck // cleanup on connection failure
-		return nil, fmt.Errorf("ping database: %w", err)
+		return nil, err
 	}
 
-	return &Database{DB: db}, nil
+	return database, nil
 }
 
 func (d *Database) Close() error {
@@ -71,7 +74,7 @@ func (d *Database) Close() error {
 }
 
 func (d *Database) Ping(ctx context.Context) error {
-	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, databasePingTimeout)
 	defer cancel()
 
 	if err := d.DB.PingContext(pingCtx); err != nil {
@@ -97,67 +100,24 @@ type DBTX interface {
 	) error
 }
 
-func InTx(ctx context.Context, db *sqlx.DB, fn func(tx *sqlx.Tx) error) error {
+func InTransaction(
+	ctx context.Context,
+	db *sqlx.DB,
+	work func(tx DBTX) error,
+) error {
 	tx, err := db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
+	defer func() { _ = tx.Rollback() }()
 
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback() //nolint:errcheck // best-effort rollback on panic
-			panic(p)
-		}
-	}()
-
-	if err := fn(tx); err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("rollback failed: %w (original: %w)", rbErr, err)
-		}
-		return err
+	if err := work(tx); err != nil {
+		return errors.Join(err, ctx.Err())
 	}
-
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
+		return fmt.Errorf(
+			"commit transaction: %w", errors.Join(err, ctx.Err()))
 	}
 
 	return nil
-}
-
-func InTxWithOptions(
-	ctx context.Context,
-	db *sqlx.DB,
-	opts *sql.TxOptions,
-	fn func(tx *sqlx.Tx) error,
-) error {
-	tx, err := db.BeginTxx(ctx, opts)
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback() //nolint:errcheck // best-effort rollback on panic
-			panic(p)
-		}
-	}()
-
-	if err := fn(tx); err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("rollback failed: %w (original: %w)", rbErr, err)
-		}
-		return err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
-	}
-
-	return nil
-}
-
-func jitteredDuration(base time.Duration) time.Duration {
-	//nolint:gosec // G404: non-security-sensitive jitter for connection pool
-	jitter := time.Duration(rand.Int64N(int64(base / 7)))
-	return base + jitter
 }

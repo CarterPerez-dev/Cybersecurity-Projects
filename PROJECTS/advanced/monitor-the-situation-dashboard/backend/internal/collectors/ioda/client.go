@@ -45,7 +45,8 @@ const (
 	defaultIODABudget  = 5
 	defaultIODABreaker = 60 * time.Second
 
-	maxEvents = "5000"
+	maxEvents      = "5000"
+	maxAnswerBytes = 16 << 20
 
 	settlingTime = 2 * time.Hour
 )
@@ -179,7 +180,9 @@ func fetch[T any](
 		Error string `json:"error"`
 		Data  []T    `json:"data"`
 	}
-	if err := hx.GetJSON(ctx, path, query, &answer); err != nil {
+	if err := hx.GetJSON(
+		ctx, path, query, maxAnswerBytes, &answer,
+	); err != nil {
 		return nil, err
 	}
 	if answer.Data == nil {

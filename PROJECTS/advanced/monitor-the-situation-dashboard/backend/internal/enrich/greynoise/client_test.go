@@ -7,7 +7,7 @@ Tests for the GreyNoise client, against a local server
 Tests:
   The request has the key and the address, and the answer is read
   A scanner that GreyNoise calls unknown has no name
-  A 404 means that the address is unknown
+  A 404 means that the address is unknown, and a refused key does not
   A lookup gives up soon while the server only answers with a 503
 
 Connects to:
@@ -18,6 +18,7 @@ package greynoise_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,6 +51,7 @@ func TestClient_LookupDecodesVerdict(t *testing.T) {
 	require.Equal(t, "8.8.8.8", v.IP)
 	require.True(t, v.Riot)
 	require.Equal(t, "benign", v.Classification)
+	require.Equal(t, "Google Public DNS", v.Name)
 }
 
 func TestClient_AScannerWhoseNameNobodyKnowsHasNone(t *testing.T) {
@@ -69,19 +71,25 @@ func TestClient_AScannerWhoseNameNobodyKnowsHasNone(t *testing.T) {
 	require.Empty(t, v.Name)
 }
 
-func TestClient_LookupReturnsErrUnknownIPOn404(t *testing.T) {
-	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}),
-	)
-	defer srv.Close()
+func TestClient_TellsAnUnknownAddressFromARefusedKey(t *testing.T) {
+	for status, isUnknown := range map[int]bool{
+		http.StatusNotFound:     true,
+		http.StatusUnauthorized: false,
+	} {
+		srv := httptest.NewServer(
+			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+			}),
+		)
+		defer srv.Close()
 
-	c := greynoise.NewClient(
-		greynoise.ClientConfig{BaseURL: srv.URL, APIKey: "k"},
-	)
-	_, err := c.Lookup(context.Background(), "10.0.0.1")
-	require.ErrorIs(t, err, greynoise.ErrUnknownIP)
+		_, err := greynoise.NewClient(
+			greynoise.ClientConfig{BaseURL: srv.URL, APIKey: "k"},
+		).Lookup(t.Context(), "10.0.0.1")
+		require.Error(t, err)
+		require.Equal(t,
+			isUnknown, errors.Is(err, greynoise.ErrUnknownIP), status)
+	}
 }
 
 func TestClient_LookupGivesUpSoonWhileTheServiceIsDown(t *testing.T) {

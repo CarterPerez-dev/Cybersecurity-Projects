@@ -5,8 +5,9 @@ entity.go
 Refresh token as the database stores it
 
 The row has the SHA-256 hash of the token and not the token itself. A token is
-valid until it has been used once, is revoked or expires. All tokens that
-descend from the same login share a FamilyID.
+valid until it has been used once, its session has been ended or it expires. All
+tokens that descend from the same login share a FamilyID, which is the ID of the
+session. RevokedAt is the time at which that session was ended.
 
 Key exports:
   RefreshToken - Row of refresh_tokens, with the checks that a refresh needs
@@ -53,16 +54,4 @@ func (t *RefreshToken) WasJustUsed() bool {
 
 func (t *RefreshToken) IsValid() bool {
 	return !t.IsExpired() && !t.IsRevoked() && !t.IsUsed
-}
-
-func (t *RefreshToken) MarkAsUsed(replacedByID string) {
-	now := time.Now()
-	t.IsUsed = true
-	t.UsedAt = &now
-	t.ReplacedByID = &replacedByID
-}
-
-func (t *RefreshToken) Revoke() {
-	now := time.Now()
-	t.RevokedAt = &now
 }

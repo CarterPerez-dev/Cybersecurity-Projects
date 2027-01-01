@@ -7,11 +7,13 @@ Collector for the position and the orbit of the ISS
 Every ten seconds it fetches the position and sends it as an event. If the
 position is more than five minutes old, the poll has failed and nothing is sent.
 Once a day it also downloads the orbital elements. Each download is reserved in
-Redis first, so a restart does not repeat it. Without Redis there is none.
+Redis first, so a restart does not repeat it. Without Redis there is none. The
+orbit has a state of its own, so that a failed download can be seen until the
+next one, although the position works.
 
 Key exports:
   Collector, NewCollector, CollectorConfig - Polls both services
-  Name - Name of the feed
+  Name, OrbitName - Names of the two feeds
 
 Connects to:
   client.go - fetches the position and the orbit
@@ -33,6 +35,7 @@ import (
 
 const (
 	Name                    = "iss"
+	OrbitName               = "iss_orbit"
 	defaultPositionInterval = 10 * time.Second
 	defaultTLEInterval      = 24 * time.Hour
 
@@ -89,8 +92,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
 
-func (c *Collector) Name() string { return Name }
-
 func (c *Collector) Run(ctx context.Context) error {
 	pos := time.NewTicker(c.cfg.PositionInterval)
 	defer pos.Stop()
@@ -135,20 +136,25 @@ func (c *Collector) tickPosition(ctx context.Context) {
 
 func (c *Collector) tickTLE(ctx context.Context) time.Duration {
 	wait, err := c.cfg.TLEStore.Reserve(ctx, c.cfg.TLEInterval)
-	if err != nil {
-		c.logger.Warn("iss tle reserve", "err", err)
-		return c.cfg.TLEInterval
-	}
-	if wait > 0 {
+	if err == nil && wait > 0 {
 		return wait
 	}
-	tle, err := c.cfg.Fetcher.FetchTLE(ctx)
 	if err == nil {
-		err = c.cfg.TLEStore.Save(ctx, tle)
+		err = c.downloadTLE(ctx)
 	}
 	if err != nil {
 		c.logger.Warn("iss tle download", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
+		c.cfg.State.RecordError(ctx, OrbitName, err.Error())
+		return c.cfg.TLEInterval
 	}
+	c.cfg.State.RecordSuccess(ctx, OrbitName, 1)
 	return c.cfg.TLEInterval
+}
+
+func (c *Collector) downloadTLE(ctx context.Context) error {
+	tle, err := c.cfg.Fetcher.FetchTLE(ctx)
+	if err != nil {
+		return err
+	}
+	return c.cfg.TLEStore.Save(ctx, tle)
 }

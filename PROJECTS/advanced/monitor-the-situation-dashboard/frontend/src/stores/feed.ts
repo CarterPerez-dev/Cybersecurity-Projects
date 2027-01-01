@@ -16,7 +16,7 @@
 // Connects to:
 //   cve.ts, kev.ts and five more stores - are made with it
 //   useFeed.ts - calls load() for each list
-//   lifecycle.ts, globeLayers.ts - use timestamp()
+//   lifecycle.ts, globeLayers.ts and two more files - use timestamp()
 // ===================
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand'

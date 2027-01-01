@@ -1,0 +1,16 @@
+// ===================
+// ©AngelaMos | 2026
+// protected-route.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.loading {
+  flex: 1;
+  @include flex-center;
+  background-color: $bg-default;
+  background-image: radial-gradient(circle, $bg-page 1px, transparent 1px);
+  background-size: 22px 22px;
+  font-size: $font-size-xl;
+  color: $text-lighter;
+}

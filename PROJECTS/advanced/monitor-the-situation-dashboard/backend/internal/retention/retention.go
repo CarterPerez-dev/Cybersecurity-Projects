@@ -5,10 +5,11 @@ retention.go
 Deletes old rows, when the backend starts and then every hour
 
 Minute bars, scan snapshots, the article counts of GDELT and the history of
-alerts go after 90 days, refresh tokens a day after they expire. The events of
-the feeds stay, such as CVEs, outages and earthquakes. If a KEV entry were
-deleted, the next poll would announce it as a new one. If a statement fails, the
-error is logged and the next one runs.
+alerts go after 90 days, refresh tokens a day after they expire. A revoked one
+stays until all tokens of its session have expired, because it is what says that
+the session is over. The events of the feeds stay, such as CVEs, outages and
+earthquakes. If a KEV entry were deleted, the next poll would announce it as a
+new one. If a statement fails, the error is logged and the next one runs.
 
 Key exports:
   Run - Deletes and waits in turn until its context is cancelled
@@ -39,7 +40,12 @@ var rules = []struct {
 	age    time.Duration
 	delete string
 }{
-	{expiredSessionAge, `DELETE FROM refresh_tokens WHERE expires_at < $1`},
+	{expiredSessionAge, `
+		DELETE FROM refresh_tokens old
+		 WHERE expires_at < $1
+		   AND (revoked_at IS NULL OR NOT EXISTS (
+			SELECT 1 FROM refresh_tokens
+			 WHERE family_id = old.family_id AND expires_at >= $1))`},
 	{historyAge, `DELETE FROM alert_history WHERE fired_at < $1`},
 	{historyAge, `DELETE FROM btc_eth_minute WHERE minute < $1`},
 	{historyAge, `DELETE FROM dshield_snapshots WHERE ts < $1`},

@@ -7,7 +7,7 @@
 // Connects to:
 //   feed.ts - createFeedStore() makes the store
 //   useBgpHijackData.ts - loads the list into it
-//   lifecycle.ts - adds the hijacks that arrive over the WebSocket
+//   lifecycle.ts - adds the hijacks that arrive, and shows them in the ticker
 //   globeLayers.ts - marks the countries of the hijackers on the globe
 // ===================
 

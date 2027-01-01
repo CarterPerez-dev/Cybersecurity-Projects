@@ -11,6 +11,7 @@
 // Connects to:
 //   useCoinbasePrices.ts - last tick of BTC-USD, with the change over an hour
 //   useThrottledValue.ts, usePriceFlash.ts - slow the number down and color it
+//   freshness.ts - has the limit for the dot
 //   Panel.tsx - frame around the price
 //   Dashboard.tsx - renders the panel unless Coinbase is turned off
 // ===================
@@ -18,13 +19,13 @@
 import { useCoinbasePrices } from '@/api/hooks'
 import { usePriceFlash } from '@/lib/usePriceFlash'
 import { useThrottledValue } from '@/lib/useThrottledValue'
+import { STALE_AFTER_MS } from '@/stores/freshness'
 import styles from './BTCPanel.module.scss'
 import { Panel } from './Panel'
 
 const SYMBOL = 'BTC-USD'
 const PERCENT_DECIMALS = 2
 const PRICE_DECIMALS = 2
-const STALE_AFTER_MS = 60_000
 const PRICE_THROTTLE_MS = 1_500
 
 export function BTCPanel(): React.ReactElement {
@@ -53,8 +54,8 @@ export function BTCPanel(): React.ReactElement {
       accent="btc"
       rawHref="https://www.coinbase.com/price/bitcoin"
       rawLabel="Coinbase BTC"
-      lastTickAt={latest && Date.parse(latest.ts)}
-      staleAfterMs={STALE_AFTER_MS}
+      lastTickAt={latest?.seenAt}
+      staleAfterMs={STALE_AFTER_MS.btc}
     >
       <div className={styles.hero}>
         <span key={flashKey} className={priceClass}>

@@ -4,9 +4,10 @@ repo.go
 
 SQL for the BGP hijacks
 
-UpsertHijack stores a hijack or updates the one with the same ID.
-KnownHijackIDs picks the IDs that are stored already. RecentHijacks returns the
-newest hijacks, with their prefixes only in the payload.
+UpsertHijack stores a hijack or updates the one with the same ID, but keeps what
+AbuseIPDB said about it. KnownHijacks picks the IDs that are stored already, and
+says which of them have such an answer. RecentHijacks returns the newest
+hijacks, with their prefixes only in the payload.
 
 Key exports:
   Repo, NewRepo - Reads and writes bgp_hijack_events
@@ -85,27 +86,29 @@ func (r *Repo) UpsertHijack(ctx context.Context, h HijackRow) error {
 	return nil
 }
 
-func (r *Repo) KnownHijackIDs(
+func (r *Repo) KnownHijacks(
 	ctx context.Context,
 	ids []int64,
-) (map[int64]bool, error) {
+) (isEnriched map[int64]bool, err error) {
 	if len(ids) == 0 {
 		return map[int64]bool{}, nil
 	}
-	var found []int64
-	if err := r.db.SelectContext(
-		ctx,
-		&found,
-		`SELECT id FROM bgp_hijack_events WHERE id = ANY($1::bigint[])`,
+	var found []struct {
+		ID         int64 `db:"id"`
+		IsEnriched bool  `db:"is_enriched"`
+	}
+	if err := r.db.SelectContext(ctx, &found, `
+		SELECT id, payload->'enrichment' IS NOT NULL AS is_enriched
+		  FROM bgp_hijack_events WHERE id = ANY($1::bigint[])`,
 		pq.Array(ids),
 	); err != nil {
-		return nil, fmt.Errorf("known hijack ids: %w", err)
+		return nil, fmt.Errorf("known hijacks: %w", err)
 	}
-	out := make(map[int64]bool, len(found))
-	for _, id := range found {
-		out[id] = true
+	isEnriched = make(map[int64]bool, len(found))
+	for _, hijack := range found {
+		isEnriched[hijack.ID] = hijack.IsEnriched
 	}
-	return out, nil
+	return isEnriched, nil
 }
 
 func (r *Repo) RecentHijacks(

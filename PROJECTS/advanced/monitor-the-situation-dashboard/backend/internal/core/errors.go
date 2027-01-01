@@ -31,13 +31,9 @@ import (
 var (
 	ErrNotFound     = errors.New("resource not found")
 	ErrDuplicateKey = errors.New("duplicate key violation")
-	ErrForeignKey   = errors.New("foreign key violation")
 	ErrInvalidInput = errors.New("invalid input")
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrForbidden    = errors.New("forbidden")
-	ErrInternal     = errors.New("internal server error")
-	ErrConflict     = errors.New("resource conflict")
-	ErrRateLimited  = errors.New("rate limit exceeded")
 	ErrTokenExpired = errors.New("token expired")
 	ErrTokenInvalid = errors.New("token invalid")
 	ErrTokenRevoked = errors.New("token revoked")
@@ -138,12 +134,12 @@ func InternalError(err error) *AppError {
 	}
 }
 
-func RateLimitError() *AppError {
+func TimeoutError(err error) *AppError {
 	return &AppError{
-		Err:        ErrRateLimited,
-		Message:    "too many requests",
-		StatusCode: http.StatusTooManyRequests,
-		Code:       "RATE_LIMITED",
+		Err:        err,
+		Message:    "the answer took too long, try again later",
+		StatusCode: http.StatusServiceUnavailable,
+		Code:       "TIMEOUT",
 	}
 }
 

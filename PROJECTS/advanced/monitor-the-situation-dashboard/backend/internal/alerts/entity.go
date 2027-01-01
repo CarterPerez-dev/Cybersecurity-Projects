@@ -13,8 +13,8 @@ Key exports:
   Defaults, DefaultRuleSeed - The default rules and their type
 
 Connects to:
-  repository.go - reads and writes the rows and seeds the defaults
-  handler.go - restores missing defaults on request
+  repository.go - reads and writes the rows, and adds the defaults to an account
+  handler.go - sends the rules and the history to the page
   engine.go - runs the rules and records a HistoryRow
 */
 

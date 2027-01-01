@@ -7,8 +7,8 @@ Collector that announces when a theme spikes in the news
 A poll counts the articles in the files of the last hour and a half that are
 not counted yet, and announces each theme with a score above 3. Before that it
 reads up to eight files that are missing from the day before, only to learn
-what is usual. If there is no file for an hour, or no article about a theme
-for a day, the poll has failed.
+what is usual. If there is no file for an hour, no article about a theme for a
+day, or a count that cannot be stored, the poll has failed.
 
 Key exports:
   Collector, NewCollector, CollectorConfig - Polls GDELT
@@ -100,8 +100,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
 
-func (c *Collector) Name() string { return Name }
-
 func (c *Collector) Run(ctx context.Context) error {
 	ticker := time.NewTicker(c.cfg.Interval)
 	defer ticker.Stop()
@@ -137,11 +135,11 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := c.fillBaseline(ctx, oldest, counts); err != nil {
-		c.logger.Warn("gdelt baseline", "err", err)
+	failed := c.fillBaseline(ctx, oldest, counts)
+	if failed != nil {
+		c.logger.Warn("gdelt baseline", "err", failed)
 	}
 
-	var failed error
 	emitted := int64(0)
 	last := oldest.Add(-quarterHour)
 	for file := oldest; !file.After(newest); file = file.Add(quarterHour) {

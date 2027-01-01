@@ -9,6 +9,8 @@
 //
 // Tests:
 //   Everything recent has a point on page load, and loses it when it is too old
+//   The ISS has one while its position arrives, also with a wrong clock
+//   The points stay the same when the globe renders again without a change
 //   The points of a country do not hide each other
 //
 // Connects to:
@@ -17,16 +19,19 @@
 //   harness.tsx - fakes the backend, renders the page and moves the clock
 // ===================
 
+import { act, useState } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
+import type { IssPosition } from '@/api/types'
 import { BGPHijackPanel } from '@/pages/panels/BGPHijackPanel'
 import { EarthquakePanel } from '@/pages/panels/EarthquakePanel'
 import { OutagePanel } from '@/pages/panels/OutagePanel'
 import { RansomwarePanel } from '@/pages/panels/RansomwarePanel'
 import { useBgpHijackStore } from '@/stores/bgpHijack'
 import { useEarthquakeStore } from '@/stores/earthquake'
+import { useLatestEvents } from '@/stores/latest'
 import { useOutageStore } from '@/stores/outage'
 import { useRansomwareStore } from '@/stores/ransomware'
-import { advance, fakeBackend, render, renderHook } from '@/test/harness'
+import { advance, fakeBackend, press, render, renderHook } from '@/test/harness'
 import { useGlobePoints } from './globeLayers'
 
 const NOW = Date.parse('2026-12-22T12:00:00Z')
@@ -36,16 +41,18 @@ const DAY = 24 * HOUR
 
 const ago = (ms: number): string => new Date(NOW - ms).toISOString()
 
+const station = (fetched_at: string): IssPosition => ({
+  latitude: 1,
+  longitude: 2,
+  altitude: 420,
+  velocity: 27_600,
+  timestamp: 1,
+  fetched_at,
+})
+
 const stored: Record<string, unknown> = {
   '/v1/snapshot': {
-    iss_position: {
-      latitude: 1,
-      longitude: 2,
-      altitude: 420,
-      velocity: 27_600,
-      timestamp: 1,
-      fetched_at: ago(MINUTE),
-    },
+    iss_position: station(ago(MINUTE)),
     scan_firehose: {
       topips: [
         { rank: 1, source: '192.0.2.1', reports: 9, targets: 1, country: 'FR' },
@@ -87,6 +94,20 @@ function Markers(): React.ReactElement {
   )
 }
 
+interface ResizableProps {
+  onDraw: (points: object) => void
+}
+
+function Resizable({ onDraw }: ResizableProps): React.ReactElement {
+  const [, resize] = useState(0)
+  onDraw(useGlobePoints())
+  return (
+    <button type="button" onClick={() => resize((size) => size + 1)}>
+      resize
+    </button>
+  )
+}
+
 const page = (
   <>
     <Markers />
@@ -100,6 +121,7 @@ const page = (
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
   fakeBackend(({ url }) => ({ data: stored[url ?? ''] ?? null }))
+  useLatestEvents.setState({ events: {} })
   for (const store of [
     useBgpHijackStore,
     useEarthquakeStore,
@@ -120,11 +142,37 @@ it('marks everything recent on page load and drops it with age', async () => {
       ' outage-IR ransomware-DE ransomware-US scan-FR'
   )
 
-  await advance(2 * HOUR)
+  vi.setSystemTime(NOW + 2 * HOUR)
+  await advance(MINUTE)
   expect(markers()).toBe(
     'earthquake-q1 earthquake-q5 hijack-BR outage-IQ outage-IR' +
       ' ransomware-DE ransomware-US scan-FR'
   )
+})
+
+it('marks the ISS while its position arrives, also with a wrong clock', async () => {
+  vi.setSystemTime(NOW + HOUR)
+  const container = await render(<Markers />)
+  expect(container.textContent).not.toContain('iss')
+
+  await act(async () =>
+    useLatestEvents.getState().push('iss_position', station(ago(0)))
+  )
+  expect(container.textContent).toContain('iss')
+})
+
+it('gives the globe new points only when something has changed', async () => {
+  const drawn: object[] = []
+  const page = await render(<Resizable onDraw={(p) => drawn.push(p)} />)
+  const [before, drawnBefore] = [drawn.at(-1), drawn.length]
+  await press(page, 'resize')
+  expect(drawn.length).toBeGreaterThan(drawnBefore)
+  expect(drawn.at(-1)).toBe(before)
+
+  await act(async () =>
+    useLatestEvents.getState().push('iss_position', station(ago(0)))
+  )
+  expect(drawn.at(-1)).not.toBe(before)
 })
 
 it('hides no marker of a country inside another one', async () => {

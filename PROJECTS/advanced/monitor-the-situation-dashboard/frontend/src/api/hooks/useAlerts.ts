@@ -6,12 +6,14 @@
 //
 // They call /v1/me/alerts. Rules can be changed and removed, and default rules
 // that are missing can be restored, but no hook creates a new rule. A refused
-// restore shows the reason that the backend gives.
+// change shows the reason that the backend gives. An answer that is not a list
+// counts as an error, or the page would say that there are no rules.
 //
 // Key exports:
 //   useAlertRules, useAlertHistory - All rules, or the last 20 alerts
 //   useUpdateAlertRule, useDeleteAlertRule, useRestoreAlertRules - The changes
 //   AlertRule, AlertHistoryEntry - Types of what the backend returns
+//   ALERT_ERROR_MESSAGES - Texts for rules that could not be loaded
 //
 // Connects to:
 //   errors.ts - describeFailure() adds the reason to a message
@@ -39,12 +41,20 @@ export interface AlertRule {
   updated_at: string
 }
 
+export const ALERT_ERROR_MESSAGES = {
+  LIST_FAILED: 'Failed to load your alert rules',
+  INVALID_RESPONSE: 'Invalid list of alert rules from server',
+} as const
+
 const ALERT_RULES_KEY = ['me', 'alerts'] as const
 const ALERT_HISTORY_KEY = ['me', 'alerts', 'history'] as const
 
 const fetchRules = async (): Promise<AlertRule[]> => {
   const res = await apiClient.get<AlertRule[]>('/v1/me/alerts/')
-  return Array.isArray(res.data) ? res.data : []
+  if (!Array.isArray(res.data)) {
+    throw new Error(ALERT_ERROR_MESSAGES.INVALID_RESPONSE)
+  }
+  return res.data
 }
 
 export const useAlertRules = (): UseQueryResult<AlertRule[], Error> =>
@@ -80,8 +90,8 @@ export const useUpdateAlertRule = (): UseMutationResult<
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ALERT_RULES_KEY })
     },
-    onError: () => {
-      toast.error('Failed to update alert rule')
+    onError: (error: Error) => {
+      toast.error(describeFailure('Failed to update alert rule', error))
     },
   })
 }
@@ -98,8 +108,8 @@ export const useDeleteAlertRule = (): UseMutationResult<void, Error, string> => 
       void qc.invalidateQueries({ queryKey: ALERT_RULES_KEY })
       toast.success('Rule removed')
     },
-    onError: () => {
-      toast.error('Failed to remove rule')
+    onError: (error: Error) => {
+      toast.error(describeFailure('Failed to remove rule', error))
     },
   })
 }

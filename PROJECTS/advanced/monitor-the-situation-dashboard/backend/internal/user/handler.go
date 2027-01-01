@@ -40,7 +40,7 @@ type Handler struct {
 func NewHandler(service *Service) *Handler {
 	return &Handler{
 		service:   service,
-		validator: validator.New(validator.WithRequiredStructEnabled()),
+		validator: core.NewValidator(),
 	}
 }
 
@@ -201,7 +201,11 @@ func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
-	userID := chi.URLParam(r, "userID")
+	userID, err := core.PathID(r, "userID")
+	if err != nil {
+		core.NotFound(w, "user")
+		return
+	}
 
 	user, err := h.service.GetUser(r.Context(), userID)
 	if err != nil {
@@ -217,15 +221,19 @@ func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) AdminUpdateUser(w http.ResponseWriter, r *http.Request) {
-	userID := chi.URLParam(r, "userID")
+	userID, err := core.PathID(r, "userID")
+	if err != nil {
+		core.NotFound(w, "user")
+		return
+	}
 
 	var req AdminUpdateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
 		core.BadRequest(w, "invalid request body")
 		return
 	}
 
-	if err := h.validator.Struct(req); err != nil {
+	if err = h.validator.Struct(req); err != nil {
 		core.BadRequest(w, core.FormatValidationError(err))
 		return
 	}
@@ -278,7 +286,11 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	requesterID := middleware.GetUserID(r.Context())
-	targetID := chi.URLParam(r, "userID")
+	targetID, err := core.PathID(r, "userID")
+	if err != nil {
+		core.NotFound(w, "user")
+		return
+	}
 
 	if err := h.service.CanDeleteUser(
 		r.Context(),

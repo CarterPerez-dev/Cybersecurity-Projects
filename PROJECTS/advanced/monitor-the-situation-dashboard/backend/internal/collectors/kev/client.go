@@ -37,6 +37,7 @@ const (
 	defaultKEVRate       = time.Second
 	defaultKEVBudget     = 5
 	defaultKEVBreakerWin = 60 * time.Second
+	maxCatalogBytes      = 16 << 20
 )
 
 type ClientConfig struct {
@@ -85,7 +86,7 @@ type Vulnerability struct {
 
 func (c *Client) FetchCatalog(ctx context.Context) (Catalog, error) {
 	var cat Catalog
-	if err := c.hx.GetJSON(ctx, "", nil, &cat); err != nil {
+	if err := c.hx.GetJSON(ctx, "", nil, maxCatalogBytes, &cat); err != nil {
 		return Catalog{}, fmt.Errorf("fetch kev catalog: %w", err)
 	}
 	if len(cat.Vulnerabilities) == 0 {

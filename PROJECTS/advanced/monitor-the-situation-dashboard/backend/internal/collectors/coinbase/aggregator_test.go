@@ -38,9 +38,12 @@ func TestAggregator_FirstTickOpensBar(t *testing.T) {
 		Volume24h: decimal.RequireFromString("100"),
 	})
 	require.Nil(t, closed)
-	require.Equal(t, ts.Truncate(time.Minute), cur.Minute)
-	require.True(t, cur.Open.Equal(decimal.RequireFromString("42000")))
-	require.True(t, cur.Close.Equal(decimal.RequireFromString("42000")))
+	price := decimal.RequireFromString("42000")
+	require.Equal(t, coinbase.MinuteBar{
+		Symbol: "BTC-USD", Minute: ts.Truncate(time.Minute),
+		Open: price, High: price, Low: price, Close: price,
+		Volume24hAtClose: decimal.RequireFromString("100"),
+	}, cur)
 }
 
 func TestAggregator_FoldUpdatesHighLowClose(t *testing.T) {
@@ -116,8 +119,12 @@ func TestAggregator_MinuteRolloverEmitsClosedBar(t *testing.T) {
 	require.Equal(t, min1, closed.Minute)
 	require.True(t, closed.Close.Equal(decimal.RequireFromString("42100")))
 
-	require.Equal(t, min2, cur.Minute)
-	require.True(t, cur.Open.Equal(decimal.RequireFromString("42150")))
+	price := decimal.RequireFromString("42150")
+	require.Equal(t, coinbase.MinuteBar{
+		Symbol: "BTC-USD", Minute: min2,
+		Open: price, High: price, Low: price, Close: price,
+		Volume24hAtClose: decimal.RequireFromString("110"),
+	}, cur)
 }
 
 func TestAggregator_BarsArePerProduct(t *testing.T) {

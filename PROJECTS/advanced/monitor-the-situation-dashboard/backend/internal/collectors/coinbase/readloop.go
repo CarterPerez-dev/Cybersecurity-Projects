@@ -4,7 +4,8 @@ readloop.go
 
 Loop that reads a connection and hands every frame to a handler
 
-A gap in the sequence numbers is logged and nothing more, because the next
+The frames of all channels share one row of sequence numbers, which starts over
+with every connection. A gap in it is logged and nothing more, because the next
 ticker message carries the whole price again. ReadLoop runs until the context,
 the connection or the handler ends it, and returns the reason as an error.
 
@@ -26,9 +27,10 @@ type FrameHandler func(ctx context.Context, f Frame) error
 func ReadLoop(
 	ctx context.Context,
 	conn *Conn,
-	seq *Sequencer,
+	logger *slog.Logger,
 	handler FrameHandler,
 ) error {
+	seq := NewSequencer()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -41,18 +43,11 @@ func ReadLoop(
 			return err
 		}
 
-		switch frame.Kind {
-		case FrameTypeUnknown, FrameTypeSubscriptions:
-		case FrameTypeSnapshot:
-			seq.Reset()
-			_ = seq.Observe(frame.SequenceNum)
-		case FrameTypeTicker, FrameTypeHeartbeats:
-			if seq.Observe(frame.SequenceNum) {
-				slog.Default().Warn("coinbase seq gap (non-fatal)",
-					"channel_kind", frame.Kind,
-					"seq", frame.SequenceNum,
-				)
-			}
+		if seq.Observe(frame.SequenceNum) {
+			logger.Warn("coinbase seq gap (non-fatal)",
+				"channel_kind", frame.Kind,
+				"seq", frame.SequenceNum,
+			)
 		}
 
 		if err := handler(ctx, frame); err != nil {

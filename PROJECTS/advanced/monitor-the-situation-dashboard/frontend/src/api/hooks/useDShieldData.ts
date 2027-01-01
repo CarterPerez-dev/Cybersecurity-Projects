@@ -17,6 +17,5 @@ import { type DShieldData, isValidDShieldData } from '@/api/types'
 const EMPTY: DShieldData = {}
 
 export function useDShieldData(): DShieldData {
-  const raw = useLatest('scan_firehose')
-  return isValidDShieldData(raw) ? raw : EMPTY
+  return useLatest('scan_firehose', isValidDShieldData) ?? EMPTY
 }

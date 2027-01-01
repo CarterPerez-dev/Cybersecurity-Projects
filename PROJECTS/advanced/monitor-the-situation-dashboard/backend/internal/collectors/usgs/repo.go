@@ -107,19 +107,6 @@ func (r *Repo) Upsert(ctx context.Context, row Row) (bool, error) {
 	return changed, nil
 }
 
-func (r *Repo) RecentByMag(ctx context.Context, limit int) ([]Row, error) {
-	var rows []Row
-	err := r.db.SelectContext(ctx, &rows, `
-		SELECT id, occurred_at, mag, place, geom_lon, geom_lat, depth_km, payload
-		  FROM earthquakes
-		 ORDER BY mag DESC, occurred_at DESC
-		 LIMIT $1`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("recent earthquakes: %w", err)
-	}
-	return rows, nil
-}
-
 func (r *Repo) RecentByTime(ctx context.Context, limit int) ([]Row, error) {
 	if limit <= 0 {
 		limit = 50

@@ -8,14 +8,15 @@ It limits how often it asks. A request that gets a 5xx or no answer is repeated,
 by default for up to a minute. After a 429 the client waits as long as the
 provider says. If that takes too long, requests fail at once until then, but for
 an hour at most. They also fail at once for a while after several requests in a
-row got no answer.
+row got no answer. Whoever asks says how large the answer may be, so a broken
+provider cannot fill the memory.
 
 Key exports:
   Client, New, Config - Sends GET requests to one provider
   OneAttempt - Value of MaxRetryElapsed with which no request is repeated
   StatusError - Error for a 4xx other than 429, which is not repeated
   RateLimitError - Error after a 429, with the time of the next attempt
-  ErrTooLarge - Error of GetBytes() for an answer above the limit
+  ErrTooLarge - Error for an answer above the limit
 
 Connects to:
   limiter.go - has the rate limit and the circuit breaker
@@ -52,6 +53,7 @@ const (
 	defaultMaxRetryBackoff     = 10 * time.Second
 	defaultAPIKeyHeader        = "X-API-Key"
 	clientErrorBodyLimit       = 4096
+	maxDrainedBytes            = 64 << 10
 
 	defaultUserAgent = "monitor-the-situation/1.0 " +
 		"(+https://github.com/CarterPerez-dev/Cybersecurity-Projects)"
@@ -132,14 +134,14 @@ func (c *Client) GetJSON(
 	ctx context.Context,
 	path string,
 	query url.Values,
+	limit int64,
 	out any,
 ) error {
-	resp, err := c.Get(ctx, path, query)
+	body, err := c.GetBytes(ctx, path, query, limit)
 	if err != nil {
 		return err
 	}
-	defer drainAndClose(resp)
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.Unmarshal(body, out)
 }
 
 func (c *Client) GetBytes(
@@ -148,7 +150,7 @@ func (c *Client) GetBytes(
 	query url.Values,
 	limit int64,
 ) ([]byte, error) {
-	resp, err := c.Get(ctx, path, query)
+	resp, err := c.get(ctx, path, query)
 	if err != nil {
 		return nil, err
 	}
@@ -156,16 +158,16 @@ func (c *Client) GetBytes(
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s%s: %w", c.cfg.Name, path, err)
 	}
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf(
-			"%w: %s has more than %d bytes", ErrTooLarge, path, limit)
+		return nil, fmt.Errorf("%w: %s%s has more than %d bytes",
+			ErrTooLarge, c.cfg.Name, path, limit)
 	}
 	return body, nil
 }
 
-func (c *Client) Get(
+func (c *Client) get(
 	ctx context.Context,
 	path string,
 	query url.Values,
@@ -294,6 +296,6 @@ func drainAndClose(r *http.Response) {
 	if r == nil || r.Body == nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
+	_, _ = io.CopyN(io.Discard, r.Body, maxDrainedBytes)
 	_ = r.Body.Close()
 }

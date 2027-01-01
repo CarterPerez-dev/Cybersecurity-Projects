@@ -2,25 +2,28 @@
 // ©AngelaMos | 2026
 // useNow.ts
 //
-// Hook that returns the current time and updates it at a fixed interval
+// Hook that returns the current time and renders the component again and again
 //
-// Each update renders the component again, so an age that it shows keeps growing
-// when no new data arrives.
+// It does so at a fixed interval, so an age that the component shows keeps
+// growing when no new data arrives. The time is that of the render, so data that
+// has just arrived is never newer.
 //
 // Connects to:
-//   StatusFooter.tsx, StaleIndicator.tsx - work out ages once a second
+//   StatusFooter.tsx, StaleIndicator.tsx, Globe.tsx - work out ages every second
+//   BottomTicker.tsx, WikiPanel.tsx - show ages that begin with seconds
+//   EarthquakePanel.tsx and four more panels - show ages from a minute on
 //   globeLayers.ts - removes the points that are too old once a minute
 // ===================
 
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer } from 'react'
 
 export function useNow(intervalMs: number): number {
-  const [now, setNow] = useState(() => Date.now())
+  const [, renderAgain] = useReducer((count: number) => count + 1, 0)
 
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs)
+    const id = setInterval(renderAgain, intervalMs)
     return () => clearInterval(id)
   }, [intervalMs])
 
-  return now
+  return Date.now()
 }

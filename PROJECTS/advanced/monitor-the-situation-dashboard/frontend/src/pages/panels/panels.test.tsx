@@ -10,14 +10,17 @@
 // Tests:
 //   Each panel lists the newest entry first, and the CVEs are ranked by EPSS
 //   Outages show their extent or their cause and credit the source in use
+//   Bz is shown with its sign, and highlighted when it makes a storm likely
+//   The X-ray flux has enough decimals to fit the class beside it
 //   The hijack panel says what it needs when its feed is off
 //   A page that stays open shows the same rows as one that was just opened
+//   Ages grow with the clock, also while nothing new arrives
 //   A CVE from last week whose score rose today stays in the list
 //   The dots follow the last successful poll, in the panels and in the footer
 //   A polled feed looks stale while the backend or the network is gone
 //
 // Connects to:
-//   OutagePanel.tsx, CVEVelocityPanel.tsx and six more panels - under test
+//   OutagePanel.tsx, CVEVelocityPanel.tsx and seven more panels - under test
 //   StatusFooter.tsx - under test for the state of each polled feed
 //   harness.tsx - renders a panel and fakes the backend
 // ===================
@@ -30,6 +33,7 @@ import { useBgpHijackStore } from '@/stores/bgpHijack'
 import { useCveStore } from '@/stores/cve'
 import { useEarthquakeStore } from '@/stores/earthquake'
 import { useKevStore } from '@/stores/kev'
+import { useLatestEvents } from '@/stores/latest'
 import { useNewsStore } from '@/stores/news'
 import { useOutageStore } from '@/stores/outage'
 import { useRansomwareStore } from '@/stores/ransomware'
@@ -41,6 +45,7 @@ import { EarthquakePanel } from './EarthquakePanel'
 import { KEVPanel } from './KEVPanel'
 import { OutagePanel } from './OutagePanel'
 import { RansomwarePanel } from './RansomwarePanel'
+import { SpaceWeatherPanel } from './SpaceWeatherPanel'
 import { WikiPanel } from './WikiPanel'
 
 const NOW = Date.parse('2026-12-22T12:00:00Z')
@@ -120,6 +125,7 @@ function emptyStores(): void {
   ]) {
     store.getState().clear()
   }
+  useLatestEvents.setState({ events: {} })
 }
 
 beforeEach(() => {
@@ -332,6 +338,33 @@ describe('feed panels', () => {
     ).toEqual(['Port', 'Hits', 'Src', 'Source · 30d', 'Reports', 'Tgt', 'Tag'])
   })
 
+  it.each([
+    ['a field to the north', 4.26, '+4.3 nT', false],
+    ['a field to the south', -9.94, '-9.9 nT', false],
+    ['one that makes a storm likely', -10, '-10.0 nT', true],
+    ['hardly any field', -0.04, '0.0 nT', false],
+    ['no current reading', undefined, '—', false],
+  ])('shows %s in the space weather', async (_, bz_gsm, text, isElevated) => {
+    serve({ '/v1/snapshot': { space_weather: { kp: 2, bz_gsm } } })
+    const panel = await render(<SpaceWeatherPanel />)
+    const row = [...panel.querySelectorAll('[class*=_row]')].find((row) =>
+      row.textContent.startsWith('Bz GSM')
+    )
+    expect(row?.lastElementChild?.textContent).toBe(text)
+    expect(row?.lastElementChild?.className.includes('elevated')).toBe(isElevated)
+  })
+
+  it('shows an X-ray flux that fits its class', async () => {
+    serve({
+      '/v1/snapshot': {
+        space_weather: { xray_flux: 4.19e-5, xray_class: 'M4.1' },
+      },
+    })
+    const panel = await render(<SpaceWeatherPanel />)
+
+    expect(panel.textContent).toContain('4.19e-5M4.1')
+  })
+
   it('shows the country of the hijacking network', async () => {
     serve({
       '/v1/intel/hijacks': [
@@ -386,6 +419,55 @@ describe('a page that stays open', () => {
     await act(async () => emptyStores())
     expect(shown).toEqual(rows(await render(panel)))
     expect(shown).toHaveLength(after.length)
+  })
+
+  const since = ago(59 * MINUTE)
+
+  it.each([
+    [
+      'an earthquake',
+      '/v1/intel/quakes',
+      <EarthquakePanel key="quakes" />,
+      { id: 'q1', properties: { mag: 5, time: Date.parse(since) } },
+    ],
+    [
+      'a hijack',
+      '/v1/intel/hijacks',
+      <BGPHijackPanel key="hijacks" />,
+      hijack(1, { detectedAt: since }),
+    ],
+    [
+      'an outage',
+      '/v1/intel/outages',
+      <OutagePanel key="outages" />,
+      outage('1', { startDate: since }),
+    ],
+    [
+      'a victim',
+      '/v1/intel/ransomware',
+      <RansomwarePanel key="ransomware" />,
+      { post_title: 'Acme', group_name: 'g', discovered: since },
+    ],
+    [
+      'a CVE',
+      '/v1/intel/cves',
+      <CVEVelocityPanel key="cves" />,
+      cve('CVE-2026-1', { Published: since }),
+    ],
+    [
+      'a headline',
+      '/v1/intel/news',
+      <WikiPanel key="news" />,
+      headline('A', { occurred_at: since }),
+    ],
+  ])('lets the age of %s grow with the clock', async (_, url, panel, row) => {
+    serve({ [url]: [row], '/v1/collectors': [status('cfradar')] })
+    const open = await render(panel)
+    const age = (): string | null | undefined =>
+      open.querySelector('tbody [class*=ago], [class*=_ts]')?.textContent
+    expect(age()).toBe('59m')
+    await advance(MINUTE)
+    expect(age()).toBe('1h')
   })
 
   it('keeps its rows when an answer is not a list', async () => {

@@ -11,9 +11,12 @@ Tests:
   An event has the score and the KEV flag of the stored row
   Neither a failed poll, a failed write nor a break of months loses a CVE
   A day without a change at NVD is an error
-  New CVEs, new CVSS scores and a rise to the 95th percentile go out once
+  A CVE that is stored with a date in the future does not stop the feed
+  New CVEs, new CVSS scores and a rise to the 95th percentile go out once, but
+    no first score below that
   Without scores the CVEs are stored all the same, but the poll has failed
-  Recent scores are refreshed, and a refresh that fails counts until one works
+  Recent scores are refreshed, every CVE that rose goes out, and a refresh that
+    fails counts until one works
 
 Connects to:
   collector.go - the code under test
@@ -157,6 +160,7 @@ func (e *stubEmitter) Rows(t *testing.T) []cve.Row {
 	for _, ev := range e.events {
 		require.Equal(t, events.TopicCVENew, ev.Topic)
 		require.Equal(t, cve.Name, ev.Source)
+		require.WithinDuration(t, time.Now(), ev.Timestamp, time.Minute)
 		raw, ok := ev.Payload.(json.RawMessage)
 		require.True(t, ok)
 		var row cve.Row
@@ -267,6 +271,7 @@ func TestCollector_StoresAndEmitsWithScoreAndKEVFlag(t *testing.T) {
 	require.Len(t, emitted, 2)
 	require.Equal(t, "CVE-2026-0001", emitted[0].CveID)
 	require.InDelta(t, 9.8, emitted[0].CVSS, 0.0001)
+	require.InDelta(t, 0.99/2, *emitted[0].EPSSScore, 0.0001)
 	require.InDelta(t, 0.99, *emitted[0].EPSSPercentile, 0.0001)
 	require.True(t, emitted[0].InKEV)
 	require.Equal(t, "CVE-2026-0002", emitted[1].CveID)
@@ -351,6 +356,10 @@ func TestCollector_ADayWithoutAChangeAtNVDIsAnError(t *testing.T) {
 		"no CVE at all": {
 			failure: "nvd: no change since 0001-01-01T00:00:00Z",
 		},
+		"only one from the future": {
+			newest:  now.AddDate(100, 0, 0),
+			failure: "nvd: no change since 0001-01-01T00:00:00Z",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := cve.NewRepo(testdb.New(t))
@@ -375,6 +384,30 @@ func TestCollector_ADayWithoutAChangeAtNVDIsAnError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCollector_AStoredDateInTheFutureDoesNotStopTheFeed(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	now := time.Now().UTC()
+	store(t, repo, "CVE-2026-0001", now.AddDate(100, 0, 0))
+	nvd := &stubNVD{}
+	nvd.Publish("CVE-2026-0002", now.Add(-time.Hour), now.Add(-time.Hour), 0)
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: time.Hour,
+		NVD:      nvd,
+		EPSS:     &stubEPSS{},
+		Repo:     repo,
+		Emitter:  emitter,
+		State:    state,
+	}, func() bool { return state.Polls() == 1 })
+
+	require.Empty(t, state.failures)
+	require.Equal(t, []string{"CVE-2026-0002"}, emitter.IDs(t))
+	stored, err := repo.RecentByLastModified(t.Context(), 5)
+	require.NoError(t, err)
+	require.Equal(t, []string{"CVE-2026-0002"}, ids(stored))
 }
 
 type failingRepo struct {
@@ -456,6 +489,9 @@ func TestCollector_EmitsNewCVEsAndNewRatingsOnly(t *testing.T) {
 	nvd.Publish("CVE-2026-0001", yesterday, now.Add(-time.Second), 9.1)
 	poll("CVE-2026-0001")
 
+	epss.Publish(map[string]float64{"CVE-2026-0001": 0.94})
+	poll()
+
 	epss.Publish(map[string]float64{"CVE-2026-0001": 0.96})
 	poll("CVE-2026-0001")
 }
@@ -504,11 +540,12 @@ func TestCollector_AnnouncesARiseOnceIfPollAndRefreshSeeIt(t *testing.T) {
 func TestCollector_RefreshesTheScoresOfRecentCVEs(t *testing.T) {
 	repo := cve.NewRepo(testdb.New(t))
 	store(t, repo, "CVE-2026-0001", time.Now().AddDate(0, 0, -2))
-	store(t, repo, "CVE-2026-0002", time.Now().AddDate(0, 0, -29))
+	store(t, repo, "CVE-2026-0002", time.Now().AddDate(0, 0, -3))
+	store(t, repo, "CVE-2026-0003", time.Now().AddDate(0, 0, -29))
 	store(t, repo, "CVE-2025-0001", time.Now().AddDate(0, 0, -31))
 	emitter := &stubEmitter{}
 	epss := &stubEPSS{failures: 1, scores: scores(map[string]float64{
-		"CVE-2026-0001": 0.97, "CVE-2026-0002": 0.4,
+		"CVE-2026-0001": 0.97, "CVE-2026-0002": 0.96, "CVE-2026-0003": 0.4,
 	})}
 
 	runUntil(t, cve.CollectorConfig{
@@ -520,19 +557,24 @@ func TestCollector_RefreshesTheScoresOfRecentCVEs(t *testing.T) {
 		State:    &stubState{},
 	}, func() bool { return len(emitter.Rows(t)) > 0 })
 
-	slices.Sort(epss.asked)
-	require.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002"}, epss.asked)
+	require.ElementsMatch(t,
+		[]string{"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"},
+		epss.asked)
 
-	emitted := emitter.Rows(t)
-	require.Len(t, emitted, 1)
-	require.Equal(t, "CVE-2026-0001", emitted[0].CveID)
-	require.InDelta(t, 0.97, *emitted[0].EPSSPercentile, 0.0001)
+	require.Len(t, emitter.Rows(t), 2)
+	emitted := map[string]float64{}
+	for _, row := range emitter.Rows(t) {
+		emitted[row.CveID] = *row.EPSSPercentile
+	}
+	require.InDeltaMapValues(t, map[string]float64{
+		"CVE-2026-0001": 0.97, "CVE-2026-0002": 0.96,
+	}, emitted, 0.0001)
 
 	stored, err := repo.RecentByLastModified(t.Context(), 5)
 	require.NoError(t, err)
-	require.Len(t, stored, 3)
-	require.InDelta(t, 0.4, *stored[1].EPSSPercentile, 0.0001)
-	require.Nil(t, stored[2].EPSSPercentile)
+	require.Len(t, stored, 4)
+	require.InDelta(t, 0.4, *stored[2].EPSSPercentile, 0.0001)
+	require.Nil(t, stored[3].EPSSPercentile)
 }
 
 func TestCollector_AFailedRefreshIsAnErrorUntilOneSucceeds(t *testing.T) {

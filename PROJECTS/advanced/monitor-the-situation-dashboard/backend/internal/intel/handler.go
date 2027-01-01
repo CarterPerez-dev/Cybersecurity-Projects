@@ -270,15 +270,14 @@ func (h *Handler) recentNews(w http.ResponseWriter, r *http.Request) {
 }
 
 type cveDTO struct {
-	CveID          string          `json:"CveID"`
-	Published      time.Time       `json:"Published"`
-	LastModified   time.Time       `json:"LastModified"`
-	Severity       string          `json:"Severity"`
-	CVSS           float64         `json:"CVSS"`
-	EPSSScore      *float64        `json:"EPSSScore"`
-	EPSSPercentile *float64        `json:"EPSSPercentile"`
-	InKEV          bool            `json:"InKEV"`
-	Payload        json.RawMessage `json:"-"`
+	CveID          string    `json:"CveID"`
+	Published      time.Time `json:"Published"`
+	LastModified   time.Time `json:"LastModified"`
+	Severity       string    `json:"Severity"`
+	CVSS           float64   `json:"CVSS"`
+	EPSSScore      *float64  `json:"EPSSScore"`
+	EPSSPercentile *float64  `json:"EPSSPercentile"`
+	InKEV          bool      `json:"InKEV"`
 }
 
 func intelCVERows(rows []cve.Row) []cveDTO {

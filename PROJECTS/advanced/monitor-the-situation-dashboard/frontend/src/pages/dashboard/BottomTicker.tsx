@@ -6,16 +6,18 @@
 //
 // The longer the text, the longer a round takes, so that it stays readable. If
 // the text or the window changes its size, the strip goes on from the same point
-// of its round. The items are rendered three times in a row. In presentation
-// mode the strip is hidden.
+// of its round. The items are rendered three times in a row, and their ages
+// follow the clock. In presentation mode the strip is hidden.
 //
 // Connects to:
 //   ticker.ts - the items, each with a source, a headline and a time
 //   lifecycle.ts - adds an item when an event arrives
+//   useNow.ts - renders the strip again every second
 //   BottomTicker.module.scss - has the animation
 //   Dashboard.tsx - renders the strip
 // ===================
 
+import { useNow } from '@/lib/useNow'
 import { useTicker } from '@/stores/ticker'
 import { useUIStore } from '@/stores/ui'
 import styles from './BottomTicker.module.scss'
@@ -23,7 +25,7 @@ import styles from './BottomTicker.module.scss'
 const MS_PER_SECOND = 1_000
 const SECONDS_PER_MINUTE = 60
 const SECONDS_PER_HOUR = 3_600
-const COPY_COUNT = 3
+const COPIES = [0, 1, 2] as const
 const TICKER_PX_PER_SECOND = 90
 const MIN_DURATION_S = 30
 
@@ -57,6 +59,7 @@ function keepReadingSpeed(track: HTMLDivElement): () => void {
 export function BottomTicker(): React.ReactElement | null {
   const items = useTicker((s) => s.items)
   const isPresentation = useUIStore((s) => s.presentationMode)
+  const now = useNow(MS_PER_SECOND)
 
   if (isPresentation) return null
   if (items.length === 0) return <div className={styles.ticker} />
@@ -64,12 +67,12 @@ export function BottomTicker(): React.ReactElement | null {
   return (
     <div className={styles.ticker}>
       <div ref={keepReadingSpeed} className={styles.track}>
-        {Array.from({ length: COPY_COUNT }, (_, r) =>
-          items.map((item, i) => (
-            <span key={`${item.id}-${r}-${i}`} className={styles.item}>
+        {COPIES.map((copy) =>
+          items.map((item) => (
+            <span key={`${copy}-${item.id}`} className={styles.item}>
               <span className={styles.source}>{item.source}</span>
               <span className={styles.headline}>{item.headline}</span>
-              <span className={styles.ts}>{formatRel(item.ts)}</span>
+              <span className={styles.ts}>{formatRel(item.ts, now)}</span>
             </span>
           ))
         )}
@@ -80,9 +83,9 @@ export function BottomTicker(): React.ReactElement | null {
 
 BottomTicker.displayName = 'BottomTicker'
 
-function formatRel(ts: number): string {
-  const diff = (Date.now() - ts) / MS_PER_SECOND
-  if (diff < SECONDS_PER_MINUTE) return `${Math.floor(diff)}s`
+function formatRel(ts: number, now: number): string {
+  const diff = (now - ts) / MS_PER_SECOND
+  if (diff < SECONDS_PER_MINUTE) return `${Math.max(Math.floor(diff), 0)}s`
   if (diff < SECONDS_PER_HOUR) return `${Math.floor(diff / SECONDS_PER_MINUTE)}m`
   return `${Math.floor(diff / SECONDS_PER_HOUR)}h`
 }

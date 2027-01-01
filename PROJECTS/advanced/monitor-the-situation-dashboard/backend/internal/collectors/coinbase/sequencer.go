@@ -5,19 +5,15 @@ sequencer.go
 Notices gaps in the sequence numbers of a connection
 
 Observe returns true if a number is not the one after the last. The first
-number is never a gap, and neither is the first one after Reset.
+number is never a gap.
 
 Connects to:
-  readloop.go - observes tickers and heartbeats, and resets it at a snapshot
-  collector.go - creates one for every connection
+  readloop.go - creates one for every connection and observes every frame
 */
 
 package coinbase
 
-import "sync"
-
 type Sequencer struct {
-	mu   sync.Mutex
 	last int64
 	set  bool
 }
@@ -27,8 +23,6 @@ func NewSequencer() *Sequencer {
 }
 
 func (s *Sequencer) Observe(seq int64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.set {
 		s.last = seq
 		s.set = true
@@ -37,11 +31,4 @@ func (s *Sequencer) Observe(seq int64) bool {
 	expected := s.last + 1
 	s.last = seq
 	return seq != expected
-}
-
-func (s *Sequencer) Reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.set = false
-	s.last = 0
 }

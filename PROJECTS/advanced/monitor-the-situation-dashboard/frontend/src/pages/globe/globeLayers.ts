@@ -97,11 +97,11 @@ export function useGlobePoints(): GlobePointDatum[] {
   const hijacks = useBgpHijackStore((s) => s.items)
   const scan = useDShieldData()
   const iss = useIssPosition()
-  const now = useNow(MS_PER_MINUTE)
+  const minute = Math.floor(useNow(MS_PER_MINUTE) / MS_PER_MINUTE)
 
   return useMemo(() => {
     const isCurrent = (type: GlobePointType, time: number): boolean =>
-      now - time < LIFETIME_BY_TYPE[type]
+      minute * MS_PER_MINUTE - time < LIFETIME_BY_TYPE[type]
 
     const points = [
       ...quakes
@@ -136,11 +136,11 @@ export function useGlobePoints(): GlobePointDatum[] {
         )
       )
     }
-    if (iss && isCurrent('iss', timestamp(iss.fetched_at))) {
+    if (iss && isCurrent('iss', iss.seenAt)) {
       points.push(point('iss', 'iss', iss.latitude, iss.longitude))
     }
     return points
-  }, [quakes, victims, outages, hijacks, scan, iss, now])
+  }, [quakes, victims, outages, hijacks, scan, iss, minute])
 }
 
 export function useGlobeRings(): GlobeRingDatum[] {

@@ -134,19 +134,19 @@ func TestClient_ARowWithoutAReadingIsNotAReadingOfZero(t *testing.T) {
 	magneticField := count((*swpc.Client).FetchMag)
 	kp := count((*swpc.Client).FetchKp)
 	for _, tc := range []struct {
-		route, file, field, newest string
-		count                      func(*testing.T, *swpc.Client) int
+		route, file, field, missing string
+		count                       func(*testing.T, *swpc.Client) int
 	}{
 		{routePlasma, "plasma.json", "proton_speed", "398.5", solarWind},
 		{routePlasma, "plasma.json", "proton_density", "1.89", solarWind},
 		{routeMag, "mag.json", "bz_gsm", "1.19", magneticField},
-		{routeKp, "kp.json", "Kp", "1.33", kp},
+		{routeKp, "kp.json", "Kp", "1.67", kp},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			usual, name := recorded(t, tc.file), `"`+tc.field+`": `
 			all := tc.count(t, answering(t, tc.route, usual))
 			require.Equal(t, all-1, tc.count(t, answering(t, tc.route,
-				strings.ReplaceAll(usual, name+tc.newest, name+"null"))))
+				strings.ReplaceAll(usual, name+tc.missing, name+"null"))))
 			require.Zero(t, tc.count(t, answering(t, tc.route,
 				strings.ReplaceAll(usual, name, `"renamed": `))))
 		})

@@ -6,13 +6,17 @@ Writes the text of the messages that report alerts
 
 compose takes alerts of the same rule. A single one is reported with its
 payload as JSON, several become a list with one line each, spread over as many
-messages as the length limit asks for. Every message begins with the rule, the
-source, the topic and the time, and names the provider if credits has it.
+messages as the length limit asks for. The limit is that of Discord. For Discord
+a backslash can go in front of every punctuation character, so those count
+twice. A link gets two brackets instead, which take less room. Every message
+begins with the rule, the source, the topic and the time, and names the provider
+if credits has it.
 
 Connects to:
   engine.go - notify() calls compose and sends the messages
   subject.go - picks the fields of the summary line
   outbox.go - defines the alert type
+  sender.go (notifications) - puts the backslashes and brackets into the text
   collectors - their Name constants are the keys of credits
 */
 
@@ -21,8 +25,9 @@ package alerts
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
@@ -67,10 +72,10 @@ func compose(alerts []alert) []message {
 
 	messages := []message{}
 	text, first := head, 0
-	room := maxMessageLength - utf8.RuneCountInString(head)
+	room := maxMessageLength - length(head)
 	for i, a := range alerts {
 		line := cut(a.summary(), room-1) + "\n"
-		if utf8.RuneCountInString(text+line) > maxMessageLength {
+		if length(text+line) > maxMessageLength {
 			messages = append(messages,
 				message{text: text, alerts: alerts[first:i]})
 			text, first = head, i
@@ -95,16 +100,38 @@ func (a alert) summary() string {
 }
 
 func (a alert) details() string {
-	body, err := json.MarshalIndent(a.payload, "", "  ")
-	if err != nil {
+	var body strings.Builder
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(a.payload); err != nil {
 		return fmt.Sprint(a.payload)
 	}
-	return string(body)
+	return strings.TrimSpace(body.String())
+}
+
+func length(text string) int {
+	n := 0
+	for _, r := range text {
+		n++
+		if r <= unicode.MaxASCII &&
+			(unicode.IsPunct(r) || unicode.IsSymbol(r)) {
+			n++
+		}
+	}
+	return n
 }
 
 func cut(text string, limit int) string {
-	if utf8.RuneCountInString(text) <= limit {
+	if length(text) <= limit {
 		return text
 	}
-	return string([]rune(text)[:limit-len(ellipsis)]) + ellipsis
+	kept := length(ellipsis)
+	for i, r := range text {
+		kept += length(string(r))
+		if kept > limit {
+			return text[:i] + ellipsis
+		}
+	}
+	return text
 }

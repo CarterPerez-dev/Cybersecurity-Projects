@@ -6,21 +6,20 @@ Middleware that checks the access token and the role of a request
 
 Authenticator answers 401 if the token is missing, expired, revoked or invalid.
 Otherwise it puts the user into the context of the request. An error that says
-nothing about the token, such as a Redis that is down, gives a 500. OptionalAuth
-lets guests pass as well, but nothing uses it yet.
+nothing about the token, such as a database that is down, gives a 500, or a 503
+if the database has not answered in time.
 
 Key exports:
-  Authenticator, OptionalAuth - Check the token
+  Authenticator - Checks the token
   RequireRole, RequireAdmin - Answer 403 to a user with another role
   TokenVerifier, AccessTokenClaims - What checks a token, and what it returns
-  GetUserID, GetUserRole, GetUserTier, GetClaims - Read the context
+  GetUserID, GetUserRole, GetClaims - Read the context
 
 Connects to:
   verifier.go - is the TokenVerifier
   errors.go, response.go - have the answers
   main.go - puts Authenticator and RequireAdmin in front of routes
   handler.go - asks for the user, in alerts, auth, notifications and user
-  ratelimit.go - asks for the user and the tier
 */
 
 package middleware
@@ -30,7 +29,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
@@ -38,7 +36,6 @@ import (
 const (
 	UserIDKey   contextKey = "user_id"
 	UserRoleKey contextKey = "user_role"
-	UserTierKey contextKey = "user_tier"
 	ClaimsKey   contextKey = "jwt_claims"
 )
 
@@ -50,12 +47,9 @@ type TokenVerifier interface {
 }
 
 type AccessTokenClaims struct {
-	UserID       string
-	Role         string
-	Tier         string
-	TokenVersion int
-	JTI          string
-	ExpiresAt    time.Time
+	UserID    string
+	SessionID string
+	Role      string
 }
 
 func Authenticator(verifier TokenVerifier) func(http.Handler) http.Handler {
@@ -80,32 +74,9 @@ func Authenticator(verifier TokenVerifier) func(http.Handler) http.Handler {
 			ctx := r.Context()
 			ctx = context.WithValue(ctx, UserIDKey, claims.UserID)
 			ctx = context.WithValue(ctx, UserRoleKey, claims.Role)
-			ctx = context.WithValue(ctx, UserTierKey, claims.Tier)
 			ctx = context.WithValue(ctx, ClaimsKey, claims)
 
 			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-}
-
-func OptionalAuth(verifier TokenVerifier) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			token := ExtractToken(r)
-
-			if token != "" {
-				claims, err := verifier.VerifyAccessToken(r.Context(), token)
-				if err == nil {
-					ctx := r.Context()
-					ctx = context.WithValue(ctx, UserIDKey, claims.UserID)
-					ctx = context.WithValue(ctx, UserRoleKey, claims.Role)
-					ctx = context.WithValue(ctx, UserTierKey, claims.Tier)
-					ctx = context.WithValue(ctx, ClaimsKey, claims)
-					r = r.WithContext(ctx)
-				}
-			}
-
-			next.ServeHTTP(w, r)
 		})
 	}
 }
@@ -191,24 +162,9 @@ func GetUserRole(ctx context.Context) string {
 	return ""
 }
 
-func GetUserTier(ctx context.Context) string {
-	if tier, ok := ctx.Value(UserTierKey).(string); ok {
-		return tier
-	}
-	return ""
-}
-
 func GetClaims(ctx context.Context) *AccessTokenClaims {
 	if claims, ok := ctx.Value(ClaimsKey).(*AccessTokenClaims); ok {
 		return claims
 	}
 	return nil
-}
-
-func IsAuthenticated(ctx context.Context) bool {
-	return GetUserID(ctx) != ""
-}
-
-func IsAdmin(ctx context.Context) bool {
-	return GetUserRole(ctx) == "admin"
 }

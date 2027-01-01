@@ -73,17 +73,24 @@ When a ransomware victim post includes a wallet address (some leak posts do), lo
 
 ### Replace the in-process bus with NATS JetStream
 
-Keep the same `Bus` interface (`Emit`, `Subscribe`, `Run`). Swap the implementation from a Go channel to NATS JetStream. Now the dashboard can run multiple instances behind a load balancer.
+Keep the same `Bus` interface (`Emit`, `Subscribe`, `Run`). Swap the implementation from a Go channel to NATS JetStream. Then every instance of the backend can get every event, which is the first step towards several of them behind a load balancer.
 
-**Hint**: JetStream's per-stream subjects map cleanly to topics. Use a durable consumer per backend instance for the alerts dispatcher, and pull-based subscription for the WebSocket hub broadcast. Keep persistence of the snapshot in Redis, not JetStream — Redis stays as the read-side cache.
+**Hint**: JetStream's per-stream subjects map cleanly to topics. The WebSocket hub of each instance needs all events, so give each instance a consumer of its own for that. The alerts dispatcher needs a single durable consumer for all instances together, because [JetStream then gives each event to only one of them](https://docs.nats.io/learn/jetstream/worker-pool). With one per instance, a rule without a cooldown would send its message as often as there are instances. Keep persistence of the snapshot in Redis, not JetStream — Redis stays as the read-side cache.
 
-**Why it matters**: the natural next step when one operator becomes a small team. The architecture chapter promised this would be a one-component replacement; the challenge is to actually verify that.
+The bus is not all that one process keeps to itself. Before a second instance gets visitors, these need an answer as well:
+
+- **Changes to a Telegram bot** wait for each other in the memory of the process (`turns.go` in `notifications`). With two instances, you can remove a bot, register it again and read that it works, while Telegram calls nobody. Both need to see the same locks, one for the user and one for the bot, such as [advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS) in Postgres.
+- **The signing key** is created by each container that finds none, and then a token from one instance is invalid at the other. Give both the same file (`JWT_PRIVATE_KEY_PATH`).
+- **The collectors** run in every instance. The price of Bitcoin would come twice, and NVD would get twice the requests. One instance has to run them for all. It is not enough to turn them off in the `config.yaml` of the others: the same settings decide which feeds `GET /v1/collectors` lists, and a backend that starts without Coinbase deletes the last prices from the snapshot.
+- **The limits for WebSockets**, per client and in total, count the connections of one process.
+
+**Why it matters**: the natural next step when one operator becomes a small team. The architecture chapter calls the bus the first step and not the only one. The challenge is to find out whether the list above is complete: run two instances on one database and try to tell them apart.
 
 ### Add OpenTelemetry traces across the bus
 
-`core.NewTelemetry` already initializes the OTel tracer. Wire trace context through `Bus.Emit` so a single CVE event can be traced from NVD fetch → upsert → bus → snapshot → ws broadcast → frontend ack.
+With `OTEL_ENABLED=true`, `core.NewTelemetry` sends traces to the address in `OTEL_EXPORTER_OTLP_ENDPOINT`. So far, each trace is a single span for one request to the API (`middleware/logging.go`). The feeds have none. Start a span for every poll and wire its context through `Bus.Emit` so a single CVE event can be traced from NVD fetch → upsert → bus → snapshot → ws broadcast → frontend ack.
 
-**Hint**: add a `context.Context` parameter to `Emit` (today it does not take one). Inject the span context into the event payload as a `traceparent` header. The persister and broadcaster pick it up. Frontend logs a `console.debug` with the trace ID so you can correlate in Tempo or Honeycomb.
+**Hint**: set `OTEL_SAMPLE_RATE=1` while you work on it, because by default only a tenth of the traces is sent. Add a `context.Context` parameter to `Emit` (today it does not take one). Inject the span context into the event payload as a `traceparent` header. The persister and broadcaster pick it up. Frontend logs a `console.debug` with the trace ID so you can correlate in Tempo or Honeycomb.
 
 **Why it matters**: when one panel is "stale" and another is fresh, distributed tracing tells you which collector is slow. Without traces, you read logs and guess.
 
@@ -157,9 +164,9 @@ The historical query endpoints are read-heavy and tolerant of seconds-of-lag. Op
 
 ### Add Prometheus metrics for the bus and hub
 
-`Bus.DroppedCount`, `Bus.SubscriberDroppedCount`, `Hub.SubscriberCount` already exist, but nothing outside the tests reads them. Wire them to a `prometheus.GaugeFunc`. Add latency histograms on collector ticks via `core.Telemetry`.
+`Bus.DroppedCount`, `Bus.SubscriberDroppedCount`, `Hub.SubscriberCount` already exist, but nothing outside the tests reads them, and only the log says that events were dropped. The backend exports no metrics at all, because `core.Telemetry` only sends traces. Add `github.com/prometheus/client_golang`. Wire the two counts of the bus to a `prometheus.NewCounterFunc` each and the subscribers to a `prometheus.NewGaugeFunc`. Then add a latency histogram for the polls of every collector.
 
-**Hint**: Otel already exports to Prometheus if you set the exporter to `prometheus`. The work is naming the metrics consistently and writing the alerting rules (e.g., page on `bus_dropped_total` rate > 0 for 5m).
+**Hint**: serve `promhttp.Handler()` on a port of its own. nginx passes everything below `/api/` on to the backend, so a route next to the others would be public. The rest of the work is naming the metrics consistently and writing the alerting rules (e.g., page on `rate(bus_dropped_total[5m]) > 0`).
 
 ### Dependabot, Renovate, and supply-chain pinning
 

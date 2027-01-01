@@ -17,6 +17,7 @@
 
 import { useCollectorStatus, useNewsData } from '@/api/hooks'
 import { articleUrl } from '@/api/types'
+import { useNow } from '@/lib/useNow'
 import { Panel } from './Panel'
 import styles from './WikiPanel.module.scss'
 
@@ -29,6 +30,7 @@ export function WikiPanel(): React.ReactElement {
   const { items } = useNewsData()
   const { isStale, lastTickAt } = useCollectorStatus('wikipedia')
   const recent = items.slice(0, MAX_ITEMS)
+  const now = useNow(MS_PER_SECOND)
 
   return (
     <Panel
@@ -55,7 +57,7 @@ export function WikiPanel(): React.ReactElement {
               >
                 {item.text}
               </a>
-              <span className={styles.ts}>{fmtRel(item.occurred_at)}</span>
+              <span className={styles.ts}>{fmtRel(item.occurred_at, now)}</span>
             </div>
           ))
         )}
@@ -66,8 +68,8 @@ export function WikiPanel(): React.ReactElement {
 
 WikiPanel.displayName = 'WikiPanel'
 
-function fmtRel(iso: string): string {
-  const diff = (Date.now() - Date.parse(iso)) / MS_PER_SECOND
+function fmtRel(iso: string, now: number): string {
+  const diff = (now - Date.parse(iso)) / MS_PER_SECOND
   if (diff < SECONDS_PER_MINUTE) return `${Math.max(Math.floor(diff), 0)}s`
   if (diff < SECONDS_PER_HOUR) return `${Math.floor(diff / SECONDS_PER_MINUTE)}m`
   return `${Math.floor(diff / SECONDS_PER_HOUR)}h`

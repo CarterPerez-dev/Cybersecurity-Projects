@@ -5,9 +5,11 @@ collector.go
 Collector for the outages and BGP hijacks that Cloudflare Radar reports
 
 Every poll gives the outages to the tracker, stores the hijacks and announces
-those that were not stored before. With a key for AbuseIPDB, a new hijack also
-gets the country and the provider of its first prefix. The poll has failed if
-one of the two halves fails, but the other half still counts.
+those that were not stored before. With a key for AbuseIPDB, a hijack also gets
+the country and the provider of its first prefix. If a lookup fails, the rest of
+the poll does without, and the next poll tries again. That leaves most of the
+1,000 lookups that are free each day to the scan sources. The poll has failed if
+one of its two halves fails, but the other half still counts.
 
 Key exports:
   Collector, NewCollector, CollectorConfig - Polls Radar
@@ -56,7 +58,10 @@ type OutageTracker interface {
 
 type Repository interface {
 	UpsertHijack(ctx context.Context, h HijackRow) error
-	KnownHijackIDs(ctx context.Context, ids []int64) (map[int64]bool, error)
+	KnownHijacks(
+		ctx context.Context,
+		ids []int64,
+	) (isEnriched map[int64]bool, err error)
 }
 
 type Emitter interface {
@@ -97,8 +102,9 @@ type CollectorConfig struct {
 }
 
 type Collector struct {
-	cfg    CollectorConfig
-	logger *slog.Logger
+	cfg             CollectorConfig
+	logger          *slog.Logger
+	isLookupFailing bool
 }
 
 func NewCollector(cfg CollectorConfig) *Collector {
@@ -113,8 +119,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	}
 	return &Collector{cfg: cfg, logger: cfg.Logger}
 }
-
-func (c *Collector) Name() string { return Name }
 
 func (c *Collector) Run(ctx context.Context) error {
 	ticker := time.NewTicker(c.cfg.Interval)
@@ -176,18 +180,19 @@ func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
 		ids = append(ids, e.ID)
 	}
 
-	known, err := c.cfg.Repo.KnownHijackIDs(ctx, ids)
+	known, err := c.cfg.Repo.KnownHijacks(ctx, ids)
 	if err != nil {
 		return 0, err
 	}
 
-	var failed error
+	var failed, lookupErr error
 	now := time.Now().UTC()
 	emitted := int64(0)
 	for _, e := range body.Events {
 		enriched := EnrichedHijack{HijackEvent: e}
-		if !known[e.ID] {
-			enriched.Enrichment = c.enrich(ctx, e)
+		isEnriched, isKnown := known[e.ID]
+		if !isEnriched && lookupErr == nil {
+			enriched.Enrichment, lookupErr = c.enrich(ctx, e)
 		}
 		rawBytes, _ := json.Marshal(enriched)
 		raw := json.RawMessage(rawBytes)
@@ -207,7 +212,7 @@ func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
 			failed = uerr
 			continue
 		}
-		if known[e.ID] {
+		if isKnown {
 			continue
 		}
 		c.cfg.Emitter.Emit(events.Event{
@@ -218,27 +223,35 @@ func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {
 		})
 		emitted++
 	}
+	if lookupErr != nil && !c.isLookupFailing {
+		c.logger.Warn("hijack lookup failed, trying again at every poll",
+			"err", lookupErr)
+	}
+	c.isLookupFailing = lookupErr != nil
 	return emitted, failed
 }
 
-func (c *Collector) enrich(ctx context.Context, e HijackEvent) *Enrichment {
+func (c *Collector) enrich(
+	ctx context.Context,
+	e HijackEvent,
+) (*Enrichment, error) {
 	if c.cfg.Enricher == nil || len(e.Prefixes) == 0 {
-		return nil
+		return nil, nil
 	}
 	ip, ok := representativeIP(e.Prefixes[0])
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	v, err := c.cfg.Enricher.Lookup(ctx, ip)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	return &Enrichment{
 		Country:         v.Country,
 		AbuseConfidence: v.AbuseConfidence,
 		ISP:             v.ISP,
 		CheckedIP:       ip,
-	}
+	}, nil
 }
 
 func representativeIP(cidr string) (string, bool) {

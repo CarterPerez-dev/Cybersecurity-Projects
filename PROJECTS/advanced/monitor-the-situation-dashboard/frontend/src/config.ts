@@ -31,10 +31,11 @@ export const API_ENDPOINTS = {
     LOGOUT: `/${API_VERSION}/auth/logout`,
     LOGOUT_ALL: `/${API_VERSION}/auth/logout-all`,
     ME: `/${API_VERSION}/auth/me`,
+    SESSIONS: `/${API_VERSION}/auth/sessions`,
+    SESSION_BY_ID: (id: string) => `/${API_VERSION}/auth/sessions/${id}`,
     CHANGE_PASSWORD: `/${API_VERSION}/auth/change-password`,
   },
   USERS: {
-    BASE: `/${API_VERSION}/users`,
     ME: `/${API_VERSION}/users/me`,
     EMAIL: `/${API_VERSION}/users/me/email`,
   },
@@ -42,7 +43,6 @@ export const API_ENDPOINTS = {
     USERS: {
       LIST: `/${API_VERSION}/admin/users`,
       CREATE: `/${API_VERSION}/admin/users`,
-      BY_ID: (id: string) => `/${API_VERSION}/admin/users/${id}`,
       UPDATE: (id: string) => `/${API_VERSION}/admin/users/${id}`,
       DELETE: (id: string) => `/${API_VERSION}/admin/users/${id}`,
     },
@@ -53,7 +53,6 @@ export const API_ENDPOINTS = {
     CHANNEL_TEST: (id: string) =>
       `/${API_VERSION}/notifications/channels/${id}/test`,
     TELEGRAM: `/${API_VERSION}/notifications/telegram`,
-    TELEGRAM_STATUS: `/${API_VERSION}/notifications/telegram/status`,
     TELEGRAM_TEST: `/${API_VERSION}/notifications/telegram/test`,
   },
   INTEL: {
@@ -74,10 +73,7 @@ export const QUERY_KEYS = {
   AUTH: {
     ALL: ['auth'] as const,
     ME: () => [...QUERY_KEYS.AUTH.ALL, 'me'] as const,
-  },
-  USERS: {
-    ALL: ['users'] as const,
-    ME: () => [...QUERY_KEYS.USERS.ALL, 'me'] as const,
+    SESSIONS: () => [...QUERY_KEYS.AUTH.ALL, 'sessions'] as const,
   },
   ADMIN: {
     ALL: ['admin'] as const,
@@ -85,15 +81,11 @@ export const QUERY_KEYS = {
       ALL: () => [...QUERY_KEYS.ADMIN.ALL, 'users'] as const,
       LIST: (page: number, size: number) =>
         [...QUERY_KEYS.ADMIN.USERS.ALL(), 'list', { page, size }] as const,
-      BY_ID: (id: string) =>
-        [...QUERY_KEYS.ADMIN.USERS.ALL(), 'detail', id] as const,
     },
   },
   NOTIFICATIONS: {
     ALL: ['notifications'] as const,
     CHANNELS: () => [...QUERY_KEYS.NOTIFICATIONS.ALL, 'channels'] as const,
-    TELEGRAM_STATUS: () =>
-      [...QUERY_KEYS.NOTIFICATIONS.ALL, 'telegram-status'] as const,
   },
   INTEL: {
     ALL: ['intel'] as const,
@@ -118,15 +110,12 @@ export const ROUTES = {
   SETTINGS: '/settings',
   UNAUTHORIZED: '/unauthorized',
   ADMIN: {
-    DASHBOARD: '/admin',
     USERS: '/admin/users',
-    USER_DETAIL: (id: string) => `/admin/users/${id}`,
   },
 } as const
 
 export const STORAGE_KEYS = {
   AUTH: 'auth-storage',
-  UI: 'ui-storage',
   PRESENTATION_MODE: 'monitor:presentation-mode',
 } as const
 
@@ -147,7 +136,6 @@ export const QUERY_CONFIG = {
   },
   GC_TIME: {
     DEFAULT: 1000 * 60 * 30,
-    LONG: 1000 * 60 * 60,
   },
   RETRY: {
     DEFAULT: 3,
@@ -176,9 +164,4 @@ export const PASSWORD_CONSTRAINTS = {
 export const PAGINATION = {
   DEFAULT_PAGE: 1,
   DEFAULT_SIZE: 20,
-  MAX_SIZE: 100,
 } as const
-
-export type ApiEndpoint = typeof API_ENDPOINTS
-export type QueryKey = typeof QUERY_KEYS
-export type Route = typeof ROUTES

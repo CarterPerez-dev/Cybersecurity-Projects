@@ -5,9 +5,8 @@ handler.go
 HTTP API for the alert rules and the alert history of the signed-in user
 
 Serves /me/alerts. An unknown topic or a predicate that does not compile is
-answered with 400 before anything is stored. A rule for cve_updated, epss or
-collector_state is accepted but never fires, because nothing sends these topics.
-POST /me/alerts/defaults brings back the default rules that are missing.
+answered with 400 before anything is stored, because such a rule could never
+fire. POST /me/alerts/defaults brings back the default rules that are missing.
 
 Connects to:
   repository.go - stores the rules and reads the history
@@ -23,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
@@ -42,7 +40,7 @@ type Handler struct {
 func NewHandler(repo Repository) *Handler {
 	return &Handler{
 		repo:      repo,
-		validator: validator.New(validator.WithRequiredStructEnabled()),
+		validator: core.NewValidator(),
 	}
 }
 
@@ -145,28 +143,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) restoreDefaults(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())
-	rules, err := h.repo.ListByUser(r.Context(), userID)
-	if err != nil {
-		core.InternalServerError(w, err)
+	if err := h.repo.RestoreDefaults(r.Context(), userID); err != nil {
+		writeCreateError(w, err)
 		return
-	}
-	for _, def := range Defaults() {
-		if slices.ContainsFunc(rules, func(rule Rule) bool {
-			return rule.Name == def.Name
-		}) {
-			continue
-		}
-		if err := h.repo.Create(r.Context(), &Rule{
-			UserID:      userID,
-			Name:        def.Name,
-			Topic:       def.Topic,
-			Predicate:   def.Predicate,
-			CooldownSec: def.CooldownSec,
-			Enabled:     true,
-		}); err != nil {
-			writeCreateError(w, err)
-			return
-		}
 	}
 	h.list(w, r)
 }
@@ -184,7 +163,7 @@ func writeCreateError(w http.ResponseWriter, err error) {
 	core.InternalServerError(w, err)
 }
 
-type updateRuleRequest struct {
+type UpdateRuleRequest struct {
 	Name        *string `json:"name,omitempty"         validate:"omitempty,min=1,max=200"`
 	Predicate   *string `json:"predicate,omitempty"    validate:"omitempty,max=2048"`
 	CooldownSec *int    `json:"cooldown_sec,omitempty" validate:"omitempty,gte=0,lte=86400"`
@@ -193,25 +172,29 @@ type updateRuleRequest struct {
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())
-	id := chi.URLParam(r, "id")
+	id, err := core.PathID(r, "id")
+	if err != nil {
+		core.NotFound(w, "rule")
+		return
+	}
 
-	var req updateRuleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req UpdateRuleRequest
+	if err = json.NewDecoder(r.Body).Decode(&req); err != nil {
 		core.BadRequest(w, "invalid request body")
 		return
 	}
-	if err := h.validator.Struct(req); err != nil {
+	if err = h.validator.Struct(req); err != nil {
 		core.BadRequest(w, core.FormatValidationError(err))
 		return
 	}
 	if req.Predicate != nil {
-		if _, err := compilePredicate(*req.Predicate); err != nil {
+		if _, err = compilePredicate(*req.Predicate); err != nil {
 			core.BadRequest(w, "predicate is invalid: "+err.Error())
 			return
 		}
 	}
 
-	rule, err := h.repo.Get(r.Context(), id, userID)
+	rule, err := h.repo.Update(r.Context(), id, userID, req)
 	if err != nil {
 		if errors.Is(err, core.ErrNotFound) {
 			core.NotFound(w, "rule")
@@ -220,28 +203,16 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		core.InternalServerError(w, err)
 		return
 	}
-	if req.Name != nil {
-		rule.Name = *req.Name
-	}
-	if req.Predicate != nil {
-		rule.Predicate = *req.Predicate
-	}
-	if req.CooldownSec != nil {
-		rule.CooldownSec = *req.CooldownSec
-	}
-	if req.Enabled != nil {
-		rule.Enabled = *req.Enabled
-	}
-	if err := h.repo.Update(r.Context(), rule); err != nil {
-		core.InternalServerError(w, err)
-		return
-	}
 	core.OK(w, toRuleDTO(*rule))
 }
 
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())
-	id := chi.URLParam(r, "id")
+	id, err := core.PathID(r, "id")
+	if err != nil {
+		core.NotFound(w, "rule")
+		return
+	}
 	if err := h.repo.Delete(r.Context(), id, userID); err != nil {
 		if errors.Is(err, core.ErrNotFound) {
 			core.NotFound(w, "rule")

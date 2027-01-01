@@ -5,12 +5,20 @@ handler.go
 HTTP API for the notification channels of a user, and the webhook of Telegram
 
 If the Service is nil, because the encryption key is missing or invalid, every
-route answers a signed-in user with 503 and NOTIFICATIONS_DISABLED. Telegram
-calls its webhook without a login and proves itself with a secret token. A test
-message that does not get through is answered with 502 and the reason.
+route answers a signed-in user with 503 and NOTIFICATIONS_DISABLED. A change to
+a Telegram bot goes on when its client leaves, or the bot would be gone here and
+not at Telegram. A test message that does not get through is answered with 424
+and the reason. With a 502 nobody would see the reason, because Cloudflare
+replaces it with a page of its own.
+
+Telegram calls its webhook without a login and proves itself with a secret
+token. After the right link code, the answer is a message, which Telegram then
+sends to the chat. For a bot that is gone it is a 410. When Telegram has got
+nothing else for 23 hours, it deletes the webhook.
 
 Connects to:
   service.go - does the work behind every route
+  deadline.go (middleware) - RunToEnd() goes on without the client
   sender.go - StatusError and ErrUnreachable are the reasons of a failed test
   main.go - passes nil if there is no usable key
   useNotifications.ts - calls the routes from the frontend
@@ -44,7 +52,7 @@ type Handler struct {
 func NewHandler(service *Service) *Handler {
 	return &Handler{
 		service:   service,
-		validator: validator.New(validator.WithRequiredStructEnabled()),
+		validator: core.NewValidator(),
 	}
 }
 
@@ -71,8 +79,8 @@ func (h *Handler) RegisterRoutes(
 			r.Delete("/channels/{id}", h.DeleteChannel)
 			r.Post("/channels/{id}/test", h.TestChannel)
 
-			r.Post("/telegram", h.RegisterTelegram)
-			r.Delete("/telegram", h.UnlinkTelegram)
+			r.With(middleware.RunToEnd).Post("/telegram", h.RegisterTelegram)
+			r.With(middleware.RunToEnd).Delete("/telegram", h.UnlinkTelegram)
 			r.Post("/telegram/test", h.TestTelegram)
 			r.Get("/telegram/status", h.GetTelegramStatus)
 		})
@@ -129,7 +137,11 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) DeleteChannel(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())
-	id := chi.URLParam(r, "id")
+	id, err := core.PathID(r, "id")
+	if err != nil {
+		core.NotFound(w, "channel")
+		return
+	}
 
 	if err := h.service.DeleteChannel(r.Context(), id, userID); err != nil {
 		if errors.Is(err, core.ErrNotFound) {
@@ -145,7 +157,11 @@ func (h *Handler) DeleteChannel(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) TestChannel(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r.Context())
-	id := chi.URLParam(r, "id")
+	id, err := core.PathID(r, "id")
+	if err != nil {
+		core.NotFound(w, "channel")
+		return
+	}
 
 	if err := h.service.TestChannel(r.Context(), id, userID); err != nil {
 		if errors.Is(err, core.ErrNotFound) {
@@ -177,7 +193,7 @@ func writeTestError(w http.ResponseWriter, err error) {
 	core.JSONError(w, core.NewAppError(
 		err,
 		reason.Error(),
-		http.StatusBadGateway,
+		http.StatusFailedDependency,
 		"NOTIFICATION_FAILED",
 	))
 }
@@ -251,26 +267,39 @@ func (h *Handler) HandleTelegramUpdate(
 	w http.ResponseWriter,
 	r *http.Request,
 ) {
-	webhookUUID := chi.URLParam(r, "uuid")
+	webhookUUID, err := core.PathID(r, "uuid")
+	if err != nil {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
 	secretToken := r.Header.Get(headerTelegramSecret)
 
 	var update telegramUpdate
-	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+	if err = json.NewDecoder(r.Body).Decode(&update); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
-	if err := h.service.HandleTelegramUpdate(
+	linked, err := h.service.HandleTelegramUpdate(
 		r.Context(), webhookUUID, secretToken, update,
-	); err != nil {
-		if errors.Is(err, core.ErrNotFound) ||
-			errors.Is(err, core.ErrForbidden) {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+	)
+	switch {
+	case errors.Is(err, core.ErrNotFound):
+		w.WriteHeader(http.StatusGone)
+	case errors.Is(err, core.ErrForbidden):
+		w.WriteHeader(http.StatusUnauthorized)
+	case err != nil:
+		core.InternalServerError(w, err)
+	case linked:
+		replyInTheChat(w, update.Message.Chat.ID, linkedMessage)
+	default:
+		w.WriteHeader(http.StatusOK)
 	}
+}
 
-	w.WriteHeader(http.StatusOK)
+func replyInTheChat(w http.ResponseWriter, chatID int64, text string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(telegramReply{
+		Method: methodSendMessage, ChatID: chatID, Text: text,
+	})
 }

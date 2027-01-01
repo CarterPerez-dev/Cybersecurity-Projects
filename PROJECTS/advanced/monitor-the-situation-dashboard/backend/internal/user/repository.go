@@ -4,10 +4,14 @@ repository.go
 
 SQL for the accounts
 
-Create and UpdateEmail return ErrDuplicateKey if the address is taken. Delete
-only removes the account, and the foreign keys take its rules, channels, alert
-history and sessions with it. List returns one page of the accounts that match
-the filters, and how many match in total.
+Create and UpdateEmail return ErrDuplicateKey if the address is taken. Update
+only writes the fields that are given, so it does not undo what somebody else
+changes at the same moment. UpdateEmail returns ErrUnauthorized if all sessions
+of the user were ended since the account was read, for example by a new
+password. The token version tells that. Delete only removes the account, and the
+foreign keys take its rules, channels, alert history and sessions with it. List
+returns one page of the accounts that match the filters, and how many match in
+total.
 
 Key exports:
   Repository, NewRepository - Interface of the store and its Postgres version
@@ -36,13 +40,18 @@ type Repository interface {
 	Create(ctx context.Context, user *User) error
 	GetByID(ctx context.Context, id string) (*User, error)
 	GetByEmail(ctx context.Context, email string) (*User, error)
-	Update(ctx context.Context, user *User) error
-	UpdatePassword(ctx context.Context, id, passwordHash string) error
-	UpdateEmail(ctx context.Context, id, email string) error
-	IncrementTokenVersion(ctx context.Context, id string) error
+	Update(
+		ctx context.Context,
+		id string,
+		changes AdminUpdateUserRequest,
+	) (*User, error)
+	UpdateEmail(
+		ctx context.Context,
+		id, email string,
+		tokenVersion int,
+	) (*User, error)
 	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, params ListUsersParams) ([]User, int, error)
-	ExistsByEmail(ctx context.Context, email string) (bool, error)
 }
 
 type repository struct {
@@ -118,103 +127,61 @@ func (r *repository) GetByEmail(
 	return &user, nil
 }
 
-func (r *repository) Update(ctx context.Context, user *User) error {
+func (r *repository) Update(
+	ctx context.Context,
+	id string,
+	changes AdminUpdateUserRequest,
+) (*User, error) {
 	query := `
 		UPDATE users
-		SET name = $2, role = $3, tier = $4, updated_at = NOW()
+		SET name = COALESCE($2, name), role = COALESCE($3, role),
+		    tier = COALESCE($4, tier), updated_at = NOW()
 		WHERE id = $1
-		RETURNING updated_at`
+		RETURNING id, email, password_hash, name, role, tier, token_version,
+		          created_at, updated_at`
 
-	err := r.db.GetContext(ctx, &user.UpdatedAt, query,
-		user.ID,
-		user.Name,
-		user.Role,
-		user.Tier,
+	var user User
+	err := r.db.GetContext(ctx, &user, query,
+		id,
+		changes.Name,
+		changes.Role,
+		changes.Tier,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("update user: %w", core.ErrNotFound)
+		return nil, fmt.Errorf("update user: %w", core.ErrNotFound)
 	}
 	if err != nil {
-		return fmt.Errorf("update user: %w", err)
+		return nil, fmt.Errorf("update user: %w", err)
 	}
 
-	return nil
+	return &user, nil
 }
 
-func (r *repository) UpdatePassword(
+func (r *repository) UpdateEmail(
 	ctx context.Context,
-	id, passwordHash string,
-) error {
-	query := `
-		UPDATE users
-		SET password_hash = $2, updated_at = NOW()
-		WHERE id = $1`
-
-	result, err := r.db.ExecContext(ctx, query, id, passwordHash)
-	if err != nil {
-		return fmt.Errorf("update password: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("update password: %w", err)
-	}
-
-	if rows == 0 {
-		return fmt.Errorf("update password: %w", core.ErrNotFound)
-	}
-
-	return nil
-}
-
-func (r *repository) UpdateEmail(ctx context.Context, id, email string) error {
+	id, email string,
+	tokenVersion int,
+) (*User, error) {
 	query := `
 		UPDATE users
 		SET email = $2, updated_at = NOW()
-		WHERE id = $1`
+		WHERE id = $1 AND token_version = $3
+		RETURNING id, email, password_hash, name, role, tier, token_version,
+		          created_at, updated_at`
 
-	result, err := r.db.ExecContext(ctx, query, id, email)
+	var user User
+	err := r.db.GetContext(ctx, &user, query, id, email, tokenVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("update email: %w", core.ErrUnauthorized)
+	}
 	if err != nil {
 		if isDuplicateKeyError(err) {
-			return fmt.Errorf("update email: %w", core.ErrDuplicateKey)
+			return nil, fmt.Errorf("update email: %w", core.ErrDuplicateKey)
 		}
-		return fmt.Errorf("update email: %w", err)
+		return nil, fmt.Errorf("update email: %w", err)
 	}
 
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("update email: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("update email: %w", core.ErrNotFound)
-	}
-	return nil
-}
-
-func (r *repository) IncrementTokenVersion(
-	ctx context.Context,
-	id string,
-) error {
-	query := `
-		UPDATE users
-		SET token_version = token_version + 1, updated_at = NOW()
-		WHERE id = $1`
-
-	result, err := r.db.ExecContext(ctx, query, id)
-	if err != nil {
-		return fmt.Errorf("increment token version: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("increment token version: %w", err)
-	}
-
-	if rows == 0 {
-		return fmt.Errorf("increment token version: %w", core.ErrNotFound)
-	}
-
-	return nil
+	return &user, nil
 }
 
 func (r *repository) Delete(ctx context.Context, id string) error {
@@ -293,20 +260,6 @@ func (r *repository) List(
 	}
 
 	return users, total, nil
-}
-
-func (r *repository) ExistsByEmail(
-	ctx context.Context,
-	email string,
-) (bool, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`
-
-	var exists bool
-	if err := r.db.GetContext(ctx, &exists, query, email); err != nil {
-		return false, fmt.Errorf("check email exists: %w", err)
-	}
-
-	return exists, nil
 }
 
 func isDuplicateKeyError(err error) bool {

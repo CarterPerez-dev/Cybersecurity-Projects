@@ -8,7 +8,9 @@ Solar wind, magnetic field and X-rays are polled every minute, the Kp index
 every three hours, or every minute as long as there is no current one. Every
 poll sends one event with the last reading of each feed, also if some of them
 have failed. NOAA keeps serving the last file of a feed that has stopped, so
-readings that are too old make the poll fail and are left out of the event.
+readings that are too old make the poll fail and are left out of the event. The
+class of the X-rays is cut off after the first decimal and not rounded, as NOAA
+defines it: 4.19e-5 W/m2 is M4.1.
 
 Key exports:
   Collector, NewCollector, CollectorConfig - Polls the four feeds
@@ -40,15 +42,19 @@ const (
 	defaultSlowInterval = 3 * time.Hour
 
 	flareChannel = "0.1-0.8nm"
-
-	xrayBaseB = 1e-7
-	xrayBaseC = 1e-6
-	xrayBaseM = 1e-5
-	xrayBaseX = 1e-4
+	fluxOfB1     = 1e-7
+	float32Error = 1e-7
 
 	maxReadingAge = 30 * time.Minute
 	maxKpAge      = 7 * time.Hour
 )
+
+var flareClasses = []struct {
+	letter  string
+	timesB1 int
+}{
+	{"X", 1000}, {"M", 100}, {"C", 10}, {"B", 1},
+}
 
 type Fetcher interface {
 	FetchPlasma(ctx context.Context) ([]PlasmaTick, error)
@@ -99,8 +105,6 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	}
 	return &Collector{cfg: cfg, logger: cfg.Logger, isKpDue: true}
 }
-
-func (c *Collector) Name() string { return Name }
 
 func (c *Collector) Run(ctx context.Context) error {
 	fast := time.NewTicker(c.cfg.FastInterval)
@@ -292,20 +296,11 @@ func parseSWPCFloat(s string) (float64, bool) {
 }
 
 func classifyXray(flux float64) string {
-	if flux <= 0 {
-		return ""
-	}
-	if flux >= xrayBaseX {
-		return fmt.Sprintf("X%.1f", flux/xrayBaseX)
-	}
-	if flux >= xrayBaseM {
-		return fmt.Sprintf("M%.1f", flux/xrayBaseM)
-	}
-	if flux >= xrayBaseC {
-		return fmt.Sprintf("C%.1f", flux/xrayBaseC)
-	}
-	if flux >= xrayBaseB {
-		return fmt.Sprintf("B%.1f", flux/xrayBaseB)
+	tenthsOfB1 := int(flux * (1 + float32Error) / fluxOfB1 * 10)
+	for _, class := range flareClasses {
+		if tenths := tenthsOfB1 / class.timesB1; tenths >= 10 {
+			return fmt.Sprintf("%s%d.%d", class.letter, tenths/10, tenths%10)
+		}
 	}
 	return ""
 }

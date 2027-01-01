@@ -5,17 +5,19 @@ security.go
 Hashes passwords with Argon2id, and makes and hashes random tokens
 
 A password hash contains its salt and its parameters. If those are not the
-current ones, VerifyPasswordWithRehash also returns a new hash to store.
-VerifyPasswordTimingSafe does the same work when there is no account, so that
-the time of the answer does not tell whether an address is registered. Only four
-hashes are made at a time, because each takes 64 MiB and a burst of logins would
-need more memory than the backend has.
+current ones, VerifyPasswordTimingSafe also returns a new hash to store. It does
+the same work when there is no account, so that the time of the answer does not
+tell whether an address is registered. It then compares with hashOfNoPassword,
+which only has the form of a hash, so the start of the program does not have to
+make one. Only four hashes are made at a time, because each takes 64 MiB and a
+burst of logins would need more memory than the backend has. The others wait for
+their turn, but not longer than until the time of their request is over.
 
 Key exports:
   HashPassword, VerifyPassword - Make a hash, or compare a password with one
-  VerifyPasswordWithRehash, VerifyPasswordTimingSafe - The two checks above
+  VerifyPasswordTimingSafe - The check for a login, as described above
   GenerateSecureToken, GenerateRefreshToken - Random bytes in base64
-  HashToken, CompareTokenHash - SHA-256 of a token, checked in constant time
+  HashToken - SHA-256 of a token
 
 Connects to:
   service.go (auth), service.go (user) - hash and check the passwords
@@ -25,6 +27,7 @@ Connects to:
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -34,6 +37,7 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -46,11 +50,19 @@ const (
 	maxParallelHashes = 4
 )
 
-var hashSlots = make(chan struct{}, maxParallelHashes)
+var hashSlots = semaphore.NewWeighted(maxParallelHashes)
 
-func argonKey(password string, salt []byte, params argonParams) []byte {
-	hashSlots <- struct{}{}
-	defer func() { <-hashSlots }()
+func argonKey(
+	ctx context.Context,
+	password string,
+	salt []byte,
+	params argonParams,
+) ([]byte, error) {
+	if err := hashSlots.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("wait for a password hash: %w", err)
+	}
+	defer hashSlots.Release(1)
+
 	return argon2.IDKey(
 		[]byte(password),
 		salt,
@@ -58,103 +70,84 @@ func argonKey(password string, salt []byte, params argonParams) []byte {
 		params.memory,
 		params.threads,
 		params.keyLen,
-	)
+	), nil
 }
 
-func HashPassword(password string) (string, error) {
+func HashPassword(ctx context.Context, password string) (string, error) {
 	salt := make([]byte, saltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
 
-	hash := argonKey(password, salt, argonParams{
+	hash, err := argonKey(ctx, password, salt, argonParams{
 		memory:  argonMemory,
 		time:    argonTime,
 		threads: argonThreads,
 		keyLen:  argonKeyLen,
 	})
+	if err != nil {
+		return "", err
+	}
 
-	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
-	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
+	return encodeHash(salt, hash), nil
+}
 
-	encoded := fmt.Sprintf(
+func encodeHash(salt, hash []byte) string {
+	return fmt.Sprintf(
 		"$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version,
 		argonMemory,
 		argonTime,
 		argonThreads,
-		b64Salt,
-		b64Hash,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(hash),
 	)
-
-	return encoded, nil
 }
 
-func VerifyPassword(password, encodedHash string) (bool, error) {
+func VerifyPassword(
+	ctx context.Context,
+	password, encodedHash string,
+) (bool, error) {
 	params, salt, hash, err := decodeHash(encodedHash)
 	if err != nil {
 		return false, err
 	}
 
-	otherHash := argonKey(password, salt, *params)
-
-	if subtle.ConstantTimeCompare(hash, otherHash) == 1 {
-		return true, nil
-	}
-
-	return false, nil
-}
-
-func VerifyPasswordWithRehash(
-	password, encodedHash string,
-) (bool, string, error) {
-	valid, err := VerifyPassword(password, encodedHash)
+	otherHash, err := argonKey(ctx, password, salt, *params)
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
 
-	if !valid {
-		return false, "", nil
-	}
-
-	if needsRehash(encodedHash) {
-		newHash, hashErr := HashPassword(password)
-		if hashErr != nil {
-			//nolint:nilerr // password verified successfully; rehash failure is non-critical
-			return true, "", nil
-		}
-		return true, newHash, nil
-	}
-
-	return true, "", nil
+	return subtle.ConstantTimeCompare(hash, otherHash) == 1, nil
 }
 
-var dummyHash string
-
-func init() {
-	hash, err := HashPassword("dummy_password_for_timing_attack_prevention")
-	if err != nil {
-		panic(fmt.Sprintf("security: failed to generate dummy hash: %v", err))
-	}
-	dummyHash = hash
-}
+var hashOfNoPassword = encodeHash(
+	make([]byte, saltLength),
+	make([]byte, argonKeyLen),
+)
 
 func VerifyPasswordTimingSafe(
+	ctx context.Context,
 	password string,
 	encodedHash *string,
 ) (bool, string, error) {
-	hashToVerify := dummyHash
-	if encodedHash != nil && *encodedHash != "" {
-		hashToVerify = *encodedHash
-	}
-
-	valid, newHash, err := VerifyPasswordWithRehash(password, hashToVerify)
-
 	if encodedHash == nil || *encodedHash == "" {
-		return false, "", nil
+		_, err := VerifyPassword(ctx, password, hashOfNoPassword)
+		return false, "", err
 	}
 
-	return valid, newHash, err
+	valid, err := VerifyPassword(ctx, password, *encodedHash)
+	if err != nil || !valid || !needsRehash(*encodedHash) {
+		return valid, "", err
+	}
+
+	newHash, err := HashPassword(ctx, password)
+	if err != nil {
+		//nolint:nilerr // password verified successfully; rehash failure is non-critical
+		return true, "", nil
+	}
+
+	return true, newHash, nil
 }
 
 type argonParams struct {
@@ -239,9 +232,4 @@ func GenerateRefreshToken() (string, error) {
 func HashToken(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(hash[:])
-}
-
-func CompareTokenHash(token, hash string) bool {
-	tokenHash := HashToken(token)
-	return subtle.ConstantTimeCompare([]byte(tokenHash), []byte(hash)) == 1
 }

@@ -4,15 +4,20 @@ collector_test.go
 
 Tests for the collector, from the files of GDELT to counts and spikes
 
-project publishes files like GDELT, and world adds a Postgres in a container.
-Each poll of a world has a new collector, so it only knows what is stored.
+project publishes files like GDELT, and world adds a Postgres in a container, or
+repoInMemory, which can refuse a count. Each poll of a world has a new
+collector, so it only knows what is stored.
 
 Tests:
   A spike needs more articles about a theme and a larger share of all
   Every file is read once, also if it comes late or after a break of hours
   A spike of hours ago is not announced, and no spike twice
+  Two themes that spike in two files in a row are four spikes, also if the theme
+    before them does not spike
   A missing or broken old file is asked for once, a refused one again
-  No file for an hour, a broken new one or a day without a theme is an error
+  No file for an hour, a broken new one or a day without an article about any of
+    the themes is an error
+  A count that cannot be stored is an error, also one of an old file
   A spike that could not be stored is announced later
 
 Connects to:
@@ -26,7 +31,9 @@ package gdelt_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,26 +181,66 @@ func (s *recordingState) polls() int {
 
 type world struct {
 	db      *sqlx.DB
-	repo    *gdelt.Repo
+	repo    gdelt.Repository
 	project *project
 	url     string
 	emitter *fakeEmitter
 	newest  time.Time
+	themes  []string
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	db, project := testdb.New(t), &project{}
+	db := testdb.New(t)
+	w := worldWith(t, gdelt.NewRepo(db))
+	w.db = db
+	return w
+}
+
+func worldWith(t *testing.T, repo gdelt.Repository) *world {
+	t.Helper()
+	project := &project{}
 	srv := httptest.NewServer(project)
 	t.Cleanup(srv.Close)
 	return &world{
-		db:      db,
-		repo:    gdelt.NewRepo(db),
+		repo:    repo,
 		project: project,
 		url:     srv.URL,
 		emitter: &fakeEmitter{},
 		newest:  time.Now().UTC().Truncate(time.Second).Add(quarterHour / 2),
+		themes:  []string{"TERROR"},
 	}
+}
+
+type repoInMemory struct {
+	counts  gdelt.Counts
+	refused time.Time
+}
+
+func (r *repoInMemory) Insert(
+	context.Context,
+	gdelt.SpikeRow,
+) (bool, error) {
+	return true, nil
+}
+
+func (r *repoInMemory) CountsSince(
+	context.Context,
+	time.Time,
+) (gdelt.Counts, error) {
+	return maps.Clone(r.counts), nil
+}
+
+func (r *repoInMemory) SaveCount(
+	_ context.Context,
+	file time.Time,
+	count gdelt.Count,
+) error {
+	if file.Equal(r.refused) {
+		return errors.New("count refused")
+	}
+	r.counts[file] = count
+	return nil
 }
 
 func (w *world) file(filesAgo int) time.Time {
@@ -203,8 +250,11 @@ func (w *world) file(filesAgo int) time.Time {
 func (w *world) remember(t *testing.T, missing int) {
 	t.Helper()
 	for i := missing + 1; i <= filesPerDay+12; i++ {
-		require.NoError(t,
-			w.repo.SaveCount(t.Context(), w.file(i), ordinary(i)))
+		count := ordinary(i)
+		for _, theme := range w.themes {
+			count.Themes[theme] = count.Themes["TERROR"]
+		}
+		require.NoError(t, w.repo.SaveCount(t.Context(), w.file(i), count))
 	}
 }
 
@@ -229,7 +279,7 @@ func (w *world) poll(t *testing.T) (failure string) {
 	go func() {
 		stopped <- gdelt.NewCollector(gdelt.CollectorConfig{
 			Interval: time.Hour,
-			Themes:   []string{"TERROR"},
+			Themes:   w.themes,
 			Fetcher: gdelt.NewClient(
 				gdelt.ClientConfig{BaseURL: w.url}),
 			Repo:    w.repo,
@@ -296,6 +346,25 @@ func TestCollector_TellsASpikeFromAnOrdinaryQuarterHour(t *testing.T) {
 				spikes[0]["time"])
 		})
 	}
+}
+
+func TestCollector_ReportsEveryThemeOfEveryFileByItself(t *testing.T) {
+	const files, spikingThemes = 2, 2
+	w := newWorld(t)
+	w.themes = []string{"WATER_ON_MARS", "TERROR", "KILL"}
+	w.remember(t, files-1)
+	for i := range files {
+		w.project.publish(t, w.file(i), terror(120, 1000))
+	}
+	w.project.list(w.newest)
+
+	require.Empty(t, w.poll(t))
+	reported := map[string]bool{}
+	for _, spike := range w.emitter.Spikes(t) {
+		reported[fmt.Sprint(spike["theme"], spike["time"])] = true
+	}
+	require.Len(t, reported, spikingThemes*files)
+	require.Len(t, w.spikesStored(t), spikingThemes*files)
 }
 
 func TestCollector_ReadsAFileOnceAlsoAcrossRestarts(t *testing.T) {
@@ -385,7 +454,7 @@ func TestCollector_AsksOnceForAnOldFileThatIsMissingOrBroken(t *testing.T) {
 	}
 	const missing, broken, tooLarge = 6, 7, 8
 	w.project.put(w.file(broken), []byte("<!DOCTYPE html>"))
-	w.project.put(w.file(tooLarge), make([]byte, 32<<20+1))
+	w.project.put(w.file(tooLarge), make([]byte, 96<<20+1))
 	w.project.list(w.newest)
 
 	require.Empty(t, w.poll(t))
@@ -473,13 +542,15 @@ func TestCollector_AThemeWithoutAnArticleInAWholeDayIsAFailure(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
+			w.themes = []string{"ARREST", "TERROR", "KILL"}
 			for i := range tc.files {
-				count := 0
+				count := terror(0, 900)
+				count.Themes["ARREST"], count.Themes["KILL"] = 1, 1
 				if i+1 == tc.before {
-					count = 1
+					count.Themes["TERROR"] = 1
 				}
-				require.NoError(t, w.repo.SaveCount(
-					t.Context(), w.file(i+1), terror(count, 900)))
+				require.NoError(t,
+					w.repo.SaveCount(t.Context(), w.file(i+1), count))
 			}
 			w.project.publish(t, w.newest, terror(tc.newest, 900))
 			w.project.list(w.newest)
@@ -499,6 +570,29 @@ func TestCollector_ABrokenFileIsAnErrorAndHoldsUpNoOther(t *testing.T) {
 
 	require.Contains(t, w.poll(t), stamp(w.file(1)))
 	require.Len(t, w.emitter.Spikes(t), 1)
+}
+
+func TestCollector_AnOldCountThatCannotBeStoredIsAnErrorAndHoldsUpNoSpike(
+	t *testing.T,
+) {
+	const old = 8
+	repo := &repoInMemory{counts: gdelt.Counts{}}
+	w := worldWith(t, repo)
+	w.remember(t, 0)
+	delete(repo.counts, w.file(old))
+	w.project.publish(t, w.file(old), ordinary(old))
+	w.project.publish(t, w.newest, terror(200, 1000))
+	w.project.list(w.newest)
+
+	repo.refused = w.file(old)
+	require.Equal(t, "count refused", w.poll(t))
+	require.Equal(t, []int{old, 0}, w.requests())
+	require.Len(t, w.emitter.Spikes(t), 1)
+	require.Contains(t, repo.counts, w.newest)
+
+	repo.refused = time.Time{}
+	require.Empty(t, w.poll(t))
+	require.Equal(t, []int{old}, w.requests())
 }
 
 func TestCollector_ReportsASpikeOnceItCanBeStored(t *testing.T) {

@@ -6,8 +6,8 @@ Client for the position and the orbit of the ISS
 
 FetchPosition asks wheretheiss.at where the station is. An answer that lacks one
 of the values is an error. FetchTLE downloads the two lines of orbital elements
-from CelesTrak, in a single attempt, and refuses an answer that does not look
-like the elements of the station.
+from CelesTrak, in a single attempt. It refuses lines that are damaged, that are
+about another satellite or that are more than a week old.
 
 Key exports:
   Client, NewClient, ClientConfig - Sends the requests to both services
@@ -16,6 +16,7 @@ Key exports:
 
 Connects to:
   collector.go - calls both methods through Fetcher
+  tle.go - parseTLE() checks the two lines
   tle_store.go - keeps the TLE
   client.go (httpx) - limits the requests and repeats those for the position
 */
@@ -44,8 +45,9 @@ const (
 	defaultISSBurst       = 5
 	defaultISSBudget      = 5
 	defaultISSBreaker     = 60 * time.Second
+	maxPositionBytes      = 64 << 10
 	maxTLEBytes           = 4 << 10
-	tleLineLen            = 69
+	maxOrbitAge           = 7 * day
 )
 
 type Position struct {
@@ -109,7 +111,9 @@ func (c *Client) FetchPosition(ctx context.Context) (Position, error) {
 		Velocity  float64  `json:"velocity"`
 		Timestamp int64    `json:"timestamp"`
 	}
-	if err := c.pos.GetJSON(ctx, pathPosition, nil, &answer); err != nil {
+	if err := c.pos.GetJSON(
+		ctx, pathPosition, nil, maxPositionBytes, &answer,
+	); err != nil {
 		return Position{}, fmt.Errorf("fetch iss position: %w", err)
 	}
 	if answer.Latitude == nil || answer.Longitude == nil ||
@@ -140,16 +144,21 @@ func (c *Client) FetchTLE(ctx context.Context) (TLE, error) {
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \r")
 	}
-	if len(lines) != 3 || !isTLELine("1", lines[1]) ||
-		!isTLELine("2", lines[2]) {
+	if len(lines) != 3 {
 		return TLE{}, fmt.Errorf("iss tle: unexpected answer %q", body)
+	}
+	satellite, epoch, err := parseTLE(lines[1], lines[2])
+	if err != nil {
+		return TLE{}, fmt.Errorf("iss tle: %w in %q", err, body)
+	}
+	if satellite != catalogNumber {
+		return TLE{}, fmt.Errorf("iss tle: satellite %s in %q", satellite, body)
+	}
+	if time.Since(epoch) > maxOrbitAge {
+		return TLE{}, fmt.Errorf("iss tle: none since %s",
+			epoch.Format(time.RFC3339))
 	}
 	return TLE{
 		Line1: lines[1], Line2: lines[2], FetchedAt: time.Now().UTC(),
 	}, nil
-}
-
-func isTLELine(number, line string) bool {
-	return len(line) == tleLineLen &&
-		strings.HasPrefix(line, number+" "+catalogNumber)
 }
